@@ -283,25 +283,31 @@ fun SourcesScreen(
                 footer = "Select Audio Format & Size queries enabled providers in this list.",
             ) {
                 downloadSources.forEachIndexed { index, config ->
-                    ManagedSourceRow(
-                        position = index + 1,
-                        config = config,
-                        health = health[config.id],
-                        runtimeStatus = runtimeStates[config.id],
-                        losslessOutput = losslessOutput,
-                        metered = metered == true,
-                        ceiling = ceiling,
-                        onEditSource = onEditSource,
-                        onConfirmJioSaavn = onConfirmJioSaavn,
-                        checkedOverride = config.isDownloadEnabled,
-                        applyPlaybackQualityGate = false,
-                        allowYoutubeToggle = true,
-                        showStatusPill = true,
-                        isDownloadRow = true,
-                        onToggleOverride = { enabled ->
-                            SourceRegistry.setDownloadEnabled(config.id, enabled)
-                        },
-                    )
+                    key(config.id) {
+                        ManagedSourceRow(
+                            position = index + 1,
+                            config = config,
+                            health = health[config.id],
+                            runtimeStatus = runtimeStates[config.id],
+                            losslessOutput = losslessOutput,
+                            metered = metered == true,
+                            ceiling = ceiling,
+                            onEditSource = onEditSource,
+                            onConfirmJioSaavn = onConfirmJioSaavn,
+                            checkedOverride = config.isDownloadEnabled,
+                            applyPlaybackQualityGate = false,
+                            allowYoutubeToggle = true,
+                            showStatusPill = true,
+                            isDownloadRow = true,
+                            onToggleOverride = { enabled ->
+                                if (config.kind == SourceKind.JIOSAAVN && enabled && !config.enabled) {
+                                    onConfirmJioSaavn()
+                                } else {
+                                    SourceRegistry.setDownloadEnabled(config.id, enabled)
+                                }
+                            },
+                        )
+                    }
                     if (index < downloadSources.lastIndex) {
                         RowDivider()
                     }

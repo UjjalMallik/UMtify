@@ -80,6 +80,7 @@ data class SourceConfig(
         get() = when {
             metadataOnly -> false
             kind == SourceKind.YOUTUBE -> allowDownloads && (downloadEnabled ?: enabled)
+            kind == SourceKind.ADDON -> enabled && (downloadEnabled ?: enabled)
             else -> enabled && allowDownloads && (downloadEnabled ?: enabled)
         }
 
@@ -227,13 +228,15 @@ object SourceRegistry {
                 config.copy(
                     label = "UMtify",
                     allowDownloads = true,
-                    downloadEnabled = config.downloadEnabled ?: true,
+                    downloadEnabled = config.enabled,
                 )
             } else if (config.kind == SourceKind.ADDON) {
                 config.copy(
                     allowDownloads = true,
-                    downloadEnabled = config.downloadEnabled ?: true,
+                    downloadEnabled = config.enabled,
                 )
+            } else if (config.kind != SourceKind.YOUTUBE) {
+                config.copy(downloadEnabled = config.enabled)
             } else {
                 config
             }
