@@ -1707,7 +1707,14 @@ class PlaybackService : MediaLibraryService() {
             // [StreamChoice].
             val wantsDolbyAtmos = AppSettings.dolbyAtmos.value && !StreamChoice.substitutesRefused(videoId)
             val wantsLossless = (AppSettings.effectiveAudioQuality == AudioQuality.LOSSLESS) && !StreamChoice.substitutesRefused(videoId)
-            val existingServing = StreamChoice.of(videoId)
+            val existingServing = StreamChoice.of(videoId)?.takeIf { stream ->
+                val cfgId = stream.sourceConfigId
+                when {
+                    cfgId != null -> SourceRegistry.isSourceEnabled(cfgId)
+                    StreamChoice.isSubstitute(videoId) -> SourceRegistry.isAnyAddonEnabledForStreaming()
+                    else -> true
+                }
+            }
 
             // If we already have a chosen stream matching priority (Dolby Atmos or Lossless FLAC), serve it immediately
             if (existingServing != null &&
@@ -1788,7 +1795,7 @@ class PlaybackService : MediaLibraryService() {
                         NerdStats.recordSource(videoId, sourceName)
                         StreamChoice.remember(videoId, fallbackResult, substituted = true)
                         // Trigger background Atmos/FLAC resolve into cache for future playback/replay
-                        if (wantsLossless) {
+                        if (wantsLossless && SourceRegistry.isAnyAddonEnabledForStreaming()) {
                             scope.launch(Dispatchers.IO) {
                                 runCatching {
                                     LosslessAudioProvider.resolveLosslessTrack(
@@ -6916,7 +6923,7 @@ class PlaybackService : MediaLibraryService() {
                         SourceResolver.rememberUMtifyStream(nextItem.title, nextItem.artist, chosenAddon)
                         StreamChoice.remember(nextItem.videoId, chosenAddon, substituted = true)
                         prefetched = true
-                    } else if (wantsLossless) {
+                    } else if (wantsLossless && SourceRegistry.isAnyAddonEnabledForStreaming()) {
                         runCatching {
                             val durationSec = (nextItem.durationMillis() / 1000).toInt().takeIf { it > 0 } ?: 210
                             LosslessAudioProvider.resolveLosslessTrack(

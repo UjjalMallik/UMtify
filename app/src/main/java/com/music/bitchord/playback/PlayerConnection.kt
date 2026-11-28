@@ -361,8 +361,20 @@ fun rememberPlayerState(controller: MediaController?): PlayerState {
             // Synced here too, so seeking while paused or buffering still moves
             // the scrubber (the poll loop only runs on play).
             position.report(currentPos.coerceAtLeast(0L))
+            val rawNextSong = item?.toSong()
+            val prevSong = state.song
+            val stabilizedNextSong = if (rawNextSong != null && prevSong != null && rawNextSong.videoId == prevSong.videoId) {
+                rawNextSong.copy(
+                    // Preserve stable artwork identity on rapid MediaController reconnect emissions
+                    thumbnailUrl = prevSong.thumbnailUrl ?: rawNextSong.thumbnailUrl,
+                    localUri = rawNextSong.localUri ?: prevSong.localUri,
+                    localPath = rawNextSong.localPath ?: prevSong.localPath,
+                )
+            } else {
+                rawNextSong
+            }
             val nextState = state.copy(
-                song = item?.toSong(),
+                song = stabilizedNextSong,
                 isPlaying = currentIsPlaying,
                 durationMs = currentDur.coerceAtLeast(0L),
                 error = error,

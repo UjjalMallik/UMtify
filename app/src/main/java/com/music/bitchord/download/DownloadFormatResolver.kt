@@ -429,11 +429,19 @@ object DownloadFormatResolver {
     private fun resolveActivePlayingStream(song: Song): SourceStream? {
         val id = song.videoId
         val rawTrackId = SourceRegistry.parseTrackKey(id)?.second
-        val candidate = StreamChoice.downloadCandidateFor(id)
+        val candidate = (StreamChoice.downloadCandidateFor(id)
             ?: QualityUpgrade.forcedForMediaId(id)
             ?: StreamChoice.of(id)
             ?: rawTrackId?.let {
                 StreamChoice.downloadCandidateFor(it) ?: StreamChoice.of(it)
+            })
+            ?.takeIf { stream ->
+                val cfgId = stream.sourceConfigId
+                if (cfgId != null) {
+                    SourceRegistry.isSourceEnabledForDownload(cfgId)
+                } else {
+                    SourceRegistry.isAnyAddonEnabledForDownload()
+                }
             }
             ?: return null
         if (candidate.url.isBlank()) return null

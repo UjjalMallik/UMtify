@@ -262,6 +262,12 @@ object LosslessAudioProvider {
         val score: Int,
     )
 
+    fun clearMemoryCache() {
+        synchronized(memoryCache) {
+            memoryCache.evictAll()
+        }
+    }
+
     suspend fun resolveLosslessTrack(
         title: String,
         artist: String,
@@ -270,8 +276,18 @@ object LosslessAudioProvider {
         timeoutMs: Long = 1800L,
         endpointsOverride: List<String>? = null,
         sourceLabel: String? = null,
+        forDownload: Boolean = false,
     ): LosslessStreamResult? = withContext(Dispatchers.IO) {
         if (title.isBlank()) return@withContext null
+        val addonAllowed = if (forDownload) {
+            com.music.bitchord.data.sources.SourceRegistry.isAnyAddonEnabledForDownload()
+        } else {
+            com.music.bitchord.data.sources.SourceRegistry.isAnyAddonEnabledForStreaming()
+        }
+        if (endpointsOverride == null && !addonAllowed) {
+            clearMemoryCache()
+            return@withContext null
+        }
         val qualityTier = preferredQuality ?: if (AppSettings.losslessQualityTier.value == "LOSSLESS") "LOSSLESS" else "HI_RES_LOSSLESS"
         val scopeTag = sourceLabel ?: endpointsOverride?.firstOrNull() ?: "auto"
         val cacheKey = "${title.trim().lowercase(Locale.ROOT)}|${artist.trim().lowercase(Locale.ROOT)}|$qualityTier|$scopeTag"

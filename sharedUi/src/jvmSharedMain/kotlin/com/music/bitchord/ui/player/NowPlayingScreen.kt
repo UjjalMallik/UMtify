@@ -1235,7 +1235,7 @@ fun NowPlayingScreen(
     // window after reopening the app so reopening never produces a 1–3s cover art shake.
     var attachSettled by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        delay(650L)
+        delay(1600L)
         attachSettled = true
     }
 
@@ -1366,7 +1366,7 @@ fun NowPlayingScreen(
     // had and never re-emits, so the `onState` that is the sole writer here
     // never fires again. Keyed on the cover there is nothing to reset: the
     // bitmap really is still loaded, so the state stays true.
-    val stableTrackId = song.videoId
+    val stableTrackId = song.videoId.takeIf { it.isNotBlank() } ?: song.localUri.orEmpty()
     val art = rememberPlayerArtwork(remoteArt, if (heroMode) ART_PX else CARD_ART_PX, trackId = stableTrackId)
     // Sticky, unlike [PlayerArtwork.loaded]: the banner is the shape of the player rather
     // than a property of the track in it. Waiting on each new cover would
@@ -3284,7 +3284,7 @@ fun NowPlayingScreen(
                                         contentScale = ContentScale.Crop,
                                         maxSizePx = 1440,
                                         onLoadingStateChanged = { _, success ->
-                                            if (success) art.loaded = true
+                                            if (success) art.markLoaded()
                                         },
                                         fallback = {
                                             if (!canvasRendered) {

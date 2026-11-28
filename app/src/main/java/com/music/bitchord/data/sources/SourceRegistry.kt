@@ -79,8 +79,8 @@ data class SourceConfig(
     val isDownloadEnabled: Boolean
         get() = when {
             metadataOnly -> false
-            kind == SourceKind.ADDON -> downloadEnabled ?: true
-            else -> allowDownloads && (downloadEnabled ?: enabled)
+            kind == SourceKind.YOUTUBE -> allowDownloads && (downloadEnabled ?: enabled)
+            else -> enabled && allowDownloads && (downloadEnabled ?: enabled)
         }
 
     /** The two manifest switches, without the parts of the config the user set. */
@@ -423,7 +423,16 @@ object SourceRegistry {
     fun syncLosslessSource(enabled: Boolean) {
         val list = configs.value
         val hq = list.firstOrNull { it.id == UMTIFY_HQ_ADDON_ID || it.baseUrl.contains("umtifyhq") } ?: createUmtifyHqConfig()
-        val updatedHq = hq.copy(label = "UMtify", enabled = enabled)
+        if (!enabled) {
+            SourceResolver.evictSourceFromCache(hq.id)
+            com.music.bitchord.data.LosslessAudioProvider.clearMemoryCache()
+        }
+        val updatedHq = hq.copy(
+            label = "UMtify",
+            enabled = enabled,
+            downloadEnabled = enabled,
+            allowDownloads = if (enabled) true else hq.allowDownloads,
+        )
         val others = list.filterNot { it.id == hq.id || it.baseUrl.contains("umtifyhq") }
         if (enabled) {
             publish(listOf(updatedHq) + others)
@@ -511,6 +520,24 @@ object SourceRegistry {
      * its own off position is worse than no switch, so it isn't offered one:
      * see [SourcesScreen][com.music.bitchord.ui.screens.SourcesScreen].
      */
+    fun isSourceEnabled(configId: String): Boolean =
+        config(configId)?.let { it.enabled && it.isComplete && !it.metadataOnly } == true
+
+    fun isSourceEnabledForDownload(configId: String): Boolean =
+        config(configId)?.let { it.isDownloadEnabled && it.isComplete && !it.metadataOnly } == true
+
+    fun isAnyAddonEnabledForStreaming(): Boolean =
+        configs.value.any {
+            it.enabled && it.isComplete && !it.metadataOnly &&
+                it.kind == SourceKind.ADDON && !it.awaitsLosslessOutput
+        }
+
+    fun isAnyAddonEnabledForDownload(): Boolean =
+        configs.value.any {
+            it.enabled && it.isDownloadEnabled && it.isComplete && !it.metadataOnly &&
+                it.kind == SourceKind.ADDON
+        }
+
     fun setEnabled(configId: String, enabled: Boolean) {
         if (enabled) SourceHealthTracker.clear(configId)
         val target = config(configId)
@@ -519,16 +546,45 @@ object SourceRegistry {
             publish(configs.value.map { if (it.id == configId) it.copy(enabled = true) else it })
             return
         }
-        publish(configs.value.map { if (it.id == configId) it.copy(enabled = enabled) else it })
-    }
-
-    /** Toggles whether [configId] is used by Group 2 (`DOWNLOAD PROVIDERS`). */
-    fun setDownloadEnabled(configId: String, enabled: Boolean) {
-        if (enabled) SourceHealthTracker.clear(configId)
+        if (!enabled) {
+            SourceResolver.evictSourceFromCache(configId)
+            com.music.bitchord.data.LosslessAudioProvider.clearMemoryCache()
+        }
         publish(
             configs.value.map { config ->
                 if (config.id == configId) {
-                    config.copy(downloadEnabled = enabled, allowDownloads = if (enabled) true else config.allowDownloads)
+                    config.copy(
+                        enabled = enabled,
+                        downloadEnabled = enabled,
+                        allowDownloads = if (enabled) true else config.allowDownloads,
+                    )
+                } else {
+                    config
+                }
+            },
+        )
+    }
+
+    /** Toggles whether [configId] is used by Group 2 (`DOWNLOAD PROVIDERS`) and syncs non-YouTube streaming toggle. */
+    fun setDownloadEnabled(configId: String, enabled: Boolean) {
+        if (enabled) SourceHealthTracker.clear(configId)
+        val target = config(configId)
+        if (!enabled) {
+            SourceResolver.evictSourceFromCache(configId)
+            com.music.bitchord.data.LosslessAudioProvider.clearMemoryCache()
+        }
+        publish(
+            configs.value.map { config ->
+                if (config.id == configId) {
+                    if (target?.kind == SourceKind.YOUTUBE) {
+                        config.copy(downloadEnabled = enabled, allowDownloads = if (enabled) true else config.allowDownloads)
+                    } else {
+                        config.copy(
+                            enabled = enabled,
+                            downloadEnabled = enabled,
+                            allowDownloads = if (enabled) true else config.allowDownloads,
+                        )
+                    }
                 } else {
                     config
                 }

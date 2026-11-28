@@ -92,8 +92,25 @@ object SourceResolver {
         rememberUMtifyStreams(title, artist, listOf(stream))
     }
 
-    /** Returns fresh (<15m) cached UMtify / custom-addon streams for both playback and download flows. */
-    fun getCachedUMtifyStreams(target: TrackMatcher.Target, allowAtmos: Boolean = false): List<SourceStream> {
+    /** Evicts cached streams belonging to a disabled source so it stops serving immediately. */
+    fun evictSourceFromCache(configId: String) {
+        val cfg = SourceRegistry.config(configId)
+        val isUmtify = configId == SourceRegistry.UMTIFY_HQ_ADDON_ID ||
+            cfg?.label?.contains("umtify", ignoreCase = true) == true
+        umtifyStreamCache.entries.removeIf { (_, entry) ->
+            entry.streams.any { s ->
+                s.sourceConfigId == configId ||
+                    (isUmtify && (s.sourceConfigId == null || s.sourceName.equals("UMtify", ignoreCase = true)))
+            }
+        }
+    }
+
+    /** Returns fresh (<15m) cached UMtify / custom-addon streams only if their source is enabled. */
+    fun getCachedUMtifyStreams(
+        target: TrackMatcher.Target,
+        allowAtmos: Boolean = false,
+        forDownload: Boolean = false,
+    ): List<SourceStream> {
         if (target.title.isBlank() || target.isVideo) return emptyList()
         val key = umtifyCacheKey(target.title, target.artist)
         val entry = umtifyStreamCache[key] ?: return emptyList()
@@ -102,6 +119,13 @@ object SourceResolver {
             return emptyList()
         }
         return entry.streams.filter { stream ->
+            val cfgId = stream.sourceConfigId
+            val sourceAllowed = if (cfgId != null) {
+                if (forDownload) SourceRegistry.isSourceEnabledForDownload(cfgId) else SourceRegistry.isSourceEnabled(cfgId)
+            } else {
+                if (forDownload) SourceRegistry.isAnyAddonEnabledForDownload() else SourceRegistry.isAnyAddonEnabledForStreaming()
+            }
+            if (!sourceAllowed) return@filter false
             if (!allowAtmos && stream.format.isDolbyAtmos) return@filter false
             val targetDur = target.durationSec
             val streamDur = stream.durationSec
@@ -1154,7 +1178,9 @@ object SourceResolver {
         val hasRankOneLossless = topSources.firstOrNull()?.let {
             it.kind.canServeLossless || it is AddonSource
         } == true
-        val needBackupMirrors = wantsLossless && topSources.count { it.kind.canServeLossless } < 4
+        val needBackupMirrors = wantsLossless &&
+            SourceRegistry.isAnyAddonEnabledForStreaming() &&
+            topSources.count { it.kind.canServeLossless } < 4
         if (topSources.isEmpty() && !needBackupMirrors) return null
 
         val request = if (wantsLossless) StreamRequest.Lossless else requestForNow()
@@ -1338,7 +1364,7 @@ object SourceResolver {
         val addons = SourceRegistry.downloadableAddonSources()
         if (addons.isEmpty()) return@coroutineScope emptyList()
 
-        val cached = getCachedUMtifyStreams(target, allowAtmos = wantsDolbyAtmos)
+        val cached = getCachedUMtifyStreams(target, allowAtmos = wantsDolbyAtmos, forDownload = true)
         if (cached.isNotEmpty()) {
             return@coroutineScope cached
         }

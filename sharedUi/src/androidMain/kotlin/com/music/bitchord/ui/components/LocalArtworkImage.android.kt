@@ -1097,17 +1097,28 @@ actual fun LocalArtworkImage(
         }
     }
 
+    val stableProdKey = primaryKey.ifBlank { fallbackKey }
+    val loadedBitmapRef = remember(stableProdKey, maxSizePx) { arrayOfNulls<ImageBitmap>(1) }
+    val needsVersionRefresh = if (loadedBitmapRef[0] != null) 0 else artworkVersion
+
     val state by produceState<LocalArtState>(
-        initialValue = if (initialCached != null) LocalArtState.Loaded(initialCached)
-            else if (isKnownNoArt) LocalArtState.Missing
-            else LocalArtState.Loading,
-        primaryKey,
-        fallbackKey,
+        initialValue = when {
+            loadedBitmapRef[0] != null -> LocalArtState.Loaded(loadedBitmapRef[0]!!)
+            initialCached != null -> LocalArtState.Loaded(initialCached)
+            isKnownNoArt -> LocalArtState.Missing
+            else -> LocalArtState.Loading
+        },
+        stableProdKey,
         maxSizePx,
-        artworkVersion,
+        needsVersionRefresh,
         metaKey,
         universalKey,
     ) {
+        if (loadedBitmapRef[0] != null) {
+            value = LocalArtState.Loaded(loadedBitmapRef[0]!!)
+            onLoadingStateChanged?.invoke(false, true)
+            return@produceState
+        }
         if (isKnownNoArt && initialCached == null) {
             value = LocalArtState.Missing
             onLoadingStateChanged?.invoke(false, false)
@@ -1225,9 +1236,11 @@ actual fun LocalArtworkImage(
         }
 
         if (loaded != null) {
+            loadedBitmapRef[0] = loaded
             value = LocalArtState.Loaded(loaded)
             onLoadingStateChanged?.invoke(false, true)
         } else if (initialCached != null) {
+            loadedBitmapRef[0] = initialCached
             value = LocalArtState.Loaded(initialCached)
             onLoadingStateChanged?.invoke(false, true)
         } else {

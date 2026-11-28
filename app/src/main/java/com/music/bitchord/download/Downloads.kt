@@ -1594,13 +1594,14 @@ object Downloads {
                 )
             }
         }
-        if (quality.keepsLossless) {
+        if (quality.keepsLossless && SourceRegistry.isAnyAddonEnabledForDownload()) {
             val lossless = runCatching {
                 withTimeoutOrNull(6000L) {
                     LosslessAudioProvider.resolveLosslessTrack(
                         title = track.title,
                         artist = track.artist,
                         durationSec = (track.durationMillis() / 1000).toInt().takeIf { it > 0 },
+                        forDownload = true,
                     )
                 }
             }.getOrNull()

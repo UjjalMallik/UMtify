@@ -58,19 +58,21 @@ fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String
         resolved = initialArt
     }
 
-    LaunchedEffect(key, custom, song?.thumbnailUrl, cachedLocal) {
+    LaunchedEffect(key, custom) {
         if (custom != null) {
             if (resolved != custom) resolved = custom
             return@LaunchedEffect
         }
         if (cachedLocal != null) {
-            if (resolved != cachedLocal) resolved = cachedLocal
+            // Keep an already-displayed local_art:// key stable on the same track to avoid
+            // restarting Coil/LocalArtworkImage/Palette mid-reopen; only populate if null.
+            if (resolved == null) resolved = cachedLocal
             return@LaunchedEffect
         }
         if (isLocal && localKey != null) {
             withContext(Dispatchers.IO) {
                 val art = LocalMediaRepository.extractAndCacheLocalArt(context, localKey, localKey)
-                if (art != null && resolved != art) {
+                if (art != null && resolved == null) {
                     resolved = art
                 }
             }
@@ -83,7 +85,7 @@ fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String
             if (remoteResolved != null && resolved != remoteResolved) {
                 resolved = remoteResolved
             }
-        } else if (!song?.thumbnailUrl.isNullOrBlank() && resolved != song?.thumbnailUrl) {
+        } else if (!song?.thumbnailUrl.isNullOrBlank() && resolved == null) {
             resolved = song?.thumbnailUrl
         }
     }

@@ -99,10 +99,16 @@ internal class PlayerArtwork(
     private val artPx: Int = ART_PX,
     val trackId: String? = null,
     private val previousMemoryCacheKey: String? = null,
+    private val onLoadedCallback: (() -> Unit)? = null,
     initiallyLoaded: Boolean = false,
 ) {
-    /** Stable Coil memory cache key anchored to the artwork URL & target decode size. */
-    val cacheKey: String? = url?.takeIf { it.isNotBlank() }?.let { "player_art:${it}_$artPx" }
+    /** Stable Coil memory cache key anchored to the trackId (for local art) or URL & target decode size. */
+    val cacheKey: String? = when {
+        url.isNullOrBlank() -> null
+        !trackId.isNullOrBlank() && (url.startsWith("file://") || url.startsWith("local_art://") || url.startsWith("content://") || url.startsWith("/")) ->
+            "art_${trackId}_$artPx"
+        else -> "player_art:${url}_$artPx"
+    }
 
     /**
      * Whether the cover is on screen. Seeded from [initiallyLoaded] when reusing
@@ -110,6 +116,12 @@ internal class PlayerArtwork(
      */
     var loaded by mutableStateOf(initiallyLoaded)
         internal set
+
+    fun markLoaded() {
+        loaded = true
+        failed = false
+        onLoadedCallback?.invoke()
+    }
 
     var attempt by mutableIntStateOf(0)
         private set
@@ -142,8 +154,7 @@ internal class PlayerArtwork(
         if (isLocal) return
         when (state) {
             is AsyncImagePainter.State.Success -> {
-                loaded = true
-                failed = false
+                markLoaded()
             }
             is AsyncImagePainter.State.Error -> {
                 if (previousMemoryCacheKey == null) loaded = false
@@ -175,17 +186,22 @@ internal fun rememberPlayerArtwork(
 ): PlayerArtwork {
     val context = LocalPlatformContext.current
     val artUrl = remoteArt?.artworkAt(artPx)
-    val trackHistory = remember(trackId) { arrayOfNulls<String>(2) } // [0]=lastUrl, [1]=lastCacheKey
-    val currentKey = artUrl?.takeIf { it.isNotBlank() }?.let { "player_art:${it}_$artPx" }
+    val trackHistory = remember(trackId) { arrayOfNulls<String>(3) } // [0]=lastUrl, [1]=lastCacheKey, [2]=loaded("1")
+    val isLocalUrl = artUrl != null && (artUrl.startsWith("file://") || artUrl.startsWith("local_art://") || artUrl.startsWith("content://") || artUrl.startsWith("/"))
+    val currentKey = artUrl?.takeIf { it.isNotBlank() }?.let {
+        if (isLocalUrl && !trackId.isNullOrBlank()) "art_${trackId}_$artPx" else "player_art:${it}_$artPx"
+    }
     val sameTrackWarm = !trackId.isNullOrBlank() && trackHistory[0] != null && trackHistory[1] != null
-    val art = remember(trackId, artUrl, artPx) {
+    val rememberKey = if (isLocalUrl && !trackId.isNullOrBlank()) "local_$trackId" else artUrl
+    val art = remember(trackId, rememberKey, artPx) {
         PlayerArtwork(
             url = artUrl,
             context = context,
             artPx = artPx,
             trackId = trackId,
             previousMemoryCacheKey = if (sameTrackWarm) trackHistory[1] else currentKey,
-            initiallyLoaded = sameTrackWarm && (artUrl == trackHistory[0]),
+            onLoadedCallback = { trackHistory[2] = "1" },
+            initiallyLoaded = trackHistory[2] == "1" || (sameTrackWarm && (artUrl == trackHistory[0] || isLocalUrl)),
         )
     }
     if (!artUrl.isNullOrBlank() && currentKey != null) {
