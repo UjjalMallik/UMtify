@@ -70,9 +70,10 @@
                     android:maxLines="1"
                     android:shadowColor="#99000000"
                     android:shadowDy="1"
-                    android:shadowRadius="4"
+                    android:shadowRadius="3"
+                    android:text="@string/widget_preview_title"
                     android:textColor="#FFFFFFFF"
-                    android:textSize="14sp" android:text="@string/widget_preview_title" />
+                    android:textSize="14sp" />
 
                 <TextView
                     android:id="@+id/widget_artist"
@@ -85,9 +86,10 @@
                     android:maxLines="1"
                     android:shadowColor="#99000000"
                     android:shadowDy="1"
-                    android:shadowRadius="4"
-                    android:textColor="#BFFFFFFF"
-                    android:textSize="11.5sp" android:text="@string/widget_preview_artist" />
+                    android:shadowRadius="3"
+                    android:text="@string/widget_preview_artist"
+                    android:textColor="#D9FFFFFF"
+                    android:textSize="11.5sp" />
             </LinearLayout>
         </LinearLayout>
 

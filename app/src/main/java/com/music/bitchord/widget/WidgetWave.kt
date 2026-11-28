@@ -193,7 +193,7 @@ internal object WidgetWave {
         val width = widthPx.coerceIn(MIN_WIDTH_PX, MAX_WIDTH_PX)
         val height = heightPx.coerceIn(MIN_HEIGHT_PX, MAX_HEIGHT_PX)
         val density = context.resources.displayMetrics.density
-        val count = (if (bars > 0) bars else (width / (8f * density)).roundToInt())
+        val count = (if (bars > 0) bars else (width / (7.5f * density)).roundToInt())
             .coerceIn(MIN_BARS, MAX_BARS)
         val slot = width.toFloat() / count
         val bar = (slot * 0.56f)

@@ -125,7 +125,7 @@ class MediaWidgetPill : AppWidgetProvider() {
             val key = snapshot.artworkUrl ?: KEY_NO_ARTWORK
             for (id in ids) {
                 val specs = specs(context, manager, id)
-                var art = if (specs.compact) null else MediaWidgetArt.peekArt(specs.art, key)
+                var art = MediaWidgetArt.peekArt(specs.art, key)
                 var face = MediaWidgetArt.peekFace(specs.face, key)
                 if (art == null || face == null) {
                     // With what this widget last drew, not with nothing: a
@@ -135,9 +135,7 @@ class MediaWidgetPill : AppWidgetProvider() {
                         views(context, id, snapshot, specs, art, face ?: lastFace[id]),
                     )
                 }
-                // A compact capsule draws no tile at all, so there is nothing to
-                // fetch for it either.
-                if (art == null && !specs.compact) {
+                if (art == null) {
                     art = withTimeoutOrNull(RENDER_TIMEOUT_MS) {
                         MediaWidgetArt.renderArt(context, snapshot.artworkUrl, specs.art, key)
                     }
@@ -163,7 +161,7 @@ class MediaWidgetPill : AppWidgetProvider() {
                         viewId = R.id.widget_wave,
                         widthPx = specs.waveWidthPx,
                         heightPx = specs.waveHeightPx,
-                        bars = PILL_WAVE_BARS,
+                        bars = 0,
                         accent = MediaWidgetArt.accentOf(art),
                     )
                 } else {
@@ -175,20 +173,19 @@ class MediaWidgetPill : AppWidgetProvider() {
         private class Specs(
             val face: FaceSpec,
             val art: ArtSpec,
-            /** Too narrow for the tile and the wave. */
+            /** 2x1 Mini Liquid Glass Pill mode when widget width < 210dp. */
             val compact: Boolean,
-            /** The spectrum's width in px; 0 where it is hidden. */
+            /** The spectrum's width in px; 0 in compact mini pill mode. */
             val waveWidthPx: Int,
             val waveHeightPx: Int,
         )
 
         /**
-         * The capsule's two bitmaps: its glass at the host's width and the height
-         * the cell gives it, and the artwork tile at 54dp.
-         *
-         * The width also decides the layout: a capsule too narrow for the tile
-         * and three large keys drops the tile and the wave (see [views]), and
-         * the track moves to the middle of the freed width.
+         * The capsule's bitmaps & responsive geometry:
+         * - `widthDp < COMPACT_WIDTH_DP` (`210dp`): 2x1 Mini Liquid Glass Pill with circular album art
+         *   on left and glossy Play/Pause button on right.
+         * - `widthDp >= COMPACT_WIDTH_DP`: full 4x1 Liquid Glass Pill with rounded-square album art,
+         *   Title, Artist, full-width waveform, and Previous / Play-Pause / Next controls.
          */
         private fun specs(context: Context, manager: AppWidgetManager, id: Int): Specs {
             val resources = context.resources
@@ -196,47 +193,44 @@ class MediaWidgetPill : AppWidgetProvider() {
             val (widthDp, heightDp) = sizeDp(context, manager, id)
             val widthPx = (widthDp * density).roundToInt().coerceIn(1, MAX_WIDTH_PX)
             val marginPx = resources.getDimensionPixelSize(R.dimen.widget_pill_margin)
-            // The layout insets the capsule by a margin top and bottom; the glass
-            // is the capsule, not the cell, or the baked corners would sit inside
-            // the view by the margin and show a second edge.
-            //
-            // Never shorter than the capsule's own 56dp minimum: the options
-            // bundle reports a one-row cell as 40dp (70n − 30) while the host
-            // lays the capsule out at the row's real height, and a face drawn at
-            // 40dp lands with a visibly thick rim once stretched up to it.
             val heightPx = (maxOf(heightDp, MIN_CAPSULE_HEIGHT_DP) * density)
                 .roundToInt()
                 .coerceIn(1, MAX_HEIGHT_PX)
                 .let { (it - 2 * marginPx).coerceAtLeast(MIN_HEIGHT_PX) }
             val compact = widthDp < COMPACT_WIDTH_DP
             val artSize = resources.getDimensionPixelSize(R.dimen.widget_pill_art)
+            val paddingH = resources.getDimensionPixelSize(R.dimen.widget_pill_padding_h)
+            val gapPx = resources.getDimensionPixelSize(R.dimen.widget_pill_gap)
+            val transportGapPx = (10f * density).roundToInt()
+            val prevPx = resources.getDimensionPixelSize(R.dimen.widget_pill_prev)
+            val playPx = resources.getDimensionPixelSize(R.dimen.widget_pill_play)
+            val btnGapPx = resources.getDimensionPixelSize(R.dimen.widget_pill_button_gap)
+            val fixedChromePx = paddingH * 2 + artSize + gapPx + transportGapPx + (prevPx * 2 + playPx + btnGapPx * 2)
+            val dynamicWaveWidthPx = (widthPx - fixedChromePx).coerceAtLeast((64f * density).roundToInt())
+
             return Specs(
                 face = FaceSpec(
                     widthPx = widthPx,
                     heightPx = heightPx,
-                    radiusPx = minOf(
-                        resources.getDimension(R.dimen.widget_pill_radius),
-                        heightPx / 2f,
-                    ),
+                    radiusPx = if (compact) {
+                        heightPx / 2f
+                    } else {
+                        minOf(resources.getDimension(R.dimen.widget_pill_radius), heightPx / 2f)
+                    },
                     rimPx = resources.getDimension(R.dimen.widget_glass_rim),
                 ),
                 art = ArtSpec(
                     widthPx = artSize,
                     heightPx = artSize,
-                    cornerPx = resources.getDimension(R.dimen.widget_pill_art_corner),
+                    cornerPx = if (compact) {
+                        artSize / 2f
+                    } else {
+                        resources.getDimension(R.dimen.widget_pill_art_corner)
+                    },
                     rimPx = resources.getDimension(R.dimen.widget_pill_art_rim),
                 ),
                 compact = compact,
-                // The wave is a fixed 64dp strip under the labels, so its bitmap
-                // is exactly the size of its view at any card width — a width
-                // computed from the options bundle would have been the 4-cell
-                // minimum (250dp) minus the fixed columns, which is only a few
-                // dp, and stretched across the host's wider card.
-                waveWidthPx = if (compact) {
-                    0
-                } else {
-                    resources.getDimensionPixelSize(R.dimen.widget_pill_wave_width)
-                },
+                waveWidthPx = if (compact) 0 else dynamicWaveWidthPx,
                 waveHeightPx = resources.getDimensionPixelSize(R.dimen.widget_pill_wave_height),
             )
         }
@@ -290,23 +284,26 @@ class MediaWidgetPill : AppWidgetProvider() {
                 if (hasTrack && snapshot.artist.isNotBlank()) View.VISIBLE else View.GONE,
             )
 
-            // A narrow capsule keeps only what fits three large keys wide: the
-            // tile and the wave are given up and the track moves to the middle
-            // of the freed width.
-            views.setViewVisibility(R.id.widget_art, if (compact) View.GONE else View.VISIBLE)
+            // Responsive morphing:
+            // - compact (< 210dp): 2x1 Mini Liquid Glass Pill (Left circular art + Right glossy Play/Pause)
+            // - full (>= 210dp): 4x1 Pill (Square art + Middle Title/Artist/Full-width wave + 3 transport controls)
+            views.setViewVisibility(R.id.widget_art, View.VISIBLE)
+            views.setViewVisibility(R.id.widget_pill_middle, if (compact) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_mini_spacer, if (compact) View.VISIBLE else View.GONE)
+            views.setViewVisibility(R.id.widget_previous, if (compact) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_prev_gap, if (compact) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_next_gap, if (compact) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_next, if (compact) View.GONE else View.VISIBLE)
             views.setInt(
                 R.id.widget_title,
                 "setGravity",
-                if (compact) Gravity.CENTER_HORIZONTAL else Gravity.START,
+                Gravity.START,
             )
             views.setInt(
                 R.id.widget_artist,
                 "setGravity",
-                if (compact) Gravity.CENTER_HORIZONTAL else Gravity.START,
+                Gravity.START,
             )
-            // Fully hidden, not merely unpainted: pausing must leave no frame
-            // of the spectrum behind. While playing, the ticker's current frame
-            // rides along so a full update never blanks it.
             val isLivePlaying = snapshot.isPlaying && com.music.bitchord.playback.PlaybackService.isServiceRunning
             val playing = !compact && hasTrack && isLivePlaying
             views.setViewVisibility(R.id.widget_wave, if (compact) View.GONE else View.VISIBLE)
@@ -398,12 +395,10 @@ class MediaWidgetPill : AppWidgetProvider() {
         private const val MIN_CAPSULE_HEIGHT_DP = 56
 
         /**
-         * Below this the capsule can't hold the 54dp tile and three large keys:
-         * the column and the transport would be squeezed into each other.
-         * Narrower than this the tile and the wave go and the track spreads
-         * across the whole capsule.
+         * Below 210dp (2x1 slot), the capsule morphs into the sleek Mini Liquid Glass Pill
+         * (circular album art on the left + glossy Play/Pause button on the right).
          */
-        private const val COMPACT_WIDTH_DP = 180
+        private const val COMPACT_WIDTH_DP = 210
 
         /** Bounds the bitmap parcelled to the host on a tablet-wide instance. */
         private const val MAX_WIDTH_PX = 1_600
@@ -413,8 +408,6 @@ class MediaWidgetPill : AppWidgetProvider() {
 
         /** Even at the smallest row the face keeps enough height to draw a rim. */
         private const val MIN_HEIGHT_PX = 24
-
-        private const val PILL_WAVE_BARS = 12
 
         private const val RENDER_TIMEOUT_MS = 8_000L
 

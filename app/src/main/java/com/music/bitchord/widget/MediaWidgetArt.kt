@@ -321,18 +321,41 @@ internal object MediaWidgetArt {
     // ---- glass ----
 
     /**
-     * The clear pane: a white haze, a whisper of the album's colour, a dark
-     * scrim just heavy enough to hold white type over a bright wallpaper, the
-     * top sheen and the bounce along the foot.
+     * Liquid Crystal Glass base: adaptive dark-frosted contrast gradient (#52101520 -> #38161C28),
+     * subtle album accent wash, diagonal top-left specular shine, and subtle bottom-right
+     * internal refraction bounce so text and artwork pop on white, pastel, vibrant, and dark wallpapers.
      */
     private fun Canvas.drawClearGlass(accent: Int) {
         val w = width.toFloat()
         val h = height.toFloat()
 
-        drawRect(0f, 0f, w, h, Paint().apply { color = GLASS_WHITE })
+        // 1. Adaptive contrast base (top #52101520 -> bottom #38161C28)
+        drawRect(
+            0f, 0f, w, h,
+            Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, h,
+                    GLASS_BASE_TOP,
+                    GLASS_BASE_BOTTOM,
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+        // Subtle album accent tint inside the frosted pane
         drawRect(0f, 0f, w, h, Paint().apply { color = withAlpha(accent, GLASS_ACCENT_ALPHA) })
-        drawRect(0f, 0f, w, h, Paint().apply { color = GLASS_BLACK })
 
+        // 2. Diagonal top-left specular liquid shine (#45FFFFFF -> #00FFFFFF)
+        drawRect(
+            0f, 0f, w, h,
+            Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, w * 0.58f, h * 0.85f,
+                    SPECULAR_TOP_LEFT, Color.TRANSPARENT, Shader.TileMode.CLAMP,
+                )
+            },
+        )
+
+        // 3. Soft top dome highlight for crystal depth
         val sheenBottom = h * SHEEN_SCALE
         drawRect(
             0f, 0f, w, sheenBottom,
@@ -344,12 +367,12 @@ internal object MediaWidgetArt {
             },
         )
 
-        val bounceTop = h * REFLECTION_START
+        // 4. Subtle bottom-right internal refraction bounce glow (#00FFFFFF -> #22FFFFFF)
         drawRect(
-            0f, bounceTop, w, h,
+            0f, 0f, w, h,
             Paint().apply {
                 shader = LinearGradient(
-                    0f, bounceTop, 0f, h,
+                    w * 0.48f, h * 0.45f, w, h,
                     Color.TRANSPARENT, REFLECTION_ALPHA, Shader.TileMode.CLAMP,
                 )
             },
@@ -590,28 +613,28 @@ internal object MediaWidgetArt {
 
     // ---- tuning ----
 
-    /** White at 10%: the body's haze, kept low so the wallpaper reads through. */
-    private const val GLASS_WHITE = 0x1AFFFFFF
+    /** Adaptive dark-frosted contrast gradient (#52101520 top -> #38161C28 bottom). */
+    private const val GLASS_BASE_TOP = 0x52101520
+    private const val GLASS_BASE_BOTTOM = 0x38161C28
 
-    /** Black at 8%, and only so white type holds on a bright wallpaper. */
-    private const val GLASS_BLACK = 0x14000000
+    /** Album artwork accent tint inside the glass pane. */
+    private const val GLASS_ACCENT_ALPHA = 0x1A
 
-    /** The album's colour, at 6%. */
-    private const val GLASS_ACCENT_ALPHA = 0x0F
+    /** Diagonal top-left specular liquid shine (#45FFFFFF -> #00FFFFFF). */
+    private const val SPECULAR_TOP_LEFT = 0x45FFFFFF
 
-    /** The wet sheen: white 35% across the top 32%. */
-    private const val SHEEN_ALPHA = 0x59FFFFFF
-    private const val SHEEN_SCALE = 0.32f
+    /** Soft top dome sheen across the upper 28%. */
+    private const val SHEEN_ALPHA = 0x24FFFFFF
+    private const val SHEEN_SCALE = 0.28f
 
-    /** The foot of the pane bouncing white 15% back up over its last 14%. */
-    private const val REFLECTION_ALPHA = 0x26FFFFFF
-    private const val REFLECTION_START = 0.86f
+    /** Bottom-right internal refraction bounce glow (#22FFFFFF). */
+    private const val REFLECTION_ALPHA = 0x22FFFFFF
 
-    /** Specular rim: white 85% → 25% → 70% down the diagonal. */
-    private val RIM_COLORS = intArrayOf(0xD9FFFFFF.toInt(), 0x40FFFFFF, 0xB3FFFFFF.toInt())
+    /** Diamond-sharp glass rim: #CCFFFFFF top-left -> #30FFFFFF middle -> #75FFFFFF bottom-right. */
+    private val RIM_COLORS = intArrayOf(0xCCFFFFFF.toInt(), 0x30FFFFFF, 0x75FFFFFF.toInt())
 
-    /** The artwork tile's own rim: the same gradient, softer. */
-    private val ART_RIM_COLORS = intArrayOf(0xB3FFFFFF.toInt(), 0x33FFFFFF, 0x8CFFFFFF.toInt())
+    /** The artwork tile & circular rim: diamond glass highlight. */
+    private val ART_RIM_COLORS = intArrayOf(0xCCFFFFFF.toInt(), 0x38FFFFFF, 0x85FFFFFF.toInt())
 
     private val RIM_STOPS = floatArrayOf(0f, 0.5f, 1f)
 

@@ -52,6 +52,7 @@
                 android:src="@drawable/widget_art_placeholder_pill" />
 
             <LinearLayout
+                android:id="@+id/widget_pill_middle"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
@@ -67,9 +68,10 @@
                     android:maxLines="1"
                     android:shadowColor="#99000000"
                     android:shadowDy="1"
-                    android:shadowRadius="4"
+                    android:shadowRadius="3"
+                    android:text="@string/widget_preview_title"
                     android:textColor="#FFFFFFFF"
-                    android:textSize="15sp" android:text="@string/widget_preview_title" />
+                    android:textSize="15sp" />
 
                 <TextView
                     android:id="@+id/widget_artist"
@@ -82,23 +84,31 @@
                     android:maxLines="1"
                     android:shadowColor="#99000000"
                     android:shadowDy="1"
-                    android:shadowRadius="4"
-                    android:textColor="#CCFFFFFF"
-                    android:textSize="12.5sp" android:text="@string/widget_preview_artist" />
+                    android:shadowRadius="3"
+                    android:text="@string/widget_preview_artist"
+                    android:textColor="#D9FFFFFF"
+                    android:textSize="12.5sp" />
 
                 <ImageView
                     android:id="@+id/widget_wave"
-                    android:layout_width="@dimen/widget_pill_wave_width"
+                    android:layout_width="match_parent"
                     android:layout_height="@dimen/widget_pill_wave_height"
                     android:layout_marginTop="@dimen/widget_pill_wave_gap"
                     android:importantForAccessibility="no"
                     android:scaleType="fitXY" />
             </LinearLayout>
 
+            <FrameLayout
+                android:id="@+id/widget_mini_spacer"
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1"
+                android:visibility="gone" />
+
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="@dimen/widget_pill_transport"
-                android:layout_marginStart="@dimen/widget_pill_gap"
+                android:layout_marginStart="10dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -112,6 +122,7 @@
                     android:src="@drawable/ic_widget_previous" />
 
                 <FrameLayout
+                    android:id="@+id/widget_prev_gap"
                     android:layout_width="@dimen/widget_pill_button_gap"
                     android:layout_height="1dp" />
 
@@ -125,6 +136,7 @@
                     android:src="@drawable/ic_widget_play" />
 
                 <FrameLayout
+                    android:id="@+id/widget_next_gap"
                     android:layout_width="@dimen/widget_pill_button_gap"
                     android:layout_height="1dp" />
 

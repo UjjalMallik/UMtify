@@ -13,8 +13,8 @@
     -->
     <dimen name="widget_corner_radius">28dp</dimen>
 
-    <!-- The 1.5dp crystal rim stroked round every face. -->
-    <dimen name="widget_glass_rim">1.5dp</dimen>
+    <!-- The 1.3dp crystal rim stroked round every face. -->
+    <dimen name="widget_glass_rim">1.3dp</dimen>
 
     <!-- The 2×2 card and the vinyl card: the reference's 26dp corner. -->
     <dimen name="widget_card_radius">26dp</dimen>
@@ -55,11 +55,11 @@
       inset by [widget_pill_margin] top and bottom.
     -->
     <dimen name="widget_pill_margin">4dp</dimen>
-    <dimen name="widget_pill_art">54dp</dimen>
+    <dimen name="widget_pill_art">52dp</dimen>
     <dimen name="widget_pill_art_corner">14dp</dimen>
-    <dimen name="widget_pill_art_rim">1dp</dimen>
-    <dimen name="widget_pill_padding_h">12dp</dimen>
-    <dimen name="widget_pill_gap">12dp</dimen>
+    <dimen name="widget_pill_art_rim">1.2dp</dimen>
+    <dimen name="widget_pill_padding_h">10dp</dimen>
+    <dimen name="widget_pill_gap">10dp</dimen>
     <dimen name="widget_pill_wave_height">12dp</dimen>
     <dimen name="widget_pill_wave_width">64dp</dimen>
     <dimen name="widget_pill_wave_gap">2dp</dimen>

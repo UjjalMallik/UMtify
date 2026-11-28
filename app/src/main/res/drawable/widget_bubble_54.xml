@@ -18,11 +18,24 @@
         <path android:pathData="M0,27a27,27 0 1,0 54,0a27,27 0 1,0 -54,0z">
             <aapt:attr name="android:fillColor">
                 <gradient
+                    android:type="linear"
+                    android:startX="0"
+                    android:startY="0"
+                    android:endX="0"
+                    android:endY="54"
+                    android:startColor="#48101520"
+                    android:endColor="#30161C28" />
+            </aapt:attr>
+        </path>
+
+        <path android:pathData="M0,27a27,27 0 1,0 54,0a27,27 0 1,0 -54,0z">
+            <aapt:attr name="android:fillColor">
+                <gradient
                     android:type="radial"
                     android:centerX="27"
                     android:centerY="15.12"
                     android:gradientRadius="42.12"
-                    android:startColor="#38FFFFFF"
+                    android:startColor="#3DFFFFFF"
                     android:endColor="#0DFFFFFF" />
             </aapt:attr>
         </path>
