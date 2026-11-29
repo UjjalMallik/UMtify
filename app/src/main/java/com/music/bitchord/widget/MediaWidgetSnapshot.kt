@@ -57,6 +57,9 @@ internal data class MediaWidgetSnapshot(
     /** Whether there is a track to draw at all. */
     val hasTrack: Boolean get() = mediaId != null
 
+    /** Memory-cache key scoped to track identity and artwork URL. */
+    fun cacheKey(): String = "${mediaId ?: "no-track"}|${artworkUrl ?: "no-artwork"}"
+
     companion object {
 
         val EMPTY = MediaWidgetSnapshot(
@@ -87,7 +90,7 @@ internal data class MediaWidgetSnapshot(
         }
 
         fun setPlaying(context: Context, isPlaying: Boolean) {
-            prefs(context).edit().putBoolean(KEY_PLAYING, isPlaying).commit()
+            prefs(context).edit().putBoolean(KEY_PLAYING, isPlaying).apply()
         }
 
         /** The last state published by the live playback service. */

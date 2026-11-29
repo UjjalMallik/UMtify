@@ -1,22 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The 2×2 widget: the reference's square frosted glass card.
+  The 2×2 widget: square frosted Liquid Crystal Glass card.
 
-  One centred column, three bands: the 64dp artwork tile with the title and
-  artist beside it, the wave and its seek bar across the middle, and the three
-  transport bubbles in a single centred row. The column is centred vertically
-  rather than pinned top and bottom, so a card that is a little taller than its
-  content splits the difference above and below instead of opening a void
-  between the seek bar and the buttons.
-
-  All three bands are unconditional. The widget is one fixed 2×2 design — not
-  resizable — and the host lays the layout out at the cell's real width, which
-  is wider than the 70n − 30 figure the options bundle reports; dropping a band
-  on that figure would have hidden the wave on every phone.
-
-  Everything except the artwork is glass the provider bakes or vectors it
-  points at; the only bitmaps set at runtime are the tile, the face, the
-  seek bar and the equalizer frame.
+  Vertical space is distributed evenly via layout_weight spacers between the
+  top metadata row (72dp artwork + 16sp bold 2-line title + 13sp artist),
+  the middle full-width waveform & progress bar, and the bottom 42/50/42dp
+  Liquid Glass transport buttons anchored symmetrically inside 14dp padding.
 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
@@ -34,7 +23,6 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:gravity="center_vertical"
         android:orientation="vertical"
         android:padding="@dimen/widget_card_padding">
 
@@ -65,56 +53,70 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
-                    android:fontFamily="@font/sf_pro_display_semibold"
+                    android:fontFamily="@font/sf_pro_display_bold"
                     android:includeFontPadding="false"
-                    android:maxLines="1"
-                    android:shadowColor="#99000000"
-                    android:shadowDy="1"
-                    android:shadowRadius="3"
+                    android:maxLines="2"
+                    android:shadowColor="#B3000000"
+                    android:shadowDy="1.5"
+                    android:shadowRadius="4"
                     android:text="@string/widget_preview_title"
                     android:textColor="#FFFFFFFF"
-                    android:textSize="14sp" />
+                    android:textSize="16sp" />
 
                 <TextView
                     android:id="@+id/widget_artist"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
+                    android:layout_marginTop="3dp"
                     android:ellipsize="end"
                     android:fontFamily="@font/sf_pro_display_regular"
                     android:includeFontPadding="false"
                     android:maxLines="1"
-                    android:shadowColor="#99000000"
-                    android:shadowDy="1"
-                    android:shadowRadius="3"
+                    android:shadowColor="#B3000000"
+                    android:shadowDy="1.5"
+                    android:shadowRadius="3.5"
                     android:text="@string/widget_preview_artist"
-                    android:textColor="#D9FFFFFF"
-                    android:textSize="11.5sp" />
+                    android:textColor="#E6FFFFFF"
+                    android:textSize="13sp" />
             </LinearLayout>
         </LinearLayout>
 
-        <!-- The equalizer across the full inner width, then the seek bar. -->
-        <ImageView
-            android:id="@+id/widget_wave"
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="@dimen/widget_card_wave_height"
-            android:layout_marginTop="@dimen/widget_card_wave_gap"
-            android:importantForAccessibility="no"
-            android:scaleType="fitXY" />
+            android:layout_height="0dp"
+            android:layout_weight="1" />
 
-        <ImageView
-            android:id="@+id/widget_seek"
+        <!-- Full-width taller equalizer waveform, then the progress bar. -->
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="@dimen/widget_card_seek_height"
-            android:layout_marginTop="@dimen/widget_card_seek_gap"
-            android:importantForAccessibility="no"
-            android:scaleType="fitXY" />
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
 
-        <!-- Previous, play/pause and next, centred as one tight group. -->
+            <ImageView
+                android:id="@+id/widget_wave"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/widget_card_wave_height"
+                android:importantForAccessibility="no"
+                android:scaleType="fitXY" />
+
+            <ImageView
+                android:id="@+id/widget_seek"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/widget_card_seek_height"
+                android:layout_marginTop="@dimen/widget_card_seek_gap"
+                android:importantForAccessibility="no"
+                android:scaleType="fitXY" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <!-- Previous, play/pause and next, anchored cleanly near the bottom. -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="@dimen/widget_card_transport"
-            android:layout_marginTop="@dimen/widget_card_transport_top"
             android:gravity="center"
             android:orientation="horizontal">
 
@@ -122,9 +124,9 @@
                 android:id="@+id/widget_previous"
                 android:layout_width="@dimen/widget_card_prev"
                 android:layout_height="@dimen/widget_card_prev"
-                android:background="@drawable/widget_bubble_36"
+                android:background="@drawable/widget_bubble_42"
                 android:contentDescription="@string/widget_previous"
-                android:padding="9.5dp"
+                android:padding="11dp"
                 android:src="@drawable/ic_widget_previous" />
 
             <FrameLayout
@@ -135,9 +137,9 @@
                 android:id="@+id/widget_toggle"
                 android:layout_width="@dimen/widget_card_play"
                 android:layout_height="@dimen/widget_card_play"
-                android:background="@drawable/widget_bubble_40"
+                android:background="@drawable/widget_bubble_50"
                 android:contentDescription="@string/widget_play"
-                android:padding="11dp"
+                android:padding="13.5dp"
                 android:src="@drawable/ic_widget_play" />
 
             <FrameLayout
@@ -148,9 +150,9 @@
                 android:id="@+id/widget_next"
                 android:layout_width="@dimen/widget_card_prev"
                 android:layout_height="@dimen/widget_card_prev"
-                android:background="@drawable/widget_bubble_36"
+                android:background="@drawable/widget_bubble_42"
                 android:contentDescription="@string/widget_next"
-                android:padding="9.5dp"
+                android:padding="11dp"
                 android:src="@drawable/ic_widget_next" />
         </LinearLayout>
     </LinearLayout>

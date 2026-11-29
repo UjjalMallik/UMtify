@@ -23,31 +23,27 @@
     <dimen name="widget_pill_radius">24dp</dimen>
 
     <!--
-      The 2×2 square card: a 64dp tile with the track beside it, the wave and
-      seek bar stacked across the middle, and the three transport bubbles in one
-      centred row along the foot.
+      The 2×2 square card: a 72dp tile with the track beside it, the taller wave
+      and seek bar across the middle, and the three transport bubbles (42/50/42dp)
+      anchored near the foot with symmetric 14dp padding.
     -->
-    <dimen name="widget_card_padding">10dp</dimen>
-    <dimen name="widget_card_art">64dp</dimen>
-    <dimen name="widget_card_art_corner">12dp</dimen>
+    <dimen name="widget_card_padding">14dp</dimen>
+    <dimen name="widget_card_art">72dp</dimen>
+    <dimen name="widget_card_art_corner">14dp</dimen>
     <dimen name="widget_card_art_rim">1dp</dimen>
     <dimen name="widget_card_gap">10dp</dimen>
-    <dimen name="widget_card_wave_height">10dp</dimen>
+    <dimen name="widget_card_wave_height">16dp</dimen>
     <dimen name="widget_card_wave_gap">6dp</dimen>
     <dimen name="widget_card_seek_height">4dp</dimen>
-    <dimen name="widget_card_seek_gap">2dp</dimen>
+    <dimen name="widget_card_seek_gap">4dp</dimen>
     <!--
-      The row is exactly the play bubble's height, and 36 + 6 + 40 + 6 + 36 is
-      the 124dp the three keys take: the card's own inner width at two cells is
-      never smaller than that once the host lays the layout out at its real
-      width (the options bundle reports the 70n − 30 cell minimum, not the
-      cell's own width).
+      42 + 6 + 50 + 6 + 42 = 146dp inner row width (+ 28dp padding = 174dp).
     -->
-    <dimen name="widget_card_transport">40dp</dimen>
+    <dimen name="widget_card_transport">50dp</dimen>
     <dimen name="widget_card_transport_gap">6dp</dimen>
     <dimen name="widget_card_transport_top">6dp</dimen>
-    <dimen name="widget_card_prev">36dp</dimen>
-    <dimen name="widget_card_play">40dp</dimen>
+    <dimen name="widget_card_prev">42dp</dimen>
+    <dimen name="widget_card_play">50dp</dimen>
 
     <!--
       The 4×1 capsule: a 54dp tile and the track on the left, the three bubble
@@ -67,6 +63,15 @@
     <dimen name="widget_pill_prev">40dp</dimen>
     <dimen name="widget_pill_play">48dp</dimen>
     <dimen name="widget_pill_button_gap">8dp</dimen>
+
+    <!--
+      The 2×1 mini capsule: 34dp circular art + 28dp/36dp/28dp glossy controls.
+      6 + 34 + 28 + 36 + 28 + 6 = 138dp fixed width; flexible spacers absorb extra width.
+    -->
+    <dimen name="widget_mini_pill_padding_h">6dp</dimen>
+    <dimen name="widget_mini_pill_art">34dp</dimen>
+    <dimen name="widget_mini_pill_prev">28dp</dimen>
+    <dimen name="widget_mini_pill_play">36dp</dimen>
 
     <!--
       The 3×3 vinyl card: a circular disc inside two glowing rings, centred

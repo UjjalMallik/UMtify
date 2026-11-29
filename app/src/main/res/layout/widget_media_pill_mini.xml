@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The 2×1 Mini Liquid Crystal Glass Pill (width < 210dp):
+  Compact circular album art on the far left (tapping opens UMtify) plus
+  all 3 glossy controls (Previous, Play/Pause with Liquid Glass ring, Next)
+  cleanly spaced inside the pill without crowding.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <FrameLayout
+        android:id="@+id/widget_pill"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginTop="@dimen/widget_pill_margin"
+        android:layout_marginBottom="@dimen/widget_pill_margin"
+        android:background="@drawable/widget_pill_background">
+
+        <ImageView
+            android:id="@+id/widget_glass"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:importantForAccessibility="no"
+            android:scaleType="fitXY" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/widget_mini_pill_padding_h"
+            android:paddingEnd="@dimen/widget_mini_pill_padding_h">
+
+            <ImageView
+                android:id="@+id/widget_art"
+                android:layout_width="@dimen/widget_mini_pill_art"
+                android:layout_height="@dimen/widget_mini_pill_art"
+                android:contentDescription="@string/widget_artwork"
+                android:scaleType="fitXY"
+                android:src="@drawable/widget_art_placeholder_circle" />
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1.2" />
+
+            <ImageView
+                android:id="@+id/widget_previous"
+                android:layout_width="@dimen/widget_mini_pill_prev"
+                android:layout_height="@dimen/widget_mini_pill_prev"
+                android:background="@drawable/widget_bubble_28"
+                android:contentDescription="@string/widget_previous"
+                android:padding="7dp"
+                android:src="@drawable/ic_widget_previous" />
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="0.5" />
+
+            <ImageView
+                android:id="@+id/widget_toggle"
+                android:layout_width="@dimen/widget_mini_pill_play"
+                android:layout_height="@dimen/widget_mini_pill_play"
+                android:background="@drawable/widget_bubble_36"
+                android:contentDescription="@string/widget_play"
+                android:padding="9.5dp"
+                android:src="@drawable/ic_widget_play" />
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="0.5" />
+
+            <ImageView
+                android:id="@+id/widget_next"
+                android:layout_width="@dimen/widget_mini_pill_prev"
+                android:layout_height="@dimen/widget_mini_pill_prev"
+                android:background="@drawable/widget_bubble_28"
+                android:contentDescription="@string/widget_next"
+                android:padding="7dp"
+                android:src="@drawable/ic_widget_next" />
+        </LinearLayout>
+    </FrameLayout>
+</FrameLayout>

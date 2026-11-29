@@ -13,10 +13,12 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
+import com.music.bitchord.MainActivity
 import com.music.bitchord.playback.ACTION_TOGGLE_FAVORITE
 import com.music.bitchord.playback.ACTION_TOGGLE_REPEAT
 import com.music.bitchord.playback.ACTION_TOGGLE_SHUFFLE
 import com.music.bitchord.playback.PlaybackService
+import com.music.bitchord.playback.PlayerDeepLink
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -38,6 +40,22 @@ class MediaWidgetActions : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action?.takeIf { it in ACTIONS } ?: return
         val app = context.applicationContext
+
+        if (action == ACTION_TOGGLE) {
+            val snapshot = MediaWidgetSnapshot.load(app)
+            if (snapshot.hasTrack) {
+                val currentlyPlaying = if (PlaybackService.isServiceRunning) {
+                    PlaybackService.isEffectivelyPlayingForWidget()
+                } else {
+                    false
+                }
+                MediaWidget.optimisticToggle(app, !currentlyPlaying)
+            }
+        }
+
+        if (PlaybackService.handleWidgetTransport(action)) {
+            return
+        }
 
         // Held open across the connect: a controller that arrives after the
         // broadcast has returned arrives in a process that may already be gone.
@@ -140,9 +158,32 @@ class MediaWidgetActions : BroadcastReceiver() {
                 // one PendingIntent — extras are ignored when they are compared,
                 // and only the request code and the action tell them apart.
                 REQUEST_BASE + ACTIONS.indexOf(action),
-                Intent(context, MediaWidgetActions::class.java).setAction(action),
+                Intent(context, MediaWidgetActions::class.java)
+                    .setAction(action)
+                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+
+        /**
+         * Opens the app directly on the full player without rebuilding the activity stack.
+         */
+        fun openPlayer(context: Context): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                )
+                .putExtra(PlayerDeepLink.EXTRA_OPEN_PLAYER, true)
+            return PendingIntent.getActivity(
+                context,
+                REQUEST_OPEN_PLAYER,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        private const val REQUEST_OPEN_PLAYER = 0
 
         private val ACTIONS =
             listOf(

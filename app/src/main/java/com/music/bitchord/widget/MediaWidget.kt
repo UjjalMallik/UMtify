@@ -1,20 +1,16 @@
 package com.music.bitchord.widget
 
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
 import android.widget.RemoteViews
-import com.music.bitchord.MainActivity
 import com.music.bitchord.R
-import com.music.bitchord.playback.PlayerDeepLink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -136,6 +132,34 @@ abstract class MediaWidget : AppWidgetProvider() {
             }
         }
 
+        /**
+         * Immediately flips the Play/Pause icon across all placed widgets via
+         * [AppWidgetManager.partiallyUpdateAppWidget] without waiting for artwork
+         * or glass re-renders.
+         */
+        internal fun optimisticToggle(context: Context, isPlaying: Boolean) {
+            val app = context.applicationContext
+            MediaWidgetSnapshot.setPlaying(app, isPlaying)
+            val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return
+            val squareIds = runCatching {
+                manager.getAppWidgetIds(ComponentName(app, MediaWidgetSquare::class.java))
+            }.getOrNull()
+            if (squareIds != null && squareIds.isNotEmpty()) {
+                val iconRes = if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
+                val desc = app.getString(if (isPlaying) R.string.widget_pause else R.string.widget_play)
+                for (id in squareIds) {
+                    val partial = RemoteViews(app.packageName, R.layout.widget_media_compact).apply {
+                        setImageViewResource(R.id.widget_toggle, iconRes)
+                        setContentDescription(R.id.widget_toggle, desc)
+                    }
+                    runCatching { manager.partiallyUpdateAppWidget(id, partial) }
+                    if (!isPlaying) WidgetWave.stop(id)
+                }
+            }
+            MediaWidgetPill.optimisticToggle(app, isPlaying)
+            CrystalVinylWidgetProvider.optimisticToggle(app, isPlaying)
+        }
+
         internal fun pushSync(context: Context, snapshot: MediaWidgetSnapshot) {
             val app = context.applicationContext
             val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return
@@ -171,9 +195,8 @@ abstract class MediaWidget : AppWidgetProvider() {
         ) {
             val manager = runCatching { AppWidgetManager.getInstance(context) }.getOrNull() ?: return
             val snapshot = MediaWidgetSnapshot.load(context)
-            // Keyed on the artwork rather than the track: two tracks off one
-            // album are one picture, so moving through an album redraws nothing.
-            val key = snapshot.artworkUrl ?: KEY_NO_ARTWORK
+            // Keyed on track + artwork so playback state toggles hit cache cleanly.
+            val key = snapshot.cacheKey()
             for (id in ids) {
                 val budget = when (deadline) {
                     null -> RENDER_TIMEOUT_MS
@@ -239,7 +262,7 @@ abstract class MediaWidget : AppWidgetProvider() {
                     widthPx = size.waveWidthPx,
                     heightPx = size.waveHeightPx,
                     bars = size.waveBars,
-                    accent = MediaWidgetArt.accentOf(art),
+                    accent = MediaWidgetArt.accentOf(key, art),
                 )
             } else {
                 WidgetWave.stop(id)
@@ -288,8 +311,10 @@ abstract class MediaWidget : AppWidgetProvider() {
             // a touch, so this catches every pixel that isn't a button — including
             // the artwork tile and the dead space, which are over the baked face
             // and should behave like it.
-            val open = openPlayer(context)
+            val open = MediaWidgetActions.openPlayer(context)
             views.setOnClickPendingIntent(R.id.widget_root, open)
+            views.setOnClickPendingIntent(R.id.widget_art, open)
+            views.setOnClickPendingIntent(R.id.widget_title, open)
 
             if (hasTrack) {
                 views.setImageAlpha(R.id.widget_toggle, ALPHA_ENABLED)
@@ -365,7 +390,7 @@ abstract class MediaWidget : AppWidgetProvider() {
                 widthPx = size.seekWidthPx,
                 heightPx = size.seekHeightPx,
                 fraction = fraction,
-                accent = MediaWidgetArt.accentOf(art),
+                accent = MediaWidgetArt.accentOf(snapshot.cacheKey(), art),
             )?.let { views.setImageViewBitmap(R.id.widget_seek, it) }
         }
 
@@ -375,28 +400,6 @@ abstract class MediaWidget : AppWidgetProvider() {
          */
         private fun RemoteViews.setImageAlpha(viewId: Int, alpha: Int) =
             setInt(viewId, "setImageAlpha", alpha)
-
-        /**
-         * Opens the app on the full player.
-         *
-         * No action and no launcher category on purpose. `MainActivity` is
-         * `singleTask`, and an `ACTION_MAIN`/`CATEGORY_LAUNCHER` intent aimed at
-         * the root of an existing task can be treated as a launcher tap and
-         * satisfied by bringing the task forward — without `onNewIntent`, which
-         * is the half of the relay that runs whenever the app was already alive.
-         * An explicit component with no action always delivers.
-         */
-        private fun openPlayer(context: Context): PendingIntent {
-            val intent = Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(PlayerDeepLink.EXTRA_OPEN_PLAYER, true)
-            return PendingIntent.getActivity(
-                context,
-                REQUEST_OPEN_PLAYER,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        }
 
         /**
          * A host that has gone away, or one that rejects the bitmap, is not worth
@@ -545,11 +548,6 @@ abstract class MediaWidget : AppWidgetProvider() {
 
         /** The spectrum's alpha while nothing is playing — fully gone. */
         private const val ALPHA_HIDDEN = 0
-
-        /** What the placeholder face is remembered under. */
-        private const val KEY_NO_ARTWORK = "no-artwork"
-
-        private const val REQUEST_OPEN_PLAYER = 0
     }
 }
 

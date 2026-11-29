@@ -1,21 +1,15 @@
 package com.music.bitchord.widget
 
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
-import android.os.SystemClock
-import android.view.Gravity
 import android.view.View
 import android.widget.RemoteViews
-import com.music.bitchord.MainActivity
 import com.music.bitchord.R
-import com.music.bitchord.playback.PlayerDeepLink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -100,6 +94,25 @@ class MediaWidgetPill : AppWidgetProvider() {
             }
         }
 
+        internal fun optimisticToggle(context: Context, isPlaying: Boolean) {
+            val app = context.applicationContext
+            val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return
+            val ids = runCatching {
+                manager.getAppWidgetIds(ComponentName(app, MediaWidgetPill::class.java))
+            }.getOrNull() ?: return
+            val iconRes = if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
+            val desc = app.getString(if (isPlaying) R.string.widget_pause else R.string.widget_play)
+            for (id in ids) {
+                val layout = specs(app, manager, id).layout
+                val partial = RemoteViews(app.packageName, layout).apply {
+                    setImageViewResource(R.id.widget_toggle, iconRes)
+                    setContentDescription(R.id.widget_toggle, desc)
+                }
+                runCatching { manager.partiallyUpdateAppWidget(id, partial) }
+                if (!isPlaying) WidgetWave.stop(id)
+            }
+        }
+
         internal fun pushSync(context: Context, snapshot: MediaWidgetSnapshot) {
             val app = context.applicationContext
             val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return
@@ -122,7 +135,7 @@ class MediaWidgetPill : AppWidgetProvider() {
         private suspend fun render(context: Context, ids: IntArray) {
             val manager = runCatching { AppWidgetManager.getInstance(context) }.getOrNull() ?: return
             val snapshot = MediaWidgetSnapshot.load(context)
-            val key = snapshot.artworkUrl ?: KEY_NO_ARTWORK
+            val key = snapshot.cacheKey()
             for (id in ids) {
                 val specs = specs(context, manager, id)
                 var art = MediaWidgetArt.peekArt(specs.art, key)
@@ -157,12 +170,12 @@ class MediaWidgetPill : AppWidgetProvider() {
                     WidgetWave.play(
                         context = context,
                         id = id,
-                        layout = R.layout.widget_media_pill,
+                        layout = specs.layout,
                         viewId = R.id.widget_wave,
                         widthPx = specs.waveWidthPx,
                         heightPx = specs.waveHeightPx,
                         bars = 0,
-                        accent = MediaWidgetArt.accentOf(art),
+                        accent = MediaWidgetArt.accentOf(key, art),
                     )
                 } else {
                     WidgetWave.stop(id)
@@ -171,6 +184,7 @@ class MediaWidgetPill : AppWidgetProvider() {
         }
 
         private class Specs(
+            val layout: Int,
             val face: FaceSpec,
             val art: ArtSpec,
             /** 2x1 Mini Liquid Glass Pill mode when widget width < 210dp. */
@@ -183,7 +197,7 @@ class MediaWidgetPill : AppWidgetProvider() {
         /**
          * The capsule's bitmaps & responsive geometry:
          * - `widthDp < COMPACT_WIDTH_DP` (`210dp`): 2x1 Mini Liquid Glass Pill with circular album art
-         *   on left and glossy Play/Pause button on right.
+         *   on far left plus Previous, Play/Pause, and Next glossy controls.
          * - `widthDp >= COMPACT_WIDTH_DP`: full 4x1 Liquid Glass Pill with rounded-square album art,
          *   Title, Artist, full-width waveform, and Previous / Play-Pause / Next controls.
          */
@@ -198,7 +212,9 @@ class MediaWidgetPill : AppWidgetProvider() {
                 .coerceIn(1, MAX_HEIGHT_PX)
                 .let { (it - 2 * marginPx).coerceAtLeast(MIN_HEIGHT_PX) }
             val compact = widthDp < COMPACT_WIDTH_DP
-            val artSize = resources.getDimensionPixelSize(R.dimen.widget_pill_art)
+            val artSize = resources.getDimensionPixelSize(
+                if (compact) R.dimen.widget_mini_pill_art else R.dimen.widget_pill_art,
+            )
             val paddingH = resources.getDimensionPixelSize(R.dimen.widget_pill_padding_h)
             val gapPx = resources.getDimensionPixelSize(R.dimen.widget_pill_gap)
             val transportGapPx = (10f * density).roundToInt()
@@ -209,6 +225,7 @@ class MediaWidgetPill : AppWidgetProvider() {
             val dynamicWaveWidthPx = (widthPx - fixedChromePx).coerceAtLeast((64f * density).roundToInt())
 
             return Specs(
+                layout = if (compact) R.layout.widget_media_pill_mini else R.layout.widget_media_pill,
                 face = FaceSpec(
                     widthPx = widthPx,
                     heightPx = heightPx,
@@ -265,7 +282,7 @@ class MediaWidgetPill : AppWidgetProvider() {
         ): RemoteViews {
             val compact = specs.compact
             val hasTrack = snapshot.hasTrack
-            val views = RemoteViews(context.packageName, R.layout.widget_media_pill)
+            val views = RemoteViews(context.packageName, specs.layout)
             art?.let { views.setImageViewBitmap(R.id.widget_art, it) }
             face?.let {
                 views.setImageViewBitmap(R.id.widget_glass, it)
@@ -274,49 +291,38 @@ class MediaWidgetPill : AppWidgetProvider() {
                 views.setInt(R.id.widget_pill, "setBackgroundResource", 0)
             }
 
-            views.setTextViewText(
-                R.id.widget_title,
-                if (hasTrack) snapshot.title else context.getString(R.string.widget_nothing_played),
-            )
-            views.setTextViewText(R.id.widget_artist, snapshot.artist)
-            views.setViewVisibility(
-                R.id.widget_artist,
-                if (hasTrack && snapshot.artist.isNotBlank()) View.VISIBLE else View.GONE,
-            )
-
-            // Responsive morphing:
-            // - compact (< 210dp): 2x1 Mini Liquid Glass Pill (Left circular art + Right glossy Play/Pause)
-            // - full (>= 210dp): 4x1 Pill (Square art + Middle Title/Artist/Full-width wave + 3 transport controls)
-            views.setViewVisibility(R.id.widget_art, View.VISIBLE)
-            views.setViewVisibility(R.id.widget_pill_middle, if (compact) View.GONE else View.VISIBLE)
-            views.setViewVisibility(R.id.widget_mini_spacer, if (compact) View.VISIBLE else View.GONE)
-            views.setViewVisibility(R.id.widget_previous, if (compact) View.GONE else View.VISIBLE)
-            views.setViewVisibility(R.id.widget_prev_gap, if (compact) View.GONE else View.VISIBLE)
-            views.setViewVisibility(R.id.widget_next_gap, if (compact) View.GONE else View.VISIBLE)
-            views.setViewVisibility(R.id.widget_next, if (compact) View.GONE else View.VISIBLE)
-            views.setInt(
-                R.id.widget_title,
-                "setGravity",
-                Gravity.START,
-            )
-            views.setInt(
-                R.id.widget_artist,
-                "setGravity",
-                Gravity.START,
-            )
             val isLivePlaying = snapshot.isPlaying && com.music.bitchord.playback.PlaybackService.isServiceRunning
-            val playing = !compact && hasTrack && isLivePlaying
-            views.setViewVisibility(R.id.widget_wave, if (compact) View.GONE else View.VISIBLE)
-            if (playing) {
-                WidgetWave.frameFor(id, specs.waveWidthPx, specs.waveHeightPx)
-                    ?.let { views.setImageViewBitmap(R.id.widget_wave, it) }
+            val open = MediaWidgetActions.openPlayer(context)
+            views.setOnClickPendingIntent(R.id.widget_pill, open)
+            views.setOnClickPendingIntent(R.id.widget_art, open)
+
+            if (!compact) {
+                views.setTextViewText(
+                    R.id.widget_title,
+                    if (hasTrack) snapshot.title else context.getString(R.string.widget_nothing_played),
+                )
+                views.setTextViewText(R.id.widget_artist, snapshot.artist)
+                views.setViewVisibility(
+                    R.id.widget_artist,
+                    if (hasTrack && snapshot.artist.isNotBlank()) View.VISIBLE else View.GONE,
+                )
+                views.setOnClickPendingIntent(R.id.widget_title, open)
+
+                val playing = hasTrack && isLivePlaying
+                views.setViewVisibility(R.id.widget_wave, View.VISIBLE)
+                if (playing) {
+                    WidgetWave.frameFor(id, specs.waveWidthPx, specs.waveHeightPx)
+                        ?.let { views.setImageViewBitmap(R.id.widget_wave, it) }
+                } else {
+                    WidgetWave.stop(id)
+                }
+                views.setImageAlpha(
+                    R.id.widget_wave,
+                    if (playing) ALPHA_ENABLED else ALPHA_HIDDEN,
+                )
             } else {
                 WidgetWave.stop(id)
             }
-            views.setImageAlpha(
-                R.id.widget_wave,
-                if (playing) ALPHA_ENABLED else ALPHA_HIDDEN,
-            )
 
             views.setImageViewResource(
                 R.id.widget_toggle,
@@ -326,9 +332,6 @@ class MediaWidgetPill : AppWidgetProvider() {
                 R.id.widget_toggle,
                 context.getString(if (isLivePlaying) R.string.widget_pause else R.string.widget_play),
             )
-
-            val open = openPlayer(context)
-            views.setOnClickPendingIntent(R.id.widget_pill, open)
 
             if (hasTrack) {
                 views.setImageAlpha(R.id.widget_toggle, ALPHA_ENABLED)
@@ -356,19 +359,6 @@ class MediaWidgetPill : AppWidgetProvider() {
 
         private fun RemoteViews.setImageAlpha(viewId: Int, alpha: Int) =
             setInt(viewId, "setImageAlpha", alpha)
-
-        /** Same intent as [MediaWidget]'s, and why it has no action is explained there. */
-        private fun openPlayer(context: Context): PendingIntent {
-            val intent = Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(PlayerDeepLink.EXTRA_OPEN_PLAYER, true)
-            return PendingIntent.getActivity(
-                context,
-                REQUEST_OPEN_PLAYER,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        }
 
         private fun AppWidgetManager.push(id: Int, views: RemoteViews) {
             runCatching { updateAppWidget(id, views) }
@@ -416,9 +406,5 @@ class MediaWidgetPill : AppWidgetProvider() {
 
         /** The spectrum's alpha while nothing is playing — fully gone. */
         private const val ALPHA_HIDDEN = 0
-
-        private const val KEY_NO_ARTWORK = "no-artwork"
-
-        private const val REQUEST_OPEN_PLAYER = 0
     }
 }

@@ -130,6 +130,7 @@ internal object MediaWidgetArt {
         if (failed && key != null) failures[key] = SystemClock.elapsedRealtime()
 
         val accent = cover?.let { accentOfBitmap(it) } ?: DEFAULT_ACCENT
+        if (key != null && cover != null) accents.put(key, accent)
         // Nothing to draw is not the same as nothing to show: a track whose cover
         // is absent, unreachable or still cooling off gets UMtify's own sleeve —
         // the answer the rows, the player and the notification already give.
@@ -241,9 +242,19 @@ internal object MediaWidgetArt {
         return out
     }
 
+    /** [source]'s dominant colour, cached by [key], or the default for no artwork at all. */
+    fun accentOf(key: String?, source: Bitmap?): Int {
+        if (key != null) {
+            accents[key]?.let { return it }
+        }
+        val valid = source?.takeIf { !it.isRecycled } ?: return DEFAULT_ACCENT
+        val computed = accentOfBitmap(valid)
+        if (key != null) accents.put(key, computed)
+        return computed
+    }
+
     /** [source]'s dominant colour, or the default for no artwork at all. */
-    fun accentOf(source: Bitmap?): Int =
-        source?.takeIf { !it.isRecycled }?.let { accentOfBitmap(it) } ?: DEFAULT_ACCENT
+    fun accentOf(source: Bitmap?): Int = accentOf(key = null, source = source)
 
 
     /**
@@ -292,6 +303,7 @@ internal object MediaWidgetArt {
     fun clear() {
         arts.evictAll()
         faces.evictAll()
+        accents.evictAll()
         failures.clear()
     }
 
@@ -668,13 +680,15 @@ internal object MediaWidgetArt {
      * would mean a cover decode and a stack of scaling passes to draw the
      * identical bitmap again.
      */
-    private val arts = object : LruCache<String, Bitmap>(5 * 1024 * 1024) {
+    private val arts = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
-    private val faces = object : LruCache<String, Bitmap>(5 * 1024 * 1024) {
+    private val faces = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
+
+    private val accents = LruCache<String, Int>(128)
 
     /** When each cover last failed to load. @see isCoolingOff */
     private val failures = ConcurrentHashMap<String, Long>()

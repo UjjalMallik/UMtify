@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Circular stand-in artwork for the 2×1 Mini Liquid Glass Pill before the composite arrives.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="34dp"
+    android:height="34dp"
+    android:viewportWidth="34"
+    android:viewportHeight="34">
+
+    <path android:pathData="M0,17a17,17 0 1,0 34,0a17,17 0 1,0 -34,0z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="0"
+                android:endY="34"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#FF39405A" android:offset="0" />
+                <item android:color="#FF222A3C" android:offset="0.5" />
+                <item android:color="#FF0C1018" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <path
+        android:fillColor="#00FFFFFF"
+        android:pathData="M0.6,17a16.4,16.4 0 1,0 32.8,0a16.4,16.4 0 1,0 -32.8,0z"
+        android:strokeColor="#80FFFFFF"
+        android:strokeWidth="1.2" />
+</vector>

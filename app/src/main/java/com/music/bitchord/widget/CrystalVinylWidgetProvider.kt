@@ -1,19 +1,15 @@
 package com.music.bitchord.widget
 
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
-import com.music.bitchord.MainActivity
 import com.music.bitchord.R
-import com.music.bitchord.playback.PlayerDeepLink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -90,6 +86,24 @@ class CrystalVinylWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        internal fun optimisticToggle(context: Context, isPlaying: Boolean) {
+            val app = context.applicationContext
+            val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return
+            val ids = runCatching {
+                manager.getAppWidgetIds(ComponentName(app, CrystalVinylWidgetProvider::class.java))
+            }.getOrNull() ?: return
+            val iconRes = if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
+            val desc = app.getString(if (isPlaying) R.string.widget_pause else R.string.widget_play)
+            for (id in ids) {
+                val partial = RemoteViews(app.packageName, R.layout.widget_media_vinyl).apply {
+                    setImageViewResource(R.id.widget_toggle, iconRes)
+                    setContentDescription(R.id.widget_toggle, desc)
+                }
+                runCatching { manager.partiallyUpdateAppWidget(id, partial) }
+                if (!isPlaying) WidgetWave.stop(id)
+            }
+        }
+
         internal fun pushSync(context: Context, snapshot: MediaWidgetSnapshot) {
             val app = context.applicationContext
             val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return
@@ -107,7 +121,7 @@ class CrystalVinylWidgetProvider : AppWidgetProvider() {
         private suspend fun render(context: Context, ids: IntArray) {
             val manager = runCatching { AppWidgetManager.getInstance(context) }.getOrNull() ?: return
             val snapshot = MediaWidgetSnapshot.load(context)
-            val key = snapshot.artworkUrl ?: KEY_NO_ARTWORK
+            val key = snapshot.cacheKey()
             for (id in ids) {
                 val specs = specs(context, manager, id)
                 var art = MediaWidgetArt.peekArt(specs.art, key)
@@ -147,7 +161,7 @@ class CrystalVinylWidgetProvider : AppWidgetProvider() {
                         widthPx = specs.waveWidthPx,
                         heightPx = specs.waveHeightPx,
                         bars = WAVE_BARS,
-                        accent = MediaWidgetArt.accentOf(art),
+                        accent = MediaWidgetArt.accentOf(key, art),
                     )
                 } else {
                     WidgetWave.stop(id)
@@ -329,8 +343,10 @@ class CrystalVinylWidgetProvider : AppWidgetProvider() {
                 context.getString(if (isLivePlaying) R.string.widget_pause else R.string.widget_play),
             )
 
-            val open = openPlayer(context)
+            val open = MediaWidgetActions.openPlayer(context)
             views.setOnClickPendingIntent(R.id.widget_root, open)
+            views.setOnClickPendingIntent(R.id.widget_art, open)
+            views.setOnClickPendingIntent(R.id.widget_title, open)
 
             if (hasTrack) {
                 views.setImageAlpha(R.id.widget_toggle, ALPHA_ENABLED)
@@ -373,25 +389,12 @@ class CrystalVinylWidgetProvider : AppWidgetProvider() {
                 widthPx = specs.seekWidthPx,
                 heightPx = specs.seekHeightPx,
                 fraction = if (hasDuration) position.toFloat() / duration else null,
-                accent = MediaWidgetArt.accentOf(art),
+                accent = MediaWidgetArt.accentOf(snapshot.cacheKey(), art),
             )?.let { views.setImageViewBitmap(R.id.widget_seek, it) }
         }
 
         private fun RemoteViews.setImageAlpha(viewId: Int, alpha: Int) =
             setInt(viewId, "setImageAlpha", alpha)
-
-        /** Same intent as [MediaWidget]'s, and why it has no action is explained there. */
-        private fun openPlayer(context: Context): PendingIntent {
-            val intent = Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(PlayerDeepLink.EXTRA_OPEN_PLAYER, true)
-            return PendingIntent.getActivity(
-                context,
-                REQUEST_OPEN_PLAYER,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        }
 
         private fun AppWidgetManager.push(id: Int, views: RemoteViews) {
             runCatching { updateAppWidget(id, views) }
@@ -445,9 +448,5 @@ class CrystalVinylWidgetProvider : AppWidgetProvider() {
 
         /** The spectrum's alpha while nothing is playing — fully gone. */
         private const val ALPHA_HIDDEN = 0
-
-        private const val KEY_NO_ARTWORK = "no-artwork"
-
-        private const val REQUEST_OPEN_PLAYER = 0
     }
 }

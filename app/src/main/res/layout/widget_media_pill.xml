@@ -98,13 +98,6 @@
                     android:scaleType="fitXY" />
             </LinearLayout>
 
-            <FrameLayout
-                android:id="@+id/widget_mini_spacer"
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1"
-                android:visibility="gone" />
-
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="@dimen/widget_pill_transport"
@@ -122,7 +115,6 @@
                     android:src="@drawable/ic_widget_previous" />
 
                 <FrameLayout
-                    android:id="@+id/widget_prev_gap"
                     android:layout_width="@dimen/widget_pill_button_gap"
                     android:layout_height="1dp" />
 
@@ -136,7 +128,6 @@
                     android:src="@drawable/ic_widget_play" />
 
                 <FrameLayout
-                    android:id="@+id/widget_next_gap"
                     android:layout_width="@dimen/widget_pill_button_gap"
                     android:layout_height="1dp" />
 

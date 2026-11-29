@@ -749,6 +749,143 @@ class PlaybackService : MediaLibraryService() {
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
+    private var pauseFadeJob: Job? = null
+    private var playFadeJob: Job? = null
+
+    @Volatile
+    private var isFadingOutToPause: Boolean = false
+    private var savedTargetVolume: Float = 1f
+
+    private fun cancelTransportFades(restoreVolume: Boolean = true) {
+        pauseFadeJob?.cancel()
+        pauseFadeJob = null
+        playFadeJob?.cancel()
+        playFadeJob = null
+        isFadingOutToPause = false
+        if (restoreVolume && crossfade?.isTransitioning() != true) {
+            val target = savedTargetVolume.takeIf { it > 0f } ?: 1f
+            player?.let { p ->
+                if (p.volume != target) p.volume = target
+            }
+        }
+    }
+
+    /**
+     * Smooth 50ms micro-fade-out (`currentVolume` -> `0f` in 5 steps of 10ms) before pausing
+     * to eliminate mid-waveform PCM buffer cut pops/clicks, then restores target volume once paused.
+     */
+    private fun performFadeOutPause(target: Player, commitPause: () -> Unit) {
+        if (crossfade?.isTransitioning() == true) {
+            cancelTransportFades(restoreVolume = false)
+            commitPause()
+            return
+        }
+        if (!target.playWhenReady && !target.isPlaying) {
+            cancelTransportFades(restoreVolume = true)
+            commitPause()
+            return
+        }
+        playFadeJob?.cancel()
+        playFadeJob = null
+        if (pauseFadeJob?.isActive == true) return
+
+        val startVolume = target.volume.coerceIn(0f, 1f)
+        if (startVolume > 0f) {
+            savedTargetVolume = startVolume
+        }
+        if (startVolume <= 0f) {
+            isFadingOutToPause = false
+            commitPause()
+            target.volume = savedTargetVolume.takeIf { it > 0f } ?: 1f
+            return
+        }
+
+        isFadingOutToPause = true
+        var job: Job? = null
+        job = scope.launch {
+            try {
+                val steps = PAUSE_FADE_STEPS
+                for (i in 1..steps) {
+                    if (player !== target) return@launch
+                    val fraction = 1f - (i.toFloat() / steps)
+                    target.volume = (startVolume * fraction).coerceIn(0f, 1f)
+                    delay(PAUSE_FADE_STEP_MS)
+                }
+                if (player === target) {
+                    target.volume = 0f
+                    commitPause()
+                }
+            } finally {
+                isFadingOutToPause = false
+                if (player === target && !target.playWhenReady) {
+                    target.volume = savedTargetVolume.takeIf { it > 0f } ?: 1f
+                }
+                if (pauseFadeJob === job) {
+                    pauseFadeJob = null
+                }
+            }
+        }
+        pauseFadeJob = job
+    }
+
+    /**
+     * Cancels any pending pause fade-out immediately and applies a smooth 35ms micro-fade-in
+     * (`0f` -> target volume) on resume so both Pause and Play are click-free.
+     */
+    private fun performFadeInPlay(target: Player, commitPlay: () -> Unit) {
+        val wasFadingOut = pauseFadeJob?.isActive == true
+        pauseFadeJob?.cancel()
+        pauseFadeJob = null
+        isFadingOutToPause = false
+        playFadeJob?.cancel()
+        playFadeJob = null
+
+        if (crossfade?.isTransitioning() == true) {
+            commitPlay()
+            return
+        }
+
+        val targetVolume = savedTargetVolume.takeIf { it > 0f } ?: 1f
+        val startVolume = if (wasFadingOut) {
+            target.volume.coerceIn(0f, targetVolume)
+        } else if (!target.playWhenReady) {
+            target.volume = 0f
+            0f
+        } else {
+            if (target.volume >= targetVolume) {
+                commitPlay()
+                return
+            }
+            target.volume.coerceIn(0f, targetVolume)
+        }
+
+        commitPlay()
+
+        var job: Job? = null
+        job = scope.launch {
+            try {
+                val steps = PLAY_FADE_STEPS
+                for (i in 1..steps) {
+                    if (player !== target) return@launch
+                    val fraction = i.toFloat() / steps
+                    target.volume = (startVolume + (targetVolume - startVolume) * fraction).coerceIn(0f, 1f)
+                    delay(PLAY_FADE_STEP_MS)
+                }
+                if (player === target) {
+                    target.volume = targetVolume
+                }
+            } finally {
+                if (player === target && target.playWhenReady) {
+                    target.volume = targetVolume
+                }
+                if (playFadeJob === job) {
+                    playFadeJob = null
+                }
+            }
+        }
+        playFadeJob = job
+    }
+
     /** Canonical context owner for the active local bounded album/playlist. */
     private val boundedContextRegistry = ContextRegistry { snapshot ->
         scope.launch {
@@ -1023,7 +1160,10 @@ class PlaybackService : MediaLibraryService() {
             if (isPlaying) prefetchAround(exoPlayer) else cancelPrefetch()
             if (isPlaying) lookForBetterCopy(exoPlayer)
             savePlaybackState(exoPlayer)
-            val actuallyPlaying = isPlaying && exoPlayer.playbackState != Player.STATE_ENDED && exoPlayer.playbackState != Player.STATE_IDLE
+            val actuallyPlaying = !isFadingOutToPause &&
+                exoPlayer.playWhenReady &&
+                exoPlayer.playbackState != Player.STATE_ENDED &&
+                (exoPlayer.playbackState != Player.STATE_IDLE || exoPlayer.playerError == null)
             publishWidgetState(playing = actuallyPlaying)
 
             val song = exoPlayer.currentMediaItem?.toSong()
@@ -1080,7 +1220,12 @@ class PlaybackService : MediaLibraryService() {
             // already sends a listener's play to the receiver. The phone goes
             // quiet again and the receiver is asked instead.
             if (playWhenReady) player?.let(speakers::onLocalStartedPlaying)
-            val actuallyPlaying = playWhenReady && (player?.let { it.isPlaying && it.playbackState != Player.STATE_ENDED && it.playbackState != Player.STATE_IDLE } == true)
+            val actuallyPlaying = !isFadingOutToPause &&
+                playWhenReady &&
+                (player?.let {
+                    it.playbackState != Player.STATE_ENDED &&
+                        (it.playbackState != Player.STATE_IDLE || it.playerError == null)
+                } == true)
             publishWidgetState(playing = actuallyPlaying)
             // The only place the *reason* can be read. A party has to tell a
             // pause the listener asked for from one another app imposed, and
@@ -2093,6 +2238,9 @@ class PlaybackService : MediaLibraryService() {
         deferPlayToParty = { partySync?.shouldDeferPlay() == true },
         lockedTransport = { playing -> partySync?.onLockedTransport(playing) == true },
         cast = speakers,
+        onFadePlay = ::performFadeInPlay,
+        onFadePause = ::performFadeOutPause,
+        onCancelFades = { cancelTransportFades(restoreVolume = true) },
     ) { lastPublishedSubtitle }
 
     /**
@@ -6446,9 +6594,11 @@ class PlaybackService : MediaLibraryService() {
     private fun publishWidgetState(playing: Boolean? = null) {
         val exoPlayer = player
         val reported: Player? = mediaSession?.player ?: exoPlayer
-        val actuallyPlaying = playing ?: (reported?.let {
-            it.isPlaying && it.playbackState != Player.STATE_ENDED && it.playbackState != Player.STATE_IDLE
-        } ?: false)
+        val actuallyPlaying = playing ?: (!isFadingOutToPause && (reported?.let {
+            it.playWhenReady &&
+                it.playbackState != Player.STATE_ENDED &&
+                (it.playbackState != Player.STATE_IDLE || it.playerError == null)
+        } ?: false))
 
         val song = reported?.currentMediaItem?.toSong() ?: exoPlayer?.currentMediaItem?.toSong()
         if (song == null) {
@@ -8109,6 +8259,7 @@ class PlaybackService : MediaLibraryService() {
                 runCatching { rpc.closeRPC() }
             }
         }
+        cancelTransportFades(restoreVolume = true)
         scope.cancel()
         QueueShuffle.isCrossfadeTransitioning = null
         crossfade?.release()
@@ -8272,6 +8423,9 @@ class PlaybackService : MediaLibraryService() {
         private val lockedTransport: (Boolean) -> Boolean,
         /** Cast or the watch, whichever is the speaker — its clock is what this reports. */
         private val cast: RemoteSpeaker,
+        private val onFadePlay: (Player, () -> Unit) -> Unit,
+        private val onFadePause: (Player, () -> Unit) -> Unit,
+        private val onCancelFades: () -> Unit,
         private val getSubtitle: () -> String?,
     ) : ForwardingPlayer(player), CastSink {
 
@@ -8506,7 +8660,7 @@ class PlaybackService : MediaLibraryService() {
                 cast.play()
                 return
             }
-            super.play()
+            onFadePlay(wrappedPlayer) { super.play() }
         }
 
         override fun pause() {
@@ -8516,15 +8670,16 @@ class PlaybackService : MediaLibraryService() {
                 cast.pause()
                 return
             }
-            super.pause()
+            onFadePause(wrappedPlayer) { super.pause() }
         }
 
         // Not blocked when locked: stopping is this device going quiet, which
         // is the listener's own business, and the lifecycle paths that call it
         // are not asking to move the party.
         override fun stop() {
-            if (locked()) { super.stop(); return }
+            if (locked()) { onCancelFades(); super.stop(); return }
             onUserIntent()
+            onCancelFades()
             super.stop()
         }
 
@@ -8536,7 +8691,11 @@ class PlaybackService : MediaLibraryService() {
                 if (playWhenReady) cast.play() else cast.pause()
                 return
             }
-            super.setPlayWhenReady(playWhenReady)
+            if (playWhenReady) {
+                onFadePlay(wrappedPlayer) { super.setPlayWhenReady(true) }
+            } else {
+                onFadePause(wrappedPlayer) { super.setPlayWhenReady(false) }
+            }
         }
 
         // The playhead belongs to the party while locked: it goes where the
@@ -8575,6 +8734,7 @@ class PlaybackService : MediaLibraryService() {
         override fun seekToPrevious() {
             if (locked()) return
             onUserIntent()
+            onCancelFades()
             if (cast.active) {
                 castPrevious()
                 return
@@ -8597,6 +8757,7 @@ class PlaybackService : MediaLibraryService() {
         override fun seekToDefaultPosition(mediaItemIndex: Int) {
             if (locked()) return
             onUserIntent()
+            onCancelFades()
             val wasPlaying = intentToPlay()
             super.seekToDefaultPosition(mediaItemIndex)
             settleAfterTrackChange(wasPlaying)
@@ -8690,6 +8851,7 @@ class PlaybackService : MediaLibraryService() {
         override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
             if (locked()) return
             onUserIntent()
+            onCancelFades()
             crossfade.onSkipRequested()
             if (mediaItemIndex !in 0 until wrappedPlayer.mediaItemCount) return
             // The track already on the receiver: a position in it is the
@@ -8726,6 +8888,7 @@ class PlaybackService : MediaLibraryService() {
         override fun seekToPreviousMediaItem() {
             if (locked()) return
             onUserIntent()
+            onCancelFades()
             crossfade.onSkipRequested()
             if (cast.active) {
                 castPrevious()
@@ -8739,6 +8902,7 @@ class PlaybackService : MediaLibraryService() {
         override fun seekToNextMediaItem() {
             if (locked()) return
             onUserIntent()
+            onCancelFades()
             crossfade.onSkipRequested()
             val wasPlaying = intentToPlay()
             wrappedPlayer.seekToNextMediaItem()
@@ -8748,6 +8912,7 @@ class PlaybackService : MediaLibraryService() {
         override fun seekToNext() {
             if (locked()) return
             onUserIntent()
+            onCancelFades()
             crossfade.onSkipRequested()
             val wasPlaying = intentToPlay()
             wrappedPlayer.seekToNext()
@@ -9647,18 +9812,70 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        private const val PAUSE_FADE_STEPS = 5
+        private const val PAUSE_FADE_STEP_MS = 10L
+        private const val PLAY_FADE_STEPS = 5
+        private const val PLAY_FADE_STEP_MS = 7L
+
+        fun isEffectivelyPlayingForWidget(): Boolean {
+            val s = currentService ?: return false
+            if (s.isFadingOutToPause) return false
+            val p = s.mediaSession?.player ?: s.player ?: return false
+            return p.playWhenReady && p.playbackState != Player.STATE_ENDED &&
+                (p.playbackState != Player.STATE_IDLE || p.playerError == null)
+        }
+
+        fun handleWidgetTransport(action: String): Boolean {
+            val s = currentService ?: return false
+            val sessionPlayer = s.mediaSession?.player ?: return false
+            if (sessionPlayer.mediaItemCount == 0) return false
+            when (action) {
+                com.music.bitchord.widget.MediaWidgetActions.ACTION_TOGGLE -> {
+                    if (s.isFadingOutToPause) {
+                        if (sessionPlayer.playbackState == Player.STATE_IDLE) sessionPlayer.prepare()
+                        sessionPlayer.play()
+                    } else if (sessionPlayer.playWhenReady) {
+                        sessionPlayer.pause()
+                    } else {
+                        if (sessionPlayer.playbackState == Player.STATE_ENDED) sessionPlayer.seekTo(0L)
+                        if (sessionPlayer.playbackState == Player.STATE_IDLE) sessionPlayer.prepare()
+                        sessionPlayer.play()
+                    }
+                    return true
+                }
+                com.music.bitchord.widget.MediaWidgetActions.ACTION_NEXT -> {
+                    sessionPlayer.seekToNextMediaItem()
+                    if (sessionPlayer.playbackState == Player.STATE_IDLE) sessionPlayer.prepare()
+                    return true
+                }
+                com.music.bitchord.widget.MediaWidgetActions.ACTION_PREVIOUS -> {
+                    sessionPlayer.seekToPreviousMediaItem()
+                    if (sessionPlayer.playbackState == Player.STATE_IDLE) sessionPlayer.prepare()
+                    return true
+                }
+                else -> return false
+            }
+        }
+
         fun play() {
-            (activeExoPlayer ?: com.music.bitchord.ui.player.AndroidPlayerHost.activeController)?.play()
+            (currentService?.mediaSession?.player ?: activeExoPlayer ?: com.music.bitchord.ui.player.AndroidPlayerHost.activeController)?.play()
         }
 
         fun pause() {
-            (activeExoPlayer ?: com.music.bitchord.ui.player.AndroidPlayerHost.activeController)?.pause()
+            (currentService?.mediaSession?.player ?: activeExoPlayer ?: com.music.bitchord.ui.player.AndroidPlayerHost.activeController)?.pause()
         }
 
         fun togglePlayPause() {
-            val mp = activeExoPlayer ?: com.music.bitchord.ui.player.AndroidPlayerHost.activeController
+            val s = currentService
+            val mp = s?.mediaSession?.player ?: activeExoPlayer ?: com.music.bitchord.ui.player.AndroidPlayerHost.activeController
             if (mp != null) {
-                if (mp.isPlaying) mp.pause() else mp.play()
+                if (s?.isFadingOutToPause == true) {
+                    mp.play()
+                } else if (mp.isPlaying) {
+                    mp.pause()
+                } else {
+                    mp.play()
+                }
             }
         }
 
