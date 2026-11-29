@@ -139,6 +139,8 @@ data class Song(
     val playbackSourceId: String? = null,
     /** Source folder URI or identifier for local device tracks. */
     val folderUri: String? = null,
+    /** International Standard Recording Code when known (e.g. from Spotify or lossless catalogues). */
+    val isrc: String? = null,
 ) {
     /** Legacy derived property: true if and only if [queueTier] is [QueueTier.AUTOPLAY]. */
     val fromAutoplay: Boolean get() = queueTier == QueueTier.AUTOPLAY

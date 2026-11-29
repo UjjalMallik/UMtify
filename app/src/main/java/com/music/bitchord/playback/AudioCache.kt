@@ -186,7 +186,7 @@ object AudioCache {
      * [StreamResolver][com.music.bitchord.data.innertube.StreamResolver]'s
      * extraction gate, which serialises what is left of that.
      */
-    private const val QUEUE_LOOKAHEAD = 1
+    private const val QUEUE_LOOKAHEAD = 2
 
     /** Spacing between queued resolves, so warming the queue never competes with the track actually playing. */
     private const val QUEUE_RESOLVE_STAGGER_MS = 500L

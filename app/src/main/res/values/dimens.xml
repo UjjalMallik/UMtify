@@ -23,25 +23,26 @@
     <dimen name="widget_pill_radius">24dp</dimen>
 
     <!--
-      The 2×2 square card: centered rounded-square artwork at top, centered title & artist
-      below, waveform & progress bar anchored closely above the 5-button transport row
-      (Prev | -10s | Play/Pause | +10s | Next; +/-10s auto-hidden when minWidth < 215dp).
+      The 3×2 card (capped at 250dp × 180dp): centered rounded-square artwork at top,
+      centered title & artist below, waveform & progress bar anchored closely above the
+      5-button transport row (Prev | -10s | Play/Pause | +10s | Next; +/-10s auto-hidden
+      when minWidth < 160dp).
     -->
-    <dimen name="widget_card_padding">12dp</dimen>
-    <dimen name="widget_card_art">60dp</dimen>
-    <dimen name="widget_card_art_corner">14dp</dimen>
+    <dimen name="widget_card_padding">8dp</dimen>
+    <dimen name="widget_card_art">50dp</dimen>
+    <dimen name="widget_card_art_corner">12dp</dimen>
     <dimen name="widget_card_art_rim">1dp</dimen>
-    <dimen name="widget_card_gap">8dp</dimen>
-    <dimen name="widget_card_wave_height">14dp</dimen>
-    <dimen name="widget_card_wave_gap">6dp</dimen>
+    <dimen name="widget_card_gap">6dp</dimen>
+    <dimen name="widget_card_wave_height">13dp</dimen>
+    <dimen name="widget_card_wave_gap">5dp</dimen>
     <dimen name="widget_card_seek_height">4dp</dimen>
     <dimen name="widget_card_seek_gap">3dp</dimen>
-    <dimen name="widget_card_transport">40dp</dimen>
-    <dimen name="widget_card_seek_btn">28dp</dimen>
-    <dimen name="widget_card_transport_gap">4dp</dimen>
-    <dimen name="widget_card_transport_top">7dp</dimen>
-    <dimen name="widget_card_prev">32dp</dimen>
-    <dimen name="widget_card_play">40dp</dimen>
+    <dimen name="widget_card_transport">42dp</dimen>
+    <dimen name="widget_card_seek_btn">24dp</dimen>
+    <dimen name="widget_card_transport_gap">2dp</dimen>
+    <dimen name="widget_card_transport_top">5dp</dimen>
+    <dimen name="widget_card_prev">28dp</dimen>
+    <dimen name="widget_card_play">36dp</dimen>
 
     <!--
       The 4×1 capsule: a 54dp tile and the track on the left, the three bubble

@@ -38,6 +38,7 @@ data class SpotifyTrack(
     val album: String?,
     val durationMs: Int,
     val imageUrl: String?,
+    val isrc: String? = null,
 )
 
 object SpotifyLibrary {
@@ -255,6 +256,8 @@ internal fun parseTrackPage(root: JsonObject): Triple<List<SpotifyTrack>, Int, I
             artist.jsonObject.obj("profile")?.str("name")?.takeIf { it.isNotBlank() }
         }.joinToString(", ")
         val album = data.obj("albumOfTrack")
+        val isrc = data.str("isrc")?.takeIf { it.isNotBlank() }
+            ?: data.obj("externalIds")?.str("isrc")?.takeIf { it.isNotBlank() }
         SpotifyTrack(
             id = uri.substringAfterLast(":"),
             title = title,
@@ -262,6 +265,7 @@ internal fun parseTrackPage(root: JsonObject): Triple<List<SpotifyTrack>, Int, I
             album = album?.str("name"),
             durationMs = data.obj("duration")?.int("totalMilliseconds") ?: 0,
             imageUrl = album?.obj("coverArt")?.arr("sources")?.lastUrl(),
+            isrc = isrc,
         )
     }
     return Triple(items, content.int("totalCount") ?: rawItems.size, rawItems.size)
@@ -279,6 +283,8 @@ internal fun parseLikedPage(root: JsonObject): Triple<List<SpotifyTrack>, Int, I
         if (title.isBlank()) return@mapNotNull null
         val uri = wrapper.str("_uri") ?: data.str("uri") ?: return@mapNotNull null
         val album = data.obj("albumOfTrack")
+        val isrc = data.str("isrc")?.takeIf { it.isNotBlank() }
+            ?: data.obj("externalIds")?.str("isrc")?.takeIf { it.isNotBlank() }
         SpotifyTrack(
             id = uri.substringAfterLast(":"),
             title = title,
@@ -288,6 +294,7 @@ internal fun parseLikedPage(root: JsonObject): Triple<List<SpotifyTrack>, Int, I
             album = album?.str("name"),
             durationMs = (data.obj("trackDuration") ?: data.obj("duration"))?.int("totalMilliseconds") ?: 0,
             imageUrl = album?.obj("coverArt")?.arr("sources")?.lastUrl(),
+            isrc = isrc,
         )
     }
     return Triple(items, tracks.int("totalCount") ?: rawItems.size, rawItems.size)

@@ -11,8 +11,16 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.io.OutputStream
+import java.util.Locale
 import kotlin.coroutines.coroutineContext
+
+internal class DownloadHttpException(val code: Int, message: String) : IllegalStateException(message)
+
+internal class InvalidFlacHeaderException(message: String) : IllegalStateException(message)
 
 /**
  * Pulls a resolved stream onto disk.
@@ -258,6 +266,139 @@ object Downloader {
         Log.d(TAG, "fetched ${written}B directly")
         written
     }
+
+    /**
+     * Downloads a direct audio URL into [partFile] with HTTP `Range: bytes=<downloaded>-` resume,
+     * rejecting HTML/JSON error pages, verifying `Content-Length` match, and checking the `fLaC`
+     * magic header (`0x66 0x4C 0x61 0x43`) for `.flac` files before rename/commit.
+     */
+    suspend fun fetchDirectToPart(
+        url: String,
+        headers: Map<String, String>,
+        partFile: File,
+        expectedExtension: String,
+        onProgress: (written: Long, total: Long) -> Unit,
+    ): Long = withContext(Dispatchers.IO) {
+        val safeUrl = com.music.bitchord.data.LosslessAudioProvider.forceHttps(url)
+        val existingBytes = if (partFile.exists()) partFile.length() else 0L
+        val reqBuilder = Request.Builder().url(safeUrl).apply {
+            if (headers.none { it.key.equals("User-Agent", ignoreCase = true) }) {
+                header("User-Agent", com.music.bitchord.data.LosslessAudioProvider.BROWSER_USER_AGENT)
+            }
+            headers.forEach { (name, value) -> header(name, value) }
+            if (existingBytes > 0L) {
+                header("Range", "bytes=$existingBytes-")
+            }
+        }
+
+        val response = downloadClient.newCall(reqBuilder.build()).execute()
+        var expectedTotal: Long? = null
+        var written = existingBytes
+
+        response.use { resp ->
+            val ct = resp.header("Content-Type")?.lowercase(Locale.ROOT).orEmpty()
+            if (ct.startsWith("text/html") ||
+                ct.startsWith("application/json") ||
+                ct.startsWith("application/xml") ||
+                ct.startsWith("text/plain")
+            ) {
+                partFile.delete()
+                throw InvalidFlacHeaderException("Unexpected non-audio response ($ct)")
+            }
+
+            if (resp.code == 416) {
+                val rangeTotal = resp.header("Content-Range")
+                    ?.substringAfter('/', "")
+                    ?.trim()
+                    ?.toLongOrNull()
+                if (rangeTotal != null && rangeTotal > 0L && existingBytes == rangeTotal) {
+                    expectedTotal = rangeTotal
+                    onProgress(existingBytes, rangeTotal)
+                } else {
+                    throw DownloadHttpException(416, "Download failed (HTTP 416)")
+                }
+            } else if (resp.code !in 200..299) {
+                throw DownloadHttpException(resp.code, "Download failed (HTTP ${resp.code})")
+            } else {
+                val body = resp.body ?: throw IOException("Download failed: empty response")
+                val appending = existingBytes > 0L && resp.code == 206
+                if (appending) {
+                    val rangeTotal = resp.header("Content-Range")
+                        ?.substringAfter('/', "")
+                        ?.trim()
+                        ?.toLongOrNull()
+                        ?.takeIf { it > 0L }
+                    val contentLen = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
+                    expectedTotal = rangeTotal ?: contentLen?.let { existingBytes + it }
+                } else {
+                    // Fresh transfer (offset 0) or server ignored Range (HTTP 200): start cleanly from 0.
+                    written = 0L
+                    expectedTotal = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
+                }
+
+                partFile.parentFile?.mkdirs()
+                FileOutputStream(partFile, appending).use { out ->
+                    val buffer = ByteArray(BUFFER_BYTES)
+                    val source = body.byteStream()
+                    var verifiedStart = appending && existingBytes >= 4L
+                    val isFlac = expectedExtension.equals("flac", ignoreCase = true)
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = source.read(buffer)
+                        if (read == -1) break
+                        if (!verifiedStart && isFlac && written == 0L && read >= 4) {
+                            if (!hasFlacMagic(buffer)) {
+                                out.close()
+                                partFile.delete()
+                                throw InvalidFlacHeaderException("Downloaded stream is not valid FLAC")
+                            }
+                            verifiedStart = true
+                        }
+                        out.write(buffer, 0, read)
+                        written += read
+                        expectedTotal?.let { t -> onProgress(written, t) }
+                    }
+                    out.flush()
+                }
+            }
+        }
+
+        val finalSize = partFile.length()
+        if (finalSize <= 0L) {
+            partFile.delete()
+            throw IOException("Download failed: nothing was sent")
+        }
+        val expected = expectedTotal
+        if (expected != null && expected > 0L && finalSize != expected) {
+            throw IOException("Download stopped at ${finalSize}B of $expected")
+        }
+        verifyAudioPartFile(partFile, expectedExtension)
+        Log.d(TAG, "fetched ${finalSize}B directly into ${partFile.name}")
+        finalSize
+    }
+
+    /** Verifies downloaded audio bytes are non-empty and `.flac` files start with `fLaC` (`0x66 0x4C 0x61 0x43`). */
+    fun verifyAudioPartFile(file: File, extension: String) {
+        if (!file.exists() || file.length() <= 0L) {
+            file.delete()
+            throw IOException("Downloaded file is empty")
+        }
+        if (extension.equals("flac", ignoreCase = true)) {
+            val head = ByteArray(4)
+            val read = runCatching { file.inputStream().use { it.read(head) } }.getOrDefault(0)
+            if (read < 4 || !hasFlacMagic(head)) {
+                file.delete()
+                throw InvalidFlacHeaderException("Downloaded FLAC failed fLaC header verification")
+            }
+        }
+    }
+
+    private fun hasFlacMagic(bytes: ByteArray): Boolean =
+        bytes.size >= 4 &&
+            bytes[0] == 0x66.toByte() &&
+            bytes[1] == 0x4C.toByte() &&
+            bytes[2] == 0x61.toByte() &&
+            bytes[3] == 0x43.toByte()
 
     /**
      * Verify that a source URL is a file in the container it advertised before

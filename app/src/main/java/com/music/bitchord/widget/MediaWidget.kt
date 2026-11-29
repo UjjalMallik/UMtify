@@ -6,8 +6,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import com.music.bitchord.R
@@ -281,7 +283,17 @@ abstract class MediaWidget : AppWidgetProvider() {
         ): RemoteViews {
             val views = RemoteViews(context.packageName, size.layout)
             art?.let { views.setImageViewBitmap(R.id.widget_art, it) }
-            face?.let { views.setImageViewBitmap(R.id.widget_glass, it) }
+            face?.let {
+                views.setImageViewBitmap(R.id.widget_glass, it)
+                views.setInt(R.id.widget_card, "setBackgroundResource", 0)
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                views.setViewLayoutWidth(R.id.widget_card, size.cardWidthDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(R.id.widget_card, size.cardHeightDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutWidth(R.id.widget_art, size.artSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(R.id.widget_art, size.artSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+            }
 
             val hasTrack = snapshot.hasTrack
             views.setTextViewText(
@@ -313,6 +325,7 @@ abstract class MediaWidget : AppWidgetProvider() {
             // and should behave like it.
             val open = MediaWidgetActions.openPlayer(context)
             views.setOnClickPendingIntent(R.id.widget_root, open)
+            views.setOnClickPendingIntent(R.id.widget_card, open)
             views.setOnClickPendingIntent(R.id.widget_art, open)
             views.setOnClickPendingIntent(R.id.widget_title, open)
 
@@ -325,6 +338,8 @@ abstract class MediaWidget : AppWidgetProvider() {
             views.setViewVisibility(R.id.widget_spacer_forward, seekVisibility)
             views.setViewVisibility(R.id.widget_spacer_left, outerSpacerVisibility)
             views.setViewVisibility(R.id.widget_spacer_right, outerSpacerVisibility)
+
+            applyResponsiveControlSizes(views, context, size.cardWidthDp, showSeekButtons)
 
             if (hasTrack) {
                 views.setImageAlpha(R.id.widget_toggle, ALPHA_ENABLED)
@@ -424,11 +439,79 @@ abstract class MediaWidget : AppWidgetProvider() {
 
         // ---- measuring ----
 
+        private fun applyResponsiveControlSizes(
+            views: RemoteViews,
+            context: Context,
+            cardWidthDp: Int,
+            showSeekButtons: Boolean,
+        ) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+            val density = context.resources.displayMetrics.density
+            fun dpToPx(dp: Float): Int = (dp * density).roundToInt()
+
+            val prevDp: Float
+            val seekDp: Float
+            val playDp: Float
+            val prevBubble: Int
+            val seekBubble: Int
+            val playBubble: Int
+            if (showSeekButtons && cardWidthDp >= 196) {
+                // Full 3×2 roomy spacing: 32 / 32 / 42 / 32 / 32 (170dp) + gaps fits <= 250dp cleanly.
+                prevDp = 32f
+                seekDp = 32f
+                playDp = 42f
+                prevBubble = R.drawable.widget_bubble_32
+                seekBubble = R.drawable.widget_bubble_32
+                playBubble = R.drawable.widget_bubble_42
+            } else if (showSeekButtons) {
+                // Compact 3×2 (160dp..195dp): vector bubbles 28 / 24 / 36 / 24 / 28 (140dp) prevent overflow.
+                prevDp = 28f
+                seekDp = 24f
+                playDp = 36f
+                prevBubble = R.drawable.widget_bubble_28
+                seekBubble = R.drawable.widget_bubble_24
+                playBubble = R.drawable.widget_bubble_36
+            } else if (cardWidthDp >= 132) {
+                prevDp = 32f
+                seekDp = 24f
+                playDp = 42f
+                prevBubble = R.drawable.widget_bubble_32
+                seekBubble = R.drawable.widget_bubble_24
+                playBubble = R.drawable.widget_bubble_42
+            } else {
+                prevDp = 28f
+                seekDp = 24f
+                playDp = 36f
+                prevBubble = R.drawable.widget_bubble_28
+                seekBubble = R.drawable.widget_bubble_24
+                playBubble = R.drawable.widget_bubble_36
+            }
+
+            fun sizeBubble(viewId: Int, dp: Float, bubbleRes: Int, iconPadDp: Float) {
+                views.setViewLayoutWidth(viewId, dp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(viewId, dp, TypedValue.COMPLEX_UNIT_DIP)
+                views.setInt(viewId, "setBackgroundResource", bubbleRes)
+                val pad = dpToPx(iconPadDp)
+                views.setViewPadding(viewId, pad, pad, pad, pad)
+            }
+
+            sizeBubble(R.id.widget_previous, prevDp, prevBubble, prevDp * 0.25f)
+            sizeBubble(R.id.widget_next, prevDp, prevBubble, prevDp * 0.25f)
+            sizeBubble(R.id.widget_toggle, playDp, playBubble, playDp * 0.26f)
+            if (showSeekButtons) {
+                sizeBubble(R.id.widget_rewind_10, seekDp, seekBubble, seekDp * 0.19f)
+                sizeBubble(R.id.widget_forward_10, seekDp, seekBubble, seekDp * 0.19f)
+            }
+        }
+
         private class WidgetSize(
             val layout: Int,
             val face: FaceSpec,
             val art: ArtSpec,
-            /** Whether width >= 215dp allows -10s and +10s seek buttons alongside Prev/Play/Next. */
+            val cardWidthDp: Int,
+            val cardHeightDp: Int,
+            val artSizeDp: Int,
+            /** Whether minWidth >= 160dp allows -10s and +10s seek buttons alongside Prev/Play/Next. */
             val showSeekButtons: Boolean,
             /** The spectrum view's width in px. */
             val waveWidthPx: Int,
@@ -444,11 +527,9 @@ abstract class MediaWidget : AppWidgetProvider() {
          * The size to draw this instance at, in bitmap pixels, and the glass
          * spec that places everything in it.
          *
-         * The options bundle reports a range, not a size: the smallest the host
-         * will make the widget in one orientation and the largest in the other.
-         * Portrait wants min-width and max-height, landscape the reverse. Read
-         * for the orientation in force now, so what is drawn matches what is on
-         * screen.
+         * Clamped cleanly at [MAX_CARD_WIDTH_DP] × [MAX_CARD_HEIGHT_DP] (3×2: 250dp × 180dp)
+         * and checks [AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH] for 5-button layout
+         * (>= 160dp shows Previous | -10s | Play/Pause | +10s | Next).
          */
         private fun measure(
             context: Context,
@@ -459,6 +540,8 @@ abstract class MediaWidget : AppWidgetProvider() {
             val options = runCatching { manager.getAppWidgetOptions(id) }.getOrNull()
             val landscape =
                 context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
+                ?.takeIf { it > 0 } ?: fallbackWidthDp
             val widthDp = options?.getInt(
                 if (landscape) {
                     AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH
@@ -474,21 +557,22 @@ abstract class MediaWidget : AppWidgetProvider() {
                 },
             )?.takeIf { it > 0 } ?: FALLBACK_HEIGHT_DP
 
+            val cardWidthDp = widthDp.coerceAtMost(MAX_CARD_WIDTH_DP)
+            val cardHeightDp = heightDp.coerceAtMost(MAX_CARD_HEIGHT_DP)
+            val showSeekButtons = minWidthDp >= SEEK_BUTTONS_MIN_WIDTH_DP
+
             val resources = context.resources
             val density = resources.displayMetrics.density
-            val rawWidth = widthDp * density
-            val rawHeight = heightDp * density
-            // Every widget update parcels this bitmap to the host, which keeps it
-            // for as long as the widget is on screen. Bounded so a tablet-sized
-            // instance can't hand over something absurd; at phone sizes it never
-            // binds.
+            val rawWidth = cardWidthDp * density
+            val rawHeight = cardHeightDp * density
             val longest = maxOf(rawWidth, rawHeight)
             val scale = if (longest > MAX_BITMAP_PX) MAX_BITMAP_PX / longest else 1f
             val widthPx = (rawWidth * scale).roundToInt().coerceAtLeast(1)
             val heightPx = (rawHeight * scale).roundToInt().coerceAtLeast(1)
 
             val padPx = resources.getDimensionPixelSize(R.dimen.widget_card_padding)
-            val artPx = resources.getDimensionPixelSize(R.dimen.widget_card_art)
+            val artSizeDp = if (cardHeightDp < 155) COMPACT_ART_DP else FULL_ART_DP
+            val artPx = (artSizeDp * density).roundToInt().coerceAtLeast(1)
             val innerPx = (rawWidth - 2 * padPx).roundToInt().coerceAtLeast(1)
             return WidgetSize(
                 layout = R.layout.widget_media_compact,
@@ -507,7 +591,10 @@ abstract class MediaWidget : AppWidgetProvider() {
                     cornerPx = resources.getDimension(R.dimen.widget_card_art_corner),
                     rimPx = resources.getDimension(R.dimen.widget_card_art_rim),
                 ),
-                showSeekButtons = widthDp >= SEEK_BUTTONS_MIN_WIDTH_DP,
+                cardWidthDp = cardWidthDp,
+                cardHeightDp = cardHeightDp,
+                artSizeDp = artSizeDp,
+                showSeekButtons = showSeekButtons,
                 waveWidthPx = innerPx,
                 waveHeightPx = resources.getDimensionPixelSize(R.dimen.widget_card_wave_height),
                 waveBars = CARD_WAVE_BARS,
@@ -564,17 +651,22 @@ abstract class MediaWidget : AppWidgetProvider() {
         private const val ALPHA_DISABLED = 90
 
         /** Width threshold (dp) below which -10s/+10s hide to keep Prev/Play/Next centered. */
-        private const val SEEK_BUTTONS_MIN_WIDTH_DP = 215
+        private const val SEEK_BUTTONS_MIN_WIDTH_DP = 160
+
+        private const val MAX_CARD_WIDTH_DP = 250
+        private const val MAX_CARD_HEIGHT_DP = 180
+        private const val FULL_ART_DP = 50
+        private const val COMPACT_ART_DP = 36
 
         /** The spectrum's alpha while nothing is playing — fully gone. */
         private const val ALPHA_HIDDEN = 0
     }
 }
 
-/** Grid spans, by the launcher's own arithmetic: a span of n cells is 70n − 30 dp. */
-private const val SQUARE_WIDTH_DP = 110
+/** Grid spans, by the launcher's own arithmetic: a span of n cells is 70n − 30 dp (3×2 = 180dp). */
+private const val SQUARE_WIDTH_DP = 180
 
-private const val FALLBACK_HEIGHT_DP = 110
+private const val FALLBACK_HEIGHT_DP = 160
 
 /** The 2×2 entry in the picker. See `res/xml/widget_media_square.xml`. */
 class MediaWidgetSquare : MediaWidget() {

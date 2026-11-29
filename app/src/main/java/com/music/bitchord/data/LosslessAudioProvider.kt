@@ -260,6 +260,7 @@ object LosslessAudioProvider {
         val durationSec: Int,
         val quality: String,
         val score: Int,
+        val isrc: String? = null,
     )
 
     fun clearMemoryCache() {
@@ -268,15 +269,27 @@ object LosslessAudioProvider {
         }
     }
 
+    /** Drops any cached FLAC result for [title] / [artist] so an expired URL is re-fetched cleanly. */
+    fun evictTrack(title: String, artist: String) {
+        if (title.isBlank()) return
+        val prefix = "${title.trim().lowercase(Locale.ROOT)}|${artist.trim().lowercase(Locale.ROOT)}|"
+        synchronized(memoryCache) {
+            memoryCache.snapshot().keys.forEach { key ->
+                if (key.startsWith(prefix)) memoryCache.remove(key)
+            }
+        }
+    }
+
     suspend fun resolveLosslessTrack(
         title: String,
         artist: String,
         durationSec: Int? = null,
         preferredQuality: String? = null,
-        timeoutMs: Long = 1800L,
+        timeoutMs: Long = 2500L,
         endpointsOverride: List<String>? = null,
         sourceLabel: String? = null,
         forDownload: Boolean = false,
+        isrc: String? = null,
     ): LosslessStreamResult? = withContext(Dispatchers.IO) {
         if (title.isBlank()) return@withContext null
         val addonAllowed = if (forDownload) {
@@ -290,6 +303,7 @@ object LosslessAudioProvider {
         }
         val qualityTier = preferredQuality ?: if (AppSettings.losslessQualityTier.value == "LOSSLESS") "LOSSLESS" else "HI_RES_LOSSLESS"
         val scopeTag = sourceLabel ?: endpointsOverride?.firstOrNull() ?: "auto"
+        val effectiveIsrc = isrc?.takeIf { it.isNotBlank() } ?: cachedIsrcFor(title, artist)
         val cacheKey = "${title.trim().lowercase(Locale.ROOT)}|${artist.trim().lowercase(Locale.ROOT)}|$qualityTier|$scopeTag"
         synchronized(memoryCache) {
             val cached = memoryCache.get(cacheKey)
@@ -325,7 +339,18 @@ object LosslessAudioProvider {
                 probeEndpoints.forEach { ep ->
                     launch {
                         try {
-                            val res = probeSingleMirror(ep, encodedQuery, normTitle, normArtist, durationSec, qualityTier, sourceLabel, cleanedTitle, cleanedArtist)
+                            val res = probeSingleMirror(
+                                endpoint = ep,
+                                encodedQuery = encodedQuery,
+                                normTitle = normTitle,
+                                normArtist = normArtist,
+                                durationSec = durationSec,
+                                qualityTier = qualityTier,
+                                sourceLabel = sourceLabel,
+                                rawTitle = cleanedTitle,
+                                rawArtist = cleanedArtist,
+                                targetIsrc = effectiveIsrc,
+                            )
                             if (res != null && atomicFinished.compareAndSet(false, true)) {
                                 if (endpointsOverride == null) lastHealthyEndpoint = ep
                                 if (!sourceLabel.isNullOrBlank()) {
@@ -622,36 +647,40 @@ object LosslessAudioProvider {
         sourceLabel: String? = null,
         rawTitle: String = normTitle,
         rawArtist: String = normArtist,
+        targetIsrc: String? = null,
     ): LosslessStreamResult? {
         val start = System.currentTimeMillis()
-        val candidate = searchCandidates(endpoint, encodedQuery, normTitle, normArtist, durationSec, rawTitle, rawArtist)
-        if (candidate == null) {
+        val candidates = searchAllCandidates(
+            endpoint,
+            encodedQuery,
+            normTitle,
+            normArtist,
+            durationSec,
+            rawTitle,
+            rawArtist,
+            targetIsrc,
+        ).take(2)
+        if (candidates.isEmpty()) {
             recordMirrorFailure(endpoint)
             return null
         }
-        val streamResult = fetchStream(endpoint, candidate.id, qualityTier, sourceLabel)
-        if (streamResult == null) {
-            recordMirrorFailure(endpoint)
-            return null
+        // Strict FLAC order: Hi-Res 24-bit first -> 16-bit Lossless -> FLAC alias, never AAC/lossy.
+        val tiers = when (qualityTier.uppercase(Locale.ROOT)) {
+            "LOSSLESS", "FLAC" -> listOf("LOSSLESS", "FLAC")
+            else -> listOf("HI_RES_LOSSLESS", "LOSSLESS", "FLAC")
         }
-        if (isStreamUrlPlayable(streamResult.streamUrl)) {
-            recordMirrorSuccess(endpoint, System.currentTimeMillis() - start)
-            return streamResult
-        } else {
-            recordMirrorFailure(endpoint)
-            return null
+        for (candidate in candidates) {
+            for (tier in tiers) {
+                val streamResult = fetchStream(endpoint, candidate.id, tier, sourceLabel) ?: continue
+                if (isStreamUrlPlayable(streamResult.streamUrl)) {
+                    recordMirrorSuccess(endpoint, System.currentTimeMillis() - start)
+                    return streamResult
+                }
+            }
         }
+        recordMirrorFailure(endpoint)
+        return null
     }
-
-    private fun searchCandidates(
-        endpoint: String,
-        encodedQuery: String,
-        normTitle: String,
-        normArtist: String,
-        targetDurationSec: Int?,
-        rawTitle: String = normTitle,
-        rawArtist: String = normArtist,
-    ): TrackCandidate? = searchAllCandidates(endpoint, encodedQuery, normTitle, normArtist, targetDurationSec, rawTitle, rawArtist).firstOrNull()
 
     private fun searchAllCandidates(
         endpoint: String,
@@ -661,6 +690,7 @@ object LosslessAudioProvider {
         targetDurationSec: Int?,
         rawTitle: String = normTitle,
         rawArtist: String = normArtist,
+        targetIsrc: String? = null,
     ): List<TrackCandidate> {
         val base = forceHttps(endpoint.trimEnd('/'))
         val searchUrls = listOf(
@@ -683,7 +713,7 @@ object LosslessAudioProvider {
             val body = response.use { if (it.isSuccessful) it.body?.string() else null } ?: continue
             val trimmed = body.trim()
             if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) continue
-            val candidates = parseSearchResults(trimmed, normTitle, normArtist, targetDurationSec, rawTitle, rawArtist)
+            val candidates = parseSearchResults(trimmed, normTitle, normArtist, targetDurationSec, rawTitle, rawArtist, targetIsrc)
             if (candidates.isNotEmpty()) {
                 return candidates.sortedByDescending { it.score }
             }
@@ -700,7 +730,7 @@ object LosslessAudioProvider {
             val deezerResponse = runCatching { httpClient.newCall(deezerRequest).execute() }.getOrNull()
             val deezerBody = deezerResponse?.use { if (it.isSuccessful) it.body?.string() else null }
             if (deezerBody != null) {
-                val deezerCandidates = parseSearchResults(deezerBody, normTitle, normArtist, targetDurationSec, rawTitle, rawArtist)
+                val deezerCandidates = parseSearchResults(deezerBody, normTitle, normArtist, targetDurationSec, rawTitle, rawArtist, targetIsrc)
                 if (deezerCandidates.isNotEmpty()) {
                     return deezerCandidates.sortedByDescending { it.score }
                 }
@@ -717,6 +747,7 @@ object LosslessAudioProvider {
         targetDurationSec: Int?,
         rawTitle: String = normTitle,
         rawArtist: String = normArtist,
+        targetIsrc: String? = null,
     ): List<TrackCandidate> {
         val list = mutableListOf<TrackCandidate>()
         runCatching {
@@ -826,18 +857,25 @@ object LosslessAudioProvider {
                     normArtist.isBlank()
                 }
 
+                val isrcMatched = !targetIsrc.isNullOrBlank() &&
+                    !isrc.isNullOrBlank() &&
+                    targetIsrc.replace("-", "").equals(isrc.replace("-", ""), ignoreCase = true)
+
                 // When resolving a specific track (normArtist present), strictly discard any candidate
-                // that fails title match OR fails primary artist match (never match on artist + duration alone).
-                if (normArtist.isNotBlank() && (!strongTitleMatch || !artistAgreed)) {
+                // that fails title match OR fails primary artist match (unless exact ISRC matches).
+                if (!isrcMatched && normArtist.isNotBlank() && (!strongTitleMatch || !artistAgreed)) {
                     continue
                 }
-                if (normArtist.isBlank() && normTitle.isNotBlank() && !strongTitleMatch &&
+                if (!isrcMatched && normArtist.isBlank() && normTitle.isNotBlank() && !strongTitleMatch &&
                     !cNormTitle.contains(normTitle) && !(cNormTitle.length >= 4 && normTitle.contains(cNormTitle))
                 ) {
                     continue
                 }
 
                 var score = 0
+                if (isrcMatched) {
+                    score += 80
+                }
                 if (exactNorm) {
                     score += 60
                 } else if (allPrimaryWordsMatch || wordOverlapRatio >= 0.80) {
@@ -870,7 +908,7 @@ object LosslessAudioProvider {
                     score += 10
                 }
 
-                list.add(TrackCandidate(id, title, artist, duration, quality, score))
+                list.add(TrackCandidate(id, title, artist, duration, quality, score, isrc))
             }
         }
         return list
@@ -1041,6 +1079,9 @@ object LosslessAudioProvider {
             val statedCodec = dataObj.optString("codec")
                 .ifBlank { dataObj.optString("mimeType") }
                 .lowercase(Locale.ROOT)
+            val statedBitrateRaw = dataObj.optInt("bitrate", 0).let {
+                if (it > 3_000) it / 1000 else it
+            }
 
             if (streamUrl != null && streamUrl.startsWith("http", ignoreCase = true)) {
                 streamUrl = forceHttps(streamUrl)
@@ -1049,14 +1090,18 @@ object LosslessAudioProvider {
                     pathLower.endsWith(".aac") ||
                     pathLower.endsWith(".opus") ||
                     pathLower.endsWith(".ogg") ||
-                    pathLower.endsWith(".webm")
+                    pathLower.endsWith(".webm") ||
+                    ((pathLower.endsWith(".m4a") || pathLower.endsWith(".mp4")) &&
+                        !statedCodec.contains("alac") && !statedCodec.contains("flac"))
                 val explicitlyLossyCodec = statedCodec.contains("mp3") ||
                     statedCodec.contains("mpeg") ||
                     statedCodec.contains("aac") ||
+                    statedCodec.contains("mp4a") ||
                     statedCodec.contains("opus") ||
                     statedCodec.contains("vorbis")
-                val explicitlyLossyQuality = statedQuality in setOf("LOW", "MEDIUM", "NORMAL", "HIGH", "320", "128", "96") &&
-                    !pathLower.endsWith(".flac")
+                val explicitlyLossyQuality = (statedQuality in setOf("LOW", "MEDIUM", "NORMAL", "HIGH", "320", "256", "192", "128", "96") ||
+                    statedBitrateRaw in 1..449) &&
+                    !pathLower.endsWith(".flac") && !statedCodec.contains("flac")
                 if (explicitlyLossyExt || explicitlyLossyCodec || explicitlyLossyQuality) {
                     return@runCatching null
                 }

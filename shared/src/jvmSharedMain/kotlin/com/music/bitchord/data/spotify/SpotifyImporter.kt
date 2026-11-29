@@ -27,6 +27,9 @@ import java.util.concurrent.atomic.AtomicInteger
 data class SpotifyImportTrack(
     val title: String,
     val artist: String,
+    val album: String? = null,
+    val durationMs: Int = 0,
+    val isrc: String? = null,
 )
 
 /** The result of fetching and resolving a Spotify playlist's tracks. */
@@ -128,8 +131,20 @@ object SpotifyImporter {
                         it.jsonObject["name"]?.jsonPrimitive?.content.orEmpty()
                     }
                     ?: ""
+                val durationMs = obj["duration"]?.jsonPrimitive?.content?.toIntOrNull()
+                    ?: obj["durationMs"]?.jsonPrimitive?.content?.toIntOrNull()
+                    ?: 0
+                val isrc = obj["isrc"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+                    ?: obj["externalIds"]?.jsonObject?.get("isrc")?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
                 if (title.isNotBlank()) {
-                    tracks.add(SpotifyImportTrack(title = title.trim(), artist = subtitle.trim()))
+                    tracks.add(
+                        SpotifyImportTrack(
+                            title = title.trim(),
+                            artist = subtitle.trim(),
+                            durationMs = durationMs,
+                            isrc = isrc,
+                        ),
+                    )
                 }
             }
 
@@ -166,15 +181,29 @@ object SpotifyImporter {
             ?.filterIsInstance<SearchResult.Track>()
             ?.map { it.song }
             .orEmpty()
-        return TrackMatcher.best(
+        val matched = TrackMatcher.best(
             candidates,
             TrackMatcher.Target(
                 title = track.title,
                 artist = track.artist,
                 durationSec = track.durationMs.takeIf { it > 0 }?.div(1000),
                 album = track.album,
+                isrc = track.isrc,
             ),
-        ) ?: candidates.firstOrNull()
+        ) ?: candidates.firstOrNull() ?: return null
+        // Preserve canonical Spotify title/artist/album/ISRC so lossless matching hits the exact track as Downloads.
+        val cleanTitle = track.title.trim().takeIf { it.isNotBlank() }
+        val cleanArtist = track.artist.trim().takeIf { it.isNotBlank() }
+        val durationText = matched.durationText ?: track.durationMs.takeIf { it > 0 }?.let { ms ->
+            "%d:%02d".format(java.util.Locale.ROOT, ms / 60000, ms / 1000 % 60)
+        }
+        return matched.copy(
+            title = cleanTitle ?: matched.title,
+            artist = cleanArtist ?: matched.artist,
+            durationText = durationText,
+            albumName = matched.albumName?.takeIf { it.isNotBlank() } ?: track.album,
+            isrc = track.isrc?.takeIf { it.isNotBlank() } ?: matched.isrc,
+        )
     }
 
     /** Tracks the embed page lists before it cuts off. */
@@ -222,7 +251,20 @@ object SpotifyImporter {
                     ?.mapNotNull { it.jsonObject["profile"]?.jsonObject?.get("name")?.jsonPrimitive?.content }
                     ?.joinToString(", ")
                     .orEmpty()
-                out.add(SpotifyImportTrack(title = title, artist = artist))
+                val album = data["albumOfTrack"]?.jsonObject?.get("name")?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+                val durationMs = (data["trackDuration"] ?: data["duration"])?.jsonObject
+                    ?.get("totalMilliseconds")?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+                val isrc = data["isrc"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+                    ?: data["externalIds"]?.jsonObject?.get("isrc")?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+                out.add(
+                    SpotifyImportTrack(
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        durationMs = durationMs,
+                        isrc = isrc,
+                    ),
+                )
             }
             val total = content["totalCount"]?.jsonPrimitive?.content?.toIntOrNull() ?: break
             offset += items.size
@@ -247,9 +289,35 @@ object SpotifyImporter {
             async(Dispatchers.IO) {
                 semaphore.withPermit {
                     val query = "${track.title} ${track.artist}".trim()
-                    val searchResult = YtMusicRepository.search(query, SearchFilter.SONGS).getOrNull()
-                    val matchedSong = searchResult?.filterIsInstance<SearchResult.Track>()
-                        ?.firstOrNull()?.song
+                    val candidates = YtMusicRepository.search(query, SearchFilter.SONGS).getOrNull()
+                        ?.filterIsInstance<SearchResult.Track>()
+                        ?.map { it.song }
+                        .orEmpty()
+                    val best = TrackMatcher.best(
+                        candidates,
+                        TrackMatcher.Target(
+                            title = track.title,
+                            artist = track.artist,
+                            durationSec = track.durationMs.takeIf { it > 0 }?.div(1000),
+                            album = track.album,
+                            isrc = track.isrc,
+                        ),
+                    ) ?: candidates.firstOrNull()
+
+                    val matchedSong = best?.let { song ->
+                        val cleanTitle = track.title.trim().takeIf { it.isNotBlank() }
+                        val cleanArtist = track.artist.trim().takeIf { it.isNotBlank() }
+                        val durationText = song.durationText ?: track.durationMs.takeIf { it > 0 }?.let { ms ->
+                            "%d:%02d".format(java.util.Locale.ROOT, ms / 60000, ms / 1000 % 60)
+                        }
+                        song.copy(
+                            title = cleanTitle ?: song.title,
+                            artist = cleanArtist ?: song.artist,
+                            durationText = durationText,
+                            albumName = song.albumName?.takeIf { it.isNotBlank() } ?: track.album,
+                            isrc = track.isrc?.takeIf { it.isNotBlank() } ?: song.isrc,
+                        )
+                    }
 
                     val done = completedCount.incrementAndGet()
                     onProgress(done, total)

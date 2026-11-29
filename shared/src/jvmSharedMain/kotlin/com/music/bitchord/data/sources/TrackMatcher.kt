@@ -52,6 +52,8 @@ object TrackMatcher {
         val isExplicit: Boolean? = null,
         /** Music-video timing includes visual intros/outros that catalogue audio omits. */
         val isVideo: Boolean = false,
+        /** International Standard Recording Code when known (speeds up exact catalogue matching). */
+        val isrc: String? = null,
     )
 
     fun targetOf(song: Song) = Target(
@@ -61,6 +63,7 @@ object TrackMatcher {
         song.albumName,
         song.isExplicit,
         song.isVideo,
+        song.isrc,
     )
 
     // ── Asking ──────────────────────────────────────────────────────────────
@@ -269,8 +272,16 @@ object TrackMatcher {
             }
             ?: return null
         val explicit = explicitScore(target.isExplicit, candidate.isExplicit) ?: return null
+        val isrcBonus = if (!target.isrc.isNullOrBlank() &&
+            !candidate.isrc.isNullOrBlank() &&
+            target.isrc.replace("-", "").equals(candidate.isrc.replace("-", ""), ignoreCase = true)
+        ) {
+            500
+        } else {
+            0
+        }
         return BASE + artist + duration + albumScore(target.album, candidate.albumName) + explicit +
-                contextScore(wanted, got)
+                contextScore(wanted, got) + isrcBonus
     }
 
     /**

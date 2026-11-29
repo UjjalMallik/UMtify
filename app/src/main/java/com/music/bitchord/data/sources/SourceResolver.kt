@@ -74,12 +74,27 @@ object SourceResolver {
         if (title.isBlank() || streams.isEmpty()) return
         val key = umtifyCacheKey(title, artist)
         if (key == "|") return
-        val usable = streams.filter { it.url.isNotBlank() && (it.format.isLossless == true || it.format.isDolbyAtmos || it.format.kbps == null) }
+        val usable = streams.filter {
+            it.url.isNotBlank() && (
+                it.format.isLossless == true ||
+                    it.format.isDolbyAtmos ||
+                    (it.format.codec == null && it.format.kbps == null)
+                )
+        }
         if (usable.isEmpty()) return
         umtifyStreamCache.compute(key) { _, prev ->
             val now = System.currentTimeMillis()
             val prevFresh = prev?.takeIf { now - it.cachedAtMs < UMTIFY_STREAM_CACHE_TTL_MS }?.streams.orEmpty()
-            val merged = (usable + prevFresh).distinctBy { it.url }.take(6)
+            val merged = (usable + prevFresh)
+                .distinctBy { it.url }
+                .sortedWith { a, b ->
+                    when {
+                        isBetter(a.format, b.format) -> -1
+                        isBetter(b.format, a.format) -> 1
+                        else -> 0
+                    }
+                }
+                .take(6)
             CachedUMtifyEntry(streams = merged, cachedAtMs = now)
         }
         if (umtifyStreamCache.size > 160) {
@@ -90,6 +105,13 @@ object SourceResolver {
 
     fun rememberUMtifyStream(title: String, artist: String, stream: SourceStream) {
         rememberUMtifyStreams(title, artist, listOf(stream))
+    }
+
+    /** Drops any cached UMtify streams for [title] / [artist] so expired download/stream URLs re-resolve cleanly. */
+    fun evictTrackFromCache(title: String, artist: String) {
+        if (title.isBlank()) return
+        val key = umtifyCacheKey(title, artist)
+        umtifyStreamCache.remove(key)
     }
 
     /** Evicts cached streams belonging to a disabled source so it stops serving immediately. */
@@ -244,6 +266,7 @@ object SourceResolver {
         album = uri.getQueryParameter("l"),
         isExplicit = uri.getQueryParameter("e")?.let { it == "1" },
         isVideo = uri.getQueryParameter("m") == "1",
+        isrc = uri.getQueryParameter("i")?.ifBlank { null },
     )
 
     /**
@@ -363,9 +386,10 @@ object SourceResolver {
             }
         }
 
-        // Give Lossless / UMtify a 3.5-second fast-fail budget for responsive stream opening
-        // (next queue tracks are pre-fetched in background and cached for 15 minutes); keep 2.5s otherwise.
-        val timeoutMs = if (wantsLossless && active.any { it.kind.canServeLossless || it is AddonSource }) 3500L else 2500L
+        // Give Lossless / UMtify a 2.5-second fast-fail budget for responsive stream opening
+        // (next queue tracks are pre-fetched in background and cached for 15 minutes).
+        val losslessBackupEnabled = wantsLossless && SourceRegistry.isAnyAddonEnabledForStreaming()
+        val timeoutMs = if (wantsLossless && active.any { it.kind.canServeLossless || it is AddonSource }) 2_500L else 2_000L
         val resolved = withTimeoutOrNull(timeoutMs) {
             coroutineScope {
                 val candidateSources = if (wantsLossless) {
@@ -377,20 +401,64 @@ object SourceResolver {
                 } else {
                     active
                 }
-                if (candidateSources.isEmpty()) return@coroutineScope null
+                if (candidateSources.isEmpty() && !losslessBackupEnabled) return@coroutineScope null
 
-                val winner = bestAcross(candidateSources, target, request)
-                winner?.let { (source, stream) ->
-                    val tagged = stream.copy(sourceName = source.displayName)
-                    if (source is AddonSource && tagged.format.isLossless == true) {
+                val backupDeferred = if (losslessBackupEnabled) {
+                    async(Dispatchers.IO) {
+                        runCatching {
+                            LosslessAudioProvider.resolveLosslessTrack(
+                                title = target.title,
+                                artist = target.artist,
+                                durationSec = target.durationSec,
+                                timeoutMs = 2_500L,
+                                isrc = target.isrc,
+                            )
+                        }.getOrNull()?.takeIf { it.streamUrl.isNotBlank() }?.let {
+                            SourceStream(
+                                url = it.streamUrl,
+                                format = StreamFormat(
+                                    codec = "flac",
+                                    bitDepth = it.bitDepth,
+                                    sampleRateHz = it.sampleRate,
+                                ),
+                                headers = mapOf("User-Agent" to LosslessAudioProvider.BROWSER_USER_AGENT),
+                                sourceName = it.sourceName,
+                            )
+                        }
+                    }
+                } else {
+                    null
+                }
+
+                val winner = if (candidateSources.isNotEmpty()) {
+                    bestAcross(candidateSources, target, request)?.let { (source, stream) ->
+                        stream.copy(sourceName = stream.sourceName ?: source.displayName)
+                    }
+                } else {
+                    null
+                }
+
+                val bestStream = if (winner != null && (winner.format.isLossless == true || winner.format.isDolbyAtmos)) {
+                    backupDeferred?.cancel()
+                    winner
+                } else {
+                    val backup = backupDeferred?.await()
+                    when {
+                        backup != null && winner != null -> if (isBetter(backup.format, winner.format)) backup else winner
+                        backup != null -> backup
+                        else -> winner
+                    }
+                }
+
+                bestStream?.also { tagged ->
+                    if (tagged.format.isLossless == true || tagged.format.isDolbyAtmos) {
                         rememberUMtifyStream(target.title, target.artist, tagged)
                     }
                     TrackLog.d(
                         TAG,
-                        "substituted: '${target.title}' served by ${source.displayName} over YouTube" +
+                        "substituted: '${target.title}' served by ${tagged.sourceName ?: "Provider"} over YouTube" +
                             " at ${tagged.format.summary}" + if (tagged.belowRequest) " (below request)" else "",
                     )
-                    tagged
                 }
             }
         }
@@ -558,32 +626,85 @@ object SourceResolver {
         // Thirteen seconds of a 143-second track played at the wrong bitrate,
         // and the seam then landed mid-song rather than near its start. Raced,
         // the same swap happens inside a second.
-        val (source, chosen) = bestAcross(
-            rankedAbove(youtube.configId, active).filterNot { it.configId == servedBy },
-            target,
-            request,
-            waitForAll = true,
-            strictLength = true,
-            requireSharedArtist = true,
-        ) { candidate, stream ->
-            worthSwapping(stream.format, playing).also { worth ->
-                // Named rather than skipped silently. This is the one refusal
-                // in the upgrade path that discards a stream already found,
-                // matched and length-checked, and a silent skip reads in the log
-                // exactly like a source having nothing — which is how a null
-                // [playing] came to quietly turn the whole cached-track path
-                // lossless-only for a while without leaving a trace.
-                if (!worth) {
-                    TrackLog.d(
-                        TAG,
-                        "${candidate.displayName}'s ${stream.format.summary} isn't worth swapping " +
-                            "'${target.title}' off ${playing?.summary ?: "an unmeasured stream"}",
-                    )
+        val backupEnabled = request is StreamRequest.Lossless &&
+            playing?.isLossless != true &&
+            SourceRegistry.isAnyAddonEnabledForStreaming()
+        return coroutineScope {
+            val backupDeferred = if (backupEnabled) {
+                async(Dispatchers.IO) {
+                    runCatching {
+                        LosslessAudioProvider.resolveLosslessTrack(
+                            title = target.title,
+                            artist = target.artist,
+                            durationSec = target.durationSec,
+                            timeoutMs = 4_500L,
+                            isrc = target.isrc,
+                        )
+                    }.getOrNull()?.takeIf { it.streamUrl.isNotBlank() }?.let {
+                        SourceStream(
+                            url = it.streamUrl,
+                            format = StreamFormat(
+                                codec = "flac",
+                                bitDepth = it.bitDepth,
+                                sampleRateHz = it.sampleRate,
+                            ),
+                            headers = mapOf("User-Agent" to LosslessAudioProvider.BROWSER_USER_AGENT),
+                            durationSec = target.durationSec,
+                            sourceName = it.sourceName,
+                        )
+                    }
+                }
+            } else {
+                null
+            }
+
+            val sourceWinner = bestAcross(
+                rankedAbove(youtube.configId, active).filterNot { it.configId == servedBy },
+                target,
+                request,
+                waitForAll = true,
+                strictLength = true,
+                requireSharedArtist = true,
+            ) { candidate, stream ->
+                worthSwapping(stream.format, playing).also { worth ->
+                    // Named rather than skipped silently. This is the one refusal
+                    // in the upgrade path that discards a stream already found,
+                    // matched and length-checked, and a silent skip reads in the log
+                    // exactly like a source having nothing — which is how a null
+                    // [playing] came to quietly turn the whole cached-track path
+                    // lossless-only for a while without leaving a trace.
+                    if (!worth) {
+                        TrackLog.d(
+                            TAG,
+                            "${candidate.displayName}'s ${stream.format.summary} isn't worth swapping " +
+                                "'${target.title}' off ${playing?.summary ?: "an unmeasured stream"}",
+                        )
+                    }
+                }
+            }?.let { (source, stream) ->
+                stream.copy(sourceName = stream.sourceName ?: source.displayName)
+            }
+
+            val best = if (sourceWinner != null && (sourceWinner.format.isLossless == true || sourceWinner.format.isDolbyAtmos)) {
+                backupDeferred?.cancel()
+                sourceWinner
+            } else {
+                val backup = backupDeferred?.await()
+                if (backup != null && worthSwapping(backup.format, playing)) {
+                    if (sourceWinner == null || isBetter(backup.format, sourceWinner.format)) backup else sourceWinner
+                } else {
+                    sourceWinner
                 }
             }
-        } ?: return null
-        TrackLog.d(TAG, "upgrade found: '${target.title}' at ${chosen.format.summary} from ${source.displayName}")
-        return chosen
+
+            if (best != null) {
+                if (best.format.isLossless == true || best.format.isDolbyAtmos) {
+                    rememberUMtifyStream(target.title, target.artist, best)
+                }
+                TrackLog.d(TAG, "upgrade found: '${target.title}' at ${best.format.summary} from ${best.sourceName ?: "Source"}")
+            }
+            best
+        }
     }
 
     /**
@@ -1028,18 +1149,29 @@ object SourceResolver {
         strictLength: Boolean = false,
         requireSharedArtist: Boolean = false,
     ): SourceStream? {
+        val wantsLossless = request is StreamRequest.Lossless
+        var bestFallback: SourceStream? = null
         for (query in TrackMatcher.queries(target)) {
             val candidates = attempt(source) {
-                source.search(
-                    query,
-                    limit = MATCH_CANDIDATES,
-                    waitForAll = waitForAll,
-                    // The search and the stream are one question here: a
-                    // catalogue that files its rows by tier should describe
-                    // them at the tier this is about to ask for.
-                    request = request,
-                )
-            } ?: return null
+                if (source is AddonSource) {
+                    source.searchWithIsrc(
+                        query = query,
+                        limit = MATCH_CANDIDATES,
+                        request = request,
+                        isrc = target.isrc,
+                    )
+                } else {
+                    source.search(
+                        query,
+                        limit = MATCH_CANDIDATES,
+                        waitForAll = waitForAll,
+                        // The search and the stream are one question here: a
+                        // catalogue that files its rows by tier should describe
+                        // them at the tier this is about to ask for.
+                        request = request,
+                    )
+                }
+            } ?: return bestFallback
             var matches = TrackMatcher.ranked(candidates, target)
             if (requireSharedArtist) {
                 matches = matches.filter { TrackMatcher.sharesArtist(target.artist, it.artist) }
@@ -1078,9 +1210,13 @@ object SourceResolver {
                 matches = matches.filter { TrackMatcher.withinSeconds(it, target, UPGRADE_DRIFT_SEC) }
             }
             if (matches.isEmpty()) continue
-            return streamBest(source, matches, target, request)
+            val chosen = streamBest(source, matches, target, request) ?: continue
+            if (!wantsLossless || !chosen.belowRequest) {
+                return chosen
+            }
+            bestFallback = betterOf(bestFallback, chosen)
         }
-        return null
+        return bestFallback
     }
 
     /**
@@ -1149,9 +1285,15 @@ object SourceResolver {
             if (immersiveFirst.firstOrNull()?.sourceQuality == ModuleSource.DOLBY) return immersiveFirst
         }
         if (!wantsLossless) return eligible
-        // Stable, so the confidence order [TrackMatcher.ranked] produced
-        // survives inside each tier.
-        return eligible.sortedByDescending { it.sourceQuality == ModuleSource.LOSSLESS }
+        // Strict quality priority: Hi-Res 24-bit -> Lossless FLAC -> unknown tier -> explicitly lossy (HIGH/LOW).
+        return eligible.sortedByDescending { song ->
+            when {
+                song.sourceQuality == ModuleSource.LOSSLESS && song.sourceHiRes -> 3
+                song.sourceQuality == ModuleSource.LOSSLESS -> 2
+                song.sourceQuality == null -> 1
+                else -> 0
+            }
+        }
     }
 
     /**
@@ -1163,24 +1305,34 @@ object SourceResolver {
     private fun atmosWanted(): Boolean = AppSettings.dolbyAtmos.value
 
     /**
-     * Races the top 4 healthy enabled audio-capable sources from the unified `SOURCES` list
-     * concurrently within [timeoutMs] (2.0s cap), automatically skipping metadata-only and
-     * errored sources. Prioritizes Dolby Atmos (if enabled) -> Lossless FLAC -> High-Bitrate AAC -> Opus.
+     * Races the top healthy enabled audio-capable sources from the unified `SOURCES` list
+     * concurrently within [timeoutMs] (2.5s cap), automatically skipping metadata-only and
+     * errored sources. Prioritizes Dolby Atmos (if enabled) -> Hi-Res 24-bit FLAC -> 16-bit FLAC -> High-Bitrate.
      */
     suspend fun raceTopPlaybackSources(
         target: TrackMatcher.Target,
         wantsDolbyAtmos: Boolean,
         wantsLossless: Boolean,
-        timeoutMs: Long = 2000L,
+        timeoutMs: Long = 2_500L,
     ): SourceStream? {
         if (target.title.isBlank() || target.isVideo) return null
+
+        // Instant hit from the shared 15-min cache used by Streaming & Downloads.
+        if (wantsDolbyAtmos || wantsLossless) {
+            val cached = getCachedUMtifyStreams(target, allowAtmos = wantsDolbyAtmos).firstOrNull {
+                !it.belowRequest && ((wantsDolbyAtmos && it.format.isDolbyAtmos) || (wantsLossless && it.format.isLossless == true))
+            }
+            if (cached != null) {
+                TrackLog.d(TAG, "cache hit: '${target.title}' served instantly by ${cached.sourceName ?: "UMtify"} at ${cached.format.summary}")
+                return cached
+            }
+        }
+
         val topSources = SourceRegistry.topPlaybackSources(4)
         val hasRankOneLossless = topSources.firstOrNull()?.let {
             it.kind.canServeLossless || it is AddonSource
         } == true
-        val needBackupMirrors = wantsLossless &&
-            SourceRegistry.isAnyAddonEnabledForStreaming() &&
-            topSources.count { it.kind.canServeLossless } < 4
+        val needBackupMirrors = wantsLossless && SourceRegistry.isAnyAddonEnabledForStreaming()
         if (topSources.isEmpty() && !needBackupMirrors) return null
 
         val request = if (wantsLossless) StreamRequest.Lossless else requestForNow()
@@ -1223,7 +1375,19 @@ object SourceResolver {
                     launch(Dispatchers.IO) {
                         val startMs = System.currentTimeMillis()
                         val stream = try {
-                            matchAndStream(source, target, request, waitForAll = false)?.also {
+                            val resolved = if (source is AddonSource && (wantsDolbyAtmos || wantsLossless)) {
+                                // Use the exact same stereo-FLAC + Atmos resolution pipeline as DownloadFormatResolver
+                                // so UMtify strictly picks Hi-Res / 16-bit FLAC over AAC 256kbps whenever available.
+                                val (atmos, flac) = querySingleAddonStreams(source, target, wantsDolbyAtmos, wantsLossless)
+                                when {
+                                    wantsDolbyAtmos && atmos != null -> atmos
+                                    wantsLossless && flac != null -> flac
+                                    else -> matchAndStream(source, target, request, waitForAll = false)
+                                }
+                            } else {
+                                matchAndStream(source, target, request, waitForAll = false)
+                            }
+                            resolved?.also {
                                 SourceHealthTracker.recordReady(source.configId, System.currentTimeMillis() - startMs)
                             }
                         } catch (e: CancellationException) {
@@ -1257,6 +1421,7 @@ object SourceResolver {
                                 artist = target.artist,
                                 durationSec = target.durationSec,
                                 timeoutMs = timeoutMs,
+                                isrc = target.isrc,
                             )
                         }.getOrNull()
                         val stream = lossless?.takeIf { it.streamUrl.isNotBlank() }?.let {
@@ -1319,7 +1484,13 @@ object SourceResolver {
             }
         }
 
-        return raceResult ?: synchronized(results) { bestAvailableLocked()?.second ?: bestSeen }
+        return (raceResult ?: synchronized(results) { bestAvailableLocked()?.second ?: bestSeen })?.also { winner ->
+            if ((wantsLossless || wantsDolbyAtmos) &&
+                (winner.format.isLossless == true || winner.format.isDolbyAtmos)
+            ) {
+                rememberUMtifyStream(target.title, target.artist, winner)
+            }
+        }
     }
 
     /**
@@ -1435,7 +1606,7 @@ object SourceResolver {
         val request = if (wantsLossless) StreamRequest.Lossless else StreamRequest.Best
         for (query in TrackMatcher.queries(target)) {
             val candidates = attempt(addon) {
-                addon.search(query, limit = MATCH_CANDIDATES, waitForAll = false, request = request)
+                addon.searchWithIsrc(query, limit = MATCH_CANDIDATES, request = request, isrc = target.isrc)
             } ?: break
             val ranked = TrackMatcher.ranked(candidates, target)
             val sameLength = ranked.filter { TrackMatcher.withinSeconds(it, target, SAME_RECORDING_SEC) }
@@ -1459,30 +1630,44 @@ object SourceResolver {
 
             val flacDeferred = if (wantsLossless) {
                 async {
-                    val flacRow = eligible.firstOrNull {
-                        it.sourceQuality != ModuleSource.DOLBY &&
-                            (it.sourceHiRes || it.sourceQuality == ModuleSource.LOSSLESS)
-                    } ?: eligible.firstOrNull { it.sourceQuality != ModuleSource.DOLBY } ?: eligible.first()
-                    val trackId = SourceRegistry.parseTrackKey(flacRow.videoId)?.second ?: flacRow.videoId
-                    val opened = attempt(addon) { addon.stream(trackId, StreamRequest.Lossless, stereoOnly = true) }
-                    val looksLossless = opened != null && !opened.format.isDolbyAtmos && (
-                        opened.format.isLossless == true ||
-                            (opened.format.isLossless == null && opened.format.kbps == null &&
-                                (flacRow.sourceHiRes || flacRow.sourceQuality == ModuleSource.LOSSLESS))
-                        )
-                    if (looksLossless && opened != null) {
-                        val normalizedFormat = if (opened.format.codec == null) {
-                            opened.format.copy(codec = "flac")
-                        } else {
-                            opened.format
+                    // Prioritize Hi-Res 24-bit rows, then 16-bit Lossless rows, then untagged rows; never prefer HIGH/LOW.
+                    val flacCandidates = eligible
+                        .filter { it.sourceQuality != ModuleSource.DOLBY }
+                        .sortedByDescending { row ->
+                            when {
+                                row.sourceHiRes && row.sourceQuality == ModuleSource.LOSSLESS -> 3
+                                row.sourceQuality == ModuleSource.LOSSLESS -> 2
+                                row.sourceQuality == null -> 1
+                                else -> 0
+                            }
                         }
-                        opened.copy(
-                            format = normalizedFormat,
-                            sourceConfigId = addon.configId,
-                            sourceName = addon.displayName,
-                            durationSec = TrackMatcher.secondsOf(flacRow.durationText),
-                        )
-                    } else null
+                        .ifEmpty { listOf(eligible.first()) }
+                    var foundFlac: SourceStream? = null
+                    for (flacRow in flacCandidates.take(3)) {
+                        val trackId = SourceRegistry.parseTrackKey(flacRow.videoId)?.second ?: flacRow.videoId
+                        val opened = attempt(addon) { addon.stream(trackId, StreamRequest.Lossless, stereoOnly = true) }
+                            ?: continue
+                        val looksLossless = !opened.format.isDolbyAtmos && (
+                            opened.format.isLossless == true ||
+                                (opened.format.isLossless == null && opened.format.kbps == null &&
+                                    (flacRow.sourceHiRes || flacRow.sourceQuality == ModuleSource.LOSSLESS))
+                            )
+                        if (looksLossless) {
+                            val normalizedFormat = if (opened.format.codec == null) {
+                                opened.format.copy(codec = "flac")
+                            } else {
+                                opened.format
+                            }
+                            foundFlac = opened.copy(
+                                format = normalizedFormat,
+                                sourceConfigId = addon.configId,
+                                sourceName = addon.displayName,
+                                durationSec = TrackMatcher.secondsOf(flacRow.durationText),
+                            )
+                            break
+                        }
+                    }
+                    foundFlac
                 }
             } else null
 
@@ -1504,9 +1689,18 @@ object SourceResolver {
         val wantsLossless = request is StreamRequest.Lossless
         val ordered = preferred(matches, target, wantsLossless)
         var settleFor: SourceStream? = null
-        for (match in ordered.take(STREAM_ATTEMPTS)) {
+        val attemptLimit = if (wantsLossless) maxOf(STREAM_ATTEMPTS, 4) else STREAM_ATTEMPTS
+        for (match in ordered.take(attemptLimit)) {
             val trackId = SourceRegistry.parseTrackKey(match.videoId)?.second ?: match.videoId
-            val opened = attempt(source) { source.stream(trackId, request) } ?: continue
+            var opened = attempt(source) { source.stream(trackId, request) } ?: continue
+            // If an addon returned a lossy stream (e.g. AAC 256kbps) while ?atmos=auto was active,
+            // check its explicit stereo FLAC rendition before accepting a lossy fallback.
+            if (wantsLossless && source is AddonSource && opened.format.isLossless == false && !opened.format.isDolbyAtmos) {
+                val stereoOpened = attempt(source) { source.stream(trackId, StreamRequest.Lossless, stereoOnly = true) }
+                if (stereoOpened != null && stereoOpened.format.isLossless == true) {
+                    opened = stereoOpened
+                }
+            }
             // The row this URL came from knows how long the recording is; the
             // URL itself doesn't. Carried along so a caller swapping this into
             // a track already playing can check it — see [SourceStream.durationSec].
@@ -1569,6 +1763,15 @@ object SourceResolver {
         // this listener both want.
         if (candidate.isDolbyAtmos != current.isDolbyAtmos) return candidate.isDolbyAtmos
         if (candidate.isLossless != current.isLossless) return candidate.isLossless == true
+        if (candidate.isLossless == true && current.isLossless == true) {
+            val candBits = candidate.bitDepth ?: 16
+            val curBits = current.bitDepth ?: 16
+            if (candBits != curBits) return candBits > curBits
+            val candRate = candidate.sampleRateHz ?: 44_100
+            val curRate = current.sampleRateHz ?: 44_100
+            if (candRate != curRate) return candRate > curRate
+            return false
+        }
         return (candidate.kbps ?: 0) > (current.kbps ?: 0)
     }
 

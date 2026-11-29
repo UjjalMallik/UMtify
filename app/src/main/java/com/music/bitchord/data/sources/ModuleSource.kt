@@ -544,7 +544,7 @@ class ModuleSource(
         }
 
         private val LOSSLESS_HINTS =
-            listOf("LOSSLESS", "FLAC", "ALAC", "HI-RES", "HI_RES", "HIRES", "24-BIT", "16-BIT", "WAV")
+            listOf("LOSSLESS", "FLAC", "ALAC", "HI-RES", "HI_RES", "HI RES", "HIRES", "24-BIT", "24BIT", "16-BIT", "16BIT", "WAV", "PCM", "96KHZ", "192KHZ")
         private val LOW_HINTS = listOf("LOW", "128", "96KBPS", "64")
         private val HIGH_HINTS = listOf("HIGH", "320", "MP3", "AAC", "M4A", "OPUS", "OGG")
 

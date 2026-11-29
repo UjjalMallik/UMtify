@@ -186,13 +186,20 @@ class AddonSource(
         limit: Int,
         waitForAll: Boolean,
         request: StreamRequest?,
+    ): List<Song> = searchWithIsrc(query, limit, request, isrc = null)
+
+    suspend fun searchWithIsrc(
+        query: String,
+        limit: Int = 25,
+        request: StreamRequest? = null,
+        isrc: String? = null,
     ): List<Song> =
         withContext(Dispatchers.IO) {
             if (query.isBlank()) return@withContext emptyList()
             if (!admitted("a search")) return@withContext emptyList()
             val tier = request?.tier ?: AddonClient.TIER_LOSSLESS
             val startMs = System.currentTimeMillis()
-            val tracks = client.search(query, tier).getOrElse { failure ->
+            val tracks = client.search(query, tier, isrc = isrc).getOrElse { failure ->
                 if (failure !is AddonNotFound) {
                     SourceHealthTracker.recordError(config.id, failure.message ?: "Search failed")
                 }
@@ -228,6 +235,7 @@ class AddonSource(
                             ModuleSource.qualityTier("${track.audioQuality} ${track.format}")
                         },
                         sourceHiRes = !track.isDolbyAtmos && track.isHiRes,
+                        isrc = track.isrc?.ifBlank { null },
                     )
                 }
                 .toList()

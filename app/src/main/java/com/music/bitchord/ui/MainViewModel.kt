@@ -3377,10 +3377,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         gate.withPermit {
                             if (!open()) return@withPermit
                             val match = runCatching { SpotifyImporter.matchTrack(track) }.getOrNull()
-                            val found = match?.copy(thumbnailUrl = match.thumbnailUrl ?: track.imageUrl)
-                                ?: track.asPendingSong().let {
-                                    it.copy(videoId = SPOTIFY_MISSING_PREFIX + track.id)
-                                }
+                            val found = match?.copy(
+                                thumbnailUrl = match.thumbnailUrl ?: track.imageUrl,
+                                isrc = track.isrc?.takeIf { it.isNotBlank() } ?: match.isrc,
+                            ) ?: track.asPendingSong().let {
+                                it.copy(videoId = SPOTIFY_MISSING_PREFIX + track.id)
+                            }
                             _detailStack.value = _detailStack.value.map { page ->
                                 val list = (page.songs as? UiState.Success<List<Song>>)?.data
                                 if (page.browseId == browseId && list != null && index < list.size) {
@@ -3403,6 +3405,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             "%d:%02d".format(ms / 60000, ms / 1000 % 60)
         },
         albumName = album,
+        isrc = isrc,
     )
 
     /**

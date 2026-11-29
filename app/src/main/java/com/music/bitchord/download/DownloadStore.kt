@@ -155,110 +155,142 @@ object DownloadStore {
         private val context: Context,
         val uri: Uri,
         val name: String,
-        private val part: File?,
+        val mimeType: String,
+        val partFile: File,
         private val target: File?,
         private val song: Song? = null,
     ) {
-        val tagUri: Uri get() = part?.let(Uri::fromFile) ?: uri
+        val tagUri: Uri get() = Uri.fromFile(partFile)
 
-        fun openStream(): OutputStream =
-            part?.outputStream()
-                ?: context.contentResolver.openOutputStream(uri)
-                ?: error("Could not open $name for writing")
+        fun openStream(): OutputStream = partFile.outputStream()
 
         /** @return the public uri the finished file can be reached at. */
         fun commit(): Uri {
-            val localPart = part
             val localTarget = target
-            if (localPart != null && localTarget != null) {
-                localTarget.parentFile?.mkdirs()
-                if (!localPart.renameTo(localTarget)) {
-                    // Cross-volume / OriginOS / FuntouchOS safe fallback when renameTo fails
-                    localPart.copyTo(localTarget, overwrite = true)
-                    localPart.delete()
-                }
-                runCatching {
-                    MediaScannerConnection.scanFile(
-                        context,
-                        arrayOf(localTarget.absolutePath),
-                        null,
-                        null,
-                    )
-                }
+            if (localTarget != null) {
+                movePartToTarget(partFile, localTarget)
                 return Uri.fromFile(localTarget)
             }
-            val updateValues = ContentValues().apply {
-                put(MediaStore.Audio.Media.IS_PENDING, 0)
-                song?.title?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.TITLE, sanitise(it)) }
-                song?.artist?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.ARTIST, sanitise(it)) }
-                song?.albumName?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.ALBUM, sanitise(it)) }
-                put(MediaStore.Audio.Media.IS_MUSIC, 1)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Audio.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+                    put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/$FOLDER")
+                    song?.title?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.TITLE, sanitise(it)) }
+                    song?.artist?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.ARTIST, sanitise(it)) }
+                    song?.albumName?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.ALBUM, sanitise(it)) }
+                    put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                    put(MediaStore.Audio.Media.IS_PENDING, 1)
+                }
+                val inserted = runCatching {
+                    context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                }.onFailure { cause ->
+                    Log.w(TAG, "MediaStore refused $mimeType for $name: ${cause.message}; falling back to private storage")
+                }.getOrNull()
+
+                if (inserted != null) {
+                    val copied = runCatching {
+                        val out = context.contentResolver.openOutputStream(inserted)
+                            ?: error("Could not open MediaStore stream for $name")
+                        out.use { sink ->
+                            partFile.inputStream().use { src -> src.copyTo(sink, 64 * 1024) }
+                            sink.flush()
+                        }
+                        true
+                    }.onFailure { err ->
+                        Log.w(TAG, "MediaStore write failed for $name: ${err.message}")
+                        runCatching { context.contentResolver.delete(inserted, null, null) }
+                    }.getOrDefault(false)
+
+                    if (copied) {
+                        partFile.delete()
+                        val publishValues = ContentValues().apply {
+                            put(MediaStore.Audio.Media.IS_PENDING, 0)
+                            song?.title?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.TITLE, sanitise(it)) }
+                            song?.artist?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.ARTIST, sanitise(it)) }
+                            song?.albumName?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.ALBUM, sanitise(it)) }
+                            put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                        }
+                        runCatching {
+                            context.contentResolver.update(inserted, publishValues, null, null)
+                        }.onFailure { err ->
+                            Log.w(TAG, "MediaStore commit update failed for $name (keeping downloaded file): ${err.message}")
+                        }
+                        return inserted
+                    }
+                }
+            }
+            val privTarget = privateFile(context, name)
+            movePartToTarget(partFile, privTarget)
+            return Uri.fromFile(privTarget)
+        }
+
+        private fun movePartToTarget(src: File, dest: File) {
+            dest.parentFile?.mkdirs()
+            if (!src.renameTo(dest)) {
+                src.copyTo(dest, overwrite = true)
+                src.delete()
             }
             runCatching {
-                context.contentResolver.update(
-                    uri,
-                    updateValues,
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(dest.absolutePath),
                     null,
                     null,
                 )
-            }.onFailure { err ->
-                Log.w(TAG, "MediaStore commit update failed for $name (keeping downloaded file): ${err.message}")
             }
-            return uri
         }
 
-        fun abort() {
-            part?.delete()
-            if (part == null) runCatching { context.contentResolver.delete(uri, null, null) }
+        fun abort(keepPartial: Boolean = false) {
+            if (!keepPartial) {
+                partFile.delete()
+            }
         }
     }
 
     /**
-     * Reserve [name] in public "Music/UMtify/" folder and return somewhere to write it.
-     * Falls back to app-private `filesDir/downloads/` if MediaStore rejects the insert (e.g. OEM scoped storage).
+     * Stages a download in a local `.part` file first (supporting HTTP Range resume and FLAC header
+     * verification) before atomically publishing to public "Music/UMtify/" via [Pending.commit].
      */
     fun begin(
         context: Context,
         name: String,
         mimeType: String,
         song: Song? = null,
+        reuseExistingPart: Boolean = false,
     ): Pending {
         val safeName = sanitiseFileName(name)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Audio.Media.DISPLAY_NAME, safeName)
-                put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
-                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/$FOLDER")
-                song?.title?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.TITLE, sanitise(it)) }
-                song?.artist?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.ARTIST, sanitise(it)) }
-                song?.albumName?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.ALBUM, sanitise(it)) }
-                put(MediaStore.Audio.Media.IS_MUSIC, 1)
-                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            val partDir = File(context.cacheDir, "dl_parts").apply { mkdirs() }
+            val stagingPart = File(partDir, "$safeName.part")
+            if (!reuseExistingPart) {
+                stagingPart.delete()
             }
-            val uri = runCatching {
-                context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
-            }.onFailure { cause ->
-                Log.w(TAG, "MediaStore refused $mimeType for $safeName: ${cause.message}; falling back to private storage")
-            }.getOrNull()
-
-            if (uri != null) {
-                return Pending(context, uri, safeName, part = null, target = null, song = song)
-            }
-            // OEM MediaStore fallback (e.g. OriginOS / Vivo scoped storage restriction)
-            val privTarget = privateFile(context, safeName)
-            val privFolder = privTarget.parentFile ?: context.filesDir
-            privFolder.mkdirs()
-            val privPart = File(privFolder, "$safeName.part")
-            privPart.delete()
-            return Pending(context, Uri.fromFile(privTarget), safeName, part = privPart, target = privTarget, song = song)
+            return Pending(
+                context = context,
+                uri = Uri.fromFile(stagingPart),
+                name = safeName,
+                mimeType = mimeType,
+                partFile = stagingPart,
+                target = null,
+                song = song,
+            )
         }
 
         val target = legacyFile(safeName)
         val folder = target.parentFile ?: error("No Music folder on this device")
         if (!folder.exists() && !folder.mkdirs()) error("Could not create ${folder.path}")
         val part = File(folder, "$safeName.part")
-        part.delete()
-        return Pending(context, Uri.fromFile(target), safeName, part = part, target = target, song = song)
+        if (!reuseExistingPart) {
+            part.delete()
+        }
+        return Pending(context, Uri.fromFile(target), safeName, mimeType, partFile = part, target = target, song = song)
+    }
+
+    fun discardPart(context: Context, name: String) {
+        val safeName = sanitiseFileName(name)
+        File(File(context.cacheDir, "dl_parts"), "$safeName.part").delete()
+        File(legacyFile(safeName).parentFile ?: return, "$safeName.part").delete()
     }
 
     @Suppress("DEPRECATION")

@@ -15,6 +15,7 @@ import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.LosslessAudioProvider
 import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.playback.AudioCache
+import com.music.bitchord.playback.StreamChoice
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.model.durationMillis
@@ -1147,17 +1148,27 @@ object Downloads {
         _active.update { it + (id to DownloadState.Running(0f)) }
         DownloadSession.running(id, 0f)
 
-        val maxRetries = 2
-        val retryDelaysMs = longArrayOf(1_000L, 2_500L)
+        val maxRetries = 3
+        val retryDelaysMs = longArrayOf(1_000L, 2_000L, 3_500L)
         var cachedPlan: Prepared? = null
         var lastError: Exception? = null
+        var discardPartOnNextAttempt = true
+        val hadExplicitLossless = chosenFormatForTrack[id]?.isLossless == true
 
         for (attempt in 0..maxRetries) {
             try {
-                // Retry #2 (or any HTTP 401/403/404/410 failure) re-fetches a fresh provider URL cleanly.
-                val needsFreshPlan = cachedPlan == null || attempt >= 2 || lastError?.isExpiredOrForbiddenUrl() == true
+                // Retry on expired/forbidden URLs (401/403/404/410/416), corrupt headers, or attempt >= 2
+                // evicts stale caches and fetches a fresh FLAC URL before surfacing any error.
+                val needsFreshUrl = lastError?.isExpiredOrForbiddenUrl() == true ||
+                    lastError is InvalidFlacHeaderException ||
+                    attempt >= 2
+                if (needsFreshUrl) {
+                    invalidateStaleUrlsFor(song)
+                }
+                val needsFreshPlan = cachedPlan == null || needsFreshUrl
                 val plan = if (needsFreshPlan) {
-                    prepare(context, song).also {
+                    val overrideQuality = if (needsFreshUrl && hadExplicitLossless) DownloadQuality.LOSSLESS else null
+                    prepare(context, song, overrideQuality).also {
                         cachedPlan = it
                         // The manager is showing the row that was tapped, which for a music
                         // video is the wrong title and the wrong cover for the file actually
@@ -1168,18 +1179,33 @@ object Downloads {
                 } else {
                     cachedPlan!!
                 }
-                transfer(context, song, plan)
+                val reusePart = attempt > 0 && !discardPartOnNextAttempt
+                transfer(
+                    context = context,
+                    song = song,
+                    plan = plan,
+                    reuseExistingPart = reusePart,
+                )
                 return@withContext
             } catch (e: CancellationException) {
+                cachedPlan?.let { p ->
+                    p.route?.let { DownloadStore.discardPart(context, DownloadStore.fileNameFor(p.track, it.extension)) }
+                }
                 clear(id)
                 throw e
             } catch (e: Exception) {
                 lastError = e
-                if (attempt < maxRetries && e.isTransientDownloadFailure()) {
+                val willRetry = attempt < maxRetries && e.isTransientDownloadFailure()
+                if (willRetry) {
+                    discardPartOnNextAttempt = e is InvalidFlacHeaderException ||
+                        (e is DownloadHttpException && e.code == 416)
                     val waitMs = retryDelaysMs[attempt]
                     Log.w(TAG, "transient download failure for $id (attempt ${attempt + 1}/${maxRetries + 1}), retrying silently in ${waitMs}ms: ${e.message}")
                     delay(waitMs)
                 } else {
+                    cachedPlan?.let { p ->
+                        p.route?.let { DownloadStore.discardPart(context, DownloadStore.fileNameFor(p.track, it.extension)) }
+                    }
                     Log.w(TAG, "download failed for $id after ${attempt + 1} attempt(s): ${e.message}", e)
                     fail(id, e.friendly())
                     return@withContext
@@ -1188,15 +1214,29 @@ object Downloads {
         }
     }
 
+    private fun invalidateStaleUrlsFor(song: Song) {
+        SourceRegistry.clearCompletedAddonTrackCalls()
+        SourceResolver.evictTrackFromCache(song.title, song.artist)
+        LosslessAudioProvider.evictTrack(song.title, song.artist)
+        StreamChoice.forget(song.videoId)
+        chosenFormatForTrack.remove(song.videoId)
+    }
+
     private fun Throwable.isExpiredOrForbiddenUrl(): Boolean {
+        if (this is DownloadHttpException && code in setOf(401, 403, 404, 410, 416)) return true
         val msg = message.orEmpty()
         return msg.contains("HTTP 403", ignoreCase = true) ||
             msg.contains("HTTP 401", ignoreCase = true) ||
             msg.contains("HTTP 410", ignoreCase = true) ||
-            msg.contains("HTTP 404", ignoreCase = true)
+            msg.contains("HTTP 404", ignoreCase = true) ||
+            msg.contains("HTTP 416", ignoreCase = true)
     }
 
     private fun Throwable.isTransientDownloadFailure(): Boolean {
+        if (this is InvalidFlacHeaderException) return true
+        if (this is DownloadHttpException && code in setOf(401, 403, 404, 410, 416, 429, 500, 502, 503, 504)) {
+            return true
+        }
         if (this is java.io.IOException ||
             this is java.net.SocketTimeoutException ||
             this is java.net.SocketException ||
@@ -1209,8 +1249,14 @@ object Downloads {
         return msg.contains("timeout", ignoreCase = true) ||
             msg.contains("reset", ignoreCase = true) ||
             msg.contains("stopped at", ignoreCase = true) ||
+            msg.contains("incomplete", ignoreCase = true) ||
             msg.contains("nothing was sent", ignoreCase = true) ||
+            msg.contains("fLaC header", ignoreCase = true) ||
+            msg.contains("HTTP 401", ignoreCase = true) ||
             msg.contains("HTTP 403", ignoreCase = true) ||
+            msg.contains("HTTP 404", ignoreCase = true) ||
+            msg.contains("HTTP 410", ignoreCase = true) ||
+            msg.contains("HTTP 416", ignoreCase = true) ||
             msg.contains("HTTP 429", ignoreCase = true) ||
             msg.contains("HTTP 5", ignoreCase = true)
     }
@@ -1273,7 +1319,11 @@ object Downloads {
         }.getOrDefault(DetectedFormat("m4a", "audio/mp4"))
     }
 
-    internal suspend fun prepare(context: Context, song: Song): Prepared = withContext(Dispatchers.IO) {
+    internal suspend fun prepare(
+        context: Context,
+        song: Song,
+        qualityOverride: DownloadQuality? = null,
+    ): Prepared = withContext(Dispatchers.IO) {
         // Downloads preserve the exact item the listener picked. Catalogue
         // matching is a manual playback action and must not silently change a
         // download or its filename.
@@ -1283,7 +1333,7 @@ object Downloads {
         // which rung they are fetching, and re-reading the setting per call
         // would let a change made mid-download splice two renditions into
         // one file.
-        val quality = AppSettings.downloadQuality.value
+        val quality = qualityOverride ?: AppSettings.downloadQuality.value
 
         // Asked before the lookup rather than after it, unlike the check on the
         // route's own filename below. A file already sitting in Music under a
@@ -1380,7 +1430,12 @@ object Downloads {
      * commits or aborts, so a caller is free to call it a second time with a
      * freshly resolved plan without the first attempt leaving anything behind.
      */
-    private suspend fun transfer(context: Context, song: Song, plan: Prepared) {
+    private suspend fun transfer(
+        context: Context,
+        song: Song,
+        plan: Prepared,
+        reuseExistingPart: Boolean = false,
+    ) {
         val id = song.videoId
         val track = plan.track
 
@@ -1470,14 +1525,32 @@ object Downloads {
                     return@coroutineScope
                 }
 
-                val destination = DownloadStore.begin(context, name, route.mimeType, track)
+                val destination = DownloadStore.begin(
+                    context = context,
+                    name = name,
+                    mimeType = route.mimeType,
+                    song = track,
+                    reuseExistingPart = reuseExistingPart && route.directUrl != null,
+                )
                 pending = destination
-                destination.openStream().use { sink ->
-                    route.write(sink) { written, total ->
-                        val fraction = written.toFloat() / total
-                        _active.update { it + (id to DownloadState.Running(fraction)) }
-                        DownloadSession.running(id, fraction)
+                val onProgress: (Long, Long) -> Unit = { written, total ->
+                    val fraction = if (total > 0L) (written.toFloat() / total).coerceIn(0f, 1f) else 0f
+                    _active.update { it + (id to DownloadState.Running(fraction)) }
+                    DownloadSession.running(id, fraction)
+                }
+                if (route.directUrl != null) {
+                    Downloader.fetchDirectToPart(
+                        url = route.directUrl,
+                        headers = route.directHeaders,
+                        partFile = destination.partFile,
+                        expectedExtension = route.extension,
+                        onProgress = onProgress,
+                    )
+                } else {
+                    destination.openStream().use { sink ->
+                        route.write(sink, onProgress)
                     }
+                    Downloader.verifyAudioPartFile(destination.partFile, route.extension)
                 }
                 val words = runCatching { lyrics?.await() }.getOrNull()
                 val cover = runCatching { artwork?.await() }.getOrNull()
@@ -1502,7 +1575,11 @@ object Downloads {
                 Log.d(TAG, "saved $name")
             }
         } catch (e: Throwable) {
-            pending?.abort()
+            val keepPartial = e !is CancellationException &&
+                e !is InvalidFlacHeaderException &&
+                !(e is DownloadHttpException && e.code == 416) &&
+                e.isTransientDownloadFailure()
+            pending?.abort(keepPartial = keepPartial)
             throw e
         } finally {
             // Every exit needs this, not just the failing ones: the adopt-it
@@ -1534,6 +1611,8 @@ object Downloads {
         val downloadFormat: String? = null,
         val taggable: Boolean = true,
         val offlineHls: Manifest? = null,
+        val directUrl: String? = null,
+        val directHeaders: Map<String, String> = emptyMap(),
         val write: suspend (OutputStream, (written: Long, total: Long) -> Unit) -> Unit,
     )
 
@@ -1589,6 +1668,8 @@ object Downloads {
                     downloadFormat = stream.format.downloadBadge(),
                     taggable = true,
                     offlineHls = Manifest(stream.url, stream.headers, dash = dash).takeIf { packaged },
+                    directUrl = if (packaged) null else stream.url,
+                    directHeaders = if (packaged) emptyMap() else stream.headers,
                     write = { sink, onProgress ->
                         Downloader.fetchDirect(stream.url, stream.headers, sink, onProgress)
                     },
@@ -1603,6 +1684,7 @@ object Downloads {
                         artist = track.artist,
                         durationSec = (track.durationMillis() / 1000).toInt().takeIf { it > 0 },
                         forDownload = true,
+                        isrc = track.isrc,
                     )
                 }
             }.getOrNull()
@@ -1635,6 +1717,7 @@ object Downloads {
                         describe = streamFormat.summary,
                         downloadFormat = streamFormat.downloadBadge(),
                         taggable = true,
+                        directUrl = lossless.streamUrl,
                         write = { sink, onProgress ->
                             Downloader.fetchDirect(lossless.streamUrl, emptyMap(), sink, onProgress)
                         },
@@ -1687,6 +1770,8 @@ object Downloads {
                 downloadFormat = stream.format.downloadBadge(),
                 taggable = true,
                 offlineHls = Manifest(stream.url, stream.headers, dash = dash).takeIf { packaged },
+                directUrl = if (packaged) null else stream.url,
+                directHeaders = if (packaged) emptyMap() else stream.headers,
                 write = { sink, onProgress ->
                     Downloader.fetchDirect(stream.url, stream.headers, sink, onProgress)
                 },
@@ -1841,6 +1926,8 @@ object Downloads {
                 describe = option.label,
                 downloadFormat = badge,
                 taggable = true,
+                directUrl = streamUrl,
+                directHeaders = effectiveHeaders,
                 write = { sink, onProgress ->
                     Downloader.fetchDirect(streamUrl, effectiveHeaders, sink, onProgress)
                 },

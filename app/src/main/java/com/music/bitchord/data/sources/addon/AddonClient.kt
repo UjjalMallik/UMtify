@@ -2,6 +2,7 @@ package com.music.bitchord.data.sources.addon
 
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.DeviceCodecs
 import com.music.bitchord.data.sources.module.SharedCalls
 import kotlinx.coroutines.CancellationException
@@ -129,19 +130,21 @@ class AddonClient(rawBaseUrl: String) {
      * either: the spec fixes the path, the parameter name and the shape coming
      * back.
      */
-    suspend fun search(query: String, tier: String): Result<List<AddonTrack>> {
+    suspend fun search(query: String, tier: String, isrc: String? = null): Result<List<AddonTrack>> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return Result.success(emptyList())
         val params = settingsFor(tier)
+        val cleanIsrc = isrc?.trim()?.takeIf { it.isNotBlank() }
+        val requestParams = if (cleanIsrc != null) params + ("isrc" to cleanIsrc) else params
         return searches.get(
             // The parameters are in the key because they are in the request:
             // the same query at a different quality is a different question,
             // and an addon whose catalogue differs by tier would otherwise
             // answer the second one with the first one's rows.
-            key = keyOf(trimmed, params.toString()),
+            key = keyOf(trimmed, requestParams.toString()),
             describe = { "▶ addon search(${redact(baseUrl)}) q=\"$trimmed\" tier=$tier" },
         ) {
-            fetch<AddonSearchResponse>(endpoint(listOf("search"), params + ("q" to trimmed)))
+            fetch<AddonSearchResponse>(endpoint(listOf("search"), requestParams + ("q" to trimmed)))
         }.map { it.tracks }
     }
 
@@ -277,8 +280,14 @@ class AddonClient(rawBaseUrl: String) {
      */
     private fun matchTier(tier: String, options: List<String>): String? {
         if (options.isEmpty()) return null
+        if (tier.equals(TIER_LOSSLESS, ignoreCase = true) && AppSettings.losslessQualityTier.value != "LOSSLESS") {
+            HI_RES_WORDS.firstNotNullOfOrNull { word ->
+                options.firstOrNull { word in it.lowercase() }
+            }?.let { return it }
+        }
         options.firstOrNull { it.equals(tier, ignoreCase = true) }?.let { return it }
         val wanted = when (tier.uppercase()) {
+            TIER_HI_RES_LOSSLESS -> HI_RES_WORDS + LOSSLESS_WORDS
             TIER_LOSSLESS -> LOSSLESS_WORDS
             TIER_LOW -> LOW_WORDS
             else -> HIGH_WORDS
@@ -405,6 +414,7 @@ class AddonClient(rawBaseUrl: String) {
         private const val TAG = "BitChord"
 
         /** The tiers [AddonSource][com.music.bitchord.data.sources.AddonSource] asks in. */
+        const val TIER_HI_RES_LOSSLESS = "HI_RES_LOSSLESS"
         const val TIER_LOSSLESS = "LOSSLESS"
         const val TIER_HIGH = "HIGH"
         const val TIER_LOW = "LOW"
@@ -417,6 +427,7 @@ class AddonClient(rawBaseUrl: String) {
         private const val ATMOS_NEVER = "0"
         private val ATMOS_OFF = Regex("0|false|off|no|none|never|stereo", RegexOption.IGNORE_CASE)
 
+        private val HI_RES_WORDS = listOf("hi_res_lossless", "hi-res", "hi_res", "hires", "24-bit", "24bit", "max", "flac")
         private val LOSSLESS_WORDS = listOf("lossless", "flac", "hifi", "hi-res", "hires", "max", "best")
         private val HIGH_WORDS = listOf("high", "320", "normal", "standard")
         private val LOW_WORDS = listOf("low", "96", "128", "min")
