@@ -271,6 +271,7 @@ internal object MediaWidgetArt {
         spec: FaceSpec,
         tintSource: Bitmap?,
         key: String?,
+        allowUntintedCache: Boolean = false,
     ): Bitmap {
         peekFace(spec, key)?.let { return it }
         val cacheKey = key?.let { spec.cacheKey(it) }
@@ -284,8 +285,8 @@ internal object MediaWidgetArt {
         val rounded = composed.withRoundedCorners(spec.radiusPx)
         composed.recycle()
         // A face tinted from nothing would keep the default accent for the life
-        // of the process; let the next update have another go instead.
-        if (tintSource != null || artworkUrl.isNullOrBlank()) {
+        // of the process unless the caller explicitly opted in (e.g. coverless mini pill).
+        if (tintSource != null || artworkUrl.isNullOrBlank() || allowUntintedCache) {
             cacheKey?.let { faces.put(it, rounded) }
         }
         return rounded
@@ -333,41 +334,42 @@ internal object MediaWidgetArt {
     // ---- glass ----
 
     /**
-     * Liquid Crystal Glass base: adaptive dark-frosted contrast gradient (#52101520 -> #38161C28),
-     * subtle album accent wash, diagonal top-left specular shine, and subtle bottom-right
-     * internal refraction bounce so text and artwork pop on white, pastel, vibrant, and dark wallpapers.
+     * Ultra-clear Apple Liquid Glass base:
+     * - Crystal-clear diagonal translucent fill (#1AFFFFFF top-left -> #0A000000 center -> #14FFFFFF bottom-right)
+     * - Whisper-light album accent tint (~5%) so the wallpaper shines right through
+     * - Subtle top-left specular refraction & soft dome sheen
      */
     private fun Canvas.drawClearGlass(accent: Int) {
         val w = width.toFloat()
         val h = height.toFloat()
 
-        // 1. Adaptive contrast base (top #52101520 -> bottom #38161C28)
+        // 1. Crystal-clear translucent fill (#1AFFFFFF -> #0A000000 -> #14FFFFFF)
         drawRect(
             0f, 0f, w, h,
             Paint().apply {
                 shader = LinearGradient(
-                    0f, 0f, 0f, h,
-                    GLASS_BASE_TOP,
-                    GLASS_BASE_BOTTOM,
+                    0f, 0f, w, h,
+                    intArrayOf(GLASS_FILL_TOP_LEFT, GLASS_FILL_CENTER, GLASS_FILL_BOTTOM_RIGHT),
+                    RIM_STOPS,
                     Shader.TileMode.CLAMP,
                 )
             },
         )
-        // Subtle album accent tint inside the frosted pane
+        // Whisper-light album accent tint so glass stays ultra-clear
         drawRect(0f, 0f, w, h, Paint().apply { color = withAlpha(accent, GLASS_ACCENT_ALPHA) })
 
-        // 2. Diagonal top-left specular liquid shine (#45FFFFFF -> #00FFFFFF)
+        // 2. Diagonal top-left specular liquid shine (#28FFFFFF -> #00FFFFFF)
         drawRect(
             0f, 0f, w, h,
             Paint().apply {
                 shader = LinearGradient(
-                    0f, 0f, w * 0.58f, h * 0.85f,
+                    0f, 0f, w * 0.52f, h * 0.72f,
                     SPECULAR_TOP_LEFT, Color.TRANSPARENT, Shader.TileMode.CLAMP,
                 )
             },
         )
 
-        // 3. Soft top dome highlight for crystal depth
+        // 3. Soft top dome highlight for curved-glass optical depth
         val sheenBottom = h * SHEEN_SCALE
         drawRect(
             0f, 0f, w, sheenBottom,
@@ -379,22 +381,43 @@ internal object MediaWidgetArt {
             },
         )
 
-        // 4. Subtle bottom-right internal refraction bounce glow (#00FFFFFF -> #22FFFFFF)
+        // 4. Subtle bottom-right internal refraction bounce glow
         drawRect(
             0f, 0f, w, h,
             Paint().apply {
                 shader = LinearGradient(
-                    w * 0.48f, h * 0.45f, w, h,
+                    w * 0.55f, h * 0.52f, w, h,
                     Color.TRANSPARENT, REFLECTION_ALPHA, Shader.TileMode.CLAMP,
                 )
             },
         )
     }
 
-    /** The outer specular rim — the lit edge that makes the pane read as glass. */
+    /**
+     * Soft inner edge glow (#22FFFFFF inset) plus the razor-sharp 1.2dp dual-highlight
+     * specular rim (#E6FFFFFF top-left & bottom-right fading to #28FFFFFF along the sides).
+     */
     private fun Canvas.drawEdge(spec: FaceSpec) {
+        val w = spec.widthPx.toFloat()
+        val h = spec.heightPx.toFloat()
+        val glowWidth = (spec.rimPx * 1.4f).coerceAtLeast(1.5f)
+        val glowInset = spec.rimPx + glowWidth * 0.5f
+        if (w > glowInset * 2f && h > glowInset * 2f) {
+            val innerRect = RectF(glowInset, glowInset, w - glowInset, h - glowInset)
+            val innerRadius = (spec.radiusPx - glowInset).coerceAtLeast(0f)
+            drawRoundRect(
+                innerRect,
+                innerRadius,
+                innerRadius,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = glowWidth
+                    color = INNER_EDGE_GLOW
+                },
+            )
+        }
         strokeGlass(
-            RectF(0f, 0f, spec.widthPx.toFloat(), spec.heightPx.toFloat()),
+            RectF(0f, 0f, w, h),
             spec.radiusPx,
             spec.rimPx,
             RIM_COLORS,
@@ -625,28 +648,32 @@ internal object MediaWidgetArt {
 
     // ---- tuning ----
 
-    /** Adaptive dark-frosted contrast gradient (#52101520 top -> #38161C28 bottom). */
-    private const val GLASS_BASE_TOP = 0x52101520
-    private const val GLASS_BASE_BOTTOM = 0x38161C28
+    /** Ultra-clear Apple Liquid Glass fill (#1AFFFFFF -> #0A000000 -> #14FFFFFF). */
+    private const val GLASS_FILL_TOP_LEFT = 0x1AFFFFFF
+    private const val GLASS_FILL_CENTER = 0x0A000000
+    private const val GLASS_FILL_BOTTOM_RIGHT = 0x14FFFFFF
 
-    /** Album artwork accent tint inside the glass pane. */
-    private const val GLASS_ACCENT_ALPHA = 0x1A
+    /** Whisper-light album artwork accent tint inside the clear glass pane (~5%). */
+    private const val GLASS_ACCENT_ALPHA = 0x0D
 
-    /** Diagonal top-left specular liquid shine (#45FFFFFF -> #00FFFFFF). */
-    private const val SPECULAR_TOP_LEFT = 0x45FFFFFF
+    /** Diagonal top-left specular liquid shine (#28FFFFFF -> #00FFFFFF). */
+    private const val SPECULAR_TOP_LEFT = 0x28FFFFFF
 
-    /** Soft top dome sheen across the upper 28%. */
-    private const val SHEEN_ALPHA = 0x24FFFFFF
-    private const val SHEEN_SCALE = 0.28f
+    /** Soft top dome sheen across the upper 24%. */
+    private const val SHEEN_ALPHA = 0x1AFFFFFF
+    private const val SHEEN_SCALE = 0.24f
 
-    /** Bottom-right internal refraction bounce glow (#22FFFFFF). */
-    private const val REFLECTION_ALPHA = 0x22FFFFFF
+    /** Bottom-right internal refraction bounce glow (#18FFFFFF). */
+    private const val REFLECTION_ALPHA = 0x18FFFFFF
 
-    /** Diamond-sharp glass rim: #CCFFFFFF top-left -> #30FFFFFF middle -> #75FFFFFF bottom-right. */
-    private val RIM_COLORS = intArrayOf(0xCCFFFFFF.toInt(), 0x30FFFFFF, 0x75FFFFFF.toInt())
+    /** Soft inner edge glow inset just inside the rim (#22FFFFFF). */
+    private const val INNER_EDGE_GLOW = 0x22FFFFFF
 
-    /** The artwork tile & circular rim: diamond glass highlight. */
-    private val ART_RIM_COLORS = intArrayOf(0xCCFFFFFF.toInt(), 0x38FFFFFF, 0x85FFFFFF.toInt())
+    /** Dual-highlight glass rim: #E6FFFFFF top-left -> #28FFFFFF sides -> #E6FFFFFF bottom-right. */
+    private val RIM_COLORS = intArrayOf(0xE6FFFFFF.toInt(), 0x28FFFFFF, 0xE6FFFFFF.toInt())
+
+    /** The artwork tile & circular rim: dual-highlight specular rim. */
+    private val ART_RIM_COLORS = intArrayOf(0xE6FFFFFF.toInt(), 0x30FFFFFF, 0xCCFFFFFF.toInt())
 
     private val RIM_STOPS = floatArrayOf(0f, 0.5f, 1f)
 

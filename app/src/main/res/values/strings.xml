@@ -165,6 +165,8 @@
     <string name="widget_pause">Pause</string>
     <string name="widget_next">Next</string>
     <string name="widget_previous">Previous</string>
+    <string name="widget_rewind_10">Rewind 10 seconds</string>
+    <string name="widget_forward_10">Forward 10 seconds</string>
     <string name="widget_artwork">Album art</string>
     <string name="widget_nothing_played">Nothing played yet</string>
     <string name="widget_open_bitchord">Open UMtify</string>

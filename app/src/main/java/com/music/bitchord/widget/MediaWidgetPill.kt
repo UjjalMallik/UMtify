@@ -138,9 +138,9 @@ class MediaWidgetPill : AppWidgetProvider() {
             val key = snapshot.cacheKey()
             for (id in ids) {
                 val specs = specs(context, manager, id)
-                var art = MediaWidgetArt.peekArt(specs.art, key)
-                var face = MediaWidgetArt.peekFace(specs.face, key)
-                if (art == null || face == null) {
+                var art = if (specs.compact) null else MediaWidgetArt.peekArt(specs.art, key)
+                var face = MediaWidgetArt.peekFace(specs.face, if (specs.compact) COMPACT_FACE_KEY else key)
+                if ((!specs.compact && art == null) || face == null) {
                     // With what this widget last drew, not with nothing: a
                     // RemoteViews replaces the whole tree. See MediaWidget.render.
                     manager.push(
@@ -148,7 +148,7 @@ class MediaWidgetPill : AppWidgetProvider() {
                         views(context, id, snapshot, specs, art, face ?: lastFace[id]),
                     )
                 }
-                if (art == null) {
+                if (!specs.compact && art == null) {
                     art = withTimeoutOrNull(RENDER_TIMEOUT_MS) {
                         MediaWidgetArt.renderArt(context, snapshot.artworkUrl, specs.art, key)
                     }
@@ -156,10 +156,11 @@ class MediaWidgetPill : AppWidgetProvider() {
                 if (face == null) {
                     face = MediaWidgetArt.renderFace(
                         context = context,
-                        artworkUrl = snapshot.artworkUrl,
+                        artworkUrl = if (specs.compact) null else snapshot.artworkUrl,
                         spec = specs.face,
                         tintSource = art,
-                        key = key,
+                        key = if (specs.compact) COMPACT_FACE_KEY else key,
+                        allowUntintedCache = specs.compact,
                     )
                 }
                 lastFace[id] = face
@@ -196,8 +197,9 @@ class MediaWidgetPill : AppWidgetProvider() {
 
         /**
          * The capsule's bitmaps & responsive geometry:
-         * - `widthDp < COMPACT_WIDTH_DP` (`210dp`): 2x1 Mini Liquid Glass Pill with circular album art
-         *   on far left plus Previous, Play/Pause, and Next glossy controls.
+         * - `widthDp < COMPACT_WIDTH_DP` (`210dp`): 2x1 Mini Liquid Glass Pill with NO album cover,
+         *   larger Previous / Play-Pause / Next controls inside the clear pill, and a borderless
+         *   floating song title directly below it.
          * - `widthDp >= COMPACT_WIDTH_DP`: full 4x1 Liquid Glass Pill with rounded-square album art,
          *   Title, Artist, full-width waveform, and Previous / Play-Pause / Next controls.
          */
@@ -206,15 +208,17 @@ class MediaWidgetPill : AppWidgetProvider() {
             val density = resources.displayMetrics.density
             val (widthDp, heightDp) = sizeDp(context, manager, id)
             val widthPx = (widthDp * density).roundToInt().coerceIn(1, MAX_WIDTH_PX)
+            val compact = widthDp < COMPACT_WIDTH_DP
             val marginPx = resources.getDimensionPixelSize(R.dimen.widget_pill_margin)
+            val compactTitleReservePx = (COMPACT_TITLE_RESERVE_DP * density).roundToInt()
             val heightPx = (maxOf(heightDp, MIN_CAPSULE_HEIGHT_DP) * density)
                 .roundToInt()
                 .coerceIn(1, MAX_HEIGHT_PX)
-                .let { (it - 2 * marginPx).coerceAtLeast(MIN_HEIGHT_PX) }
-            val compact = widthDp < COMPACT_WIDTH_DP
-            val artSize = resources.getDimensionPixelSize(
-                if (compact) R.dimen.widget_mini_pill_art else R.dimen.widget_pill_art,
-            )
+                .let { rawH ->
+                    val deduction = if (compact) compactTitleReservePx else 2 * marginPx
+                    (rawH - deduction).coerceAtLeast(MIN_HEIGHT_PX)
+                }
+            val artSize = resources.getDimensionPixelSize(R.dimen.widget_pill_art)
             val paddingH = resources.getDimensionPixelSize(R.dimen.widget_pill_padding_h)
             val gapPx = resources.getDimensionPixelSize(R.dimen.widget_pill_gap)
             val transportGapPx = (10f * density).roundToInt()
@@ -239,11 +243,7 @@ class MediaWidgetPill : AppWidgetProvider() {
                 art = ArtSpec(
                     widthPx = artSize,
                     heightPx = artSize,
-                    cornerPx = if (compact) {
-                        artSize / 2f
-                    } else {
-                        resources.getDimension(R.dimen.widget_pill_art_corner)
-                    },
+                    cornerPx = resources.getDimension(R.dimen.widget_pill_art_corner),
                     rimPx = resources.getDimension(R.dimen.widget_pill_art_rim),
                 ),
                 compact = compact,
@@ -283,7 +283,6 @@ class MediaWidgetPill : AppWidgetProvider() {
             val compact = specs.compact
             val hasTrack = snapshot.hasTrack
             val views = RemoteViews(context.packageName, specs.layout)
-            art?.let { views.setImageViewBitmap(R.id.widget_art, it) }
             face?.let {
                 views.setImageViewBitmap(R.id.widget_glass, it)
                 // The fallback capsule would show through the body's own
@@ -294,19 +293,20 @@ class MediaWidgetPill : AppWidgetProvider() {
             val isLivePlaying = snapshot.isPlaying && com.music.bitchord.playback.PlaybackService.isServiceRunning
             val open = MediaWidgetActions.openPlayer(context)
             views.setOnClickPendingIntent(R.id.widget_pill, open)
-            views.setOnClickPendingIntent(R.id.widget_art, open)
+            views.setTextViewText(
+                R.id.widget_title,
+                if (hasTrack) snapshot.title else context.getString(R.string.widget_nothing_played),
+            )
+            views.setOnClickPendingIntent(R.id.widget_title, open)
 
             if (!compact) {
-                views.setTextViewText(
-                    R.id.widget_title,
-                    if (hasTrack) snapshot.title else context.getString(R.string.widget_nothing_played),
-                )
+                art?.let { views.setImageViewBitmap(R.id.widget_art, it) }
+                views.setOnClickPendingIntent(R.id.widget_art, open)
                 views.setTextViewText(R.id.widget_artist, snapshot.artist)
                 views.setViewVisibility(
                     R.id.widget_artist,
                     if (hasTrack && snapshot.artist.isNotBlank()) View.VISIBLE else View.GONE,
                 )
-                views.setOnClickPendingIntent(R.id.widget_title, open)
 
                 val playing = hasTrack && isLivePlaying
                 views.setViewVisibility(R.id.widget_wave, View.VISIBLE)
@@ -385,10 +385,15 @@ class MediaWidgetPill : AppWidgetProvider() {
         private const val MIN_CAPSULE_HEIGHT_DP = 56
 
         /**
-         * Below 210dp (2x1 slot), the capsule morphs into the sleek Mini Liquid Glass Pill
-         * (circular album art on the left + glossy Play/Pause button on the right).
+         * Below 210dp (2x1 slot), the capsule morphs into the coverless Mini Liquid Glass Pill
+         * (larger Previous, Play/Pause, and Next inside the pill + floating song title below).
          */
         private const val COMPACT_WIDTH_DP = 210
+
+        /** Vertical space below the 2×1 pill reserved for the 4dp margin + 12sp floating title. */
+        private const val COMPACT_TITLE_RESERVE_DP = 19
+
+        private const val COMPACT_FACE_KEY = "mini-pill-clear"
 
         /** Bounds the bitmap parcelled to the host on a tablet-wide instance. */
         private const val MAX_WIDTH_PX = 1_600

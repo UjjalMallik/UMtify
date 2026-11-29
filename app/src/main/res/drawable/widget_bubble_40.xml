@@ -1,9 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  A 40dp 3D crystal bubble: the 1.2dp specular rim (white 85% down to 20%
-  across the middle and back up to 65% at the foot), the convex dome inside it,
-  the wet-gloss crescent across the top and the bounce light along the bottom.
-  Sized to the view that uses it so the rim never scales below 1.2dp.
+  A 40dp ultra-clear Apple Liquid Glass bubble: airy translucent fill,
+  soft inner refraction glow, and 1.2dp dual-highlight specular rim.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
@@ -21,10 +19,11 @@
                     android:type="linear"
                     android:startX="0"
                     android:startY="0"
-                    android:endX="0"
+                    android:endX="40"
                     android:endY="40"
-                    android:startColor="#48101520"
-                    android:endColor="#30161C28" />
+                    android:startColor="#24FFFFFF"
+                    android:centerColor="#0A000000"
+                    android:endColor="#18FFFFFF" />
             </aapt:attr>
         </path>
 
@@ -35,8 +34,8 @@
                     android:centerX="20"
                     android:centerY="11.2"
                     android:gradientRadius="31.2"
-                    android:startColor="#3DFFFFFF"
-                    android:endColor="#0DFFFFFF" />
+                    android:startColor="#2EFFFFFF"
+                    android:endColor="#06FFFFFF" />
             </aapt:attr>
         </path>
 
@@ -48,8 +47,8 @@
                     android:startY="6"
                     android:endX="0"
                     android:endY="22.4"
-                    android:startColor="#66FFFFFF"
-                    android:endColor="#14FFFFFF" />
+                    android:startColor="#48FFFFFF"
+                    android:endColor="#0AFFFFFF" />
             </aapt:attr>
         </path>
 
@@ -62,10 +61,15 @@
                     android:endX="0"
                     android:endY="40"
                     android:startColor="#00FFFFFF"
-                    android:endColor="#40FFFFFF" />
+                    android:endColor="#28FFFFFF" />
             </aapt:attr>
         </path>
     </group>
+
+    <path
+        android:fillColor="#22FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M1.2,20a18.8,18.8 0 1,0 37.6,0a18.8,18.8 0 1,0 -37.6,0zM2.2,20a17.8,17.8 0 1,0 35.6,0a17.8,17.8 0 1,0 -35.6,0z" />
 
     <path
         android:fillType="evenOdd"
@@ -75,11 +79,11 @@
                 android:type="linear"
                 android:startX="0"
                 android:startY="0"
-                android:endX="0"
+                android:endX="40"
                 android:endY="40"
-                android:startColor="#D9FFFFFF"
-                android:centerColor="#33FFFFFF"
-                android:endColor="#A6FFFFFF" />
+                android:startColor="#E6FFFFFF"
+                android:centerColor="#28FFFFFF"
+                android:endColor="#E6FFFFFF" />
         </aapt:attr>
     </path>
 </vector>

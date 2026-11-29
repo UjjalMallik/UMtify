@@ -23,9 +23,9 @@
         android:translateX="0.7"
         android:translateY="1">
         <path
-            android:fillColor="#59000000"
+            android:fillColor="#8C000000"
             android:pathData="M8.4,6.4L8.4,17.6L17.6,12Z"
-            android:strokeColor="#59000000"
+            android:strokeColor="#8C000000"
             android:strokeLineCap="round"
             android:strokeLineJoin="round"
             android:strokeWidth="2.6" />

@@ -1249,6 +1249,7 @@ class PlaybackService : MediaLibraryService() {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 if (exoPlayer.isPlaying) pushDiscordPresence(exoPlayer)
                 updateLyricSubtitle()
+                publishWidgetState()
                 // The watch extrapolates its progress ring from the last
                 // position it was given, the same way Discord does.
                 WearBridge.republish(this@PlaybackService, exoPlayer)
@@ -9816,6 +9817,7 @@ class PlaybackService : MediaLibraryService() {
         private const val PAUSE_FADE_STEP_MS = 10L
         private const val PLAY_FADE_STEPS = 5
         private const val PLAY_FADE_STEP_MS = 7L
+        private const val WIDGET_SEEK_STEP_MS = 10_000L
 
         fun isEffectivelyPlayingForWidget(): Boolean {
             val s = currentService ?: return false
@@ -9851,6 +9853,20 @@ class PlaybackService : MediaLibraryService() {
                 com.music.bitchord.widget.MediaWidgetActions.ACTION_PREVIOUS -> {
                     sessionPlayer.seekToPreviousMediaItem()
                     if (sessionPlayer.playbackState == Player.STATE_IDLE) sessionPlayer.prepare()
+                    return true
+                }
+                com.music.bitchord.widget.MediaWidgetActions.ACTION_WIDGET_SEEK_BACK_10S -> {
+                    val target = (sessionPlayer.currentPosition - WIDGET_SEEK_STEP_MS).coerceAtLeast(0L)
+                    sessionPlayer.seekTo(target)
+                    s.publishWidgetState()
+                    return true
+                }
+                com.music.bitchord.widget.MediaWidgetActions.ACTION_WIDGET_SEEK_FORWARD_10S -> {
+                    val dur = sessionPlayer.duration
+                    val raw = sessionPlayer.currentPosition + WIDGET_SEEK_STEP_MS
+                    val target = if (dur > 0L) raw.coerceAtMost(dur) else raw
+                    sessionPlayer.seekTo(target)
+                    s.publishWidgetState()
                     return true
                 }
                 else -> return false

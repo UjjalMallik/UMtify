@@ -9,15 +9,15 @@
         android:translateX="0.7"
         android:translateY="1">
         <path
-            android:fillColor="#59000000"
+            android:fillColor="#8C000000"
             android:pathData="M7.4,7.7L7.4,16.3L13.3,12Z"
-            android:strokeColor="#59000000"
+            android:strokeColor="#8C000000"
             android:strokeLineCap="round"
             android:strokeLineJoin="round"
             android:strokeWidth="2.4" />
         <path
             android:pathData="M17,7.4L17,16.6"
-            android:strokeColor="#59000000"
+            android:strokeColor="#8C000000"
             android:strokeLineCap="round"
             android:strokeWidth="2.4" />
     </group>

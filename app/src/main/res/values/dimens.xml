@@ -13,8 +13,8 @@
     -->
     <dimen name="widget_corner_radius">28dp</dimen>
 
-    <!-- The 1.3dp crystal rim stroked round every face. -->
-    <dimen name="widget_glass_rim">1.3dp</dimen>
+    <!-- The 1.2dp luminous specular rim stroked round every face. -->
+    <dimen name="widget_glass_rim">1.2dp</dimen>
 
     <!-- The 2×2 card and the vinyl card: the reference's 26dp corner. -->
     <dimen name="widget_card_radius">26dp</dimen>
@@ -37,13 +37,15 @@
     <dimen name="widget_card_seek_height">4dp</dimen>
     <dimen name="widget_card_seek_gap">4dp</dimen>
     <!--
-      42 + 6 + 50 + 6 + 42 = 146dp inner row width (+ 28dp padding = 174dp).
+      5-button row: 24 (-10s) + 28 (Prev) + 36 (Play/Pause) + 28 (Next) + 24 (+10s) = 140dp
+      with flexible weight spacers inside 14dp symmetric padding.
     -->
-    <dimen name="widget_card_transport">50dp</dimen>
-    <dimen name="widget_card_transport_gap">6dp</dimen>
+    <dimen name="widget_card_transport">38dp</dimen>
+    <dimen name="widget_card_seek_btn">24dp</dimen>
+    <dimen name="widget_card_transport_gap">4dp</dimen>
     <dimen name="widget_card_transport_top">6dp</dimen>
-    <dimen name="widget_card_prev">42dp</dimen>
-    <dimen name="widget_card_play">50dp</dimen>
+    <dimen name="widget_card_prev">28dp</dimen>
+    <dimen name="widget_card_play">36dp</dimen>
 
     <!--
       The 4×1 capsule: a 54dp tile and the track on the left, the three bubble
@@ -65,13 +67,12 @@
     <dimen name="widget_pill_button_gap">8dp</dimen>
 
     <!--
-      The 2×1 mini capsule: 34dp circular art + 28dp/36dp/28dp glossy controls.
-      6 + 34 + 28 + 36 + 28 + 6 = 138dp fixed width; flexible spacers absorb extra width.
+      The 2×1 mini capsule: no cover inside pill, larger 36dp/44dp/36dp glossy controls
+      with floating borderless song title below.
     -->
-    <dimen name="widget_mini_pill_padding_h">6dp</dimen>
-    <dimen name="widget_mini_pill_art">34dp</dimen>
-    <dimen name="widget_mini_pill_prev">28dp</dimen>
-    <dimen name="widget_mini_pill_play">36dp</dimen>
+    <dimen name="widget_mini_pill_padding_h">10dp</dimen>
+    <dimen name="widget_mini_pill_prev">36dp</dimen>
+    <dimen name="widget_mini_pill_play">44dp</dimen>
 
     <!--
       The 3×3 vinyl card: a circular disc inside two glowing rings, centred

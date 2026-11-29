@@ -318,6 +318,8 @@ abstract class MediaWidget : AppWidgetProvider() {
 
             if (hasTrack) {
                 views.setImageAlpha(R.id.widget_toggle, ALPHA_ENABLED)
+                views.setImageAlpha(R.id.widget_rewind_10, ALPHA_ENABLED)
+                views.setImageAlpha(R.id.widget_forward_10, ALPHA_ENABLED)
                 // Dimmed at the ends of the queue, matching what the media
                 // notification does with the same commands unavailable.
                 views.setImageAlpha(
@@ -508,9 +510,11 @@ abstract class MediaWidget : AppWidgetProvider() {
         )
 
         private val ACTIONS = listOf(
+            R.id.widget_rewind_10 to MediaWidgetActions.ACTION_WIDGET_SEEK_BACK_10S,
             R.id.widget_previous to MediaWidgetActions.ACTION_PREVIOUS,
             R.id.widget_toggle to MediaWidgetActions.ACTION_TOGGLE,
             R.id.widget_next to MediaWidgetActions.ACTION_NEXT,
+            R.id.widget_forward_10 to MediaWidgetActions.ACTION_WIDGET_SEEK_FORWARD_10S,
         )
 
         /**

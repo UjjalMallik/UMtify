@@ -66,9 +66,9 @@
                     android:fontFamily="@font/sf_pro_display_semibold"
                     android:includeFontPadding="false"
                     android:maxLines="1"
-                    android:shadowColor="#99000000"
+                    android:shadowColor="#B3000000"
                     android:shadowDy="1"
-                    android:shadowRadius="3"
+                    android:shadowRadius="3.5"
                     android:text="@string/widget_preview_title"
                     android:textColor="#FFFFFFFF"
                     android:textSize="15sp" />
@@ -82,9 +82,9 @@
                     android:fontFamily="@font/sf_pro_display_regular"
                     android:includeFontPadding="false"
                     android:maxLines="1"
-                    android:shadowColor="#99000000"
+                    android:shadowColor="#B3000000"
                     android:shadowDy="1"
-                    android:shadowRadius="3"
+                    android:shadowRadius="3.5"
                     android:text="@string/widget_preview_artist"
                     android:textColor="#D9FFFFFF"
                     android:textSize="12.5sp" />

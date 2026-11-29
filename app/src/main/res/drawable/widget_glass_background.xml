@@ -1,56 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Universal Liquid Crystal Glass card backdrop for light, vibrant, and dark wallpapers.
+  Ultra-clear Apple Liquid Glass fallback card backdrop.
 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Adaptive frosted dark contrast base (#52101520 -> #38161C28) -->
-    <item>
-        <shape android:shape="rectangle">
-            <corners android:radius="@dimen/widget_corner_radius" />
-            <gradient
-                android:angle="270"
-                android:endColor="#38161C28"
-                android:startColor="#52101520"
-                android:type="linear" />
-        </shape>
-    </item>
-
-    <!-- Diagonal top-left specular shine (#45FFFFFF -> #00FFFFFF) -->
+    <!-- Crystal-clear translucent diagonal fill (#1AFFFFFF -> #0A000000 -> #14FFFFFF) -->
     <item>
         <shape android:shape="rectangle">
             <corners android:radius="@dimen/widget_corner_radius" />
             <gradient
                 android:angle="315"
-                android:centerColor="#00FFFFFF"
-                android:centerY="0.55"
-                android:endColor="#00FFFFFF"
-                android:startColor="#45FFFFFF"
+                android:centerColor="#0A000000"
+                android:endColor="#14FFFFFF"
+                android:startColor="#1AFFFFFF"
                 android:type="linear" />
         </shape>
     </item>
 
-    <!-- Subtle bottom-right internal refraction bounce glow (#22FFFFFF) -->
-    <item>
+    <!-- Soft inner edge glow (#22FFFFFF inset) -->
+    <item
+        android:bottom="1.2dp"
+        android:left="1.2dp"
+        android:right="1.2dp"
+        android:top="1.2dp">
         <shape android:shape="rectangle">
             <corners android:radius="@dimen/widget_corner_radius" />
-            <gradient
-                android:angle="315"
-                android:centerColor="#00FFFFFF"
-                android:centerY="0.55"
-                android:endColor="#22FFFFFF"
-                android:startColor="#00FFFFFF"
-                android:type="linear" />
+            <stroke
+                android:width="1.5dp"
+                android:color="#22FFFFFF" />
         </shape>
     </item>
 
-    <!-- Diamond-sharp glass rim -->
+    <!-- Luminous 1.2dp glass rim -->
     <item>
         <shape android:shape="rectangle">
             <corners android:radius="@dimen/widget_corner_radius" />
             <stroke
-                android:width="1.3dp"
-                android:color="#CCFFFFFF" />
+                android:width="1.2dp"
+                android:color="#B3FFFFFF" />
         </shape>
     </item>
 </layer-list>

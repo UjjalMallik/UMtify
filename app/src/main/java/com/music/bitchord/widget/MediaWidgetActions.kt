@@ -116,6 +116,16 @@ class MediaWidgetActions : BroadcastReceiver() {
                 seekToPreviousMediaItem()
                 prepareIfIdle()
             }
+            ACTION_WIDGET_SEEK_BACK_10S -> {
+                val target = (currentPosition - SEEK_STEP_MS).coerceAtLeast(0L)
+                seekTo(target)
+            }
+            ACTION_WIDGET_SEEK_FORWARD_10S -> {
+                val dur = duration
+                val raw = currentPosition + SEEK_STEP_MS
+                val target = if (dur > 0L) raw.coerceAtMost(dur) else raw
+                seekTo(target)
+            }
             // The same session commands the notification's Favorite and Shuffle
             // send, so the service does the work — optimistic like with a
             // YouTube write behind it, shuffle as one queue transaction — and
@@ -147,6 +157,8 @@ class MediaWidgetActions : BroadcastReceiver() {
         const val ACTION_TOGGLE = "com.music.bitchord.widget.TOGGLE"
         const val ACTION_NEXT = "com.music.bitchord.widget.NEXT"
         const val ACTION_PREVIOUS = "com.music.bitchord.widget.PREVIOUS"
+        const val ACTION_WIDGET_SEEK_BACK_10S = "com.music.bitchord.widget.SEEK_BACK_10S"
+        const val ACTION_WIDGET_SEEK_FORWARD_10S = "com.music.bitchord.widget.SEEK_FORWARD_10S"
         const val ACTION_LIKE = "com.music.bitchord.widget.LIKE"
         const val ACTION_SHUFFLE = "com.music.bitchord.widget.SHUFFLE"
         const val ACTION_REPEAT = "com.music.bitchord.widget.REPEAT"
@@ -190,10 +202,14 @@ class MediaWidgetActions : BroadcastReceiver() {
                 ACTION_TOGGLE,
                 ACTION_NEXT,
                 ACTION_PREVIOUS,
+                ACTION_WIDGET_SEEK_BACK_10S,
+                ACTION_WIDGET_SEEK_FORWARD_10S,
                 ACTION_LIKE,
                 ACTION_SHUFFLE,
                 ACTION_REPEAT,
             )
+
+        private const val SEEK_STEP_MS = 10_000L
 
         private const val REQUEST_BASE = 100
 
