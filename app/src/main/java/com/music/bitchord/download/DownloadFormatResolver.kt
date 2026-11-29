@@ -211,7 +211,8 @@ object DownloadFormatResolver {
                                 val candidates = source.search(q, limit = 10)
                                 if (candidates.isEmpty()) continue
                                 val ranked = TrackMatcher.ranked(candidates, target)
-                                val close = ranked.firstOrNull { TrackMatcher.withinSeconds(it, target, 3) }
+                                val tol = AppSettings.upgradeLengthSlackSeconds.value
+                                val close = ranked.firstOrNull { TrackMatcher.withinSeconds(it, target, tol) }
                                     ?: ranked.firstOrNull()
                                 if (close != null) {
                                     bestMatch = close

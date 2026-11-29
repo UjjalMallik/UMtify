@@ -270,7 +270,7 @@ object SourceRegistry {
             val ia = listWithLabels.firstOrNull { it.kind == SourceKind.INTERNET_ARCHIVE }?.copy(enabled = false)
                 ?: SourceConfig(kind = SourceKind.INTERNET_ARCHIVE, enabled = false)
 
-            return userAddons + listOf(sc, js, yt, hq, ja, ia)
+            return userAddons + listOf(sc, js, hq, ja, ia, yt)
         }
 
         return listWithLabels.map { config ->

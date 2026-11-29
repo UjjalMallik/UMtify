@@ -354,7 +354,17 @@ object TrackMatcher {
         // rather than a compilation's abbreviated credit.
         if (topCredits < 2) return null
         val winners = ranked.filter { it.second == topCredits }.map { it.first }
-        return winners.singleOrNull()
+        winners.singleOrNull()?.let { return it }
+        // Same multi-artist track re-issued on both OST/album and compilation releases
+        // (identical credit set & tight duration agreement) is the same recording, not a collision.
+        val distinctArtistSets = winners.map { artistNames(it.artist) }.distinct()
+        if (distinctArtistSets.size == 1) {
+            val durations = winners.mapNotNull { secondsOf(it.durationText) }
+            if (durations.isEmpty() || (durations.max() - durations.min()) <= DURATION_TIGHT_SEC) {
+                return winners.firstOrNull()
+            }
+        }
+        return null
     }
 
     /**

@@ -318,7 +318,18 @@ object LosslessAudioProvider {
         val cleanedTitle = cleanTitle(title)
         val cleanedArtist = primaryArtistName(cleanTitle(artist))
         val query = "$cleanedTitle $cleanedArtist".trim()
-        val encodedQuery = runCatching { URLEncoder.encode(query, "UTF-8") }.getOrDefault(query)
+        val matcherQueries = com.music.bitchord.data.sources.TrackMatcher.queries(
+            com.music.bitchord.data.sources.TrackMatcher.Target(
+                title = title,
+                artist = artist,
+                durationSec = durationSec,
+                isrc = effectiveIsrc,
+            ),
+        )
+        val encodedQueries = matcherQueries
+            .ifEmpty { listOf(query) }
+            .map { q -> runCatching { URLEncoder.encode(q, "UTF-8") }.getOrDefault(q) }
+            .distinct()
 
         val normTitle = normalize(cleanedTitle)
         val normArtist = normalize(cleanedArtist)
@@ -344,7 +355,7 @@ object LosslessAudioProvider {
                         try {
                             val res = probeSingleMirror(
                                 endpoint = ep,
-                                encodedQuery = encodedQuery,
+                                encodedQueries = encodedQueries,
                                 normTitle = normTitle,
                                 normArtist = normArtist,
                                 durationSec = durationSec,
@@ -645,7 +656,7 @@ object LosslessAudioProvider {
 
     private fun probeSingleMirror(
         endpoint: String,
-        encodedQuery: String,
+        encodedQueries: List<String>,
         normTitle: String,
         normArtist: String,
         durationSec: Int?,
@@ -656,34 +667,32 @@ object LosslessAudioProvider {
         targetIsrc: String? = null,
     ): LosslessStreamResult? {
         val start = System.currentTimeMillis()
-        val candidates = searchAllCandidates(
-            endpoint,
-            encodedQuery,
-            normTitle,
-            normArtist,
-            durationSec,
-            rawTitle,
-            rawArtist,
-            targetIsrc,
-        ).take(2)
-        if (candidates.isEmpty()) {
-            recordMirrorFailure(endpoint)
-            return null
-        }
         // Strict FLAC order: Hi-Res 24-bit first -> 16-bit Lossless -> FLAC alias, never AAC/lossy.
         val tiers = when (qualityTier.uppercase(Locale.ROOT)) {
             "LOSSLESS", "FLAC" -> listOf("LOSSLESS", "FLAC")
             else -> listOf("HI_RES_LOSSLESS", "LOSSLESS", "FLAC")
         }
-        for (candidate in candidates) {
-            for (tier in tiers) {
-                val streamResult = fetchStream(endpoint, candidate.id, tier, sourceLabel) ?: continue
-                if (isStreamUrlPlayable(streamResult.streamUrl)) {
-                    recordMirrorSuccess(endpoint, System.currentTimeMillis() - start)
-                    return if (streamResult.durationSec <= 0 && candidate.durationSec > 0) {
-                        streamResult.copy(durationSec = candidate.durationSec)
-                    } else {
-                        streamResult
+        for (encodedQuery in encodedQueries) {
+            val candidates = searchAllCandidates(
+                endpoint,
+                encodedQuery,
+                normTitle,
+                normArtist,
+                durationSec,
+                rawTitle,
+                rawArtist,
+                targetIsrc,
+            ).take(2)
+            for (candidate in candidates) {
+                for (tier in tiers) {
+                    val streamResult = fetchStream(endpoint, candidate.id, tier, sourceLabel) ?: continue
+                    if (isStreamUrlPlayable(streamResult.streamUrl)) {
+                        recordMirrorSuccess(endpoint, System.currentTimeMillis() - start)
+                        return if (streamResult.durationSec <= 0 && candidate.durationSec > 0) {
+                            streamResult.copy(durationSec = candidate.durationSec)
+                        } else {
+                            streamResult
+                        }
                     }
                 }
             }
@@ -902,12 +911,13 @@ object LosslessAudioProvider {
                     }
                 }
 
+                val toleranceSec = AppSettings.upgradeLengthSlackSeconds.value.coerceAtLeast(3)
                 if (targetDurationSec != null && targetDurationSec > 0 && duration > 0) {
                     val diff = abs(duration - targetDurationSec)
                     when {
                         diff <= 3 -> score += 40
-                        diff <= 6 -> score += 25
-                        diff <= 10 -> score += 10
+                        diff <= toleranceSec -> score += 25
+                        diff <= toleranceSec + 4 -> score += 10
                         diff > 20 -> score -= 30
                     }
                 }

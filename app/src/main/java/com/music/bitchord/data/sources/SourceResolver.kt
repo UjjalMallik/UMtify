@@ -49,6 +49,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 object SourceResolver {
 
     private const val TAG = "BitChord"
+    private fun lengthToleranceSec(): Int =
+        AppSettings.upgradeLengthSlackSeconds.value.coerceAtLeast(0)
     private const val UMTIFY_STREAM_CACHE_TTL_MS = 15 * 60 * 1000L
 
     private data class CachedUMtifyEntry(
@@ -151,7 +153,7 @@ object SourceResolver {
             if (!allowAtmos && stream.format.isDolbyAtmos) return@filter false
             val targetDur = target.durationSec
             val streamDur = stream.durationSec
-            targetDur == null || streamDur == null || kotlin.math.abs(targetDur - streamDur) <= SAME_RECORDING_SEC
+            targetDur == null || streamDur == null || kotlin.math.abs(targetDur - streamDur) <= lengthToleranceSec()
         }
     }
 
@@ -370,7 +372,6 @@ object SourceResolver {
         if (target.title.isBlank() || target.isVideo) return null
 
         val active = SourceRegistry.activeForPlayback()
-        val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE }
         val request = requestForNow()
         val wantsLossless = request is StreamRequest.Lossless || AppSettings.effectiveAudioQuality == AudioQuality.LOSSLESS
 
@@ -392,15 +393,13 @@ object SourceResolver {
         val timeoutMs = if (wantsLossless && active.any { it.kind.canServeLossless || it is AddonSource }) 2_500L else 2_000L
         val resolved = withTimeoutOrNull(timeoutMs) {
             coroutineScope {
-                val candidateSources = if (wantsLossless) {
-                    val losslessCandidates = active.filter { it.kind.canServeLossless || it is AddonSource }
-                    val others = if (youtube != null) rankedAbove(youtube.configId, active) - losslessCandidates.toSet() else active - losslessCandidates.toSet()
-                    losslessCandidates + others
-                } else if (youtube != null) {
-                    rankedAbove(youtube.configId, active)
-                } else {
-                    active
-                }
+            val prioritizedSources = sourcesAheadOfYouTube(active)
+            val candidateSources = if (wantsLossless) {
+                val losslessCandidates = prioritizedSources.filter { it.kind.canServeLossless || it is AddonSource }
+                losslessCandidates + (prioritizedSources - losslessCandidates.toSet())
+            } else {
+                prioritizedSources
+            }
                 if (candidateSources.isEmpty() && !losslessBackupEnabled) return@coroutineScope null
 
                 val backupDeferred = if (losslessBackupEnabled) {
@@ -528,8 +527,7 @@ object SourceResolver {
     suspend fun prefetchSubstitute(target: TrackMatcher.Target): SourceStream? {
         if (target.title.isBlank() || target.isVideo) return null
         val active = SourceRegistry.activeForPlayback()
-        val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
-        val quick = rankedAbove(youtube.configId, active).filter { it.kind.worthPrefetching }
+        val quick = sourcesAheadOfYouTube(active).filter { it.kind.worthPrefetching }
         if (quick.isEmpty()) return null
         val (source, stream) = bestAcross(quick, target, requestForNow()) ?: return null
         TrackLog.d(
@@ -598,7 +596,7 @@ object SourceResolver {
         if (target.title.isBlank() || target.durationSec == null || target.isVideo) return null
         val request = requestForNow()
         val active = SourceRegistry.activeForPlayback()
-        val youtube = active.firstOrNull { it.kind == SourceKind.YOUTUBE } ?: return null
+        val upgradeSources = sourcesAheadOfYouTube(active).filterNot { it.configId == servedBy }
         // Every source gets asked, whether or not it can serve lossless, and
         // they are asked at once.
         //
@@ -630,6 +628,7 @@ object SourceResolver {
         val backupEnabled = request is StreamRequest.Lossless &&
             playing?.isLossless != true &&
             SourceRegistry.isAnyAddonEnabledForStreaming()
+        if (upgradeSources.isEmpty() && !backupEnabled) return null
         return coroutineScope {
             val searchTimeoutMs = streamSearchTimeoutMs()
             val backupDeferred = if (backupEnabled) {
@@ -661,7 +660,7 @@ object SourceResolver {
             }
 
             val sourceWinner = bestAcross(
-                rankedAbove(youtube.configId, active).filterNot { it.configId == servedBy },
+                upgradeSources,
                 target,
                 request,
                 waitForAll = true,
@@ -814,8 +813,7 @@ object SourceResolver {
         // nothing here answers — the download path never consults this list. So
         // an absent YouTube means everything enabled outranks it, which is
         // already what [rankedAbove] says about a config that isn't in the list.
-        val youtubeId = active.firstOrNull { it.kind == SourceKind.YOUTUBE }?.configId
-        val ranked = rankedAbove(youtubeId.orEmpty(), active)
+        val ranked = sourcesAheadOfYouTube(active)
         val strictLength = target.durationSec != null
 
         // Who is in the bit-exact walk, and who is left to the race below it.
@@ -980,22 +978,27 @@ object SourceResolver {
      */
     fun sameRecordingAs(candidateSec: Int?, playingSec: Int?): Boolean {
         if (candidateSec == null || playingSec == null) return false
-        return kotlin.math.abs(candidateSec - playingSec) <= UPGRADE_DRIFT_SEC
+        return kotlin.math.abs(candidateSec - playingSec) <= lengthToleranceSec()
     }
 
     /**
      * Whether anything outranks YouTube right now — i.e. whether a YouTube
      * track is worth offering around before it is resolved.
      *
-     * Answerable from the source list alone, without a search, which is what
-     * lets the cache and the read-ahead in
-     * [AudioCache][com.music.bitchord.playback.AudioCache] decide how to treat
-     * a YouTube id before anyone has asked a source for it.
+     * YouTube Music is ALWAYS the absolute last resort whenever any non-YouTube
+     * playback source (UMtify, JioSaavn, SoundCloud, custom addon) is active.
      */
     fun canSubstituteForYouTube(): Boolean =
         AppSettings.hasAnyBuiltInLossless() ||
             SoundCloudProvider.isEnabled ||
-            SourceRegistry.activeForPlayback().indexOfFirst { it.kind == SourceKind.YOUTUBE } != 0
+            SourceRegistry.activeForPlayback().any { it.kind != SourceKind.YOUTUBE }
+
+    /**
+     * All active non-YouTube sources in the listener's configured priority order.
+     * YouTube Music is always kept last regardless of list ordering.
+     */
+    private fun sourcesAheadOfYouTube(active: List<MusicSource>): List<MusicSource> =
+        active.filter { it.kind != SourceKind.YOUTUBE }
 
     /**
      * The sources ranked above [configId], in order.
@@ -1209,7 +1212,7 @@ object SourceResolver {
             // nothing else is worth cutting a listener's audio for — or filing
             // on their device under the name of the track they asked for.
             if (strictLength) {
-                matches = matches.filter { TrackMatcher.withinSeconds(it, target, UPGRADE_DRIFT_SEC) }
+                matches = matches.filter { TrackMatcher.withinSeconds(it, target, lengthToleranceSec()) }
             }
             if (matches.isEmpty()) continue
             val chosen = streamBest(source, matches, target, request) ?: continue
@@ -1271,7 +1274,7 @@ object SourceResolver {
         target: TrackMatcher.Target,
         wantsLossless: Boolean,
     ): List<Song> {
-        val sameLength = matches.filter { TrackMatcher.withinSeconds(it, target, SAME_RECORDING_SEC) }
+        val sameLength = matches.filter { TrackMatcher.withinSeconds(it, target, lengthToleranceSec()) }
         val eligible = sameLength.ifEmpty { matches }
         // The immersive mix goes first when the listener asked for immersive
         // audio and the device can decode it. This is not a quality rung and
@@ -1326,16 +1329,17 @@ object SourceResolver {
     }
 
     /**
-     * Fast Stage 1 race over non-lossless top sources (e.g., JioSaavn 320kbps) so instant fallback
-     * runs in parallel with Stage 1 lossless discovery and starts playback inside 2.5 seconds.
+     * Fast Stage 1/2 race over enabled non-YouTube sources (e.g., JioSaavn 320k, SoundCloud 256k)
+     * in the user's configured `Sources` priority order so YouTube stays the absolute last resort.
      */
     suspend fun raceFastFallbackSources(
         target: TrackMatcher.Target,
         timeoutMs: Long = 2_400L,
+        includeAllNonYouTube: Boolean = false,
     ): SourceStream? {
         if (target.title.isBlank() || target.isVideo) return null
-        val fallbackSources = SourceRegistry.topPlaybackSources(4).filterNot {
-            it is AddonSource || it.kind.canServeLossless
+        val fallbackSources = SourceRegistry.topPlaybackSources(16).let { all ->
+            if (includeAllNonYouTube) all else all.filterNot { it is AddonSource || it.kind.canServeLossless }
         }
         if (fallbackSources.isEmpty()) return null
         val request = requestForNow()
@@ -1370,7 +1374,7 @@ object SourceResolver {
             return cached
         }
 
-        val allTop = SourceRegistry.topPlaybackSources(4)
+        val allTop = SourceRegistry.topPlaybackSources(16)
         val topSources = if (idealOnly) {
             allTop.filter { it is AddonSource || it.kind.canServeLossless }
         } else {
@@ -1430,7 +1434,7 @@ object SourceResolver {
                                 when {
                                     wantsDolbyAtmos && atmos != null -> atmos
                                     wantsLossless && flac != null -> flac
-                                    idealOnly -> null
+                                    idealOnly -> matchAndStream(source, target, StreamRequest.Lossless, waitForAll = true)
                                     else -> matchAndStream(source, target, request, waitForAll = false)
                                 }
                             } else {
@@ -1660,7 +1664,7 @@ object SourceResolver {
                 addon.searchWithIsrc(query, limit = MATCH_CANDIDATES, request = request, isrc = target.isrc)
             } ?: break
             val ranked = TrackMatcher.ranked(candidates, target)
-            val sameLength = ranked.filter { TrackMatcher.withinSeconds(it, target, SAME_RECORDING_SEC) }
+            val sameLength = ranked.filter { TrackMatcher.withinSeconds(it, target, lengthToleranceSec()) }
             val eligible = sameLength.ifEmpty { ranked }
             if (eligible.isEmpty()) continue
 
@@ -1886,23 +1890,16 @@ object SourceResolver {
 
     /**
      * How far a replacement's runtime may sit from the playing track's before
-     * it stops being the same recording.
-     *
-     * Far tighter than [TrackMatcher]'s own tolerance, and deliberately: that
-     * one is deciding what to play, this one is deciding whether to cut the
-     * audio a listener is in the middle of. Two seconds allows for a service
-     * rounding a runtime differently and nothing else.
+     * it stops being the same recording (defaults to [AppSettings.DEFAULT_UPGRADE_LENGTH_SLACK_SECONDS] = 8s).
      */
-    private const val UPGRADE_DRIFT_SEC = 2
+    @Suppress("unused")
+    private const val UPGRADE_DRIFT_SEC = AppSettings.DEFAULT_UPGRADE_LENGTH_SLACK_SECONDS
 
     /**
      * How close two runtimes have to be to be the same cut of a song.
-     *
-     * Wide enough for a catalogue rounding, or a second of lead-in trimmed
-     * differently. Narrow enough to separate the album track from the DJ edit
-     * sitting next to it in the same search results under the same name.
      */
-    private const val SAME_RECORDING_SEC = 3
+    @Suppress("unused")
+    private const val SAME_RECORDING_SEC = AppSettings.DEFAULT_UPGRADE_LENGTH_SLACK_SECONDS
 
     /**
      * The top of YouTube's own AAC ladder, and so the bar a lossy source has to
