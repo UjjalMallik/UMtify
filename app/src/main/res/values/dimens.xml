@@ -23,29 +23,25 @@
     <dimen name="widget_pill_radius">24dp</dimen>
 
     <!--
-      The 2×2 square card: a 72dp tile with the track beside it, the taller wave
-      and seek bar across the middle, and the three transport bubbles (42/50/42dp)
-      anchored near the foot with symmetric 14dp padding.
+      The 2×2 square card: centered rounded-square artwork at top, centered title & artist
+      below, waveform & progress bar anchored closely above the 5-button transport row
+      (Prev | -10s | Play/Pause | +10s | Next; +/-10s auto-hidden when minWidth < 215dp).
     -->
-    <dimen name="widget_card_padding">14dp</dimen>
-    <dimen name="widget_card_art">72dp</dimen>
+    <dimen name="widget_card_padding">12dp</dimen>
+    <dimen name="widget_card_art">60dp</dimen>
     <dimen name="widget_card_art_corner">14dp</dimen>
     <dimen name="widget_card_art_rim">1dp</dimen>
-    <dimen name="widget_card_gap">10dp</dimen>
-    <dimen name="widget_card_wave_height">16dp</dimen>
+    <dimen name="widget_card_gap">8dp</dimen>
+    <dimen name="widget_card_wave_height">14dp</dimen>
     <dimen name="widget_card_wave_gap">6dp</dimen>
     <dimen name="widget_card_seek_height">4dp</dimen>
-    <dimen name="widget_card_seek_gap">4dp</dimen>
-    <!--
-      5-button row: 24 (-10s) + 28 (Prev) + 36 (Play/Pause) + 28 (Next) + 24 (+10s) = 140dp
-      with flexible weight spacers inside 14dp symmetric padding.
-    -->
-    <dimen name="widget_card_transport">38dp</dimen>
-    <dimen name="widget_card_seek_btn">24dp</dimen>
+    <dimen name="widget_card_seek_gap">3dp</dimen>
+    <dimen name="widget_card_transport">40dp</dimen>
+    <dimen name="widget_card_seek_btn">28dp</dimen>
     <dimen name="widget_card_transport_gap">4dp</dimen>
-    <dimen name="widget_card_transport_top">6dp</dimen>
-    <dimen name="widget_card_prev">28dp</dimen>
-    <dimen name="widget_card_play">36dp</dimen>
+    <dimen name="widget_card_transport_top">7dp</dimen>
+    <dimen name="widget_card_prev">32dp</dimen>
+    <dimen name="widget_card_play">40dp</dimen>
 
     <!--
       The 4×1 capsule: a 54dp tile and the track on the left, the three bubble
@@ -67,12 +63,12 @@
     <dimen name="widget_pill_button_gap">8dp</dimen>
 
     <!--
-      The 2×1 mini capsule: no cover inside pill, larger 36dp/44dp/36dp glossy controls
-      with floating borderless song title below.
+      The 2×1 mini capsule: no cover inside pill, larger 40dp/48dp/40dp glossy controls
+      with reduced outer padding and floating borderless song title below.
     -->
-    <dimen name="widget_mini_pill_padding_h">10dp</dimen>
-    <dimen name="widget_mini_pill_prev">36dp</dimen>
-    <dimen name="widget_mini_pill_play">44dp</dimen>
+    <dimen name="widget_mini_pill_padding_h">6dp</dimen>
+    <dimen name="widget_mini_pill_prev">40dp</dimen>
+    <dimen name="widget_mini_pill_play">48dp</dimen>
 
     <!--
       The 3×3 vinyl card: a circular disc inside two glowing rings, centred

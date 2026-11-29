@@ -3,7 +3,7 @@
   The 2×1 Mini Liquid Glass Pill (width < 210dp):
   Transparent vertical root containing:
   - Top: Ultra-clear Liquid Glass Pill with NO album cover and larger
-    Previous (36dp) / Play-Pause (44dp) / Next (36dp) controls evenly spaced.
+    Previous (40dp) / Play-Pause (48dp) / Next (40dp) controls with larger icons.
   - Bottom: Borderless, backgroundless floating single-line bold white song title.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -37,15 +37,15 @@
             <FrameLayout
                 android:layout_width="0dp"
                 android:layout_height="1dp"
-                android:layout_weight="1" />
+                android:layout_weight="0.5" />
 
             <ImageView
                 android:id="@+id/widget_previous"
                 android:layout_width="@dimen/widget_mini_pill_prev"
                 android:layout_height="@dimen/widget_mini_pill_prev"
-                android:background="@drawable/widget_bubble_36"
+                android:background="@drawable/widget_bubble_40"
                 android:contentDescription="@string/widget_previous"
-                android:padding="9.5dp"
+                android:padding="8.5dp"
                 android:src="@drawable/ic_widget_previous" />
 
             <FrameLayout
@@ -57,9 +57,9 @@
                 android:id="@+id/widget_toggle"
                 android:layout_width="@dimen/widget_mini_pill_play"
                 android:layout_height="@dimen/widget_mini_pill_play"
-                android:background="@drawable/widget_bubble_44"
+                android:background="@drawable/widget_bubble_48"
                 android:contentDescription="@string/widget_play"
-                android:padding="11.5dp"
+                android:padding="10.5dp"
                 android:src="@drawable/ic_widget_play" />
 
             <FrameLayout
@@ -71,15 +71,15 @@
                 android:id="@+id/widget_next"
                 android:layout_width="@dimen/widget_mini_pill_prev"
                 android:layout_height="@dimen/widget_mini_pill_prev"
-                android:background="@drawable/widget_bubble_36"
+                android:background="@drawable/widget_bubble_40"
                 android:contentDescription="@string/widget_next"
-                android:padding="9.5dp"
+                android:padding="8.5dp"
                 android:src="@drawable/ic_widget_next" />
 
             <FrameLayout
                 android:layout_width="0dp"
                 android:layout_height="1dp"
-                android:layout_weight="1" />
+                android:layout_weight="0.5" />
         </LinearLayout>
     </FrameLayout>
 

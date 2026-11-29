@@ -316,6 +316,16 @@ abstract class MediaWidget : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_art, open)
             views.setOnClickPendingIntent(R.id.widget_title, open)
 
+            val showSeekButtons = size.showSeekButtons
+            val seekVisibility = if (showSeekButtons) View.VISIBLE else View.GONE
+            val outerSpacerVisibility = if (showSeekButtons) View.GONE else View.VISIBLE
+            views.setViewVisibility(R.id.widget_rewind_10, seekVisibility)
+            views.setViewVisibility(R.id.widget_forward_10, seekVisibility)
+            views.setViewVisibility(R.id.widget_spacer_rewind, seekVisibility)
+            views.setViewVisibility(R.id.widget_spacer_forward, seekVisibility)
+            views.setViewVisibility(R.id.widget_spacer_left, outerSpacerVisibility)
+            views.setViewVisibility(R.id.widget_spacer_right, outerSpacerVisibility)
+
             if (hasTrack) {
                 views.setImageAlpha(R.id.widget_toggle, ALPHA_ENABLED)
                 views.setImageAlpha(R.id.widget_rewind_10, ALPHA_ENABLED)
@@ -418,6 +428,8 @@ abstract class MediaWidget : AppWidgetProvider() {
             val layout: Int,
             val face: FaceSpec,
             val art: ArtSpec,
+            /** Whether width >= 215dp allows -10s and +10s seek buttons alongside Prev/Play/Next. */
+            val showSeekButtons: Boolean,
             /** The spectrum view's width in px. */
             val waveWidthPx: Int,
             val waveHeightPx: Int,
@@ -495,6 +507,7 @@ abstract class MediaWidget : AppWidgetProvider() {
                     cornerPx = resources.getDimension(R.dimen.widget_card_art_corner),
                     rimPx = resources.getDimension(R.dimen.widget_card_art_rim),
                 ),
+                showSeekButtons = widthDp >= SEEK_BUTTONS_MIN_WIDTH_DP,
                 waveWidthPx = innerPx,
                 waveHeightPx = resources.getDimensionPixelSize(R.dimen.widget_card_wave_height),
                 waveBars = CARD_WAVE_BARS,
@@ -549,6 +562,9 @@ abstract class MediaWidget : AppWidgetProvider() {
 
         private const val ALPHA_ENABLED = 255
         private const val ALPHA_DISABLED = 90
+
+        /** Width threshold (dp) below which -10s/+10s hide to keep Prev/Play/Next centered. */
+        private const val SEEK_BUTTONS_MIN_WIDTH_DP = 215
 
         /** The spectrum's alpha while nothing is playing — fully gone. */
         private const val ALPHA_HIDDEN = 0

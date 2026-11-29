@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A 32dp ultra-clear Apple Liquid Glass bubble: airy translucent fill,
+  soft inner refraction glow, and 1.2dp dual-highlight specular rim.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+
+    <group>
+        <clip-path android:pathData="M0,16a16,16 0 1,0 32,0a16,16 0 1,0 -32,0z" />
+
+        <path android:pathData="M0,16a16,16 0 1,0 32,0a16,16 0 1,0 -32,0z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="0"
+                    android:startY="0"
+                    android:endX="32"
+                    android:endY="32"
+                    android:startColor="#24FFFFFF"
+                    android:centerColor="#0A000000"
+                    android:endColor="#18FFFFFF" />
+            </aapt:attr>
+        </path>
+
+        <path android:pathData="M0,16a16,16 0 1,0 32,0a16,16 0 1,0 -32,0z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="16"
+                    android:centerY="8.96"
+                    android:gradientRadius="24.96"
+                    android:startColor="#2EFFFFFF"
+                    android:endColor="#06FFFFFF" />
+            </aapt:attr>
+        </path>
+
+        <path android:pathData="M4.48,11.36a11.52,6.56 0 1,0 23.04,0a11.52,6.56 0 1,0 -23.04,0z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="0"
+                    android:startY="4.8"
+                    android:endX="0"
+                    android:endY="17.92"
+                    android:startColor="#48FFFFFF"
+                    android:endColor="#0AFFFFFF" />
+            </aapt:attr>
+        </path>
+
+        <path android:pathData="M2.56,30.72a13.44,5.44 0 1,0 26.88,0a13.44,5.44 0 1,0 -26.88,0z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="0"
+                    android:startY="23.04"
+                    android:endX="0"
+                    android:endY="32"
+                    android:startColor="#00FFFFFF"
+                    android:endColor="#28FFFFFF" />
+            </aapt:attr>
+        </path>
+    </group>
+
+    <path
+        android:fillColor="#22FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M1.2,16a14.8,14.8 0 1,0 29.6,0a14.8,14.8 0 1,0 -29.6,0zM2.2,16a13.8,13.8 0 1,0 27.6,0a13.8,13.8 0 1,0 -27.6,0z" />
+
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M0,16a16,16 0 1,0 32,0a16,16 0 1,0 -32,0zM1.2,16a14.8,14.8 0 1,0 29.6,0a14.8,14.8 0 1,0 -29.6,0z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0"
+                android:startY="0"
+                android:endX="32"
+                android:endY="32"
+                android:startColor="#E6FFFFFF"
+                android:centerColor="#28FFFFFF"
+                android:endColor="#E6FFFFFF" />
+        </aapt:attr>
+    </path>
+</vector>
