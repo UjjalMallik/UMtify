@@ -10,6 +10,7 @@ import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.data.sources.StreamRequest
 import com.music.bitchord.data.sources.TrackMatcher
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -447,62 +448,70 @@ object QualityUpgrade {
                 about = mediaId,
             )
         }
+        val stageTimeoutMs = SourceResolver.streamSearchTimeoutMs()
         return try {
-            // The lookup that was still running when the fallback won the race
-            // gets first refusal: what it returns is the stream that would
-            // have played with no seam at all had it been a few seconds
-            // quicker.
-            //
-            // It is not taken on trust, though, and the reason is the whole
-            // difference between where it was going to be used and where it is
-            // used now. The live path's match is made against a runtime
-            // *claimed* by whoever queued the track, and where nothing in the
-            // results agrees with that runtime, [SourceResolver.preferred]
-            // lets the title and artist decide alone — correctly, for picking
-            // what to play from the start. Cutting into a track already
-            // playing is a stricter question, and it gets the stricter test
-            // that [SourceResolver.upgradeFor] applies to its own candidates,
-            // against the length the decoder is reporting. Measured here, the
-            // difference was a 189-second cut swapped into a 163-second song,
-            // which played for five seconds of silence and was then put back.
-            waiting.inFlight?.let { lookup ->
-                val late = runCatching { lookup.await() }.getOrNull()
-                if (late != null &&
-                    SourceResolver.worthSwapping(late.format, waiting.playing) &&
-                    SourceResolver.sameRecordingAs(late.durationSec, effectiveDurationSec)
-                ) {
-                    found = late
-                    if (needsLosslessFollowUp(late.format)) {
+            withTimeoutOrNull(stageTimeoutMs) {
+                // The lookup that was still running when the fallback won the race
+                // gets first refusal: what it returns is the stream that would
+                // have played with no seam at all had it been a few seconds
+                // quicker.
+                //
+                // It is not taken on trust, though, and the reason is the whole
+                // difference between where it was going to be used and where it is
+                // used now. The live path's match is made against a runtime
+                // *claimed* by whoever queued the track, and where nothing in the
+                // results agrees with that runtime, [SourceResolver.preferred]
+                // lets the title and artist decide alone — correctly, for picking
+                // what to play from the start. Cutting into a track already
+                // playing is a stricter question, and it gets the stricter test
+                // that [SourceResolver.upgradeFor] applies to its own candidates,
+                // against the length the decoder is reporting. Measured here, the
+                // difference was a 189-second cut swapped into a 163-second song,
+                // which played for five seconds of silence and was then put back.
+                waiting.inFlight?.let { lookup ->
+                    val late = runCatching { lookup.await() }.getOrNull()
+                    if (late != null &&
+                        SourceResolver.worthSwapping(late.format, waiting.playing) &&
+                        SourceResolver.sameRecordingAs(late.durationSec, effectiveDurationSec)
+                    ) {
+                        found = late
+                        if (needsLosslessFollowUp(late.format)) {
+                            followUps[mediaId] = waiting.copy(
+                                target = waiting.target.copy(durationSec = effectiveDurationSec),
+                                inFlight = null,
+                                playing = late.format,
+                                servedBy = late.sourceConfigId,
+                            )
+                        }
+                        answered = true
+                        return@withTimeoutOrNull late
+                    }
+                }
+                // It finished with nothing better, so the question gets asked
+                // again from scratch — this time waiting on every module, which is
+                // what the live path could not afford to do. The source already
+                // serving the track is left out — see [SourceResolver.upgradeFor].
+                SourceResolver.upgradeFor(
+                    waiting.target.copy(durationSec = effectiveDurationSec),
+                    playing = waiting.playing,
+                    servedBy = waiting.servedBy,
+                ).also {
+                    found = it
+                    if (it != null && needsLosslessFollowUp(it.format)) {
                         followUps[mediaId] = waiting.copy(
                             target = waiting.target.copy(durationSec = effectiveDurationSec),
                             inFlight = null,
-                            playing = late.format,
-                            servedBy = late.sourceConfigId,
+                            playing = it.format,
+                            servedBy = it.sourceConfigId,
                         )
                     }
                     answered = true
-                    return late
                 }
-            }
-            // It finished with nothing better, so the question gets asked
-            // again from scratch — this time waiting on every module, which is
-            // what the live path could not afford to do. The source already
-            // serving the track is left out — see [SourceResolver.upgradeFor].
-            SourceResolver.upgradeFor(
-                waiting.target.copy(durationSec = effectiveDurationSec),
-                playing = waiting.playing,
-                servedBy = waiting.servedBy,
-            ).also {
-                found = it
-                if (it != null && needsLosslessFollowUp(it.format)) {
-                    followUps[mediaId] = waiting.copy(
-                        target = waiting.target.copy(durationSec = effectiveDurationSec),
-                        inFlight = null,
-                        playing = it.format,
-                        servedBy = it.sourceConfigId,
-                    )
+            }.also { timedResult ->
+                if (timedResult == null && !answered) {
+                    waiting.inFlight?.cancel()
+                    answered = true
                 }
-                answered = true
             }
         } finally {
             if (answered) {

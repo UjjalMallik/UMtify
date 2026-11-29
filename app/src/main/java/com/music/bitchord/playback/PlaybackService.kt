@@ -191,6 +191,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.TimeUnit
+import okhttp3.Protocol
 
 
 /** Session command used by both the player UI and the media notification. */
@@ -771,8 +773,9 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Smooth 50ms micro-fade-out (`currentVolume` -> `0f` in 5 steps of 10ms) before pausing
-     * to eliminate mid-waveform PCM buffer cut pops/clicks, then restores target volume once paused.
+     * Smooth 60ms micro-fade-out (`currentVolume` -> `0f` in 6 steps of 10ms) followed by a 40ms
+     * zero-volume hold so Android's AudioTrack hardware buffer drains pure silence before pausing.
+     * Volume stays at `0f` while paused until [performFadeInPlay] ramps it back up on resume.
      */
     private fun performFadeOutPause(target: Player, commitPause: () -> Unit) {
         if (crossfade?.isTransitioning() == true) {
@@ -781,7 +784,8 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         if (!target.playWhenReady && !target.isPlaying) {
-            cancelTransportFades(restoreVolume = true)
+            cancelTransportFades(restoreVolume = false)
+            target.volume = 0f
             commitPause()
             return
         }
@@ -792,34 +796,32 @@ class PlaybackService : MediaLibraryService() {
         val startVolume = target.volume.coerceIn(0f, 1f)
         if (startVolume > 0f) {
             savedTargetVolume = startVolume
-        }
-        if (startVolume <= 0f) {
-            isFadingOutToPause = false
-            commitPause()
-            target.volume = savedTargetVolume.takeIf { it > 0f } ?: 1f
-            return
+        } else {
+            target.volume = 0f
         }
 
         isFadingOutToPause = true
         var job: Job? = null
         job = scope.launch {
             try {
-                val steps = PAUSE_FADE_STEPS
-                for (i in 1..steps) {
+                if (startVolume > 0f) {
+                    val steps = PAUSE_FADE_STEPS
+                    for (i in 1..steps) {
+                        if (player !== target) return@launch
+                        val fraction = 1f - (i.toFloat() / steps)
+                        target.volume = (startVolume * fraction).coerceIn(0f, 1f)
+                        delay(PAUSE_FADE_STEP_MS)
+                    }
                     if (player !== target) return@launch
-                    val fraction = 1f - (i.toFloat() / steps)
-                    target.volume = (startVolume * fraction).coerceIn(0f, 1f)
-                    delay(PAUSE_FADE_STEP_MS)
-                }
-                if (player === target) {
                     target.volume = 0f
+                }
+                // Hold 0f briefly so AudioTrack's hardware buffer drains pure silence before pause.
+                delay(PAUSE_DRAIN_DELAY_MS)
+                if (player === target) {
                     commitPause()
                 }
             } finally {
                 isFadingOutToPause = false
-                if (player === target && !target.playWhenReady) {
-                    target.volume = savedTargetVolume.takeIf { it > 0f } ?: 1f
-                }
                 if (pauseFadeJob === job) {
                     pauseFadeJob = null
                 }
@@ -829,8 +831,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Cancels any pending pause fade-out immediately and applies a smooth 35ms micro-fade-in
-     * (`0f` -> target volume) on resume so both Pause and Play are click-free.
+     * Cancels any pending pause fade-out/drain immediately, starts playback from silence (`0f`),
+     * and applies a smooth 40ms micro-fade-in (`0f` -> target volume in 4 steps of 10ms).
      */
     private fun performFadeInPlay(target: Player, commitPlay: () -> Unit) {
         val wasFadingOut = pauseFadeJob?.isActive == true
@@ -848,7 +850,7 @@ class PlaybackService : MediaLibraryService() {
         val targetVolume = savedTargetVolume.takeIf { it > 0f } ?: 1f
         val startVolume = if (wasFadingOut) {
             target.volume.coerceIn(0f, targetVolume)
-        } else if (!target.playWhenReady) {
+        } else if (!target.playWhenReady || target.volume <= 0f) {
             target.volume = 0f
             0f
         } else {
@@ -1879,11 +1881,44 @@ class PlaybackService : MediaLibraryService() {
                     .build()
             }
 
-            // Priority 1: Query UMtify/lossless sources (2.5s cap + instant 15-min cache) IN PARALLEL
-            // with YouTube/InnerTube so skipping/starting never stalls sequentially on a miss.
+            // Priority 1: Stage 1 + Stage 2 Two-Stage Resolution
+            //  - Stage 1 (<=2.5s): Hit shared 15-min cache in 0ms; otherwise race UMtify lossless,
+            //    fast fallback sources (e.g. JioSaavn), and YouTube/InnerTube in parallel on warm HTTP/2.
+            //  - Stage 2 (up to user's Stream search timeout, 4s–15s): Never cancel UMtify at 2.5s;
+            //    hand the live in-flight lookup to QualityUpgrade so 8–10s FLAC streams hot-swap cleanly.
             if (wantsDolbyAtmos || wantsLossless) {
                 val target = SourceResolver.targetIn(dataSpec.uri)
                 if (target.title.isNotBlank()) {
+                    fun serveIdealStream(stream: SourceStream, tag: String): DataSpec {
+                        val sourceName = stream.sourceName
+                            ?: stream.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
+                            ?: if (stream.format.isDolbyAtmos) "Dolby Atmos" else "Hi-Res FLAC"
+                        NerdStats.onSourceStream(videoId, stream.format, sourceName)
+                        NerdStats.recordSource(videoId, sourceName)
+                        StreamChoice.remember(videoId, stream, substituted = true)
+                        TrackLog.d("BitChord", "$tag ${stream.format.summary} for $videoId ($sourceName)", about = videoId)
+                        return dataSpec.buildUpon()
+                            .setUri(Uri.parse(stream.url))
+                            .setHttpRequestHeaders(stream.headers)
+                            .build()
+                    }
+
+                    SourceResolver.cachedIdealPlaybackStream(target, wantsDolbyAtmos, wantsLossless)?.let {
+                        return@Resolver serveIdealStream(it, "cache hit")
+                    }
+
+                    val stage2TimeoutMs = SourceResolver.streamSearchTimeoutMs()
+                    val losslessInFlight: Deferred<SourceStream?> = scope.async(Dispatchers.IO + TrackLog.about(videoId)) {
+                        runCatching {
+                            SourceResolver.raceTopPlaybackSources(
+                                target = target,
+                                wantsDolbyAtmos = wantsDolbyAtmos,
+                                wantsLossless = wantsLossless,
+                                timeoutMs = stage2TimeoutMs,
+                                idealOnly = true,
+                            )
+                        }.getOrNull()
+                    }
                     val youtubeInFlight: Deferred<Result<String>>? =
                         if (existingServing == null && AppSettings.enableYouTubeMusic.value) {
                             scope.async(Dispatchers.IO + TrackLog.about(videoId)) {
@@ -1893,58 +1928,66 @@ class PlaybackService : MediaLibraryService() {
                             null
                         }
 
-                    val raced = runBlocking(about) {
-                        runCatching {
-                            SourceResolver.raceTopPlaybackSources(
-                                target = target,
-                                wantsDolbyAtmos = wantsDolbyAtmos,
-                                wantsLossless = wantsLossless,
-                                timeoutMs = 2_500L,
-                            )
-                        }.getOrNull()
+                    val (stage1Ideal, fallbackStream) = runBlocking(about) {
+                        val fallbackDeferred = async(Dispatchers.IO) {
+                            runCatching {
+                                SourceResolver.raceFastFallbackSources(target = target, timeoutMs = 2_400L)
+                            }.getOrNull()
+                        }
+                        val fastIdeal = withTimeoutOrNull(2_500L) {
+                            losslessInFlight.await()
+                        }
+                        if (fastIdeal != null && fastIdeal.url.isNotBlank()) {
+                            fallbackDeferred.cancel()
+                            fastIdeal to null
+                        } else {
+                            val fallback = fallbackDeferred.await()
+                            val lateIdealIfReady = if (losslessInFlight.isCompleted && !losslessInFlight.isCancelled) {
+                                runCatching { losslessInFlight.getCompleted() }.getOrNull()?.takeIf { it.url.isNotBlank() }
+                            } else {
+                                null
+                            }
+                            lateIdealIfReady to fallback
+                        }
                     }
 
-                    if (raced != null && raced.url.isNotBlank() &&
-                        ((wantsDolbyAtmos && raced.format.isDolbyAtmos) ||
-                            (wantsLossless && raced.format.isLossless == true))
-                    ) {
+                    if (stage1Ideal != null && stage1Ideal.url.isNotBlank()) {
                         youtubeInFlight?.cancel()
-                        val sourceName = raced.sourceName
-                            ?: raced.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
-                            ?: if (raced.format.isDolbyAtmos) "Dolby Atmos" else "Hi-Res FLAC"
-                        NerdStats.onSourceStream(videoId, raced.format, sourceName)
-                        NerdStats.recordSource(videoId, sourceName)
-                        StreamChoice.remember(videoId, raced, substituted = true)
-                        TrackLog.d("BitChord", "serving ${raced.format.summary} for $videoId ($sourceName)", about = videoId)
-                        return@Resolver dataSpec.buildUpon()
-                            .setUri(Uri.parse(raced.url))
-                            .setHttpRequestHeaders(raced.headers)
-                            .build()
-                    } else if (raced != null && raced.url.isNotBlank()) {
-                        // Lossy fallback won from top sources within 2.5s; play immediately and look for FLAC in background.
+                        return@Resolver serveIdealStream(stage1Ideal, "serving")
+                    }
+
+                    // Keep the in-flight UMtify lookup alive past 2.5s for Stage 2 background FLAC upgrade.
+                    val lateLosslessInFlight = losslessInFlight.takeIf { !it.isCompleted }
+                    if (fallbackStream != null && fallbackStream.url.isNotBlank()) {
                         youtubeInFlight?.cancel()
-                        val sourceName = raced.sourceName
-                            ?: raced.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
+                        val sourceName = fallbackStream.sourceName
+                            ?: fallbackStream.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
                             ?: "High Quality"
-                        NerdStats.onSourceStream(videoId, raced.format, sourceName)
+                        NerdStats.onSourceStream(videoId, fallbackStream.format, sourceName)
                         NerdStats.recordSource(videoId, sourceName)
-                        StreamChoice.remember(videoId, raced, substituted = true)
-                        if (wantsLossless || wantsDolbyAtmos) {
-                            val pending = QualityUpgrade.settledForLess(
-                                mediaId = videoId,
-                                target = target,
-                                playing = raced.format,
-                                servedBy = raced.sourceConfigId,
-                            )
-                            if (!pending) NerdStats.onLosslessRaceEnd(videoId)
-                        }
+                        StreamChoice.remember(videoId, fallbackStream, substituted = true)
+                        val pending = QualityUpgrade.settledForLess(
+                            mediaId = videoId,
+                            target = target,
+                            inFlight = lateLosslessInFlight,
+                            playing = fallbackStream.format,
+                            servedBy = fallbackStream.sourceConfigId,
+                        )
+                        if (!pending) NerdStats.onLosslessRaceEnd(videoId)
                         return@Resolver dataSpec.buildUpon()
-                            .setUri(Uri.parse(raced.url))
-                            .setHttpRequestHeaders(raced.headers)
+                            .setUri(Uri.parse(fallbackStream.url))
+                            .setHttpRequestHeaders(fallbackStream.headers)
                             .build()
                     } else if (existingServing == null && youtubeInFlight != null) {
-                        // UMtify missed within 2.5s — take the YouTube/InnerTube resolve that was ALREADY running in parallel!
                         val ytResult = runBlocking(about) { youtubeInFlight.await() }
+                        val finalIdealIfReady = if (losslessInFlight.isCompleted && !losslessInFlight.isCancelled) {
+                            runCatching { losslessInFlight.getCompleted() }.getOrNull()?.takeIf { it.url.isNotBlank() }
+                        } else {
+                            null
+                        }
+                        if (finalIdealIfReady != null) {
+                            return@Resolver serveIdealStream(finalIdealIfReady, "serving")
+                        }
                         ytResult.getOrNull()?.takeIf { it.isNotBlank() }?.let { streamUrl ->
                             val headers = StreamResolver.mediaHeadersFor(streamUrl)
                             NerdStats.clearDeclared(videoId)
@@ -1953,6 +1996,7 @@ class PlaybackService : MediaLibraryService() {
                             val pending = QualityUpgrade.settledForLess(
                                 mediaId = videoId,
                                 target = target,
+                                inFlight = losslessInFlight.takeIf { !it.isCompleted },
                                 playing = NerdStats.pickedBitrateKbps(videoId)?.let { StreamFormat(kbps = it) },
                             )
                             if (!pending) NerdStats.onLosslessRaceEnd(videoId)
@@ -1961,6 +2005,7 @@ class PlaybackService : MediaLibraryService() {
                                 .setHttpRequestHeaders(headers)
                                 .build()
                         }
+                        losslessInFlight.cancel()
                         ytResult.exceptionOrNull()?.let { err ->
                             if (err is TimeoutCancellationException) {
                                 throw java.io.IOException("Stream resolution timed out for $videoId", err)
@@ -1968,6 +2013,7 @@ class PlaybackService : MediaLibraryService() {
                         }
                         NerdStats.clearDeclared(videoId)
                     } else {
+                        losslessInFlight.cancel()
                         youtubeInFlight?.cancel()
                         NerdStats.clearDeclared(videoId)
                     }
@@ -2075,11 +2121,18 @@ class PlaybackService : MediaLibraryService() {
         // well would not override that — OkHttpDataSource *appends* the
         // factory's agent after the request's, and the fetch would go out
         // carrying two contradictory User-Agent headers.
+        // Fast-fail media HTTP client derived from Http.client: shares warm HTTP/2 connection pool,
+        // DNS/IP family binding (required by googlevideo) and WebDAV auth, with crisp 5s connect / 8s read timeouts.
+        val playbackHttpClient = Http.client.newBuilder()
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
         val resolvingFactory = ResolvingDataSource.Factory(
             // Innermost, so it chunks the real googlevideo URL the resolver
             // above has already substituted in — see [ChunkedDataSource] for
             // why an open-ended read of one is worth avoiding.
-            ChunkedDataSource.Factory(OkHttpDataSource.Factory(Http.client), STREAM_CHUNK_BYTES),
+            ChunkedDataSource.Factory(OkHttpDataSource.Factory(playbackHttpClient), STREAM_CHUNK_BYTES),
         ) { dataSpec ->
             // Offline Mode is a promise about data, and this is the one seam
             // where a queued track becomes a URL. A track already on the device
@@ -3125,7 +3178,7 @@ class PlaybackService : MediaLibraryService() {
         exoPlayer.setMediaItems(items, start.coerceIn(items.indices), 0L)
         saveBoundedContextSnapshot(exoPlayer)
         exoPlayer.prepare()
-        exoPlayer.play()
+        performFadeInPlay(exoPlayer) { exoPlayer.play() }
         startBoundedContinuationLoading(contextToken)
     }
 
@@ -5299,16 +5352,39 @@ class PlaybackService : MediaLibraryService() {
             // NerdStats cleanup for why the pre-upgrade claim has to be
             // captured here rather than looked up again on revert.
             val previousFormat = NerdStats.declaredFormat(mediaId)
+            val shouldRampSwap = crossfade?.isTransitioning() != true && player.isPlaying
+            val swapTargetVolume = if (shouldRampSwap) {
+                player.volume.takeIf { it > 0f } ?: savedTargetVolume.takeIf { it > 0f } ?: 1f
+            } else {
+                0f
+            }
+            if (shouldRampSwap) {
+                // Smooth 30ms dip to 0f before hot-swapping so background FLAC upgrade is click-free.
+                for (i in 1..3) {
+                    if (player.currentMediaItem?.mediaId != mediaId) break
+                    player.volume = (swapTargetVolume * (1f - i / 3f)).coerceIn(0f, 1f)
+                    delay(10L)
+                }
+                player.volume = 0f
+            }
+            val swapTargetNow = swapPointFor(mediaId)
+            if (swapTargetNow == null || crossfade?.isTransitioning() == true) {
+                if (shouldRampSwap && !isFadingOutToPause && player.playWhenReady) {
+                    player.volume = swapTargetVolume
+                }
+                QualityUpgrade.shelve(mediaId, stream)
+                return@withContext
+            }
             swappingMediaId = mediaId
             swapCutAt = SystemClock.elapsedRealtime()
-            val upgradedMetadata = now.item.mediaMetadata.buildUpon()
-                .setExtras(Bundle(now.item.mediaMetadata.extras ?: Bundle()).apply {
+            val upgradedMetadata = swapTargetNow.item.mediaMetadata.buildUpon()
+                .setExtras(Bundle(swapTargetNow.item.mediaMetadata.extras ?: Bundle()).apply {
                     putBoolean(EXTRA_QUALITY_UPGRADED, true)
                 })
                 .build()
             player.replaceMediaItem(
                 player.currentMediaItemIndex,
-                now.item.buildUpon()
+                swapTargetNow.item.buildUpon()
                     .setUri(upgradedUri)
                     .setMediaMetadata(upgradedMetadata)
                     .withResolvedStreamType(stream.url)
@@ -5321,11 +5397,24 @@ class PlaybackService : MediaLibraryService() {
             StreamChoice.recordDownloadCandidate(mediaId, recordedStream)
             NerdStats.onSourceStream(mediaId, stream.format, upgradedSourceName)
             NerdStats.recordSource(mediaId, upgradedSourceName)
-            player.seekTo(player.currentMediaItemIndex, now.position)
+            player.seekTo(player.currentMediaItemIndex, swapTargetNow.position)
             player.prepare()
             QualityUpgrade.unshelve(mediaId)
-            TrackLog.d("BitChord", "upgraded to ${stream.format.summary} at ${now.position}ms ($upgradedSourceName)")
-            watchUpgrade(mediaId, now.uri, now.position, now.duration, previousFormat)
+            TrackLog.d("BitChord", "upgraded to ${stream.format.summary} at ${swapTargetNow.position}ms ($upgradedSourceName)")
+            watchUpgrade(mediaId, swapTargetNow.uri, swapTargetNow.position, swapTargetNow.duration, previousFormat)
+            if (shouldRampSwap) {
+                try {
+                    for (i in 1..3) {
+                        if (isFadingOutToPause || !player.playWhenReady) break
+                        player.volume = (swapTargetVolume * (i / 3f)).coerceIn(0f, 1f)
+                        delay(10L)
+                    }
+                } finally {
+                    if (!isFadingOutToPause && player.playWhenReady) {
+                        player.volume = swapTargetVolume
+                    }
+                }
+            }
             if (QualityUpgrade.continueAfterLossySwap(mediaId)) {
                 // The immediate JioSaavn improvement stays audible while a
                 // slower lossless source is checked against its higher-quality
@@ -6966,7 +7055,7 @@ class PlaybackService : MediaLibraryService() {
                 if (deadline == null) return@collectLatest
                 val remaining = deadline - SystemClock.elapsedRealtime()
                 if (remaining > 0) delay(remaining)
-                player?.pause()
+                player?.let { p -> performFadeOutPause(p) { p.pause() } }
                 SleepTimer.cancel()
             }
         }
@@ -7104,6 +7193,7 @@ class PlaybackService : MediaLibraryService() {
                                     title = nextItem.title,
                                     artist = nextItem.artist,
                                     durationSec = durationSec,
+                                    timeoutMs = SourceResolver.streamSearchTimeoutMs(),
                                     isrc = nextItem.isrc,
                                 )
                             }.getOrNull()?.let { lossless ->
@@ -8670,8 +8760,14 @@ class PlaybackService : MediaLibraryService() {
             if (super.getPlaybackState() == Player.STATE_IDLE) {
                 super.prepare()
             }
-            super.setPlayWhenReady(wasPlaying)
-            if (wasPlaying) super.play()
+            if (wasPlaying) {
+                onFadePlay(wrappedPlayer) {
+                    super.setPlayWhenReady(true)
+                    super.play()
+                }
+            } else {
+                super.setPlayWhenReady(false)
+            }
         }
 
         /**
@@ -9856,10 +9952,11 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
-        private const val PAUSE_FADE_STEPS = 5
+        private const val PAUSE_FADE_STEPS = 6
         private const val PAUSE_FADE_STEP_MS = 10L
-        private const val PLAY_FADE_STEPS = 5
-        private const val PLAY_FADE_STEP_MS = 7L
+        private const val PAUSE_DRAIN_DELAY_MS = 40L
+        private const val PLAY_FADE_STEPS = 4
+        private const val PLAY_FADE_STEP_MS = 10L
         private const val WIDGET_SEEK_STEP_MS = 10_000L
 
         fun isEffectivelyPlayingForWidget(): Boolean {

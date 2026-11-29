@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -139,6 +140,7 @@ fun SourcesScreen(
     val cellularQuality by AppSettings.audioQualityCellular.collectAsStateWithLifecycle()
     val metered by AppSettings.meteredConnection.collectAsStateWithLifecycle()
     val upgradeLengthSlackSeconds by AppSettings.upgradeLengthSlackSeconds.collectAsStateWithLifecycle()
+    val streamSearchTimeoutSeconds by AppSettings.streamSearchTimeoutSeconds.collectAsStateWithLifecycle()
     val webdavUrl by AppSettings.webdavUrl.collectAsStateWithLifecycle()
     val webdavUsername by AppSettings.webdavUsername.collectAsStateWithLifecycle()
     val webdavPassword by AppSettings.webdavPassword.collectAsStateWithLifecycle()
@@ -389,6 +391,21 @@ fun SourcesScreen(
                     AppSettings.MAX_UPGRADE_LENGTH_SLACK_SECONDS.toFloat(),
                 steps = AppSettings.MAX_UPGRADE_LENGTH_SLACK_SECONDS -
                     AppSettings.MIN_UPGRADE_LENGTH_SLACK_SECONDS - 1,
+            )
+            RowDivider()
+            SliderRow(
+                icon = Icons.Rounded.Timer,
+                title = stringResource(R.string.stream_search_timeout),
+                subtitle = stringResource(R.string.stream_search_timeout_subtitle),
+                value = stringResource(R.string.seconds_short, streamSearchTimeoutSeconds),
+                sliderValue = streamSearchTimeoutSeconds.toFloat(),
+                onSliderValue = {
+                    AppSettings.setStreamSearchTimeoutSeconds(it.roundToInt())
+                },
+                valueRange = AppSettings.MIN_STREAM_SEARCH_TIMEOUT_SECONDS.toFloat()..
+                    AppSettings.MAX_STREAM_SEARCH_TIMEOUT_SECONDS.toFloat(),
+                steps = AppSettings.MAX_STREAM_SEARCH_TIMEOUT_SECONDS -
+                    AppSettings.MIN_STREAM_SEARCH_TIMEOUT_SECONDS - 1,
             )
         }
 

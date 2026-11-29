@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,6 +32,7 @@ data class LosslessStreamResult(
     val sampleRate: Int = 44100,
     val fileExtension: String = "flac",
     val sourceName: String = "Hi-Res FLAC",
+    val durationSec: Int = 0,
 )
 
 object LosslessAudioProvider {
@@ -190,9 +192,10 @@ object LosslessAudioProvider {
 
     private val httpClient: OkHttpClient by lazy {
         Http.client.newBuilder()
-            .connectTimeout(1200, TimeUnit.MILLISECONDS)
-            .readTimeout(1500, TimeUnit.MILLISECONDS)
-            .callTimeout(1800, TimeUnit.MILLISECONDS)
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .build()
     }
@@ -368,12 +371,15 @@ object LosslessAudioProvider {
                 withTimeoutOrNull(timeoutMs) {
                     resultDeferred.await()
                 }?.let { winningResult ->
+                    coroutineContext.cancelChildren()
                     synchronized(memoryCache) {
                         memoryCache.put(cacheKey, CacheEntry(winningResult, System.currentTimeMillis()))
                     }
                     Log.d(TAG, "Race won by ${sourceLabel ?: lastHealthyEndpoint}: ${winningResult.streamUrl}")
                     return@coroutineScope winningResult
                 }
+                // Stage timeout elapsed without a winner; cancel remaining mirror coroutines so coroutineScope exits immediately.
+                coroutineContext.cancelChildren()
             }
         } catch (e: Exception) {
             Log.w(TAG, "Parallel mirror race timed out or failed: ${e.message}")
@@ -674,7 +680,11 @@ object LosslessAudioProvider {
                 val streamResult = fetchStream(endpoint, candidate.id, tier, sourceLabel) ?: continue
                 if (isStreamUrlPlayable(streamResult.streamUrl)) {
                     recordMirrorSuccess(endpoint, System.currentTimeMillis() - start)
-                    return streamResult
+                    return if (streamResult.durationSec <= 0 && candidate.durationSec > 0) {
+                        streamResult.copy(durationSec = candidate.durationSec)
+                    } else {
+                        streamResult
+                    }
                 }
             }
         }

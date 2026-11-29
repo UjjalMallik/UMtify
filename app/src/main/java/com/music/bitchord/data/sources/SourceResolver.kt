@@ -422,6 +422,7 @@ object SourceResolver {
                                     sampleRateHz = it.sampleRate,
                                 ),
                                 headers = mapOf("User-Agent" to LosslessAudioProvider.BROWSER_USER_AGENT),
+                                durationSec = it.durationSec.takeIf { d -> d > 0 } ?: target.durationSec,
                                 sourceName = it.sourceName,
                             )
                         }
@@ -630,6 +631,7 @@ object SourceResolver {
             playing?.isLossless != true &&
             SourceRegistry.isAnyAddonEnabledForStreaming()
         return coroutineScope {
+            val searchTimeoutMs = streamSearchTimeoutMs()
             val backupDeferred = if (backupEnabled) {
                 async(Dispatchers.IO) {
                     runCatching {
@@ -637,7 +639,7 @@ object SourceResolver {
                             title = target.title,
                             artist = target.artist,
                             durationSec = target.durationSec,
-                            timeoutMs = 4_500L,
+                            timeoutMs = searchTimeoutMs,
                             isrc = target.isrc,
                         )
                     }.getOrNull()?.takeIf { it.streamUrl.isNotBlank() }?.let {
@@ -649,7 +651,7 @@ object SourceResolver {
                                 sampleRateHz = it.sampleRate,
                             ),
                             headers = mapOf("User-Agent" to LosslessAudioProvider.BROWSER_USER_AGENT),
-                            durationSec = target.durationSec,
+                            durationSec = it.durationSec.takeIf { d -> d > 0 } ?: target.durationSec,
                             sourceName = it.sourceName,
                         )
                     }
@@ -1304,31 +1306,76 @@ object SourceResolver {
      */
     private fun atmosWanted(): Boolean = AppSettings.dolbyAtmos.value
 
+    /** User-configurable Stage 2 background FLAC search timeout in milliseconds (4s–15s, default 10s). */
+    fun streamSearchTimeoutMs(): Long =
+        AppSettings.streamSearchTimeoutSeconds.value.coerceIn(
+            AppSettings.MIN_STREAM_SEARCH_TIMEOUT_SECONDS,
+            AppSettings.MAX_STREAM_SEARCH_TIMEOUT_SECONDS,
+        ) * 1_000L
+
+    /** Synchronously checks the shared 15-minute UMtify cache for an immediate 0ms playback hit. */
+    fun cachedIdealPlaybackStream(
+        target: TrackMatcher.Target,
+        wantsDolbyAtmos: Boolean,
+        wantsLossless: Boolean,
+    ): SourceStream? {
+        if (target.title.isBlank() || target.isVideo || (!wantsDolbyAtmos && !wantsLossless)) return null
+        return getCachedUMtifyStreams(target, allowAtmos = wantsDolbyAtmos).firstOrNull {
+            !it.belowRequest && ((wantsDolbyAtmos && it.format.isDolbyAtmos) || (wantsLossless && it.format.isLossless == true))
+        }
+    }
+
+    /**
+     * Fast Stage 1 race over non-lossless top sources (e.g., JioSaavn 320kbps) so instant fallback
+     * runs in parallel with Stage 1 lossless discovery and starts playback inside 2.5 seconds.
+     */
+    suspend fun raceFastFallbackSources(
+        target: TrackMatcher.Target,
+        timeoutMs: Long = 2_400L,
+    ): SourceStream? {
+        if (target.title.isBlank() || target.isVideo) return null
+        val fallbackSources = SourceRegistry.topPlaybackSources(4).filterNot {
+            it is AddonSource || it.kind.canServeLossless
+        }
+        if (fallbackSources.isEmpty()) return null
+        val request = requestForNow()
+        return withTimeoutOrNull(timeoutMs) {
+            bestAcross(fallbackSources, target, request, waitForAll = false)?.let { (source, stream) ->
+                stream.copy(
+                    sourceConfigId = stream.sourceConfigId ?: source.configId,
+                    sourceName = stream.sourceName ?: source.displayName,
+                )
+            }
+        }
+    }
+
     /**
      * Races the top healthy enabled audio-capable sources from the unified `SOURCES` list
-     * concurrently within [timeoutMs] (2.5s cap), automatically skipping metadata-only and
+     * concurrently within [timeoutMs], automatically skipping metadata-only and
      * errored sources. Prioritizes Dolby Atmos (if enabled) -> Hi-Res 24-bit FLAC -> 16-bit FLAC -> High-Bitrate.
+     * When [idealOnly] is true, only lossless/Atmos sources are queried and only ideal streams are accepted.
      */
     suspend fun raceTopPlaybackSources(
         target: TrackMatcher.Target,
         wantsDolbyAtmos: Boolean,
         wantsLossless: Boolean,
         timeoutMs: Long = 2_500L,
+        idealOnly: Boolean = false,
     ): SourceStream? {
         if (target.title.isBlank() || target.isVideo) return null
 
         // Instant hit from the shared 15-min cache used by Streaming & Downloads.
-        if (wantsDolbyAtmos || wantsLossless) {
-            val cached = getCachedUMtifyStreams(target, allowAtmos = wantsDolbyAtmos).firstOrNull {
-                !it.belowRequest && ((wantsDolbyAtmos && it.format.isDolbyAtmos) || (wantsLossless && it.format.isLossless == true))
-            }
-            if (cached != null) {
-                TrackLog.d(TAG, "cache hit: '${target.title}' served instantly by ${cached.sourceName ?: "UMtify"} at ${cached.format.summary}")
-                return cached
-            }
+        cachedIdealPlaybackStream(target, wantsDolbyAtmos, wantsLossless)?.let { cached ->
+            TrackLog.d(TAG, "cache hit: '${target.title}' served instantly by ${cached.sourceName ?: "UMtify"} at ${cached.format.summary}")
+            return cached
         }
 
-        val topSources = SourceRegistry.topPlaybackSources(4)
+        val allTop = SourceRegistry.topPlaybackSources(4)
+        val topSources = if (idealOnly) {
+            allTop.filter { it is AddonSource || it.kind.canServeLossless }
+        } else {
+            allTop
+        }
         val hasRankOneLossless = topSources.firstOrNull()?.let {
             it.kind.canServeLossless || it is AddonSource
         } == true
@@ -1353,6 +1400,7 @@ object SourceResolver {
             var best: Pair<Int, SourceStream>? = null
             for (i in results.indices) {
                 val s = results[i] ?: continue
+                if (idealOnly && !isIdealTier(s)) continue
                 val cur = best?.second
                 if (cur == null) {
                     best = i to s
@@ -1382,10 +1430,11 @@ object SourceResolver {
                                 when {
                                     wantsDolbyAtmos && atmos != null -> atmos
                                     wantsLossless && flac != null -> flac
+                                    idealOnly -> null
                                     else -> matchAndStream(source, target, request, waitForAll = false)
                                 }
                             } else {
-                                matchAndStream(source, target, request, waitForAll = false)
+                                matchAndStream(source, target, request, waitForAll = idealOnly)
                             }
                             resolved?.also {
                                 SourceHealthTracker.recordReady(source.configId, System.currentTimeMillis() - startMs)
@@ -1402,8 +1451,9 @@ object SourceResolver {
                             s.copy(
                                 sourceConfigId = s.sourceConfigId ?: source.configId,
                                 sourceName = s.sourceName ?: source.displayName,
+                                durationSec = s.durationSec ?: target.durationSec,
                             )
-                        }
+                        }?.takeUnless { idealOnly && !isIdealTier(it) }
                         synchronized(results) {
                             results[rank] = stream
                             done[rank] = true
@@ -1433,6 +1483,7 @@ object SourceResolver {
                                     sampleRateHz = it.sampleRate,
                                 ),
                                 headers = mapOf("User-Agent" to LosslessAudioProvider.BROWSER_USER_AGENT),
+                                durationSec = it.durationSec.takeIf { d -> d > 0 } ?: target.durationSec,
                                 sourceName = it.sourceName,
                             )
                         }

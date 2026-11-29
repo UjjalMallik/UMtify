@@ -166,6 +166,9 @@ object AppSettings {
     /** Allowed duration difference when replacing a playing stream with one from a source. */
     val upgradeLengthSlackSeconds = MutableStateFlow(DEFAULT_UPGRADE_LENGTH_SLACK_SECONDS)
 
+    /** Maximum duration to search in the background for a lossless FLAC stream (4s–15s). */
+    val streamSearchTimeoutSeconds = MutableStateFlow(DEFAULT_STREAM_SEARCH_TIMEOUT_SECONDS)
+
     /**
      * What a saved file should be, answered on its own terms.
      *
@@ -957,6 +960,10 @@ object AppSettings {
             KEY_UPGRADE_LENGTH_SLACK_SECONDS,
             DEFAULT_UPGRADE_LENGTH_SLACK_SECONDS,
         ).coerceIn(MIN_UPGRADE_LENGTH_SLACK_SECONDS, MAX_UPGRADE_LENGTH_SLACK_SECONDS)
+        streamSearchTimeoutSeconds.value = prefs.getInt(
+            KEY_STREAM_SEARCH_TIMEOUT_SECONDS,
+            DEFAULT_STREAM_SEARCH_TIMEOUT_SECONDS,
+        ).coerceIn(MIN_STREAM_SEARCH_TIMEOUT_SECONDS, MAX_STREAM_SEARCH_TIMEOUT_SECONDS)
         migrateDownloadQuality()
         downloadQuality.value = readDownloadQuality()
         enableLosslessStreaming.value = prefs.getBoolean(KEY_ENABLE_LOSSLESS_STREAMING, false)
@@ -1304,6 +1311,15 @@ object AppSettings {
         )
         upgradeLengthSlackSeconds.value = normalized
         prefs.edit().putInt(KEY_UPGRADE_LENGTH_SLACK_SECONDS, normalized).apply()
+    }
+
+    fun setStreamSearchTimeoutSeconds(value: Int) {
+        val normalized = value.coerceIn(
+            MIN_STREAM_SEARCH_TIMEOUT_SECONDS,
+            MAX_STREAM_SEARCH_TIMEOUT_SECONDS,
+        )
+        streamSearchTimeoutSeconds.value = normalized
+        prefs.edit().putInt(KEY_STREAM_SEARCH_TIMEOUT_SECONDS, normalized).apply()
     }
 
     fun setDownloadQuality(value: DownloadQuality) {
@@ -2508,6 +2524,10 @@ object AppSettings {
     const val MIN_UPGRADE_LENGTH_SLACK_SECONDS = 0
     const val MAX_UPGRADE_LENGTH_SLACK_SECONDS = 10
 
+    const val DEFAULT_STREAM_SEARCH_TIMEOUT_SECONDS = 10
+    const val MIN_STREAM_SEARCH_TIMEOUT_SECONDS = 4
+    const val MAX_STREAM_SEARCH_TIMEOUT_SECONDS = 15
+
     private const val DEFAULT_PERFORMANCE_REFRESH_RATE = 120
 
     private fun normalizePerformanceRefreshRate(value: Int): Int =
@@ -2520,6 +2540,7 @@ object AppSettings {
     private const val KEY_QUALITY_WIFI = "audio_quality_wifi"
     private const val KEY_QUALITY_CELLULAR = "audio_quality_cellular"
     private const val KEY_UPGRADE_LENGTH_SLACK_SECONDS = "upgrade_length_slack_seconds"
+    private const val KEY_STREAM_SEARCH_TIMEOUT_SECONDS = "stream_search_timeout_seconds"
     private const val KEY_QUALITY_DOWNLOAD = "audio_quality_download"
     private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
     private const val KEY_EXPORT_DOWNLOADS = "export_downloads"
