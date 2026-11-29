@@ -251,6 +251,17 @@ object NerdStats {
      */
     val racingLossless = MutableStateFlow<Set<String>>(emptySet())
 
+    /**
+     * When each id in [racingLossless] started racing, by
+     * [System.currentTimeMillis]. The badge is a promise about a search that is
+     * genuinely still running, and the one way that promise breaks is a search
+     * that never reports back — a coroutine lost to a stalled socket, a source
+     * that accepts the request and then answers nothing. A timestamp is what
+     * lets [pruneExpiredLosslessRaces] end the badge on the user's own
+     * `Stream search timeout` rather than on a completion that may never come.
+     */
+    private val racingSince = ConcurrentHashMap<String, Long>()
+
     fun onLosslessRaceStart(videoId: String) {
         // Upgrade lookups also run for read-ahead items, so two loader threads
         // can arrive here together. Assigning `value += videoId` is a
@@ -259,13 +270,42 @@ object NerdStats {
         // the audible track upgrading in the background while Now Playing fell
         // through to its plain "High quality" label. StateFlow.update retries
         // the transform atomically when another writer wins that race.
+        racingSince[videoId] = System.currentTimeMillis()
         racingLossless.update { it + videoId }
     }
 
     fun onLosslessRaceEnd(videoId: String) {
+        racingSince.remove(videoId)
         // Atomic for the same reason as start: completing one read-ahead lookup
         // must not discard a concurrently-started lookup for another track.
         racingLossless.update { it - videoId }
+    }
+
+    /** How long [videoId] has been showing "Upgrading quality", or null if it isn't. */
+    fun losslessRaceAgeMs(videoId: String): Long? =
+        racingSince[videoId]?.let { System.currentTimeMillis() - it }
+
+    /**
+     * Ends every race older than [maxAgeMs] — the hard ceiling behind the
+     * badge.
+     *
+     * The upgrade coroutine bounds itself too, but a badge is also lit by the
+     * resolver before that coroutine exists, and by read-ahead lookups for
+     * tracks that may never become current. This is the guarantee that does not
+     * depend on either: whatever is still in the set when its own timeout has
+     * elapsed stops being reported, so "Upgrading quality" can never outlive
+     * the configured `Stream search timeout`.
+     */
+    fun pruneExpiredLosslessRaces(maxAgeMs: Long) {
+        if (racingLossless.value.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val expired = racingSince.entries
+            .filter { now - it.value >= maxAgeMs }
+            .map { it.key }
+        if (expired.isEmpty()) return
+        expired.forEach(racingSince::remove)
+        val gone = expired.toSet()
+        racingLossless.update { it - gone }
     }
 
     /**
@@ -404,6 +444,7 @@ object NerdStats {
     fun forgetLastSession() {
         current.value = null
         racingLossless.value = emptySet()
+        racingSince.clear()
         picked.clear()
         declared.clear()
         sources.clear()

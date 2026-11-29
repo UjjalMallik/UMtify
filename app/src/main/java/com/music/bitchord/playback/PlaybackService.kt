@@ -1217,6 +1217,10 @@ class PlaybackService : MediaLibraryService() {
          */
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             updateWakeLock()
+            // A pause is the listener's "not now": the second look must not
+            // keep searching, and must not swap a new stream in under a
+            // player that is not playing. See [cancelUpgradeForStop].
+            if (!playWhenReady) cancelUpgradeForStop()
             // Something started the phone's own player while a receiver is the
             // speaker — an internal path, since the session player's door
             // already sends a listener's play to the receiver. The phone goes
@@ -2275,6 +2279,7 @@ class PlaybackService : MediaLibraryService() {
         observeSettings()
         observeDiscord()
         watchSleepTimer()
+        watchUpgradeBadgeTimeout()
         val restored = if (PartyPersonalQueueStash.hasStash()) {
             val stashed = PartyPersonalQueueStash.load()
             PartyPersonalQueueStash.clear()
@@ -3017,6 +3022,9 @@ class PlaybackService : MediaLibraryService() {
         }
 
         OriginalVersion.pin(song.videoId)
+        // A manual revert is the listener rejecting whatever the second look
+        // was about to hand them; it has to stop now, and the badge with it.
+        abandonUpgradeFor(song.videoId)
         val position = activePlayer.currentPosition
         val wasPlaying = activePlayer.isPlaying
         swappingMediaId = song.videoId
@@ -3044,6 +3052,8 @@ class PlaybackService : MediaLibraryService() {
 
         val position = activePlayer.currentPosition
         val wasPlaying = activePlayer.isPlaying
+        // The old track's second look is about the copy being left behind.
+        abandonUpgradeFor(song.videoId)
         // The new item has a different id, so the transition callback must be
         // told to treat it as the same listen, not a new track to record.
         swappingMediaId = targetVideoId
@@ -4261,27 +4271,87 @@ class PlaybackService : MediaLibraryService() {
     private var upgradeFor: String? = null
 
     /**
-     * Ends [upgradeJob] because the queue has moved on — unless it has already
-     * found a stream and is proving it.
+     * Ends [upgradeJob] the moment the queue moves on, with no exception for a
+     * search that has already found something.
      *
-     * By the audition everything expensive is spent: the catalogue walk, the
-     * stream lookup, and the replacement's first megabytes on disk. [swapIn]
-     * knows what to do when the listener skips out from under it — see the
-     * `now == null` branch there, which parks the proof with
-     * [QualityUpgrade.shelve] so coming back costs nothing — and cancelling the
-     * coroutine is what stopped it ever reaching that. Measured on a skip 66ms
-     * into an audition: the FLAC was found, the fetch was cancelled mid-flight,
-     * and the track played its 320kbps copy for the rest of the session with a
-     * plain "High quality" badge over it, because [QualityUpgrade.lookAgain]
-     * records a search as answered the moment it has a candidate and only
-     * [QualityUpgrade.shelve] takes that back.
-     *
-     * A job still searching has nothing yet worth keeping, and is still cut
-     * short — that is the whole of what this used to do unconditionally.
+     * An audition used to be allowed to finish after a skip, so its proof could
+     * be parked with [QualityUpgrade.shelve] for a return visit. That kept the
+     * search alive under a track nobody was listening to, with the badge above
+     * it, which is exactly the promise the hard `Stream search timeout` is
+     * meant to keep. A track change is now a full stop: the job goes away, the
+     * badge goes with it, and the next track starts its own look from scratch.
      */
     private fun cancelStaleUpgradeJob() {
-        if (QualityUpgrade.isAuditioning(upgradeFor)) return
+        val mediaId = upgradeFor
         upgradeJob?.cancel()
+        upgradeJob = null
+        upgradeFor = null
+        if (mediaId != null) NerdStats.onLosslessRaceEnd(mediaId)
+    }
+
+    /**
+     * Ends the second look because the listener paused or stopped the music.
+     *
+     * Unlike [cancelStaleUpgradeJob] this does not preserve a job that is
+     * proving a stream. A pause is the listener saying "not now", and an
+     * upgrade that swapped itself in while the player sat paused would be a
+     * change they never asked to hear. Whatever had already been parked is
+     * shelved, so resuming re-offers it without repeating the search; the
+     * badge comes down with the job.
+     */
+    private fun cancelUpgradeForStop() {
+        val job = upgradeJob ?: return
+        val mediaId = upgradeFor
+        if (mediaId != null) {
+            QualityUpgrade.forcedForMediaId(mediaId)?.let { QualityUpgrade.shelve(mediaId, it) }
+            NerdStats.onLosslessRaceEnd(mediaId)
+        }
+        job.cancel()
+        upgradeJob = null
+        upgradeFor = null
+    }
+
+    /**
+     * Abandons the second look for [mediaId] because the listener overruled
+     * it — a revert to the original, or a switch to another version.
+     *
+     * Nothing is kept: the answer the search was looking for is the one being
+     * rejected, and a shelved stream would be re-offered the moment the track
+     * came back. [QualityUpgrade.forget] also drops the parked stream and the
+     * badge, so this cannot leave "Upgrading quality" over a track that is
+     * playing something else.
+     */
+    private fun abandonUpgradeFor(mediaId: String) {
+        upgradeJob?.cancel()
+        upgradeJob = null
+        upgradeFor = null
+        QualityUpgrade.forget(mediaId)
+        NerdStats.onLosslessRaceEnd(mediaId)
+    }
+
+    /**
+     * Keeps the "Upgrading quality" badge inside the listener's own
+     * `Stream search timeout`.
+     *
+     * The upgrade coroutine bounds itself (see [lookForBetterCopy]), but the
+     * badge is also lit by the resolver before that coroutine exists — and by
+     * read-ahead lookups for tracks that may never become current. A search
+     * that dies without reporting back would otherwise leave the badge on
+     * screen for the rest of the session. This watches the set and prunes any
+     * entry past its deadline, so the guarantee does not depend on a
+     * completion that may never arrive.
+     */
+    private fun watchUpgradeBadgeTimeout() {
+        scope.launch {
+            NerdStats.racingLossless.collect { racing ->
+                if (racing.isEmpty()) return@collect
+                while (true) {
+                    NerdStats.pruneExpiredLosslessRaces(SourceResolver.streamSearchTimeoutMs())
+                    if (NerdStats.racingLossless.value.isEmpty()) break
+                    delay(UPGRADE_BADGE_POLL_MS)
+                }
+            }
+        }
     }
 
     /**
@@ -5017,69 +5087,107 @@ class PlaybackService : MediaLibraryService() {
             TrackLog.d("BitChord", "looking again for a better copy of $mediaId", about = mediaId)
         }
         upgradeJob = scope.launch(TrackLog.about(mediaId)) {
-            // A previous visit to this track already did all the expensive
-            // parts and lost the swap to a skip. Nothing about the answer has
-            // gone stale — the stream is still parked and its bytes are still
-            // on disk — so this goes straight to the swap and skips the ten
-            // seconds of catalogue searching it would otherwise repeat.
-            if (shelved != null) {
-                TrackLog.d("BitChord", "re-offering the upgrade already proved for $mediaId")
-                NerdStats.onLosslessRaceStart(mediaId)
-                try {
-                    swapIn(mediaId, shelved)
-                } finally {
-                    NerdStats.onLosslessRaceEnd(mediaId)
-                }
-                return@launch
-            }
-            // The runtime the decoder reports is the only measured evidence
-            // about what is playing, and everything downstream weighs
-            // candidates against it — so it is worth a short wait rather than
-            // a null. It is genuinely not known yet at some of the moments
-            // this is called from: a queue advance runs its transition before
-            // the item it moved onto has finished preparing.
-            val playingSeconds = withTimeoutOrNull(DURATION_SETTLE_MS) {
-                while (true) {
-                    val ms = withContext(Dispatchers.Main) {
-                        this@PlaybackService.player
-                            ?.takeIf { it.currentMediaItem?.mediaId == mediaId }
-                            ?.duration
-                            ?: 0L
-                    }
-                    if (ms > 0) return@withTimeoutOrNull (ms / 1000).toInt()
-                    delay(UPGRADE_PROVE_STEP_MS)
-                }
-                @Suppress("UNREACHABLE_CODE") null
-            }
-            // Re-asked rather than carried down from above, because the wait
-            // is long enough for the answer to have changed: the resolver runs
-            // on the loader thread and marks a track pending as it opens the
-            // source, which for a track being fetched is precisely what has to
-            // happen before the decoder can report the runtime waited for just
-            // above. Reading the flag from before the wait meant a freshly
-            // resolved track arrived here looking un-resolved, was handed to
-            // the cached-track path, was refused by it for being pending, and
-            // lost its upgrade until the next progress sample came round.
-            if (!QualityUpgrade.isPending(mediaId) &&
-                (uri == null || !adoptCachedTrack(mediaId, uri, playingSeconds))
-            ) {
-                return@launch
-            }
-            val better = withContext(Dispatchers.IO) {
-                QualityUpgrade.lookAgain(mediaId, playingSeconds)
-            } ?: return@launch
+            // One hard ceiling over the whole second look — the catalogue
+            // walk, the stream URL lookup, the audition that proves the
+            // replacement, and the swap itself. "Upgrading quality" is a
+            // promise about a search that is genuinely still running, and a
+            // promise is only worth the deadline behind it: whatever has not
+            // resolved within the listener's own `Stream search timeout` is
+            // given up on instead of being left on screen indefinitely. See
+            // [NerdStats.pruneExpiredLosslessRaces], which is the second half
+            // of the same guarantee for badges lit before this job exists.
+            val budgetMs = SourceResolver.streamSearchTimeoutMs()
+            var timedOut = false
             try {
-                swapIn(mediaId, better)
+                timedOut = withTimeoutOrNull(budgetMs) {
+                    runQualityUpgrade(mediaId, uri, shelved)
+                } == null
             } finally {
-                // The badge comes down when the upgrade is done, not when the
-                // search that found it was — including the deliberate wait in
-                // [swapIn] before the audio is allowed to be cut. See
-                // [QualityUpgrade.lookAgain]. In `finally` because a queue
-                // that moves on cancels this job, and a cancelled swap has to
-                // put the badge out as surely as a completed one.
+                // A genuine timeout is a verdict, not a cancellation: the
+                // track is recorded as answered so the progress sampler does
+                // not restart the same search every five seconds. A queue
+                // that moved on leaves it pending, as it always has — see
+                // [QualityUpgrade.lookAgain].
+                if (timedOut) QualityUpgrade.giveUpAfterTimeout(mediaId)
+                // Every exit — found, not found, timed out, or cancelled by a
+                // queue that moved on — has to put the badge out. In `finally`
+                // so a cancellation cannot skip it; see [QualityUpgrade.lookAgain]
+                // for why a *yes* leaves the badge up until the swap lands.
                 NerdStats.onLosslessRaceEnd(mediaId)
             }
         }
+    }
+
+    /**
+     * The body of the second look, run by [lookForBetterCopy] under a single
+     * hard [SourceResolver.streamSearchTimeoutMs] ceiling.
+     *
+     * Split out so the ceiling wraps *everything* that can take time — the
+     * duration settle, the search, the audition and the swap — rather than the
+     * search alone. The audition in particular used to be bounded only by
+     * [UPGRADE_AUDITION_MS], which is longer than most listeners' timeout and
+     * was enough on its own to keep the badge up past it.
+     */
+    private suspend fun runQualityUpgrade(
+        mediaId: String,
+        uri: Uri?,
+        shelved: SourceStream?,
+    ) {
+        // A previous visit to this track already did all the expensive
+        // parts and lost the swap to a skip. Nothing about the answer has
+        // gone stale — the stream is still parked and its bytes are still
+        // on disk — so this goes straight to the swap and skips the ten
+        // seconds of catalogue searching it would otherwise repeat.
+        if (shelved != null) {
+            TrackLog.d("BitChord", "re-offering the upgrade already proved for $mediaId")
+            NerdStats.onLosslessRaceStart(mediaId)
+            swapIn(mediaId, shelved)
+            return
+        }
+        // The runtime the decoder reports is the only measured evidence
+        // about what is playing, and everything downstream weighs
+        // candidates against it — so it is worth a short wait rather than
+        // a null. It is genuinely not known yet at some of the moments
+        // this is called from: a queue advance runs its transition before
+        // the item it moved onto has finished preparing.
+        //
+        // Capped to a fraction of the upgrade budget: the settle is patience,
+        // not the search, and letting it eat the whole ceiling meant a track
+        // slow to report its length was given no time to be searched for at
+        // all.
+        val settleMs = minOf(DURATION_SETTLE_MS, SourceResolver.streamSearchTimeoutMs() / 3)
+            .coerceAtLeast(UPGRADE_PROVE_STEP_MS)
+        val playingSeconds = withTimeoutOrNull(settleMs) {
+            while (true) {
+                val ms = withContext(Dispatchers.Main) {
+                    this@PlaybackService.player
+                        ?.takeIf { it.currentMediaItem?.mediaId == mediaId }
+                        ?.duration
+                        ?: 0L
+                }
+                if (ms > 0) return@withTimeoutOrNull (ms / 1000).toInt()
+                delay(UPGRADE_PROVE_STEP_MS)
+            }
+            @Suppress("UNREACHABLE_CODE") null
+        }
+        // Re-asked rather than carried down from above, because the wait
+        // is long enough for the answer to have changed: the resolver runs
+        // on the loader thread and marks a track pending as it opens the
+        // source, which for a track being fetched is precisely what has to
+        // happen before the decoder can report the runtime waited for just
+        // above. Reading the flag from before the wait meant a freshly
+        // resolved track arrived here looking un-resolved, was handed to
+        // the cached-track path, was refused by it for being pending, and
+        // lost its upgrade until the next progress sample came round.
+        if (!QualityUpgrade.isPending(mediaId) &&
+            (uri == null || !adoptCachedTrack(mediaId, uri, playingSeconds))
+        ) {
+            return
+        }
+        val better = withContext(Dispatchers.IO) {
+            QualityUpgrade.lookAgain(mediaId, playingSeconds)
+        } ?: return
+        swapIn(mediaId, better)
     }
 
     /**
@@ -5424,14 +5532,30 @@ class PlaybackService : MediaLibraryService() {
             } else {
                 0f
             }
+            var rampReachedSilence = false
             if (shouldRampSwap) {
-                // Smooth 30ms dip to 0f before hot-swapping so background FLAC upgrade is click-free.
-                for (i in 1..3) {
-                    if (player.currentMediaItem?.mediaId != mediaId) break
-                    player.volume = (swapTargetVolume * (1f - i / 3f)).coerceIn(0f, 1f)
-                    delay(10L)
+                // Ultra-short 20ms dip to 0f at the swap frame, so the decoder
+                // hand-off is click-free without being audible as a gap.
+                try {
+                    for (i in 1..UPGRADE_SWAP_RAMP_STEPS) {
+                        if (player.currentMediaItem?.mediaId != mediaId) break
+                        player.volume = (
+                            swapTargetVolume * (1f - i.toFloat() / UPGRADE_SWAP_RAMP_STEPS)
+                            ).coerceIn(0f, 1f)
+                        delay(UPGRADE_SWAP_RAMP_STEP_MS)
+                    }
+                    player.volume = 0f
+                    rampReachedSilence = true
+                } finally {
+                    // The hard upgrade timeout can land inside one of those
+                    // delays. Leaving the player at whatever the last step set
+                    // would turn "no upgrade" into "quiet track", so the
+                    // volume goes back unless the ramp actually reached
+                    // silence and the swap is about to take over from it.
+                    if (!rampReachedSilence && !isFadingOutToPause && player.playWhenReady) {
+                        player.volume = swapTargetVolume
+                    }
                 }
-                player.volume = 0f
             }
             val swapTargetNow = swapPointFor(mediaId)
             if (swapTargetNow == null || crossfade?.isTransitioning() == true) {
@@ -5470,10 +5594,12 @@ class PlaybackService : MediaLibraryService() {
             watchUpgrade(mediaId, swapTargetNow.uri, swapTargetNow.position, swapTargetNow.duration, previousFormat)
             if (shouldRampSwap) {
                 try {
-                    for (i in 1..3) {
+                    for (i in 1..UPGRADE_SWAP_RAMP_STEPS) {
                         if (isFadingOutToPause || !player.playWhenReady) break
-                        player.volume = (swapTargetVolume * (i / 3f)).coerceIn(0f, 1f)
-                        delay(10L)
+                        player.volume = (
+                            swapTargetVolume * (i.toFloat() / UPGRADE_SWAP_RAMP_STEPS)
+                            ).coerceIn(0f, 1f)
+                        delay(UPGRADE_SWAP_RAMP_STEP_MS)
                     }
                 } finally {
                     if (!isFadingOutToPause && player.playWhenReady) {
@@ -10262,6 +10388,25 @@ class PlaybackService : MediaLibraryService() {
 
         /** How often to recheck [CrossfadeController.isTransitioning] while an upgrade waits on one. */
         const val UPGRADE_CROSSFADE_POLL_MS = 250L
+
+        /**
+         * How often the badge watchdog re-checks the races it is guarding.
+         * Small enough that the configured timeout is the only wait a listener
+         * can observe, large enough to cost nothing while it runs.
+         */
+        const val UPGRADE_BADGE_POLL_MS = 250L
+
+        /**
+         * The cross-ramp around a hot swap, in milliseconds and in steps.
+         *
+         * Twenty milliseconds is the whole of it: the replacement has already
+         * been proved and pre-buffered on a warmed data source, so the seam is
+         * a decoder init rather than a round trip. Long enough to hide the
+         * click at the swap frame, short enough that nothing is heard as a gap.
+         */
+        const val UPGRADE_SWAP_RAMP_MS = 20L
+        const val UPGRADE_SWAP_RAMP_STEPS = 4
+        const val UPGRADE_SWAP_RAMP_STEP_MS = 5L
 
         /**
          * Longest an upgrade waits on a crossfade before giving up and

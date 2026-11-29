@@ -548,6 +548,31 @@ object QualityUpgrade {
     }
 
     /**
+     * The hard timeout behind the badge has elapsed with no answer.
+     *
+     * A cancelled search is normally left pending — "nothing was learned" —
+     * and that is right while the search might still be resumed. It stops
+     * being right once the listener's own `Stream search timeout` has passed:
+     * the answer is then that there was no answer in the time allowed, and
+     * leaving the track pending would have the progress sampler re-run the
+     * same ten-second search every five seconds for the rest of the track.
+     * Recorded as a settled no, which the manual "Upgrade quality" row can
+     * still reopen through [askByHand].
+     */
+    fun giveUpAfterTimeout(mediaId: String) {
+        val waiting = pending.remove(mediaId) ?: return
+        waiting.inFlight?.cancel()
+        followUps.remove(mediaId)?.inFlight?.cancel()
+        asked += mediaId
+        NerdStats.onLosslessRaceEnd(mediaId)
+        TrackLog.d(
+            TAG,
+            "gave up looking for a better copy of '${waiting.target.title}' at the stream search timeout",
+            about = mediaId,
+        )
+    }
+
+    /**
      * A fresh play of [mediaId] has begun on [uri] — re-open a verdict that no
      * longer describes what is playing.
      *

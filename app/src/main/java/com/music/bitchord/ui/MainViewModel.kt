@@ -326,6 +326,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val homeRecentlyPlayedLoading: StateFlow<Boolean> = _homeRecentlyPlayedLoading.asStateFlow()
     private val homeLoadGeneration = AtomicLong(0L)
 
+    /**
+     * Shelves from the first Home fan-out that arrived before the fan-out
+     * settled, held back rather than published one at a time.
+     *
+     * Publishing as each supplement landed is what made the page reorder
+     * itself a second after launch: a "Because you play…" shelf could be on
+     * screen before "Your Top Artists" had arrived, and inserting the latter
+     * above it moved everything the listener was looking at. Nothing here is
+     * lost — [flushHomeSupplementBuffer] merges the whole set in the strict
+     * order once the core feed and every supplement have answered, so the
+     * first layout the feed settles on is also its final one.
+     */
+    private val homeSupplementBuffer = mutableListOf<HomeShelf>()
+    private var homeSupplementBufferGeneration = -1L
+
     private val _explore = MutableStateFlow<UiState<List<MoodGenreSection>>>(UiState.Loading)
     val explore: StateFlow<UiState<List<MoodGenreSection>>> = _explore.asStateFlow()
 
@@ -2102,6 +2117,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         homeContinuation = null
         homeSeenTitles.clear()
+        homeSupplementBuffer.clear()
+        homeSupplementBufferGeneration = generation
         _homeLoadingMore.value = false
         _homeRecentlyPlayedLoading.value = _signedIn.value && (_home.value !is UiState.Success)
         // The core feed plus one browse per supplement. Recently played is left
@@ -2197,6 +2214,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun homeShelfRequestSettled(identity: String?, generation: Long) {
         if (!isCurrentHomeLoad(identity, generation)) return
         _homePendingShelves.value = (_homePendingShelves.value - 1).coerceAtLeast(0)
+        if (_homePendingShelves.value == 0) flushHomeSupplementBuffer(identity, generation)
+    }
+
+    /**
+     * Publishes the shelves held back during the first fan-out, in one pass.
+     *
+     * One emission rather than one per arrival: the strict order is applied
+     * once, over the whole set, so no shelf is ever inserted above one already
+     * on screen. See [homeSupplementBuffer].
+     */
+    private fun flushHomeSupplementBuffer(identity: String?, generation: Long) {
+        if (!isCurrentHomeLoad(identity, generation)) return
+        if (homeSupplementBufferGeneration != generation) return
+        val buffered = homeSupplementBuffer.toList()
+        homeSupplementBuffer.clear()
+        if (buffered.isEmpty()) return
+        val existing = (_home.value as? UiState.Success)?.data.orEmpty()
+        val added = buffered.withoutRepeatsOf(existing)
+            .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
+        if (added.isEmpty()) return
+        val withSmart = injectSmartShelves(existing + added)
+        _home.value = UiState.Success(withSmart)
+        viewModelScope.launch(Dispatchers.IO) {
+            HomeCache.save(getApplication(), withSmart)
+        }
     }
 
     private fun isCurrentHomeLoad(identity: String?, generation: Long) =
@@ -2215,6 +2257,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun publishHomeShelves(shelves: List<HomeShelf>, prepend: Boolean = false) {
+        // The first fan-out is still running: hold this shelf for the single
+        // ordered emission in [flushHomeSupplementBuffer] rather than inserting
+        // it above sections that have not arrived yet. "Recents" is exempt —
+        // it replaces the lead shelf and cannot move anything below it.
+        if (!prepend &&
+            homeSupplementBufferGeneration == homeLoadGeneration.get() &&
+            _homePendingShelves.value > 0
+        ) {
+            homeSupplementBuffer += shelves
+            return
+        }
         val existing = (_home.value as? UiState.Success)?.data.orEmpty()
         val updated = if (prepend) {
             val replacing = shelves.map { it.title.lowercase(Locale.ROOT) }.toSet()

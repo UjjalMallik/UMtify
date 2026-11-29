@@ -135,10 +135,16 @@ fun orderHomeShelvesStrictly(shelves: List<HomeShelf>): List<HomeShelf> {
     val topArtists = mutableListOf<HomeShelf>()
     val localBridge = mutableListOf<HomeShelf>()
     val others = mutableListOf<HomeShelf>()
+    // One shelf per title, in the order the feed first offered it. Without
+    // this, two arrivals of the same shelf — a cached copy and a fresh one, a
+    // supplement and its smart-shelf echo — would each be drawn, and the list
+    // would grow by a section nobody asked for.
+    val seen = HashSet<String>()
 
     shelves.forEach { shelf ->
         val title = shelf.title.trim()
         val titleLower = title.lowercase(Locale.ROOT)
+        if (titleLower.isEmpty() || !seen.add(titleLower)) return@forEach
         when {
             title.equals(RECENTS_TITLE, ignoreCase = true) || titleLower == "recents" -> recents.add(shelf)
             isTimeOfDayShelf(title) -> timeOfDay.add(shelf)
@@ -148,6 +154,9 @@ fun orderHomeShelvesStrictly(shelves: List<HomeShelf>): List<HomeShelf> {
         }
     }
 
+    // The fixed order is the layout contract: "Because you play…" can never be
+    // drawn above "Your Top Artists", whatever order the network happened to
+    // deliver them in.
     return recents + timeOfDay + topArtists + localBridge + others
 }
 
@@ -355,8 +364,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     onRecentsViewTypeToggle: () -> Unit,
 ) {
     val orderedShelves = orderHomeShelvesStrictly(shelves)
-    orderedShelves.forEachIndexed { index, shelf ->
-        item(key = "shelf-${shelf.title}-$index", contentType = "shelf") {
+    orderedShelves.forEach { shelf ->
+        // Keyed by title rather than by position: the order is now stable, so a
+        // section arriving late must not take the identity of the one below it
+        // and re-compose it. Titles are unique after the ordering pass.
+        item(key = "shelf-${shelf.title.lowercase(Locale.ROOT)}", contentType = "shelf") {
             val openItem: (ShelfItem) -> Unit = { item -> onItemClick(item, shelf.title) }
             val isSparseSection = (shelf.items.size in 1..2 && !shelf.title.equals("Your Top Artists", ignoreCase = true) && !shelf.title.equals("Top Artists", ignoreCase = true)) ||
                 shelf.title.equals("Forgotten favorites", ignoreCase = true) ||

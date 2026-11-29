@@ -5,12 +5,15 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.material3.Surface
+import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.ui.platform.LocalUriHandler
 import com.music.bitchord.ui.components.UmifyWordmark
 
 import com.music.bitchord.wear.WatchInstaller
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.media.AudioFormat
@@ -2073,6 +2076,64 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Support: talk to the developer on the app the listener
+                    // already has. The app intent is addressed to an explicit
+                    // package so Android does not put a chooser in front of a
+                    // button whose label already names the destination, and
+                    // the browser URL is the fallback when that app is not
+                    // installed (or its deep link is not resolvable).
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SupportLinkButton(
+                            label = "WhatsApp",
+                            icon = Icons.Rounded.Chat,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val url = "https://wa.me/pingujjal"
+                                val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    .setPackage("com.whatsapp")
+                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                try {
+                                    if (appIntent.resolveActivity(context.packageManager) != null) {
+                                        context.startActivity(appIntent)
+                                    } else {
+                                        context.startActivity(browserIntent)
+                                    }
+                                } catch (_: ActivityNotFoundException) {
+                                    context.startActivity(browserIntent)
+                                }
+                            },
+                        )
+                        SupportLinkButton(
+                            label = "Telegram",
+                            icon = Icons.Rounded.Send,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val appIntent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("tg://resolve?domain=ujjalmallik"),
+                                )
+                                val browserIntent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://t.me/ujjalmallik"),
+                                )
+                                try {
+                                    if (appIntent.resolveActivity(context.packageManager) != null) {
+                                        context.startActivity(appIntent)
+                                    } else {
+                                        context.startActivity(browserIntent)
+                                    }
+                                } catch (_: ActivityNotFoundException) {
+                                    context.startActivity(browserIntent)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -2336,6 +2397,49 @@ private fun ThemeMode.localizedLabel(): String = stringResource(
         ThemeMode.DYNAMIC -> R.string.dynamic
     },
 )
+
+/**
+ * One of the two support destinations in the About card. Kept small and
+ * identical for both so the choice is about the person you reach, not about
+ * which button happens to be styled more prominently.
+ */
+@Composable
+private fun SupportLinkButton(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+        ),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
 
 @Composable
 private fun AutomixPerformanceMode.localizedLabel(): String = stringResource(

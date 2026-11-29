@@ -594,6 +594,26 @@ object SourceResolver {
         servedBy: String? = null,
     ): SourceStream? {
         if (target.title.isBlank() || target.durationSec == null || target.isVideo) return null
+        // The same cache [DownloadFormatResolver][com.music.bitchord.download.DownloadFormatResolver]
+        // fills and reads, consulted before any catalogue is walked.
+        //
+        // The two paths ask UMtify the same question, but only the download
+        // path short-circuited on the answer it had already paid for. So a
+        // track whose FLAC had just been listed under Downloads still sent the
+        // upgrade off to repeat the whole search, and on a slow catalogue that
+        // search routinely ran past the listener's `Stream search timeout` and
+        // was abandoned — the FLAC was known, on disk, and never played. Same
+        // query, same key, same TTL: an answer already in hand is returned at
+        // once, which is what makes the upgrade land inside the window.
+        getCachedUMtifyStreams(target)
+            .firstOrNull { worthSwapping(it.format, playing) }
+            ?.let { cached ->
+                TrackLog.d(
+                    TAG,
+                    "upgrade found in the UMtify cache: '${target.title}' at ${cached.format.summary}",
+                )
+                return cached
+            }
         val request = requestForNow()
         val active = SourceRegistry.activeForPlayback()
         val upgradeSources = sourcesAheadOfYouTube(active).filterNot { it.configId == servedBy }

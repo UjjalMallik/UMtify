@@ -21,6 +21,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
@@ -370,9 +371,23 @@ internal fun shouldSkipAfterDislike(
 ): Boolean = previousStatus != LikeStatus.DISLIKE && targetVideoId == currentVideoId
 
 
+/** Hard ceiling on how long the launch window may stay up — see [MainActivity.onCreate]. */
+private const val SPLASH_MAX_MS = 350L
+
+
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Held through the whole of [setContent] and released on the first
+        // composed frame, which already carries the cached Home snapshot —
+        // [MainViewModel] reads it synchronously in its constructor. The cap is
+        // the promise that a slow device never trades a launch for a longer
+        // splash: past [SPLASH_MAX_MS] the window comes down regardless.
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        var splashHeld = true
+        splashScreen.setKeepOnScreenCondition { splashHeld }
+        android.os.Handler(android.os.Looper.getMainLooper())
+            .postDelayed({ splashHeld = false }, SPLASH_MAX_MS)
         enableEdgeToEdge()
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         // Before the composition, so a cold launch from a widget's artwork has
@@ -383,6 +398,11 @@ class MainActivity : AppCompatActivity() {
         MusicLink.consume(intent)
         com.music.bitchord.data.settings.AppSettings.runStorageMigrationIfNeeded(this)
         setContent {
+            // The first composed frame is the first frame with content: the
+            // cached Home snapshot is already in the ViewModel's state, so the
+            // splash comes down onto the final layout rather than onto a
+            // skeleton it then replaces.
+            LaunchedEffect(Unit) { splashHeld = false }
             // Recents shows the bitmap its task was given, not the launcher icon,
             // so the chosen variant has to be handed over here — and handed over
             // again the moment a pick in Settings changes it.
@@ -2797,28 +2817,23 @@ private fun BitChordApp(
                     // card there. A card opened *from* the grid is a real page
                     // and keeps the fade, same as one opened from the row.
                     transitionSpec = {
-                        val tabSwap = initialState.startsWith(TAB_KEY) && targetState.startsWith(TAB_KEY)
                         val libraryTabKey = "$TAB_KEY$TAB_LIBRARY"
                         val libraryShowAllSwap = (initialState == "library_show_all" && targetState == libraryTabKey) ||
                             (targetState == "library_show_all" && initialState == libraryTabKey)
-                        if (tabSwap) {
-                            val fromIndex = initialState.removePrefix(TAB_KEY).toIntOrNull() ?: 0
-                            val toIndex = targetState.removePrefix(TAB_KEY).toIntOrNull() ?: 0
-                            val sign = if (toIndex >= fromIndex) 1 else -1
-                            (slideInHorizontally(
-                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
-                                initialOffsetX = { (it * 0.12f * sign).toInt() }
-                            ) + fadeIn(animationSpec = tween(220)) + scaleIn(
-                                initialScale = 0.96f,
-                                animationSpec = tween(240)
-                            )) togetherWith (slideOutHorizontally(
-                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
-                                targetOffsetX = { (-it * 0.12f * sign).toInt() }
-                            ) + fadeOut(animationSpec = tween(180)))
-                        } else if (libraryShowAllSwap) {
+                        if (libraryShowAllSwap) {
                             EnterTransition.None togetherWith ExitTransition.None
                         } else {
-                            fadeIn(tween(180)) togetherWith fadeOut(tween(180))
+                            // One lightweight motion for every page change —
+                            // Home, Explore, Library, Settings and every
+                            // sub-screen: a 180ms fade with the faintest scale
+                            // up from 0.98 on the way in, and a 150ms fade out.
+                            // Deliberately no slide: a tab is not a place you
+                            // travel to, and a pushed page should feel like the
+                            // same surface resolving rather than a carousel.
+                            (
+                                fadeIn(tween(180)) +
+                                    scaleIn(initialScale = 0.98f, animationSpec = tween(180))
+                                ) togetherWith fadeOut(tween(150))
                         }
                     },
                     modifier = Modifier
@@ -3239,7 +3254,12 @@ private fun BitChordApp(
                     } else when (key.removePrefix(TAB_KEY).toIntOrNull() ?: selectedTab) {
                         TAB_HOME -> AnimatedContent(
                             targetState = showOfflineHome,
-                            transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(140)) },
+                            transitionSpec = {
+                                (
+                                    fadeIn(tween(180)) +
+                                        scaleIn(initialScale = 0.98f, animationSpec = tween(180))
+                                    ) togetherWith fadeOut(tween(150))
+                            },
                             label = "HomeFeed",
                         ) { offline ->
                             if (offline) {
