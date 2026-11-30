@@ -503,7 +503,7 @@ fun SourcesScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Install an Orpheon audio or download extension package (.zip) from device storage or a direct URL.",
+                        text = "Install an audio or download extension package (.zip) from device storage or a direct URL.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1036,7 +1036,7 @@ private fun InstallExtensionRow(onClick: () -> Unit) {
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                text = "Install Orpheon audio/download extension (.zip or direct URL)",
+                text = "Install audio/download extension (.zip or direct URL)",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -1104,7 +1104,7 @@ private fun ExtensionRow(
                     else "Extension Download Provider · v${extension.manifest.version} · Disabled"
                 } else {
                     val authorStr = extension.manifest.author?.let { " by $it" }.orEmpty()
-                    "Orpheon Extension · v${extension.manifest.version}$authorStr · FLAC"
+                    "Extension · v${extension.manifest.version}$authorStr · FLAC"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
