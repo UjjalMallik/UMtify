@@ -3964,7 +3964,7 @@ class PlaybackService : MediaLibraryService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 nativeDynamicsProcessing = DynamicsProcessing(sessionId).apply {
-                    enabled = true
+                    enabled = AppSettings.surround3d.value
                 }
             } catch (_: Throwable) {
                 nativeDynamicsProcessing = null

@@ -226,8 +226,7 @@ fun SourcesScreen(
                         is SourceHealth.Unreachable -> SourceHealthTracker.recordError(config.id, probed.reason)
                     }
                     if (source is AddonSource) {
-                        val isUmtifyHq = config.id == SourceRegistry.UMTIFY_HQ_ADDON_ID || config.baseUrl.contains("umtifyhq")
-                        val named = if (isUmtifyHq) "UMtify" else withContext(Dispatchers.IO) { runCatching { source.manifestName() }.getOrNull() }
+                        val named = withContext(Dispatchers.IO) { runCatching { source.manifestName() }.getOrNull() }
                         if (named != null && named != config.label) {
                             SourceRegistry.update(config.copy(label = named))
                         }
@@ -245,11 +244,10 @@ fun SourcesScreen(
             compareBy<SourceConfig>(
                 {
                     when {
-                        it.id == SourceRegistry.UMTIFY_HQ_ADDON_ID || it.baseUrl.contains("umtifyhq") -> 0
-                        it.kind == SourceKind.ADDON -> 1
-                        it.kind == SourceKind.JIOSAAVN -> 2
-                        it.kind == SourceKind.YOUTUBE -> 3
-                        else -> 4
+                        it.kind == SourceKind.ADDON -> 0
+                        it.kind == SourceKind.JIOSAAVN -> 1
+                        it.kind == SourceKind.YOUTUBE -> 2
+                        else -> 3
                     }
                 },
                 { it.displayName.lowercase() },
@@ -644,7 +642,7 @@ fun SourcesScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = ask.area.name,
+                                        text = ask.action?.area?.name ?: ask.key,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = if (ask.level == com.music.bitchord.extensions.Level.CRITICAL) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
@@ -660,7 +658,7 @@ fun SourcesScreen(
                                     }
                                 }
                                 Text(
-                                    text = ask.reason,
+                                    text = ask.why.ifBlank { ask.key },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.padding(top = 2.dp),
@@ -1498,13 +1496,6 @@ private fun AudioQuality.localizedLabel(): String = stringResource(
 /** The second line of a row: what this source is, or what is wrong with it. */
 @Composable
 private fun SourceConfig.statusLine(health: SourceHealth?, isDownloadRow: Boolean = false): String = when {
-    id == SourceRegistry.UMTIFY_HQ_ADDON_ID || baseUrl.contains("umtifyhq") -> {
-        if (isDownloadRow) {
-            if (isDownloadEnabled) "UMtify HQ · FLAC · Lossless · Downloads enabled" else "UMtify HQ · Disabled for downloads"
-        } else {
-            "UMtify HQ · FLAC · Lossless · Hi-Res"
-        }
-    }
     !isComplete -> stringResource(R.string.source_setup_required)
     kind == SourceKind.ADDON -> {
         if (isDownloadRow) {

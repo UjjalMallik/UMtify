@@ -352,7 +352,7 @@ object ExtensionManager {
 
         override fun setting(extensionId: String, key: String): String? = null
 
-        override fun metered(): Boolean = AppSettings.meteredConnection.value
+        override fun metered(): Boolean = AppSettings.meteredConnection.value ?: false
     }
 
     private class FileStorage(private val file: File) : Storage {

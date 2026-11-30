@@ -554,9 +554,11 @@ class ExtensionRuntime(
         private val CONTROLS = setOf("play", "pause", "next", "previous", "seek")
 
         private val PRELUDE: String =
-            ExtensionRuntime::class.java.getResource("prelude.js")?.readText()
-                ?: ExtensionRuntime::class.java.classLoader?.getResourceAsStream("com/music/bitchord/extensions/prelude.js")?.bufferedReader()?.use { it.readText() }
-                ?: error("prelude.js not found on classpath")
+            (ExtensionRuntime::class.java.getResource("prelude.js")?.readText()
+                ?: ExtensionRuntime::class.java.classLoader
+                    ?.getResourceAsStream("com/music/bitchord/extensions/prelude.js")
+                    ?.bufferedReader()?.use { it.readText() }
+                ?: throw IllegalStateException("prelude.js not found on classpath"))
 
         private val FACTORY = object : ContextFactory() {
             override fun makeContext(): Context = LimitedContext(this).apply {

@@ -120,14 +120,8 @@ object SourceResolver {
 
     /** Evicts cached streams belonging to a disabled source so it stops serving immediately. */
     fun evictSourceFromCache(configId: String) {
-        val cfg = SourceRegistry.config(configId)
-        val isUmtify = configId == SourceRegistry.UMTIFY_HQ_ADDON_ID ||
-            cfg?.label?.contains("umtify", ignoreCase = true) == true
         umtifyStreamCache.entries.removeIf { (_, entry) ->
-            entry.streams.any { s ->
-                s.sourceConfigId == configId ||
-                    (isUmtify && (s.sourceConfigId == null || s.sourceName.equals("UMtify", ignoreCase = true)))
-            }
+            entry.streams.any { s -> s.sourceConfigId == configId }
         }
     }
 

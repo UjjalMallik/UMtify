@@ -36,14 +36,13 @@ data class SourceConfig(
     /** What the user called it. Blank falls back to the server's host, or the kind's own label. */
     val label: String = "",
     val baseUrl: String = "",
-    /** JioSaavn, Archive, Jamendo, and UMtify HQ are disabled by default. YouTube Music & SoundCloud enabled. */
+    /** JioSaavn, Archive, and Jamendo are disabled by default. YouTube Music & SoundCloud enabled. */
     val enabled: Boolean = when {
         kind == SourceKind.YOUTUBE -> true
         kind == SourceKind.SOUNDCLOUD -> true
         kind == SourceKind.JIOSAAVN -> false
         kind == SourceKind.INTERNET_ARCHIVE -> false
         kind == SourceKind.JAMENDO -> false
-        id == "prebundled_addon_umtifyhq" || baseUrl.contains("umtifyhq") -> false
         else -> true
     },
     /**
@@ -94,13 +93,10 @@ data class SourceConfig(
 
     /** What the sources screen and the player show. Never blank. */
     val displayName: String
-        get() = when {
-            id == SourceRegistry.UMTIFY_HQ_ADDON_ID || baseUrl.contains("umtifyhq") -> "UMtify"
-            else -> label.ifBlank {
-                baseUrl.takeIf { it.isNotBlank() }
-                    ?.let { runCatching { Uri.parse(it).host }.getOrNull() }
-                    ?: kind.label
-            }
+        get() = label.ifBlank {
+            baseUrl.takeIf { it.isNotBlank() }
+                ?.let { runCatching { Uri.parse(it).host }.getOrNull() }
+                ?: kind.label
         }
 
     /** Whether this has enough filled in to be worth contacting at all. */
@@ -176,17 +172,13 @@ object SourceRegistry {
         applyDefaultSourcesV4: Boolean = false,
         promoteUmtifyFirst: Boolean = false,
     ): List<SourceConfig> {
-        val hqConfig = createUmtifyHqConfig()
-
         // Default order:
-        // 1. UMtify HQ (https://umtifyhq-nine.vercel.app/) (Default: ON)
-        // 2. SoundCloud (Default: ON)
-        // 3. JioSaavn (Default: OFF)
-        // 4. YouTube Music (Always on)
-        // 5. Jamendo (Default: OFF)
-        // 6. Internet Archive (Default: OFF)
+        // 1. SoundCloud (Default: ON)
+        // 2. JioSaavn (Default: OFF)
+        // 3. YouTube Music (Always on)
+        // 4. Jamendo (Default: OFF)
+        // 5. Internet Archive (Default: OFF)
         val defaultOrder = listOf(
-            hqConfig,
             SourceConfig(kind = SourceKind.SOUNDCLOUD, enabled = true),
             SourceConfig(kind = SourceKind.JIOSAAVN, enabled = false),
             SourceConfig(kind = SourceKind.YOUTUBE, enabled = true),
@@ -198,22 +190,14 @@ object SourceRegistry {
             return defaultOrder
         }
 
-        // Check if UMtify HQ addon exists in stored configs
-        val existingHq = stored.firstOrNull {
-            it.id == UMTIFY_HQ_ADDON_ID ||
-                (it.kind == SourceKind.ADDON && canonicalUrl(it.baseUrl) == canonicalUrl(UMTIFY_HQ_BASE_URL))
-        }
-
+        // Purge legacy built-in UMtify HQ addon, modules, and empty jellyfin entries
         var list = stored.filterNot {
-            it.kind == SourceKind.MODULE ||
+            it.id == "prebundled_addon_umtifyhq" ||
+                it.baseUrl.contains("umtifyhq", ignoreCase = true) ||
+                it.kind == SourceKind.MODULE ||
                 it.kind == SourceKind.EXTENSION ||
                 (it.id.contains("jellyfin", ignoreCase = true) && it.baseUrl.isBlank()) ||
                 (it.label.contains("jellyfin", ignoreCase = true) && it.baseUrl.isBlank())
-        }
-
-        // If UMtify HQ is not in list, place at #1
-        if (existingHq == null) {
-            list = listOf(hqConfig) + list
         }
 
         // Add any missing built-in kinds
@@ -223,14 +207,8 @@ object SourceRegistry {
 
         list = list + missing
 
-        var listWithLabels = list.map { config ->
-            if (config.id == UMTIFY_HQ_ADDON_ID || (config.kind == SourceKind.ADDON && canonicalUrl(config.baseUrl) == canonicalUrl(UMTIFY_HQ_BASE_URL))) {
-                config.copy(
-                    label = "UMtify",
-                    allowDownloads = true,
-                    downloadEnabled = config.enabled,
-                )
-            } else if (config.kind == SourceKind.ADDON) {
+        val listWithLabels = list.map { config ->
+            if (config.kind == SourceKind.ADDON) {
                 config.copy(
                     allowDownloads = true,
                     downloadEnabled = config.enabled,
@@ -242,41 +220,25 @@ object SourceRegistry {
             }
         }
 
-        if (promoteUmtifyFirst) {
-            val hqItem = listWithLabels.firstOrNull {
-                it.id == UMTIFY_HQ_ADDON_ID || (it.kind == SourceKind.ADDON && canonicalUrl(it.baseUrl) == canonicalUrl(UMTIFY_HQ_BASE_URL))
-            }?.copy(enabled = true, allowDownloads = true, downloadEnabled = true)
-            if (hqItem != null) {
-                listWithLabels = listOf(hqItem) + listWithLabels.filterNot { it.id == hqItem.id }
-            }
-        }
-
         if (applyDefaultSourcesV4) {
-            val userAddons = listWithLabels.filter {
-                it.kind.isUserAdded &&
-                    it.id != UMTIFY_HQ_ADDON_ID &&
-                    canonicalUrl(it.baseUrl) != canonicalUrl(UMTIFY_HQ_BASE_URL)
-            }
+            val userAddons = listWithLabels.filter { it.kind.isUserAdded }
             val sc = listWithLabels.firstOrNull { it.kind == SourceKind.SOUNDCLOUD }?.copy(enabled = true)
                 ?: SourceConfig(kind = SourceKind.SOUNDCLOUD, enabled = true)
             val js = listWithLabels.firstOrNull { it.kind == SourceKind.JIOSAAVN }?.copy(enabled = false)
                 ?: SourceConfig(kind = SourceKind.JIOSAAVN, enabled = false)
             val yt = listWithLabels.firstOrNull { it.kind == SourceKind.YOUTUBE }?.copy(enabled = true)
                 ?: SourceConfig(kind = SourceKind.YOUTUBE, enabled = true)
-            val hq = (listWithLabels.firstOrNull { it.id == UMTIFY_HQ_ADDON_ID || canonicalUrl(it.baseUrl) == canonicalUrl(UMTIFY_HQ_BASE_URL) } ?: hqConfig)
-                .copy(label = "UMtify", enabled = false)
             val ja = listWithLabels.firstOrNull { it.kind == SourceKind.JAMENDO }?.copy(enabled = false)
                 ?: SourceConfig(kind = SourceKind.JAMENDO, enabled = false)
             val ia = listWithLabels.firstOrNull { it.kind == SourceKind.INTERNET_ARCHIVE }?.copy(enabled = false)
                 ?: SourceConfig(kind = SourceKind.INTERNET_ARCHIVE, enabled = false)
 
-            return userAddons + listOf(sc, js, hq, ja, ia, yt)
+            return userAddons + listOf(sc, js, ja, ia, yt)
         }
 
         return listWithLabels.map { config ->
             when {
                 config.kind == SourceKind.YOUTUBE -> config.copy(enabled = true)
-                config.id == UMTIFY_HQ_ADDON_ID && applyDefaultSourcesV4 -> config.copy(enabled = false)
                 config.kind == SourceKind.JIOSAAVN && (forceJioSaavnOff || applyDefaultSourcesV4) -> config.copy(enabled = false)
                 else -> config
             }
@@ -314,18 +276,12 @@ object SourceRegistry {
             .filter { !it.awaitsLosslessOutput && it.isStreamingCapable }
             .mapNotNull { instances[it.id] }
 
-    /** Enabled custom addons & UMtify addons, with any UMtify addon prioritized first. */
+    /** Enabled custom addons. */
     fun activeAddonSources(): List<AddonSource> =
         active().filterIsInstance<AddonSource>()
-            .sortedByDescending {
-                val cfg = config(it.configId)
-                it.configId == UMTIFY_HQ_ADDON_ID ||
-                    cfg?.label?.contains("umtify", ignoreCase = true) == true ||
-                    cfg?.baseUrl?.contains("umtify", ignoreCase = true) == true
-            }
 
     /**
-     * All addons enabled for downloads in Group 2 (`DOWNLOAD PROVIDERS`), prioritizing UMtify first.
+     * All addons enabled for downloads in Group 2 (`DOWNLOAD PROVIDERS`).
      * Bypasses playback output gating (`awaitsLosslessOutput`) and error cooldown
      * so explicit download format checks always query configured addons directly.
      */
@@ -333,12 +289,6 @@ object SourceRegistry {
         configs.value
             .filter { it.isComplete && it.kind == SourceKind.ADDON && it.isDownloadEnabled && !it.metadataOnly }
             .mapNotNull { instances[it.id] as? AddonSource }
-            .sortedByDescending {
-                val cfg = config(it.configId)
-                it.configId == UMTIFY_HQ_ADDON_ID ||
-                    cfg?.label?.contains("umtify", ignoreCase = true) == true ||
-                    cfg?.baseUrl?.contains("umtify", ignoreCase = true) == true
-            }
 
     /** Group 1 (`AUDIO STREAMING`): only sources with direct audio/FLAC streaming capability. */
     fun streamingGroupConfigs(all: List<SourceConfig> = configs.value): List<SourceConfig> =
@@ -420,27 +370,12 @@ object SourceRegistry {
         configs.filter { it.enabled && it.isComplete }
 
     fun ensureUmtifyHqEnabled() {
-        syncLosslessSource(true)
+        // Legacy built-in UMtify HQ addon removed; no-op.
     }
 
     fun syncLosslessSource(enabled: Boolean) {
-        val list = configs.value
-        val hq = list.firstOrNull { it.id == UMTIFY_HQ_ADDON_ID || it.baseUrl.contains("umtifyhq") } ?: createUmtifyHqConfig()
         if (!enabled) {
-            SourceResolver.evictSourceFromCache(hq.id)
             com.music.bitchord.data.LosslessAudioProvider.clearMemoryCache()
-        }
-        val updatedHq = hq.copy(
-            label = "UMtify",
-            enabled = enabled,
-            downloadEnabled = enabled,
-            allowDownloads = if (enabled) true else hq.allowDownloads,
-        )
-        val others = list.filterNot { it.id == hq.id || it.baseUrl.contains("umtifyhq") }
-        if (enabled) {
-            publish(listOf(updatedHq) + others)
-        } else {
-            publish(others + listOf(updatedHq))
         }
     }
 
@@ -778,19 +713,6 @@ object SourceRegistry {
             .appendQueryParameter("t", trackId)
             .build()
             .toString()
-
-    const val UMTIFY_HQ_ADDON_ID = "prebundled_addon_umtifyhq"
-    const val UMTIFY_HQ_BASE_URL = "https://umtifyhq-nine.vercel.app"
-
-    fun createUmtifyHqConfig() = SourceConfig(
-        id = UMTIFY_HQ_ADDON_ID,
-        kind = SourceKind.ADDON,
-        label = "UMtify",
-        baseUrl = UMTIFY_HQ_BASE_URL,
-        enabled = true,
-        allowDownloads = true,
-        downloadEnabled = true,
-    )
 
     val BUILT_IN_KINDS = listOf(
         SourceKind.SOUNDCLOUD,

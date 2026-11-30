@@ -309,7 +309,7 @@ object AppSettings {
      * altering samples, and switching this off is the first thing a listener
      * chasing an untouched signal would do.
      */
-    val loudnessNormalization = MutableStateFlow(true)
+    val loudnessNormalization = MutableStateFlow(false)
 
     /** Skip loudness normalization while the active output is the phone's own speaker. */
     val loudnessOffOnSpeaker = MutableStateFlow(true)
@@ -350,10 +350,10 @@ object AppSettings {
      * pipeline. Not true object-based spatial audio — YouTube only ever hands
      * us a stereo stream, so there's no Atmos-style source to render.
      */
-    val spatialAudio = MutableStateFlow(true)
+    val spatialAudio = MutableStateFlow(false)
 
     /** Master switch for 3D Holographic Surround Virtualizer & Reverb effects. */
-    val surround3d = MutableStateFlow(true)
+    val surround3d = MutableStateFlow(false)
 
     /** 3D Surround effect strength (0 to 1000 mB / promille, default 800). */
     val surround3dStrength = MutableStateFlow(800)
@@ -987,11 +987,11 @@ object AppSettings {
             )
         }.getOrDefault(OutputPcmMode.FLOAT_32)
         preferUsbDac.value = prefs.getBoolean(KEY_PREFER_USB_DAC, true)
-        loudnessNormalization.value = prefs.getBoolean(KEY_LOUDNESS_NORMALIZATION, true)
+        loudnessNormalization.value = prefs.getBoolean(KEY_LOUDNESS_NORMALIZATION, false)
         loudnessOffOnSpeaker.value = prefs.getBoolean(KEY_LOUDNESS_OFF_ON_SPEAKER, true)
         dolbyAtmos.value = prefs.getBoolean(KEY_DOLBY_ATMOS, true)
-        spatialAudio.value = prefs.getBoolean(KEY_SPATIAL_AUDIO, true)
-        surround3d.value = prefs.getBoolean(KEY_SURROUND_3D, true)
+        spatialAudio.value = prefs.getBoolean(KEY_SPATIAL_AUDIO, false)
+        surround3d.value = prefs.getBoolean(KEY_SURROUND_3D, false)
         surround3dStrength.value = prefs.getInt(KEY_SURROUND_3D_STRENGTH, 800).coerceIn(0, 1000)
         equalizerEnabled.value = prefs.getBoolean(KEY_EQ_ENABLED, false)
         equalizerMode.value = runCatching {
@@ -1291,17 +1291,11 @@ object AppSettings {
     fun setAudioQualityWifi(value: AudioQuality) {
         audioQualityWifi.value = value
         prefs.edit().putString(KEY_QUALITY_WIFI, value.name).apply()
-        if (value == AudioQuality.LOSSLESS) {
-            com.music.bitchord.data.sources.SourceRegistry.ensureUmtifyHqEnabled()
-        }
     }
 
     fun setAudioQualityCellular(value: AudioQuality) {
         audioQualityCellular.value = value
         prefs.edit().putString(KEY_QUALITY_CELLULAR, value.name).apply()
-        if (value == AudioQuality.LOSSLESS) {
-            com.music.bitchord.data.sources.SourceRegistry.ensureUmtifyHqEnabled()
-        }
     }
 
     fun setUpgradeLengthSlackSeconds(value: Int) {
@@ -1325,9 +1319,6 @@ object AppSettings {
     fun setDownloadQuality(value: DownloadQuality) {
         downloadQuality.value = value
         prefs.edit().putString(KEY_QUALITY_DOWNLOAD, value.name).apply()
-        if (value.keepsLossless) {
-            com.music.bitchord.data.sources.SourceRegistry.ensureUmtifyHqEnabled()
-        }
     }
 
     fun setWifiOnlyDownloads(value: Boolean) {
