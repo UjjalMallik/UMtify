@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.DragHandle
@@ -43,12 +44,21 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.music.bitchord.extensions.ExtensionManager
+import com.music.bitchord.extensions.InstalledExtension
+import com.music.bitchord.extensions.PendingExtensionInstall
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -151,7 +161,35 @@ fun SourcesScreen(
 
     val runtimeStates by SourceHealthTracker.states.collectAsStateWithLifecycle()
 
+    val installedExtensions by ExtensionManager.installed.collectAsStateWithLifecycle()
+    var showInstallDialog by remember { mutableStateOf(false) }
+    var installUrl by remember { mutableStateOf("") }
+    var isInstalling by remember { mutableStateOf(false) }
+    var installError by remember { mutableStateOf<String?>(null) }
+    var pendingInstall by remember { mutableStateOf<PendingExtensionInstall?>(null) }
+    var uninstallConfirmExt by remember { mutableStateOf<InstalledExtension?>(null) }
+
     val coroutineScope = rememberCoroutineScope()
+
+    val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            coroutineScope.launch {
+                isInstalling = true
+                installError = null
+                ExtensionManager.prepareFromUri(uri).fold(
+                    onSuccess = { pending ->
+                        isInstalling = false
+                        showInstallDialog = false
+                        pendingInstall = pending
+                    },
+                    onFailure = { err ->
+                        isInstalling = false
+                        installError = err.message ?: "Failed to inspect extension"
+                    },
+                )
+            }
+        }
+    }
 
     /** Last known reachability per source, filled in as the probes come back. */
     val health = remember { mutableStateMapOf<String, SourceHealth>() }
@@ -273,13 +311,37 @@ fun SourcesScreen(
                 RowDivider()
             }
 
+            val audioExtensions = installedExtensions.filter { it.hasAudioSource }
+            if (audioExtensions.isNotEmpty()) {
+                audioExtensions.forEachIndexed { idx, ext ->
+                    ExtensionRow(
+                        position = streamingSources.size + idx + 1,
+                        extension = ext,
+                        isDownloadRow = false,
+                        isChecked = ext.audioEnabled,
+                        onToggle = { enabled -> ExtensionManager.setAudioEnabled(ext.id, enabled) },
+                        onUninstall = { uninstallConfirmExt = ext },
+                    )
+                    RowDivider()
+                }
+            }
+
             AddSourceRow(
                 onClick = { onEditSource(SourceConfig(kind = SourceKind.ADDON)) },
+            )
+            RowDivider()
+            InstallExtensionRow(
+                onClick = {
+                    installError = null
+                    installUrl = ""
+                    showInstallDialog = true
+                },
             )
         }
 
         // Group 2 — DOWNLOAD PROVIDERS
-        if (downloadSources.isNotEmpty()) {
+        val downloadExtensions = installedExtensions.filter { it.hasDownloadSource }
+        if (downloadSources.isNotEmpty() || downloadExtensions.isNotEmpty()) {
             SettingsGroup(
                 header = "DOWNLOAD PROVIDERS",
                 footer = "Select Audio Format & Size queries enabled providers in this list.",
@@ -310,7 +372,22 @@ fun SourcesScreen(
                             },
                         )
                     }
-                    if (index < downloadSources.lastIndex) {
+                    if (index < downloadSources.lastIndex || downloadExtensions.isNotEmpty()) {
+                        RowDivider()
+                    }
+                }
+                downloadExtensions.forEachIndexed { index, ext ->
+                    key("ext_dl_${ext.id}") {
+                        ExtensionRow(
+                            position = downloadSources.size + index + 1,
+                            extension = ext,
+                            isDownloadRow = true,
+                            isChecked = ext.downloadEnabled,
+                            onToggle = { enabled -> ExtensionManager.setDownloadEnabled(ext.id, enabled) },
+                            onUninstall = { uninstallConfirmExt = ext },
+                        )
+                    }
+                    if (index < downloadExtensions.lastIndex) {
                         RowDivider()
                     }
                 }
@@ -412,6 +489,249 @@ fun SourcesScreen(
         Spacer(Modifier.height(32.dp))
     }
 
+    if (showInstallDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isInstalling) showInstallDialog = false },
+            title = {
+                Text(
+                    text = "Install Extension",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Install an Orpheon audio or download extension package (.zip) from device storage or a direct URL.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = { zipPicker.launch("*/*") },
+                        enabled = !isInstalling,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Extension,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Select .zip from Device")
+                    }
+                    Text(
+                        text = "— OR ENTER URL —",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    )
+                    OutlinedTextField(
+                        value = installUrl,
+                        onValueChange = { installUrl = it; installError = null },
+                        placeholder = { Text("https://example.com/extension.zip") },
+                        enabled = !isInstalling,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (installError != null) {
+                        Text(
+                            text = installError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = installUrl.trim()
+                        if (trimmed.isNotBlank()) {
+                            coroutineScope.launch {
+                                isInstalling = true
+                                installError = null
+                                ExtensionManager.prepareFromUrl(trimmed).fold(
+                                    onSuccess = { pending ->
+                                        isInstalling = false
+                                        showInstallDialog = false
+                                        installUrl = ""
+                                        pendingInstall = pending
+                                    },
+                                    onFailure = { err ->
+                                        isInstalling = false
+                                        installError = err.message ?: "Failed to download extension"
+                                    },
+                                )
+                            }
+                        }
+                    },
+                    enabled = !isInstalling && installUrl.isNotBlank(),
+                ) {
+                    Text(if (isInstalling) "Inspecting..." else "Install from URL")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showInstallDialog = false },
+                    enabled = !isInstalling,
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    pendingInstall?.let { pending ->
+        val manifest = pending.pkg.manifest
+        val asks = manifest.asks()
+        AlertDialog(
+            onDismissRequest = { pendingInstall = null },
+            title = {
+                Text(
+                    text = "Install \"${manifest.name}\"?",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Version ${manifest.version}${manifest.author?.let { " by $it" }.orEmpty()}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (!manifest.description.isNullOrBlank()) {
+                        Text(
+                            text = manifest.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = "Requested Permissions & Capabilities:",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    if (asks.isEmpty()) {
+                        Text(
+                            text = "• No external network hosts or special actions requested.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        asks.forEach { ask ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                    .padding(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = ask.area.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (ask.level == com.music.bitchord.extensions.Level.CRITICAL) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    )
+                                    if (ask.hosts.isNotEmpty()) {
+                                        Text(
+                                            text = "(${ask.hosts.joinToString()})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = ask.reason,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Note: Extensions execute sandboxed JavaScript inside Rhino with no Java class access or Spotify token access. Only install extensions from sources you trust.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        ExtensionManager.confirmInstall(pending)
+                        pendingInstall = null
+                    },
+                ) {
+                    Text("Approve & Install")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingInstall = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    uninstallConfirmExt?.let { ext ->
+        AlertDialog(
+            onDismissRequest = { uninstallConfirmExt = null },
+            title = {
+                Text(
+                    text = "Uninstall \"${ext.manifest.name}\"?",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            },
+            text = {
+                Text(
+                    text = "This will remove the extension and all its cached data.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        ExtensionManager.uninstall(ext.id)
+                        uninstallConfirmExt = null
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Uninstall")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { uninstallConfirmExt = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
 
@@ -690,6 +1010,139 @@ private fun AddSourceRow(onClick: () -> Unit) {
                 maxLines = 2,
             )
         }
+    }
+}
+
+@Composable
+private fun InstallExtensionRow(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .heightIn(min = 60.dp)
+            .padding(horizontal = ROW_INSET, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Spacer(Modifier.width(24.dp))
+        Icon(
+            imageVector = Icons.Rounded.Extension,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(ICON_SIZE),
+        )
+        Spacer(Modifier.width(ICON_GAP))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "Install Extension",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = "Install Orpheon audio/download extension (.zip or direct URL)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExtensionRow(
+    position: Int,
+    extension: InstalledExtension,
+    isDownloadRow: Boolean,
+    isChecked: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onUninstall: () -> Unit,
+) {
+    val dimmed = !isChecked
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .padding(horizontal = ROW_INSET, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "$position",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .width(18.dp)
+                .alpha(if (dimmed) 0.4f else 1f),
+        )
+        Spacer(Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.Rounded.Extension,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier
+                .size(ICON_SIZE)
+                .alpha(if (dimmed) 0.4f else 1f),
+        )
+        Spacer(Modifier.width(ICON_GAP))
+        Column(
+            Modifier
+                .weight(1f)
+                .alpha(if (dimmed) 0.4f else 1f),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = extension.manifest.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+            Text(
+                text = if (isDownloadRow) {
+                    if (isChecked) "Extension Download Provider · v${extension.manifest.version} · Enabled"
+                    else "Extension Download Provider · v${extension.manifest.version} · Disabled"
+                } else {
+                    val authorStr = extension.manifest.author?.let { " by $it" }.orEmpty()
+                    "Orpheon Extension · v${extension.manifest.version}$authorStr · FLAC"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+            )
+            if (isChecked) {
+                Spacer(Modifier.height(4.dp))
+                StatusBadgePill(
+                    text = "Active",
+                    dotColor = Color(0xFF4CAF50),
+                    containerColor = Color(0xFF4CAF50).copy(alpha = 0.14f),
+                    textColor = Color(0xFF2E7D32),
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        IconButton(
+            onClick = onUninstall,
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Delete,
+                contentDescription = "Uninstall extension",
+                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Switch(
+            checked = isChecked,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                checkedBorderColor = MaterialTheme.colorScheme.primary,
+            ),
+        )
     }
 }
 

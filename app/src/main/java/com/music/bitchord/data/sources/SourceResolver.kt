@@ -11,6 +11,8 @@ import com.music.bitchord.data.settings.DownloadQuality
 import com.music.bitchord.data.sources.builtin.InternetArchiveProvider
 import com.music.bitchord.data.sources.builtin.JamendoProvider
 import com.music.bitchord.data.sources.builtin.SoundCloudProvider
+import com.music.bitchord.extensions.ExtensionManager
+import com.music.bitchord.extensions.TrackInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -144,7 +146,14 @@ object SourceResolver {
         }
         return entry.streams.filter { stream ->
             val cfgId = stream.sourceConfigId
-            val sourceAllowed = if (cfgId != null) {
+            val sourceAllowed = if (cfgId != null && cfgId.startsWith("ext:")) {
+                val extId = cfgId.removePrefix("ext:")
+                if (forDownload) {
+                    ExtensionManager.activeDownloadExtensions().any { it.id == extId }
+                } else {
+                    ExtensionManager.activeAudioExtensions().any { it.id == extId }
+                }
+            } else if (cfgId != null) {
                 if (forDownload) SourceRegistry.isSourceEnabledForDownload(cfgId) else SourceRegistry.isSourceEnabled(cfgId)
             } else {
                 if (forDownload) SourceRegistry.isAnyAddonEnabledForDownload() else SourceRegistry.isAnyAddonEnabledForStreaming()
@@ -376,7 +385,8 @@ object SourceResolver {
         val wantsLossless = request is StreamRequest.Lossless || AppSettings.effectiveAudioQuality == AudioQuality.LOSSLESS
 
         // Instant hit from the shared 15-minute UMtify lossless/Atmos cache when enabled.
-        if (wantsLossless && active.any { it is AddonSource }) {
+        val hasActiveExtensions = ExtensionManager.activeAudioExtensions().isNotEmpty()
+        if (wantsLossless && (active.any { it is AddonSource } || hasActiveExtensions)) {
             val allowAtmos = AppSettings.dolbyAtmos.value
             val cached = getCachedUMtifyStreams(target, allowAtmos = allowAtmos).firstOrNull {
                 !it.belowRequest && (it.format.isLossless == true || (allowAtmos && it.format.isDolbyAtmos))
@@ -390,7 +400,7 @@ object SourceResolver {
         // Give Lossless / UMtify a 2.5-second fast-fail budget for responsive stream opening
         // (next queue tracks are pre-fetched in background and cached for 15 minutes).
         val losslessBackupEnabled = wantsLossless && SourceRegistry.isAnyAddonEnabledForStreaming()
-        val timeoutMs = if (wantsLossless && active.any { it.kind.canServeLossless || it is AddonSource }) 2_500L else 2_000L
+        val timeoutMs = if (wantsLossless && (active.any { it.kind.canServeLossless || it is AddonSource } || hasActiveExtensions)) 2_500L else 2_000L
         val resolved = withTimeoutOrNull(timeoutMs) {
             coroutineScope {
             val prioritizedSources = sourcesAheadOfYouTube(active)
@@ -400,7 +410,15 @@ object SourceResolver {
             } else {
                 prioritizedSources
             }
-                if (candidateSources.isEmpty() && !losslessBackupEnabled) return@coroutineScope null
+                if (candidateSources.isEmpty() && !losslessBackupEnabled && !hasActiveExtensions) return@coroutineScope null
+
+                val extensionDeferred = if (hasActiveExtensions) {
+                    async(Dispatchers.IO) {
+                        resolveExtensionAudioStream(target, timeoutMs = timeoutMs)
+                    }
+                } else {
+                    null
+                }
 
                 val backupDeferred = if (losslessBackupEnabled) {
                     async(Dispatchers.IO) {
@@ -440,13 +458,17 @@ object SourceResolver {
 
                 val bestStream = if (winner != null && (winner.format.isLossless == true || winner.format.isDolbyAtmos)) {
                     backupDeferred?.cancel()
+                    extensionDeferred?.cancel()
                     winner
                 } else {
                     val backup = backupDeferred?.await()
-                    when {
-                        backup != null && winner != null -> if (isBetter(backup.format, winner.format)) backup else winner
-                        backup != null -> backup
-                        else -> winner
+                    val extStream = extensionDeferred?.await()
+                    listOfNotNull(winner, backup, extStream).maxWithOrNull { a, b ->
+                        when {
+                            isBetter(a.format, b.format) -> 1
+                            isBetter(b.format, a.format) -> -1
+                            else -> 0
+                        }
                     }
                 }
 
@@ -648,9 +670,17 @@ object SourceResolver {
         val backupEnabled = request is StreamRequest.Lossless &&
             playing?.isLossless != true &&
             SourceRegistry.isAnyAddonEnabledForStreaming()
-        if (upgradeSources.isEmpty() && !backupEnabled) return null
+        val hasActiveExtensions = ExtensionManager.activeAudioExtensions().isNotEmpty()
+        if (upgradeSources.isEmpty() && !backupEnabled && !hasActiveExtensions) return null
         return coroutineScope {
             val searchTimeoutMs = streamSearchTimeoutMs()
+            val extensionDeferred = if (hasActiveExtensions) {
+                async(Dispatchers.IO) {
+                    resolveExtensionAudioStream(target, timeoutMs = searchTimeoutMs)
+                }
+            } else {
+                null
+            }
             val backupDeferred = if (backupEnabled) {
                 async(Dispatchers.IO) {
                     runCatching {
@@ -708,13 +738,17 @@ object SourceResolver {
 
             val best = if (sourceWinner != null && (sourceWinner.format.isLossless == true || sourceWinner.format.isDolbyAtmos)) {
                 backupDeferred?.cancel()
+                extensionDeferred?.cancel()
                 sourceWinner
             } else {
-                val backup = backupDeferred?.await()
-                if (backup != null && worthSwapping(backup.format, playing)) {
-                    if (sourceWinner == null || isBetter(backup.format, sourceWinner.format)) backup else sourceWinner
-                } else {
-                    sourceWinner
+                val backup = backupDeferred?.await()?.takeIf { worthSwapping(it.format, playing) }
+                val extStream = extensionDeferred?.await()?.takeIf { worthSwapping(it.format, playing) }
+                listOfNotNull(sourceWinner, backup, extStream).maxWithOrNull { a, b ->
+                    when {
+                        isBetter(a.format, b.format) -> 1
+                        isBetter(b.format, a.format) -> -1
+                        else -> 0
+                    }
                 }
             }
 
@@ -725,6 +759,63 @@ object SourceResolver {
                 TrackLog.d(TAG, "upgrade found: '${target.title}' at ${best.format.summary} from ${best.sourceName ?: "Source"}")
             }
             best
+        }
+    }
+
+    /**
+     * Queries enabled Orpheon-compatible `audio.source` extensions, enforcing
+     * the user's `Stream search timeout` and `Track length tolerance`.
+     */
+    private suspend fun resolveExtensionAudioStream(
+        target: TrackMatcher.Target,
+        timeoutMs: Long,
+        ahead: Boolean = false,
+    ): SourceStream? {
+        if (ExtensionManager.activeAudioExtensions().isEmpty()) return null
+        val cleanTitle = LosslessAudioProvider.cleanTrackTitle(target.title)
+        val cleanArtist = LosslessAudioProvider.primaryArtistName(LosslessAudioProvider.cleanTrackTitle(target.artist))
+        val trackInfo = TrackInfo(
+            id = target.isrc ?: "${cleanTitle.lowercase()}|${cleanArtist.lowercase()}",
+            uri = "",
+            title = cleanTitle.ifBlank { target.title },
+            artist = cleanArtist.ifBlank { target.artist },
+            artists = target.artist.split(',', '&').map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf(target.artist) },
+            album = target.album.orEmpty(),
+            durationMs = (target.durationSec ?: 0) * 1000L,
+            isrc = target.isrc,
+        )
+        val answers = ExtensionManager.queryAudioSources(trackInfo, timeoutMs = timeoutMs, ahead = ahead)
+        if (answers.isEmpty()) return null
+        val tolSec = lengthToleranceSec()
+        val targetDur = target.durationSec
+        return answers.mapNotNull { (ext, stream) ->
+            val streamDurSec = stream.durationMs?.let { (it / 1000L).toInt() }
+            if (targetDur != null && streamDurSec != null && kotlin.math.abs(targetDur - streamDurSec) > tolSec) {
+                return@mapNotNull null
+            }
+            val url = stream.url.ifBlank {
+                stream.manifest?.let { "data:application/dash+xml;base64,$it" }.orEmpty()
+            }
+            if (url.isBlank()) return@mapNotNull null
+            val codec = stream.codec ?: if (stream.manifest != null || url.contains(".flac", ignoreCase = true)) "flac" else "aac"
+            SourceStream(
+                url = url,
+                format = StreamFormat(
+                    codec = codec,
+                    bitDepth = stream.bitDepth,
+                    sampleRateHz = stream.sampleRate,
+                ),
+                headers = stream.headers,
+                durationSec = streamDurSec ?: targetDur,
+                sourceConfigId = "ext:${ext.id}",
+                sourceName = ext.manifest.name,
+            )
+        }.maxWithOrNull { a, b ->
+            when {
+                isBetter(a.format, b.format) -> 1
+                isBetter(b.format, a.format) -> -1
+                else -> 0
+            }
         }
     }
 

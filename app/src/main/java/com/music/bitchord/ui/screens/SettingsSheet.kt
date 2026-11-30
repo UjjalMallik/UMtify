@@ -2134,6 +2134,17 @@ fun SettingsScreen(
                             },
                         )
                     }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Open Source Credits: Orpheon (GPL-3.0) extension sandbox engine & Spotui DASH-to-FLAC remux.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                    )
                 }
             }
         }

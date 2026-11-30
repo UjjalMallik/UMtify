@@ -26,6 +26,9 @@ import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.extensions.DashFlacRemux
+import com.music.bitchord.extensions.ExtensionManager
+import com.music.bitchord.extensions.TrackInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -1725,6 +1728,78 @@ object Downloads {
                 }
             }
         }
+        if (quality.keepsLossless && ExtensionManager.activeDownloadExtensions().isNotEmpty()) {
+            val extStream = runCatching {
+                withTimeoutOrNull(6000L) {
+                    val trackInfo = TrackInfo(
+                        id = track.isrc ?: track.videoId,
+                        uri = "",
+                        title = LosslessAudioProvider.cleanTrackTitle(track.title),
+                        artist = LosslessAudioProvider.primaryArtistName(LosslessAudioProvider.cleanTrackTitle(track.artist)),
+                        artists = track.artist.split(',', '&').map { it.trim() }.filter { it.isNotBlank() },
+                        album = track.albumName.orEmpty(),
+                        durationMs = track.durationMillis(),
+                        isrc = track.isrc,
+                    )
+                    ExtensionManager.queryDownloadSources(trackInfo, quality = "hi-res", timeoutMs = 5500L)
+                }
+            }.getOrNull()?.firstOrNull()?.second?.firstOrNull { it.lossless }
+            if (extStream != null) {
+                val manifest = extStream.manifest
+                val url = extStream.url
+                if (extStream.format == "dash-flac" && !manifest.isNullOrBlank()) {
+                    val streamUrl = if (manifest.startsWith("data:") || manifest.startsWith("http")) manifest else "data:application/dash+xml;base64,$manifest"
+                    val badge = if ((extStream.bitDepth ?: 16) > 16) "FLAC ${extStream.bitDepth}-bit" else "FLAC"
+                    return Route(
+                        extension = "flac",
+                        mimeType = "audio/flac",
+                        describe = "FLAC (DASH remux from extension)",
+                        downloadFormat = badge,
+                        taggable = true,
+                        write = { sink, onProgress ->
+                            val tmpFile = File(context.cacheDir, "dashflac_${System.currentTimeMillis()}.flac")
+                            try {
+                                val ok = DashFlacRemux.download(
+                                    streamUrlOrManifest = streamUrl,
+                                    outFile = tmpFile,
+                                    headers = extStream.headers,
+                                    onProgress = { frac -> onProgress((frac * tmpFile.length()).toLong(), tmpFile.length()) },
+                                )
+                                if (!ok || !tmpFile.isFile || tmpFile.length() < 44) throw IllegalStateException("DASH FLAC remux failed")
+                                tmpFile.inputStream().use { input ->
+                                    val buf = ByteArray(64 * 1024)
+                                    val total = tmpFile.length()
+                                    var written = 0L
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        sink.write(buf, 0, n)
+                                        written += n
+                                        onProgress(written, total)
+                                    }
+                                }
+                            } finally {
+                                tmpFile.delete()
+                            }
+                        },
+                    )
+                } else if (!url.isNullOrBlank()) {
+                    val badge = if ((extStream.bitDepth ?: 16) > 16) "FLAC ${extStream.bitDepth}-bit" else "FLAC"
+                    return Route(
+                        extension = "flac",
+                        mimeType = "audio/flac",
+                        describe = "FLAC from extension",
+                        downloadFormat = badge,
+                        taggable = true,
+                        directUrl = url,
+                        directHeaders = extStream.headers,
+                        write = { sink, onProgress ->
+                            Downloader.fetchDirect(url, extStream.headers, sink, onProgress)
+                        },
+                    )
+                }
+            }
+        }
         sourceAnswer?.let { (stream, storable) ->
             // A manifest is an index, not audio. Whichever kind it is, fetching
             // it as a file writes the index into something named `.flac` —
@@ -1905,6 +1980,42 @@ object Downloads {
             }
             streamUrl.contains("googlevideo.com") -> StreamResolver.mediaHeadersFor(streamUrl)
             else -> mapOf("User-Agent" to com.music.bitchord.data.LosslessAudioProvider.BROWSER_USER_AGENT)
+        }
+        // Extension dash-flac: assemble FLAC segments with DashFlacRemux into standard unencrypted .flac
+        if (streamUrl.startsWith("data:application/dash+xml;base64,") || (streamUrl.contains("<MPD") && ext == "flac")) {
+            return Route(
+                extension = "flac",
+                mimeType = "audio/flac",
+                describe = "FLAC (DASH remux from ${option.sourceName ?: "extension"})",
+                downloadFormat = badge,
+                taggable = true,
+                write = { sink, onProgress ->
+                    val tmpFile = File(context.cacheDir, "dashflac_${System.currentTimeMillis()}.flac")
+                    try {
+                        val ok = DashFlacRemux.download(
+                            streamUrlOrManifest = streamUrl,
+                            outFile = tmpFile,
+                            headers = effectiveHeaders,
+                            onProgress = { frac -> onProgress((frac * tmpFile.length()).toLong(), tmpFile.length()) },
+                        )
+                        if (!ok || !tmpFile.isFile || tmpFile.length() < 44) throw IllegalStateException("DASH FLAC remux failed")
+                        tmpFile.inputStream().use { input ->
+                            val buf = ByteArray(64 * 1024)
+                            val total = tmpFile.length()
+                            var written = 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                sink.write(buf, 0, n)
+                                written += n
+                                onProgress(written, total)
+                            }
+                        }
+                    } finally {
+                        tmpFile.delete()
+                    }
+                },
+            )
         }
         if (packaged) {
             return Route(

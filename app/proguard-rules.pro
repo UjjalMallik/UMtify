@@ -155,6 +155,9 @@
 -keep class androidx.media3.** { *; }
 -keep class com.music.bitchord.data.innertube.** { *; }
 
+# ---- Extension Sandbox ----
+-keep class com.music.bitchord.extensions.** { *; }
+
 # ---- "BitChord for Wear OS": the ADB client that installs the watch app ----
 # libadb-android drives the pairing and transport through Conscrypt and SPAKE2,
 # both of which reach their native halves by name.

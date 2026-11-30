@@ -1,0 +1,392 @@
+/*
+ * Ported from Orpheon (https://github.com/kota-zo/Orpheon), GPL-3.0.
+ */
+package com.music.bitchord.extensions
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.Uri
+import com.music.bitchord.auth.EncryptedPrefs
+import com.music.bitchord.data.DebugLog as Log
+import com.music.bitchord.data.settings.AppSettings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+@Serializable
+data class InstalledExtension(
+    val id: String,
+    val manifest: Manifest,
+    val grantedKeys: Set<String>,
+    val audioEnabled: Boolean = true,
+    val downloadEnabled: Boolean = true,
+    val order: Int = 0,
+    val sha256: String = "",
+    val sourceUrl: String? = null,
+    val installedAtMs: Long = System.currentTimeMillis(),
+) {
+    val hasAudioSource: Boolean get() = manifest.declares(Action.AUDIO_SOURCE)
+    val hasDownloadSource: Boolean get() = manifest.declares(Action.DOWNLOAD_SOURCE)
+    val isAnyEnabled: Boolean
+        get() = (hasAudioSource && audioEnabled) ||
+            (hasDownloadSource && downloadEnabled) ||
+            (!hasAudioSource && !hasDownloadSource && audioEnabled)
+}
+
+data class PendingExtensionInstall(
+    val pkg: ExtensionPackage,
+    val sourceUrl: String? = null,
+    val replacesExisting: Boolean = false,
+)
+
+/**
+ * Manages third-party Orpheon-compatible sandboxed extensions:
+ *  - Installs from local `.zip` files or URLs into app-private storage (`filesDir/extensions/<id>/`).
+ *  - Persists metadata, granted permissions, order, and audio/download ON/OFF toggles.
+ *  - Lazily starts and reuses [ExtensionRuntime] instances and closes disabled/uninstalled ones.
+ */
+object ExtensionManager {
+    private const val TAG = "ExtensionManager"
+    private const val PREFS_NAME = "umtify_extensions"
+    private const val PREFS_PLAIN = "umtify_extensions_plain"
+    private const val KEY_INSTALLED = "installed_extensions"
+
+    private lateinit var appContext: Context
+    private lateinit var prefs: SharedPreferences
+    private lateinit var rootDir: File
+
+    private val _installed = MutableStateFlow<List<InstalledExtension>>(emptyList())
+    val installed: StateFlow<List<InstalledExtension>> = _installed.asStateFlow()
+
+    private val runtimes = ConcurrentHashMap<String, ExtensionRuntime>()
+    private val storages = ConcurrentHashMap<String, FileStorage>()
+    private val runtimeLock = Any()
+
+    private val mediaHttp = ExtensionMediaHttp(log = { Log.d(TAG, it) })
+
+    fun init(context: Context) {
+        if (::appContext.isInitialized) return
+        appContext = context.applicationContext
+        rootDir = File(appContext.filesDir, "extensions").apply { mkdirs() }
+        prefs = EncryptedPrefs.open(appContext, PREFS_NAME, PREFS_PLAIN)
+        val stored = prefs.getString(KEY_INSTALLED, null)?.let(::decodeStored) ?: emptyList()
+        val valid = stored.filter { ext ->
+            val dir = extensionDir(ext.id)
+            File(dir, ext.manifest.main).isFile
+        }.sortedBy { it.order }
+        _installed.value = valid
+    }
+
+    private fun extensionDir(id: String): File = File(rootDir, id.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
+
+    private fun decodeStored(raw: String): List<InstalledExtension> =
+        runCatching { ExtJson.decodeFromString(ListSerializer(InstalledExtension.serializer()), raw) }
+            .getOrDefault(emptyList())
+
+    private fun persist(list: List<InstalledExtension>) {
+        val sorted = list.mapIndexed { idx, item -> item.copy(order = idx) }
+        _installed.value = sorted
+        if (::prefs.isInitialized) {
+            prefs.edit()
+                .putString(KEY_INSTALLED, ExtJson.encodeToString(ListSerializer(InstalledExtension.serializer()), sorted))
+                .apply()
+        }
+    }
+
+    /** Downloads and parses an extension `.zip` from [url] without installing yet, so UI can prompt permissions. */
+    suspend fun prepareFromUrl(rawUrl: String): Result<PendingExtensionInstall> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = rawUrl.trim()
+            require(url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
+                "Enter an http:// or https:// extension .zip URL"
+            }
+            val bytes = downloadPackageBytes(url)
+            val pkg = ExtensionPackage.read(bytes)
+            val existing = _installed.value.any { it.id == pkg.manifest.id }
+            PendingExtensionInstall(pkg = pkg, sourceUrl = url, replacesExisting = existing)
+        }
+    }
+
+    /** Reads and parses an extension `.zip` from a local [Uri] without installing yet. */
+    suspend fun prepareFromUri(uri: Uri): Result<PendingExtensionInstall> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > ExtensionPackage.MAX_ZIP) {
+                        throw ExtensionException("Package larger than ${ExtensionPackage.MAX_ZIP / 1024 / 1024} MB")
+                    }
+                }
+                out.toByteArray()
+            } ?: throw ExtensionException("Could not open selected file")
+            val pkg = ExtensionPackage.read(bytes)
+            val existing = _installed.value.any { it.id == pkg.manifest.id }
+            PendingExtensionInstall(pkg = pkg, sourceUrl = null, replacesExisting = existing)
+        }
+    }
+
+    private fun downloadPackageBytes(url: String): ByteArray {
+        mediaHttp.open(
+            url = url,
+            fixed = mapOf("User-Agent" to "UMtify-ExtensionInstaller/1.0"),
+            timeoutMs = 20_000,
+        ).use { opened ->
+            if (opened.response.code !in 200..299) {
+                throw ExtensionException("Download failed: HTTP ${opened.response.code}")
+            }
+            val out = ByteArrayOutputStream()
+            opened.response.body.source().let { src ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = src.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > ExtensionPackage.MAX_ZIP) {
+                        throw ExtensionException("Package larger than ${ExtensionPackage.MAX_ZIP / 1024 / 1024} MB")
+                    }
+                }
+            }
+            return out.toByteArray()
+        }
+    }
+
+    /** Completes installation after the user explicitly approves all requested permissions. */
+    fun confirmInstall(pending: PendingExtensionInstall): InstalledExtension {
+        val pkg = pending.pkg
+        val id = pkg.manifest.id
+        closeRuntime(id)
+
+        val dir = extensionDir(id).apply { mkdirs() }
+        File(dir, "manifest.json").writeText(ExtJson.encodeToString(Manifest.serializer(), pkg.manifest))
+        File(dir, pkg.manifest.main).writeText(pkg.script)
+        pkg.icon?.let { File(dir, "icon.png").writeBytes(it) }
+
+        val granted = pkg.manifest.asks().map { it.key }.toSet()
+        val current = _installed.value.toMutableList()
+        val existingIdx = current.indexOfFirst { it.id == id }
+        val entry = InstalledExtension(
+            id = id,
+            manifest = pkg.manifest,
+            grantedKeys = granted,
+            audioEnabled = pkg.manifest.declares(Action.AUDIO_SOURCE),
+            downloadEnabled = pkg.manifest.declares(Action.DOWNLOAD_SOURCE),
+            order = if (existingIdx >= 0) current[existingIdx].order else current.size,
+            sha256 = pkg.sha256,
+            sourceUrl = pending.sourceUrl,
+        )
+        if (existingIdx >= 0) current[existingIdx] = entry else current.add(entry)
+        persist(current)
+        return entry
+    }
+
+    fun setAudioEnabled(id: String, enabled: Boolean) {
+        val updated = _installed.value.map { ext ->
+            if (ext.id == id) ext.copy(audioEnabled = enabled) else ext
+        }
+        persist(updated)
+        val target = updated.firstOrNull { it.id == id }
+        if (target == null || !target.isAnyEnabled) {
+            closeRuntime(id)
+        }
+    }
+
+    fun setDownloadEnabled(id: String, enabled: Boolean) {
+        val updated = _installed.value.map { ext ->
+            if (ext.id == id) ext.copy(downloadEnabled = enabled) else ext
+        }
+        persist(updated)
+        val target = updated.firstOrNull { it.id == id }
+        if (target == null || !target.isAnyEnabled) {
+            closeRuntime(id)
+        }
+    }
+
+    fun reorder(orderedIds: List<String>) {
+        val byId = _installed.value.associateBy { it.id }
+        val reordered = orderedIds.mapNotNull { byId[it] }
+        val missing = _installed.value.filter { it.id !in orderedIds.toSet() }
+        persist(reordered + missing)
+    }
+
+    fun uninstall(id: String) {
+        closeRuntime(id)
+        storages.remove(id)
+        runCatching { extensionDir(id).deleteRecursively() }
+        persist(_installed.value.filterNot { it.id == id })
+    }
+
+    fun activeAudioExtensions(): List<InstalledExtension> =
+        _installed.value.filter { it.hasAudioSource && it.audioEnabled }
+
+    fun activeDownloadExtensions(): List<InstalledExtension> =
+        _installed.value.filter { it.hasDownloadSource && it.downloadEnabled }
+
+    private fun getOrStartRuntime(ext: InstalledExtension): ExtensionRuntime? {
+        if (!ext.isAnyEnabled) return null
+        runtimes[ext.id]?.let { existing ->
+            if (!existing.closed && existing.faulted == null) return existing
+            closeRuntime(ext.id)
+        }
+        synchronized(runtimeLock) {
+            runtimes[ext.id]?.let { existing ->
+                if (!existing.closed && existing.faulted == null) return existing
+                closeRuntime(ext.id)
+            }
+            val scriptFile = File(extensionDir(ext.id), ext.manifest.main)
+            if (!scriptFile.isFile) return null
+            val script = runCatching { scriptFile.readText() }.getOrNull() ?: return null
+            val runtime = ExtensionRuntime(
+                manifest = ext.manifest,
+                script = script,
+                host = hostImpl,
+                grantedKeys = ext.grantedKeys,
+            )
+            return try {
+                runtime.start()
+                runtimes[ext.id] = runtime
+                runtime
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to start extension ${ext.id}: ${e.message}")
+                runCatching { runtime.close() }
+                null
+            }
+        }
+    }
+
+    fun closeRuntime(id: String) {
+        runtimes.remove(id)?.let { rt ->
+            runCatching { rt.close() }
+        }
+    }
+
+    fun closeAll() {
+        runtimes.keys.toList().forEach(::closeRuntime)
+    }
+
+    /**
+     * Queries all enabled `audio.source` extensions in parallel within [timeoutMs].
+     * Disabled extensions are never called.
+     */
+    suspend fun queryAudioSources(
+        track: TrackInfo,
+        timeoutMs: Long,
+        ahead: Boolean = false,
+    ): List<Pair<InstalledExtension, AudioStream>> = withContext(Dispatchers.IO) {
+        val enabled = activeAudioExtensions()
+        if (enabled.isEmpty()) return@withContext emptyList()
+        val queryJson = AudioQuery.toJson(track, ahead = ahead)
+        val perExtTimeout = timeoutMs.coerceIn(1_500L, HookBudgets.AUDIO)
+        withTimeoutOrNull(timeoutMs + 250L) {
+            coroutineScope {
+                enabled.map { ext ->
+                    async {
+                        val rt = getOrStartRuntime(ext) ?: return@async null
+                        val out = runCatching {
+                            rt.call(Hook.AUDIO_SOURCE, queryJson, perExtTimeout)
+                        }.getOrNull() ?: return@async null
+                        if (Outcome.parse(Hook.AUDIO_SOURCE, out) != null) return@async null
+                        val stream = runCatching { AudioStream.parse(out) }.getOrNull() ?: return@async null
+                        ext to stream.copy(providerId = ext.id)
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }.orEmpty()
+    }
+
+    /**
+     * Queries all enabled `download.source` extensions in parallel within [timeoutMs].
+     * Disabled extensions are never called.
+     */
+    suspend fun queryDownloadSources(
+        track: TrackInfo,
+        quality: String = "hi-res",
+        timeoutMs: Long = HookBudgets.DOWNLOAD,
+    ): List<Pair<InstalledExtension, List<DownloadFile>>> = withContext(Dispatchers.IO) {
+        val enabled = activeDownloadExtensions()
+        if (enabled.isEmpty()) return@withContext emptyList()
+        val queryJson = DownloadQuery.toJson(track, quality = quality)
+        val perExtTimeout = timeoutMs.coerceIn(2_000L, HookBudgets.DOWNLOAD)
+        withTimeoutOrNull(timeoutMs + 250L) {
+            coroutineScope {
+                enabled.map { ext ->
+                    async {
+                        val rt = getOrStartRuntime(ext) ?: return@async null
+                        val out = runCatching {
+                            rt.call(Hook.DOWNLOAD_SOURCE, queryJson, perExtTimeout)
+                        }.getOrNull() ?: return@async null
+                        if (Outcome.parse(Hook.DOWNLOAD_SOURCE, out) != null) return@async null
+                        val files = runCatching { DownloadFile.parseList(out) }.getOrNull()
+                            ?.takeIf { it.isNotEmpty() } ?: return@async null
+                        ext to files
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }.orEmpty()
+    }
+
+    private val hostImpl = object : Host {
+        override fun log(extensionId: String, message: String) {
+            Log.d("Ext[$extensionId]", message)
+        }
+
+        override fun storage(extensionId: String): Storage =
+            storages.getOrPut(extensionId) { FileStorage(File(extensionDir(extensionId), "storage.json")) }
+
+        override fun setting(extensionId: String, key: String): String? = null
+
+        override fun metered(): Boolean = AppSettings.meteredConnection.value
+    }
+
+    private class FileStorage(private val file: File) : Storage {
+        private val map = ConcurrentHashMap<String, String>()
+        private val ser = MapSerializer(String.serializer(), String.serializer())
+
+        init {
+            if (file.isFile) {
+                runCatching {
+                    val loaded = ExtJson.decodeFromString(ser, file.readText())
+                    map.putAll(loaded)
+                }
+            }
+        }
+
+        override fun get(key: String): String? = map[key]
+
+        override fun set(key: String, json: String) {
+            map[key] = json
+            flush()
+        }
+
+        override fun remove(key: String) {
+            map.remove(key)
+            flush()
+        }
+
+        override fun size(): Int = map.entries.sumOf { it.key.length + it.value.length }
+
+        private fun flush() {
+            runCatching {
+                file.parentFile?.mkdirs()
+                file.writeText(ExtJson.encodeToString(ser, map.toMap()))
+            }
+        }
+    }
+}

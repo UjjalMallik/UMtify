@@ -18,6 +18,8 @@ import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamRequest
 import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.extensions.ExtensionManager
+import com.music.bitchord.extensions.TrackInfo
 import com.music.bitchord.playback.QualityUpgrade
 import com.music.bitchord.playback.StreamChoice
 import kotlinx.coroutines.Dispatchers
@@ -67,12 +69,14 @@ object DownloadFormatResolver {
         val addonSourcesEnabled = SourceRegistry.downloadableAddonSources().isNotEmpty()
         val jioSaavnEnabled = SourceRegistry.isDownloadProviderEnabled { it.kind == SourceKind.JIOSAAVN }
         val youtubeEnabled = SourceRegistry.isDownloadProviderEnabled { it.kind == SourceKind.YOUTUBE }
+        val extensionDownloadEnabled = ExtensionManager.activeDownloadExtensions().isNotEmpty()
         val losslessFallbackEnabled = addonSourcesEnabled
 
         val pendingNames = linkedSetOf<String>()
         if (addonSourcesEnabled) pendingNames.add("UMtify")
         if (jioSaavnEnabled) pendingNames.add("JioSaavn")
         if (youtubeEnabled) pendingNames.add("YouTube Music")
+        if (extensionDownloadEnabled) pendingNames.add("Extensions")
 
         val stateMutex = Mutex()
         val collected = mutableListOf<DownloadFormatOption>()
@@ -316,6 +320,102 @@ object DownloadFormatResolver {
                         )
                     }
                     finalizeDraftsAndEmit("YouTube Music", drafts)
+                }
+            }
+
+            // 6. Orpheon-compatible download.source extensions
+            if (extensionDownloadEnabled) {
+                launch(Dispatchers.IO) {
+                    val trackInfo = TrackInfo(
+                        id = song.isrc ?: song.videoId,
+                        uri = "",
+                        title = cleanTitle,
+                        artist = primaryArtist,
+                        artists = song.artist.split(',', '&').map { it.trim() }.filter { it.isNotBlank() },
+                        album = song.albumName.orEmpty(),
+                        durationMs = song.durationMillis(),
+                        isrc = song.isrc,
+                    )
+                    val results = runCatching {
+                        withTimeoutOrNull(8000L) {
+                            ExtensionManager.queryDownloadSources(trackInfo, quality = "hi-res", timeoutMs = 7500L)
+                        }
+                    }.getOrNull().orEmpty()
+
+                    val drafts = results.flatMap { (ext, files) ->
+                        files.mapIndexedNotNull { idx, file ->
+                            val url = file.url
+                            val srcName = file.provider?.takeIf { it.isNotBlank() } ?: ext.manifest.name
+                            val pSlug = providerSlug(srcName)
+                            when (file.format) {
+                                "flac" -> {
+                                    if (url.isNullOrBlank()) null
+                                    else OptionDraft(
+                                        id = "${pSlug}_flac_${file.bitDepth ?: 16}_ext$idx",
+                                        label = "FLAC${if ((file.bitDepth ?: 16) > 16) " · ${file.bitDepth}-bit" else ""} ($srcName)",
+                                        codec = "flac",
+                                        bitrateKbps = if ((file.bitDepth ?: 16) > 16) 2304 else 1411,
+                                        sampleRateHz = file.sampleRate ?: 44100,
+                                        bitDepth = file.bitDepth ?: 16,
+                                        streamUrl = url,
+                                        fileExtension = "flac",
+                                        isLossless = true,
+                                        headers = file.headers + ("User-Agent" to DEFAULT_UA),
+                                        sourceName = srcName,
+                                    )
+                                }
+                                "m4a" -> {
+                                    if (url.isNullOrBlank()) null
+                                    else OptionDraft(
+                                        id = "${pSlug}_m4a_ext$idx",
+                                        label = "M4A / AAC ($srcName)",
+                                        codec = "aac",
+                                        bitrateKbps = 320,
+                                        sampleRateHz = 44100,
+                                        bitDepth = 16,
+                                        streamUrl = url,
+                                        fileExtension = "m4a",
+                                        isLossless = false,
+                                        headers = file.headers + ("User-Agent" to DEFAULT_UA),
+                                        sourceName = srcName,
+                                    )
+                                }
+                                "mp3" -> {
+                                    if (url.isNullOrBlank()) null
+                                    else OptionDraft(
+                                        id = "${pSlug}_mp3_ext$idx",
+                                        label = "MP3 ($srcName)",
+                                        codec = "mp3",
+                                        bitrateKbps = 320,
+                                        sampleRateHz = 44100,
+                                        bitDepth = 16,
+                                        streamUrl = url,
+                                        fileExtension = "mp3",
+                                        isLossless = false,
+                                        headers = file.headers + ("User-Agent" to DEFAULT_UA),
+                                        sourceName = srcName,
+                                    )
+                                }
+                                "dash-flac" -> file.manifest?.takeIf { it.isNotBlank() }?.let { manifest ->
+                                    OptionDraft(
+                                        id = "${pSlug}_dashflac_ext$idx",
+                                        label = "FLAC DASH ($srcName)",
+                                        codec = "flac",
+                                        bitrateKbps = if ((file.bitDepth ?: 16) > 16) 2304 else 1411,
+                                        sampleRateHz = file.sampleRate ?: 44100,
+                                        bitDepth = file.bitDepth ?: 16,
+                                        streamUrl = if (manifest.startsWith("data:") || manifest.startsWith("http")) manifest else "data:application/dash+xml;base64,$manifest",
+                                        fileExtension = "flac",
+                                        isLossless = true,
+                                        headers = file.headers,
+                                        sourceName = srcName,
+                                    )
+                                }
+                                else -> null
+                            }
+                        }
+                    }
+                    finalizeDraftsAndEmit("Extensions", drafts)
                 }
             }
 
