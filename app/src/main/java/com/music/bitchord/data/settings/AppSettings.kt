@@ -1005,6 +1005,17 @@ object AppSettings {
         loudnessOffOnSpeaker.value = prefs.getBoolean(KEY_LOUDNESS_OFF_ON_SPEAKER, true)
         dolbyAtmos.value = prefs.getBoolean(KEY_DOLBY_ATMOS, true)
         spatialAudio.value = prefs.getBoolean(KEY_SPATIAL_AUDIO, false)
+        if (!prefs.getBoolean("studio_master_clarity_default_v1_applied", false)) {
+            prefs.edit()
+                .putBoolean("studio_master_clarity_default_v1_applied", true)
+                .putBoolean(KEY_STUDIO_MASTER_CLARITY, true)
+                .putBoolean(KEY_DOLBY_ATMOS, false)
+                .putBoolean(KEY_SPATIAL_AUDIO, false)
+                .putBoolean(KEY_LOUDNESS_NORMALIZATION, false)
+                .putBoolean(KEY_SKIP_SILENCE, false)
+                .putBoolean(KEY_EQ_ENABLED, false)
+                .apply()
+        }
         studioMasterClarity.value = prefs.getBoolean(KEY_STUDIO_MASTER_CLARITY, true)
         com.music.bitchord.playback.StudioMasterClarityController.enabled = studioMasterClarity.value
         if (studioMasterClarity.value) {
@@ -1012,6 +1023,7 @@ object AppSettings {
             spatialAudio.value = false
             loudnessNormalization.value = false
             skipSilence.value = false
+            equalizerEnabled.value = false
         }
         surround3d.value = prefs.getBoolean(KEY_SURROUND_3D, false)
         surround3dStrength.value = prefs.getInt(KEY_SURROUND_3D_STRENGTH, 800).coerceIn(0, 1000)
@@ -1409,22 +1421,26 @@ object AppSettings {
             val prevSpatial = spatialAudio.value
             val prevLoudness = loudnessNormalization.value
             val prevSkip = skipSilence.value
+            val prevEq = equalizerEnabled.value
             prefs.edit()
                 .putBoolean("clarity_snapshot_active", true)
                 .putBoolean("clarity_snap_dolby_atmos", prevAtmos)
                 .putBoolean("clarity_snap_spatial_audio", prevSpatial)
                 .putBoolean("clarity_snap_loudness_norm", prevLoudness)
                 .putBoolean("clarity_snap_skip_silence", prevSkip)
+                .putBoolean("clarity_snap_eq_enabled", prevEq)
                 .putBoolean(KEY_DOLBY_ATMOS, false)
                 .putBoolean(KEY_SPATIAL_AUDIO, false)
                 .putBoolean(KEY_LOUDNESS_NORMALIZATION, false)
                 .putBoolean(KEY_SKIP_SILENCE, false)
+                .putBoolean(KEY_EQ_ENABLED, false)
                 .putBoolean(KEY_STUDIO_MASTER_CLARITY, true)
                 .apply()
             dolbyAtmos.value = false
             spatialAudio.value = false
             loudnessNormalization.value = false
             skipSilence.value = false
+            equalizerEnabled.value = false
             com.music.bitchord.playback.StudioMasterClarityController.enabled = true
             studioMasterClarity.value = true
         } else {
@@ -1436,16 +1452,19 @@ object AppSettings {
                 val restoreSpatial = prefs.getBoolean("clarity_snap_spatial_audio", false)
                 val restoreLoudness = prefs.getBoolean("clarity_snap_loudness_norm", false)
                 val restoreSkip = prefs.getBoolean("clarity_snap_skip_silence", false)
+                val restoreEq = prefs.getBoolean("clarity_snap_eq_enabled", false)
                 editor
                     .putBoolean("clarity_snapshot_active", false)
                     .putBoolean(KEY_DOLBY_ATMOS, restoreAtmos)
                     .putBoolean(KEY_SPATIAL_AUDIO, restoreSpatial)
                     .putBoolean(KEY_LOUDNESS_NORMALIZATION, restoreLoudness)
                     .putBoolean(KEY_SKIP_SILENCE, restoreSkip)
+                    .putBoolean(KEY_EQ_ENABLED, restoreEq)
                 dolbyAtmos.value = restoreAtmos
                 spatialAudio.value = restoreSpatial
                 loudnessNormalization.value = restoreLoudness
                 skipSilence.value = restoreSkip
+                equalizerEnabled.value = restoreEq
             }
             editor.apply()
         }
@@ -1463,6 +1482,14 @@ object AppSettings {
     }
 
     fun setEqualizerEnabled(value: Boolean) {
+        if (value && studioMasterClarity.value) {
+            com.music.bitchord.playback.StudioMasterClarityController.enabled = false
+            studioMasterClarity.value = false
+            prefs.edit()
+                .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
+                .putBoolean("clarity_snapshot_active", false)
+                .apply()
+        }
         equalizerEnabled.value = value
         prefs.edit().putBoolean(KEY_EQ_ENABLED, value).apply()
     }
@@ -2031,6 +2058,14 @@ object AppSettings {
     }
 
     fun setLoudnessNormalization(value: Boolean) {
+        if (value && studioMasterClarity.value) {
+            com.music.bitchord.playback.StudioMasterClarityController.enabled = false
+            studioMasterClarity.value = false
+            prefs.edit()
+                .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
+                .putBoolean("clarity_snapshot_active", false)
+                .apply()
+        }
         loudnessNormalization.value = value
         prefs.edit().putBoolean(KEY_LOUDNESS_NORMALIZATION, value).apply()
     }
