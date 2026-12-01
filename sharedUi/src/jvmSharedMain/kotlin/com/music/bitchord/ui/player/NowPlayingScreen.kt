@@ -2279,23 +2279,39 @@ fun NowPlayingScreen(
                 }
                 if (rotatingBg || beatFluid) {
                     val fluidColors = rememberArtworkColors(remoteArt, canvasFrame).colors
-                    var orbitAngle by remember { mutableFloatStateOf(0f) }
+                    var driftTime by remember { mutableFloatStateOf(0f) }
                     var beatPulse by remember { mutableFloatStateOf(0f) }
+                    var bloomTargetX by remember { mutableFloatStateOf(0.8f) }
+                    var bloomTargetY by remember { mutableFloatStateOf(0.25f) }
+                    var bloomX by remember { mutableFloatStateOf(0.8f) }
+                    var bloomY by remember { mutableFloatStateOf(0.25f) }
+                    var bloomColorIdx by remember { mutableIntStateOf(0) }
+                    var cooldownSec by remember { mutableFloatStateOf(0f) }
+
                     LaunchedEffect(rotatingBg, beatFluid) {
                         var lastNanos = 0L
                         while (true) {
                             withFrameNanos { nanos ->
-                                val dt = if (lastNanos == 0L) 0f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                                val dt = if (lastNanos == 0L) 0f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.04f)
                                 lastNanos = nanos
                                 if (beatFluid) {
                                     val target = (PlayerSettings.beatIntensity() * 0.75f + PlayerSettings.bassEnergy() * 0.25f).coerceIn(0f, 1f)
-                                    beatPulse += (target - beatPulse) * 0.32f
+                                    beatPulse += (target - beatPulse) * (1f - kotlin.math.exp(-dt * 10f))
+                                    cooldownSec = (cooldownSec - dt).coerceAtLeast(0f)
+                                    if (PlayerSettings.beatIntensity() > 0.42f && cooldownSec <= 0f) {
+                                        cooldownSec = 0.26f
+                                        bloomTargetX = if (kotlin.random.Random.nextBoolean()) 0.1f + kotlin.random.Random.nextFloat() * 0.25f else 0.65f + kotlin.random.Random.nextFloat() * 0.25f
+                                        bloomTargetY = 0.15f + kotlin.random.Random.nextFloat() * 0.70f
+                                        bloomColorIdx = (bloomColorIdx + 1 + kotlin.random.Random.nextInt(2)) % 4
+                                    }
+                                    val ease = 1f - kotlin.math.exp(-dt * 3.2f)
+                                    bloomX += (bloomTargetX - bloomX) * ease
+                                    bloomY += (bloomTargetY - bloomY) * ease
                                 } else {
                                     beatPulse = 0f
                                 }
                                 if (rotatingBg || beatFluid) {
-                                    val speedBoost = 1f + beatPulse * 1.5f
-                                    orbitAngle = (orbitAngle + dt * 0.55f * speedBoost) % (2f * kotlin.math.PI.toFloat())
+                                    driftTime += dt * (1f + beatPulse * 0.9f)
                                 }
                             }
                         }
@@ -2304,58 +2320,70 @@ fun NowPlayingScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                alpha = if (heroMode) (0.48f + beatPulse * 0.28f).coerceAtMost(0.85f) else (0.85f + beatPulse * 0.15f).coerceAtMost(1f)
+                                alpha = if (heroMode) (0.46f + beatPulse * 0.26f).coerceAtMost(0.82f) else (0.86f + beatPulse * 0.14f).coerceAtMost(1f)
                             },
                     ) {
                         val c1 = fluidColors.firstOrNull() ?: Color(0xFF4F2CD9)
                         val c2 = fluidColors.getOrNull(1) ?: Color(0xFFE05688)
                         val c3 = fluidColors.getOrNull(2) ?: Color(0xFFFF9A5A)
-                        val c4 = fluidColors.getOrNull(3) ?: c1.copy(alpha = 0.9f)
-                        val r = size.minDimension * (0.68f + beatPulse * 0.30f)
-                        val cx1 = size.width * (0.5f + 0.36f * kotlin.math.cos(orbitAngle))
-                        val cy1 = size.height * (0.35f + 0.28f * kotlin.math.sin(orbitAngle))
-                        val cx2 = size.width * (0.5f - 0.36f * kotlin.math.cos(orbitAngle + 1.7f))
-                        val cy2 = size.height * (0.65f - 0.28f * kotlin.math.sin(orbitAngle + 1.7f))
-                        val cx3 = size.width * (0.5f + 0.32f * kotlin.math.sin(orbitAngle * 0.8f + 0.9f))
-                        val cy3 = size.height * (0.50f + 0.30f * kotlin.math.cos(orbitAngle * 0.8f + 0.9f))
-                        val cx4 = size.width * (0.5f - 0.30f * kotlin.math.sin(orbitAngle * 1.1f))
-                        val cy4 = size.height * (0.45f - 0.25f * kotlin.math.cos(orbitAngle * 1.1f))
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(c1.copy(alpha = (0.65f + beatPulse * 0.25f).coerceAtMost(0.95f)), Color.Transparent),
-                                center = Offset(cx1, cy1),
-                                radius = r,
+                        val c4 = fluidColors.getOrNull(3) ?: c1
+                        val palette = listOf(c1, c2, c3, c4)
+                        val maxDim = kotlin.math.max(size.width, size.height)
+
+                        // Base seamless diagonal atmospheric wash
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    c1.copy(alpha = 0.42f),
+                                    c2.copy(alpha = 0.34f),
+                                    c3.copy(alpha = 0.28f),
+                                ),
+                                start = Offset(0f, 0f),
+                                end = Offset(size.width, size.height),
                             ),
-                            radius = r,
-                            center = Offset(cx1, cy1),
                         )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(c2.copy(alpha = (0.60f + beatPulse * 0.25f).coerceAtMost(0.90f)), Color.Transparent),
-                                center = Offset(cx2, cy2),
-                                radius = r * 1.05f,
-                            ),
-                            radius = r * 1.05f,
-                            center = Offset(cx2, cy2),
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(c3.copy(alpha = (0.50f + beatPulse * 0.30f).coerceAtMost(0.88f)), Color.Transparent),
-                                center = Offset(cx3, cy3),
-                                radius = r * 0.9f,
-                            ),
-                            radius = r * 0.9f,
-                            center = Offset(cx3, cy3),
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(c4.copy(alpha = (0.45f + beatPulse * 0.25f).coerceAtMost(0.85f)), Color.Transparent),
-                                center = Offset(cx4, cy4),
-                                radius = r * 0.85f,
-                            ),
-                            radius = r * 0.85f,
-                            center = Offset(cx4, cy4),
-                        )
+
+                        // 4 ultra-wide, ultra-soft diffused color washes (no round disc edges)
+                        val rWide = maxDim * (1.45f + beatPulse * 0.25f)
+                        fun drawWash(color: Color, cx: Float, cy: Float, radius: Float, baseAlpha: Float) {
+                            val a = (baseAlpha + beatPulse * 0.18f).coerceAtMost(0.85f)
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    0.0f to color.copy(alpha = a),
+                                    0.35f to color.copy(alpha = a * 0.48f),
+                                    0.70f to color.copy(alpha = a * 0.14f),
+                                    1.0f to Color.Transparent,
+                                    center = Offset(cx, cy),
+                                    radius = radius,
+                                ),
+                                radius = radius,
+                                center = Offset(cx, cy),
+                            )
+                        }
+
+                        val x1 = size.width * (0.5f + 0.45f * kotlin.math.sin(driftTime * 0.23f) * kotlin.math.cos(driftTime * 0.17f))
+                        val y1 = size.height * (0.5f + 0.45f * kotlin.math.cos(driftTime * 0.19f) * kotlin.math.sin(driftTime * 0.31f))
+                        drawWash(c1, x1, y1, rWide, 0.55f)
+
+                        val x2 = size.width * (0.5f - 0.45f * kotlin.math.sin(driftTime * 0.29f + 1.3f) * kotlin.math.cos(driftTime * 0.13f))
+                        val y2 = size.height * (0.5f - 0.45f * kotlin.math.cos(driftTime * 0.21f + 0.7f) * kotlin.math.sin(driftTime * 0.27f))
+                        drawWash(c2, x2, y2, rWide * 1.1f, 0.50f)
+
+                        val x3 = size.width * (0.5f + 0.42f * kotlin.math.cos(driftTime * 0.18f + 2.1f))
+                        val y3 = size.height * (0.5f + 0.42f * kotlin.math.sin(driftTime * 0.24f + 1.1f))
+                        drawWash(c3, x3, y3, rWide * 0.95f, 0.42f)
+
+                        if (beatFluid) {
+                            drawWash(
+                                palette[bloomColorIdx],
+                                size.width * bloomX,
+                                size.height * bloomY,
+                                rWide * (1.15f + beatPulse * 0.35f),
+                                0.35f + beatPulse * 0.28f,
+                            )
+                        } else {
+                            drawWash(c4, size.width * 0.25f, size.height * 0.75f, rWide, 0.38f)
+                        }
                     }
                 }
 

@@ -152,8 +152,16 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
             }
         }
         override fun setBeatTelemetryListening(listening: Boolean) {
-            com.music.bitchord.playback.AudioBeatTelemetry.isListening = listening
-            if (!listening) com.music.bitchord.playback.AudioBeatTelemetry.reset()
+            com.music.bitchord.playback.AudioBeatTelemetry.backgroundMotionListening = listening
+            if (!com.music.bitchord.playback.AudioBeatTelemetry.isListening) {
+                com.music.bitchord.playback.AudioBeatTelemetry.reset()
+            }
+        }
+        override fun setSeekbarTelemetryListening(listening: Boolean) {
+            com.music.bitchord.playback.AudioBeatTelemetry.seekbarMonitorListening = listening
+            if (!com.music.bitchord.playback.AudioBeatTelemetry.isListening) {
+                com.music.bitchord.playback.AudioBeatTelemetry.reset()
+            }
         }
         override fun beatIntensity(): Float = com.music.bitchord.playback.AudioBeatTelemetry.beatIntensity
         override fun bassEnergy(): Float = com.music.bitchord.playback.AudioBeatTelemetry.bassEnergy

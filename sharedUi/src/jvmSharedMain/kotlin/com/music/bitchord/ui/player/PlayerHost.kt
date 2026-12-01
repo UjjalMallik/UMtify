@@ -279,6 +279,7 @@ interface PlayerSettingsSource {
     val beatSyncedFluidMotion: StateFlow<Boolean>
     val seekbarStyleName: StateFlow<String>
     fun setBeatTelemetryListening(listening: Boolean) {}
+    fun setSeekbarTelemetryListening(listening: Boolean) {}
     fun beatIntensity(): Float = 0f
     fun bassEnergy(): Float = 0f
     val hideSongStatus: StateFlow<Boolean>

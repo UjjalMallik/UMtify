@@ -15,6 +15,20 @@ import kotlin.math.max
  */
 object AudioBeatTelemetry {
     @Volatile
+    var backgroundMotionListening: Boolean = false
+        set(value) {
+            field = value
+            isListening = value || seekbarMonitorListening
+        }
+
+    @Volatile
+    var seekbarMonitorListening: Boolean = false
+        set(value) {
+            field = value
+            isListening = backgroundMotionListening || value
+        }
+
+    @Volatile
     var isListening: Boolean = false
 
     @Volatile

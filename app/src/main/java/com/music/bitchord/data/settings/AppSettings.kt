@@ -151,13 +151,10 @@ enum class SeekbarStyle(val displayName: String) {
     CLASSIC_WAVY("Classic Wavy"),
     FLUID_WAVEFORM("Fluid Waveform"),
     DOUBLE_HELIX("DNA Helix"),
-    AURORA_MOUNTAIN("Aurora Ridge"),
-    DOT_MATRIX("Starlight Dots"),
     HEARTBEAT_PULSE("Pulse ECG"),
     NEON_DASH("Segmented Dash"),
-    PRISM_RIBBON("Prism Ribbon"),
-    ZIGZAG_SPARK("Crystal Saw"),
-    MINIMAL_GLOW("Minimal Glow"),
+    HEARTBEAT_MONITOR("Heartbeat Monitor"),
+    LIQUID_CAPSULE("Minimal Capsule"),
 }
 
 object AppSettings {
@@ -1088,9 +1085,12 @@ object AppSettings {
         rotatingBackground.value = prefs.getBoolean("rotating_background", false)
         beatSyncedFluidMotion.value = prefs.getBoolean("beat_synced_fluid_motion", false)
         com.music.bitchord.playback.AudioBeatTelemetry.isListening = beatSyncedFluidMotion.value
-        seekbarStyle.value = runCatching {
-            SeekbarStyle.valueOf(prefs.getString("seekbar_style", null) ?: SeekbarStyle.CLASSIC_WAVY.name)
-        }.getOrDefault(SeekbarStyle.CLASSIC_WAVY)
+        seekbarStyle.value = when (val saved = prefs.getString("seekbar_style", null)) {
+            "MINIMAL_GLOW", "MINIMAL_CAPSULE" -> SeekbarStyle.LIQUID_CAPSULE
+            "ZIGZAG_SPARK" -> SeekbarStyle.HEARTBEAT_MONITOR
+            null -> SeekbarStyle.CLASSIC_WAVY
+            else -> runCatching { SeekbarStyle.valueOf(saved) }.getOrDefault(SeekbarStyle.CLASSIC_WAVY)
+        }
         legacyMeshGradient.value = prefs.getBoolean(KEY_LEGACY_MESH_GRADIENT, true)
         lastPlayerScreen.value = runCatching {
             LastPlayerScreen.valueOf(

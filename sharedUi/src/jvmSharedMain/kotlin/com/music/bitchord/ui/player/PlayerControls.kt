@@ -245,15 +245,29 @@ private fun StyledSeekBar(
         animationSpec = spring(stiffness = 500f),
         label = "seekThumbScale",
     )
+    val isHeartbeatMonitor = styleName == "HEARTBEAT_MONITOR"
+    androidx.compose.runtime.DisposableEffect(isHeartbeatMonitor) {
+        PlayerSettings.setSeekbarTelemetryListening(isHeartbeatMonitor)
+        onDispose { PlayerSettings.setSeekbarTelemetryListening(false) }
+    }
     var phase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying, isDragging) {
-        if (isPlaying && !isDragging) {
+    var ecgPulse by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying, isDragging, isHeartbeatMonitor) {
+        if ((isPlaying && !isDragging) || isHeartbeatMonitor) {
             var last = 0L
             while (true) {
                 withFrameNanos { nanos ->
-                    val dt = if (last == 0L) 0f else ((nanos - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    val dt = if (last == 0L) 0f else ((nanos - last) / 1_000_000_000f).coerceIn(0f, 0.04f)
                     last = nanos
-                    phase = (phase + dt * 3.2f) % (2f * kotlin.math.PI.toFloat())
+                    if (isPlaying && !isDragging) {
+                        phase += dt * 3.2f
+                    }
+                    if (isHeartbeatMonitor) {
+                        val target = if (isPlaying) {
+                            (0.25f + PlayerSettings.bassEnergy() * 0.45f + PlayerSettings.beatIntensity() * 0.55f).coerceIn(0f, 1.2f)
+                        } else 0f
+                        ecgPulse += (target - ecgPulse) * 0.28f
+                    }
                 }
             }
         }
@@ -369,42 +383,76 @@ private fun StyledSeekBar(
                     }
                     drawPath(diamond, color = activeColor)
                 }
-                "AURORA_MOUNTAIN" -> {
+                "HEARTBEAT_MONITOR" -> {
                     drawLine(trackColor, Offset(splitX, cy), Offset(size.width, cy), strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
-                    val ridge = Path().apply { moveTo(0f, cy) }
+                    val ecg = Path().apply { moveTo(0f, cy) }
+                    val cycleW = 44.dp.toPx()
+                    val amp = if (isPlaying) (0.35f + ecgPulse * 0.85f) * 9.dp.toPx() else 0f
                     var x = 0f
                     while (x <= splitX) {
-                        val h = (kotlin.math.sin(x * 0.05f + 0.5f) * 0.5f + 0.5f) * 8.dp.toPx()
-                        ridge.lineTo(x, cy - h)
-                        x += 3f
+                        val u = (x % cycleW) / cycleW
+                        val yOff = when {
+                            u in 0.12f..0.22f -> -0.18f * amp * kotlin.math.sin(((u - 0.12f) / 0.10f) * kotlin.math.PI.toFloat())
+                            u in 0.30f..0.35f -> 0.22f * amp * ((u - 0.30f) / 0.05f)
+                            u in 0.35f..0.41f -> 0.22f * amp - 1.22f * amp * ((u - 0.35f) / 0.06f)
+                            u in 0.41f..0.47f -> -1.0f * amp + 1.38f * amp * ((u - 0.41f) / 0.06f)
+                            u in 0.47f..0.52f -> 0.38f * amp * (1f - (u - 0.47f) / 0.05f)
+                            u in 0.62f..0.76f -> -0.26f * amp * kotlin.math.sin(((u - 0.62f) / 0.14f) * kotlin.math.PI.toFloat())
+                            else -> 0f
+                        }
+                        ecg.lineTo(x, cy + yOff)
+                        x += 2f
                     }
-                    val fillPath = Path().apply {
-                        addPath(ridge)
-                        lineTo(splitX, cy + 2.dp.toPx())
-                        lineTo(0f, cy + 2.dp.toPx())
-                        close()
-                    }
-                    drawPath(fillPath, brush = Brush.verticalGradient(listOf(activeColor.copy(alpha = 0.45f), Color.Transparent)))
-                    drawPath(ridge, color = activeColor, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round))
-                    drawCircle(activeColor.copy(alpha = 0.3f), radius = 8.dp.toPx() * thumbScale, center = Offset(splitX, cy))
-                    drawCircle(activeColor, radius = 5.dp.toPx() * thumbScale, center = Offset(splitX, cy), style = Stroke(width = 2.2.dp.toPx()))
+                    drawPath(ecg, color = activeColor.copy(alpha = 0.28f), style = Stroke(width = 5.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    drawPath(ecg, color = activeColor, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    drawCircle(activeColor.copy(alpha = 0.35f), radius = 7.5.dp.toPx() * thumbScale, center = Offset(splitX, cy))
+                    drawCircle(Color.White, radius = 3.5.dp.toPx() * thumbScale, center = Offset(splitX, cy))
                 }
-                "DOT_MATRIX" -> {
-                    val dots = 28
-                    val step = size.width / (dots - 1).coerceAtLeast(1)
-                    for (i in 0 until dots) {
-                        val dx = i * step
-                        val dist = kotlin.math.abs(dx - splitX) / (size.width * 0.14f)
-                        val boost = kotlin.math.exp((-dist * dist).toDouble()).toFloat()
-                        val r = (1.8.dp.toPx() + boost * 2.6.dp.toPx())
-                        drawCircle(
-                            color = if (dx <= splitX) activeColor else trackColor,
-                            radius = r,
-                            center = Offset(dx, cy),
+                else -> {
+                    // LIQUID_CAPSULE ("Minimal Capsule")
+                    val barH = 10.dp.toPx()
+                    val top = cy - barH / 2f
+                    val corner = CornerRadius(barH / 2f, barH / 2f)
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.14f),
+                        topLeft = Offset(0f, top),
+                        size = Size(size.width, barH),
+                        cornerRadius = corner,
+                    )
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.24f),
+                        topLeft = Offset(0f, top),
+                        size = Size(size.width, barH),
+                        cornerRadius = corner,
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                    if (splitX > 0f) {
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                listOf(Color.White.copy(alpha = 0.45f), activeColor),
+                                startY = top,
+                                endY = top + barH,
+                            ),
+                            topLeft = Offset(0f, top),
+                            size = Size(splitX, barH),
+                            cornerRadius = corner,
                         )
                     }
-                    drawCircle(activeColor.copy(alpha = 0.3f), radius = 8.dp.toPx() * thumbScale, center = Offset(splitX, cy))
-                    drawCircle(activeColor, radius = 4.5.dp.toPx() * thumbScale, center = Offset(splitX, cy))
+                    // Vertical rounded capsule indicator
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.32f),
+                        start = Offset(splitX, cy - 10.dp.toPx() * thumbScale),
+                        end = Offset(splitX, cy + 10.dp.toPx() * thumbScale),
+                        strokeWidth = 8.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(splitX, cy - 9.5.dp.toPx() * thumbScale),
+                        end = Offset(splitX, cy + 9.5.dp.toPx() * thumbScale),
+                        strokeWidth = 4.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
                 }
                 "HEARTBEAT_PULSE" -> {
                     drawLine(trackColor, Offset(splitX, cy), Offset(size.width, cy), strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
@@ -439,56 +487,7 @@ private fun StyledSeekBar(
                     }
                     drawLine(activeColor, Offset(splitX, cy - 7.dp.toPx() * thumbScale), Offset(splitX, cy + 7.dp.toPx() * thumbScale), strokeWidth = 3.2.dp.toPx(), cap = StrokeCap.Round)
                 }
-                "PRISM_RIBBON" -> {
-                    drawLine(trackColor, Offset(splitX, cy), Offset(size.width, cy), strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
-                    if (splitX > 0f) {
-                        drawLine(
-                            brush = Brush.horizontalGradient(
-                                listOf(activeColor.copy(alpha = 0.25f), activeColor, Color.White),
-                                startX = 0f,
-                                endX = splitX,
-                            ),
-                            start = Offset(0f, cy),
-                            end = Offset(splitX, cy),
-                            strokeWidth = 5.5.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
-                    }
-                    drawCircle(activeColor.copy(alpha = 0.35f), radius = 7.5.dp.toPx() * thumbScale, center = Offset(splitX, cy))
-                    drawCircle(Color.White, radius = 4.dp.toPx() * thumbScale, center = Offset(splitX, cy))
-                }
-                "ZIGZAG_SPARK" -> {
-                    drawLine(trackColor, Offset(splitX, cy), Offset(size.width, cy), strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
-                    val saw = Path().apply { moveTo(0f, cy) }
-                    val step = 12.dp.toPx()
-                    var x = 0f
-                    var up = true
-                    while (x < splitX) {
-                        val nx = (x + step / 2f).coerceAtMost(splitX)
-                        saw.lineTo(nx, cy + (if (up) -4.5.dp.toPx() else 4.5.dp.toPx()) * motionAmp)
-                        up = !up
-                        x = nx
-                    }
-                    drawPath(saw, color = activeColor, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-                    val r = 5.dp.toPx() * thumbScale
-                    val diamond = Path().apply {
-                        moveTo(splitX, cy - r)
-                        lineTo(splitX + r, cy)
-                        lineTo(splitX, cy + r)
-                        lineTo(splitX - r, cy)
-                        close()
-                    }
-                    drawPath(diamond, color = activeColor)
-                }
-                else -> {
-                    // MINIMAL_GLOW
-                    drawLine(trackColor, Offset(0f, cy), Offset(size.width, cy), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
-                    if (splitX > 0f) {
-                        drawLine(activeColor.copy(alpha = 0.3f), Offset(0f, cy), Offset(splitX, cy), strokeWidth = 8.dp.toPx(), cap = StrokeCap.Round)
-                        drawLine(activeColor, Offset(0f, cy), Offset(splitX, cy), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
-                    }
-                    drawLine(activeColor, Offset(splitX, cy - 7.5.dp.toPx() * thumbScale), Offset(splitX, cy + 7.5.dp.toPx() * thumbScale), strokeWidth = 2.8.dp.toPx(), cap = StrokeCap.Round)
-                }
+
             }
         }
     }
