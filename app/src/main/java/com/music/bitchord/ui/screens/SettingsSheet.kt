@@ -2332,21 +2332,38 @@ fun SettingsScreen(
                                                     drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 2.dp.toPx())
                                                     drawCircle(primary, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
                                                 }
-                                                com.music.bitchord.data.settings.SeekbarStyle.SILK_RIBBON -> {
-                                                    val p1 = androidx.compose.ui.graphics.Path()
-                                                    val p2 = androidx.compose.ui.graphics.Path()
-                                                    p1.moveTo(0f, cy)
-                                                    p2.moveTo(0f, cy)
-                                                    var x = 0f
-                                                    while (x <= splitX) {
-                                                        p1.lineTo(x, cy + kotlin.math.sin(x * 0.22f) * 4.5f)
-                                                        p2.lineTo(x, cy - kotlin.math.sin(x * 0.22f) * 3.5f)
-                                                        x += 2f
-                                                    }
-                                                    drawPath(p2, color = primary.copy(alpha = 0.45f), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
-                                                    drawPath(p1, color = primary, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
-                                                    drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 2.dp.toPx())
-                                                    drawCircle(primary, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
+                                                com.music.bitchord.data.settings.SeekbarStyle.LIQUID_GLASS -> {
+                                                    val h = 10.dp.toPx()
+                                                    val top = cy - h / 2f
+                                                    drawRoundRect(
+                                                        color = track,
+                                                        topLeft = androidx.compose.ui.geometry.Offset(0f, top),
+                                                        size = androidx.compose.ui.geometry.Size(size.width, h),
+                                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(h / 2f),
+                                                    )
+                                                    drawRoundRect(
+                                                        color = primary.copy(alpha = 0.75f),
+                                                        topLeft = androidx.compose.ui.geometry.Offset(0f, top),
+                                                        size = androidx.compose.ui.geometry.Size(splitX, h),
+                                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(h / 2f),
+                                                    )
+                                                    drawCircle(androidx.compose.ui.graphics.Color.White, radius = 5.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
+                                                }
+                                                com.music.bitchord.data.settings.SeekbarStyle.COMET_TRAIL -> {
+                                                    drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
+                                                    drawLine(
+                                                        brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                                            listOf(primary.copy(alpha = 0.1f), primary),
+                                                            startX = 0f,
+                                                            endX = splitX,
+                                                        ),
+                                                        start = androidx.compose.ui.geometry.Offset(0f, cy),
+                                                        end = androidx.compose.ui.geometry.Offset(splitX, cy),
+                                                        strokeWidth = 4.dp.toPx(),
+                                                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                                    )
+                                                    drawCircle(primary.copy(alpha = 0.35f), radius = 7.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
+                                                    drawCircle(androidx.compose.ui.graphics.Color.White, radius = 3.5.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
                                                 }
                                                 com.music.bitchord.data.settings.SeekbarStyle.FLUID_WAVEFORM -> {
                                                     val bars = 14
@@ -2369,19 +2386,7 @@ fun SettingsScreen(
                                                     drawLine(primary, androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(splitX, cy), strokeWidth = 4.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
                                                     drawLine(primary, androidx.compose.ui.geometry.Offset(splitX, cy - 6.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, cy + 6.dp.toPx()), strokeWidth = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
                                                 }
-                                                com.music.bitchord.data.settings.SeekbarStyle.LIQUID_PULSE -> {
-                                                    val path = androidx.compose.ui.graphics.Path()
-                                                    path.moveTo(0f, cy)
-                                                    var x = 0f
-                                                    while (x <= splitX) {
-                                                        path.lineTo(x, cy + kotlin.math.sin(x * 0.25f) * 3.5f)
-                                                        x += 2f
-                                                    }
-                                                    drawPath(path, color = primary.copy(alpha = 0.35f), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 6.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
-                                                    drawPath(path, color = primary, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
-                                                    drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 2.dp.toPx())
-                                                    drawCircle(primary, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
-                                                }
+
                                             }
                                         }
                                         Text(

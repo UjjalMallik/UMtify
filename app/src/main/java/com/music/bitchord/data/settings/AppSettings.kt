@@ -149,10 +149,10 @@ enum class SongSort {
  */
 enum class SeekbarStyle(val displayName: String) {
     CLASSIC_WAVY("Classic Wavy"),
-    SILK_RIBBON("Silk Ribbon"),
     FLUID_WAVEFORM("Fluid Waveform"),
     MINIMAL_CAPSULE("Minimal Capsule"),
-    LIQUID_PULSE("Liquid Pulse"),
+    LIQUID_GLASS("Liquid Glass"),
+    COMET_TRAIL("Comet Trail"),
 }
 
 object AppSettings {

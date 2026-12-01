@@ -306,14 +306,14 @@ class StudioMasterClarityProcessor(
     private fun rebuildFilters() {
         val sr = sampleRateHz.toDouble().coerceAtLeast(8_000.0)
         hpf = Array(channelCount) { Biquad().apply { setHighPass(sr, 24.0, 0.707) } }
-        antiBoom = Array(channelCount) { Biquad().apply { setPeaking(sr, 210.0, 1.1, -2.0) } }
-        deBox = Array(channelCount) { Biquad().apply { setPeaking(sr, 420.0, 1.2, -0.7) } }
-        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, 2_800.0, 0.85, 1.6) } }
-        detail = Array(channelCount) { Biquad().apply { setPeaking(sr, 6_200.0, 0.95, 1.5) } }
-        airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, 11_500.0, 0.7, 2.0) } }
+        antiBoom = Array(channelCount) { Biquad().apply { setPeaking(sr, 62.0, 1.0, 1.0) } }
+        deBox = Array(channelCount) { Biquad().apply { setPeaking(sr, 220.0, 1.15, -1.8) } }
+        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, 2_800.0, 0.85, 1.8) } }
+        detail = Array(channelCount) { Biquad().apply { setPeaking(sr, 6_000.0, 0.95, 1.6) } }
+        airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, 11_500.0, 0.7, 2.2) } }
 
-        attackCoeff = 1.0 - exp(-1.0 / (sr * 0.0005))  // 0.5 ms attack
-        releaseCoeff = 1.0 - exp(-1.0 / (sr * 0.090))  // 90 ms release
+        attackCoeff = 1.0 - exp(-1.0 / (sr * 0.00025)) // 0.25 ms attack
+        releaseCoeff = 1.0 - exp(-1.0 / (sr * 0.085))  // 85 ms release
         limiterEnv = 0.0
     }
 
@@ -380,8 +380,8 @@ class StudioMasterClarityProcessor(
     }
 
     private companion object {
-        val HEADROOM_GAIN = 10.0.pow(-0.6 / 20.0) // -0.6 dB clean headroom
-        const val LIMITER_THRESHOLD = 0.95
+        val HEADROOM_GAIN = 10.0.pow(2.4 / 20.0) // +2.4 dB (~1.318x) Liquid Crystal makeup gain
+        const val LIMITER_THRESHOLD = 0.90
         const val LIMITER_CEILING = 0.985
     }
 }

@@ -275,6 +275,12 @@ interface PlayerSettingsSource {
     val canvasOverCellular: StateFlow<Boolean>
     val dynamicThemeVariant: StateFlow<String>
     val fullBleedArtwork: StateFlow<Boolean>
+    val rotatingBackground: StateFlow<Boolean>
+    val beatSyncedFluidMotion: StateFlow<Boolean>
+    val seekbarStyleName: StateFlow<String>
+    fun setBeatTelemetryListening(listening: Boolean) {}
+    fun beatIntensity(): Float = 0f
+    fun bassEnergy(): Float = 0f
     val hideSongStatus: StateFlow<Boolean>
     val showQueueHistory: StateFlow<Boolean>
     val hideVolumeBar: StateFlow<Boolean>

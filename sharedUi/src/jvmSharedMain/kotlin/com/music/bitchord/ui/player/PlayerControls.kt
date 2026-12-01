@@ -222,6 +222,137 @@ internal fun PlaybackOriginCaption(
  * [centerLabel] — the quality badge — between them.
  */
 @Composable
+private fun StyledSeekBar(
+    styleName: String,
+    value: () -> Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    isPlaying: Boolean,
+) {
+    val tint = LocalPlayerTint.current
+    val trackColor = tint.copy(alpha = 0.22f)
+    val activeColor = tint
+    var isDragging by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(32.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val fraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    onValueChange(fraction)
+                    onValueChangeFinished()
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        isDragging = true
+                        val fraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        onValueChange(fraction)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val fraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        onValueChange(fraction)
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        onValueChangeFinished()
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        onValueChangeFinished()
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(20.dp),
+        ) {
+            val cy = size.height / 2f
+            val progress = value().coerceIn(0f, 1f)
+            val splitX = size.width * progress
+
+            when (styleName) {
+                "FLUID_WAVEFORM" -> {
+                    val bars = 36
+                    val step = size.width / bars
+                    for (i in 0 until bars) {
+                        val bx = i * step + step * 0.4f
+                        val env = 0.35f + 0.65f * kotlin.math.abs(kotlin.math.sin(i * 0.65f + 0.4f))
+                        val h = (4.dp.toPx() + env * 11.dp.toPx()) * if (isPlaying && !isDragging) 1f else 0.72f
+                        drawLine(
+                            color = if (bx <= splitX) activeColor else trackColor,
+                            start = Offset(bx, cy - h / 2f),
+                            end = Offset(bx, cy + h / 2f),
+                            strokeWidth = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    drawCircle(activeColor, radius = 4.5.dp.toPx(), center = Offset(splitX, cy))
+                }
+                "MINIMAL_CAPSULE" -> {
+                    val barStroke = 4.5.dp.toPx()
+                    drawLine(trackColor, Offset(0f, cy), Offset(size.width, cy), strokeWidth = barStroke, cap = StrokeCap.Round)
+                    if (splitX > 0f) {
+                        drawLine(activeColor, Offset(0f, cy), Offset(splitX, cy), strokeWidth = barStroke, cap = StrokeCap.Round)
+                    }
+                    drawLine(
+                        color = activeColor,
+                        start = Offset(splitX, cy - 7.dp.toPx()),
+                        end = Offset(splitX, cy + 7.dp.toPx()),
+                        strokeWidth = 3.2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+                "LIQUID_GLASS" -> {
+                    val h = 10.dp.toPx()
+                    val top = cy - h / 2f
+                    drawRoundRect(
+                        color = trackColor,
+                        topLeft = Offset(0f, top),
+                        size = androidx.compose.ui.geometry.Size(size.width, h),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(h / 2f),
+                    )
+                    if (splitX > 0f) {
+                        drawRoundRect(
+                            color = activeColor.copy(alpha = 0.78f),
+                            topLeft = Offset(0f, top),
+                            size = androidx.compose.ui.geometry.Size(splitX, h),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(h / 2f),
+                        )
+                    }
+                    drawCircle(activeColor, radius = 5.5.dp.toPx(), center = Offset(splitX, cy))
+                }
+                "COMET_TRAIL" -> {
+                    drawLine(trackColor, Offset(splitX, cy), Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
+                    if (splitX > 0f) {
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                listOf(activeColor.copy(alpha = 0.08f), activeColor),
+                                startX = 0f,
+                                endX = splitX,
+                            ),
+                            start = Offset(0f, cy),
+                            end = Offset(splitX, cy),
+                            strokeWidth = 4.2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    drawCircle(activeColor.copy(alpha = 0.32f), radius = 7.5.dp.toPx(), center = Offset(splitX, cy))
+                    drawCircle(activeColor, radius = 3.8.dp.toPx(), center = Offset(splitX, cy))
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun PlayerScrubber(
     /**
      * Where the handle is. Read inside the bar's draw and inside the elapsed
@@ -248,19 +379,34 @@ internal fun PlayerScrubber(
     // canvas needs.
     val mixBlend = PlayerSettings.smartMixBlend.collectAsStateWithLifecycle()
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val seekbarStyleName by PlayerSettings.seekbarStyleName.collectAsStateWithLifecycle()
     // One clock for the bar and the "Mixing" label, so they breathe on the same beat.
     val mixPulse = rememberMixPulse({ mixBlend.value }, enabled = !reduceAnimation)
     Column(Modifier.fillMaxWidth()) {
-        WavySeekBar(
-            value = shown,
-            onValueChange = onScrub,
-            onValueChangeFinished = onScrubFinished,
-            isPlaying = isPlaying,
-            loading = loading,
-            mixing = mixing,
-            mixPulse = mixPulse,
-            transitionWindow = transitionWindow,
-        )
+        if (seekbarStyleName == "FLUID_WAVEFORM" ||
+            seekbarStyleName == "MINIMAL_CAPSULE" ||
+            seekbarStyleName == "LIQUID_GLASS" ||
+            seekbarStyleName == "COMET_TRAIL"
+        ) {
+            StyledSeekBar(
+                styleName = seekbarStyleName,
+                value = shown,
+                onValueChange = onScrub,
+                onValueChangeFinished = onScrubFinished,
+                isPlaying = isPlaying,
+            )
+        } else {
+            WavySeekBar(
+                value = shown,
+                onValueChange = onScrub,
+                onValueChangeFinished = onScrubFinished,
+                isPlaying = isPlaying,
+                loading = loading,
+                mixing = mixing,
+                mixPulse = mixPulse,
+                transitionWindow = transitionWindow,
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()

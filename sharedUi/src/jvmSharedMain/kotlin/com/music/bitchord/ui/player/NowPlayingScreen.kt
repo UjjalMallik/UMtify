@@ -2269,6 +2269,81 @@ fun NowPlayingScreen(
                     Modifier.graphicsLayer { alpha = fullArtworkBackdropAlpha },
                 )
 
+                val rotatingBg by PlayerSettings.rotatingBackground.collectAsStateWithLifecycle()
+                val beatFluid by PlayerSettings.beatSyncedFluidMotion.collectAsStateWithLifecycle()
+                DisposableEffect(beatFluid) {
+                    PlayerSettings.setBeatTelemetryListening(beatFluid)
+                    onDispose { PlayerSettings.setBeatTelemetryListening(false) }
+                }
+                if (rotatingBg || beatFluid) {
+                    val fluidColors = rememberArtworkColors(remoteArt, canvasFrame)
+                    var orbitAngle by remember { mutableFloatStateOf(0f) }
+                    var beatPulse by remember { mutableFloatStateOf(0f) }
+                    LaunchedEffect(rotatingBg, beatFluid) {
+                        var lastNanos = 0L
+                        while (true) {
+                            withFrameNanos { nanos ->
+                                val dt = if (lastNanos == 0L) 0f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                                lastNanos = nanos
+                                if (rotatingBg) {
+                                    orbitAngle = (orbitAngle + dt * 0.45f) % (2f * kotlin.math.PI.toFloat())
+                                }
+                                if (beatFluid) {
+                                    val target = (PlayerSettings.beatIntensity() * 0.7f + PlayerSettings.bassEnergy() * 0.3f).coerceIn(0f, 1f)
+                                    beatPulse += (target - beatPulse) * 0.28f
+                                } else {
+                                    beatPulse = 0f
+                                }
+                            }
+                        }
+                    }
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = if (heroMode) 0.38f + beatPulse * 0.25f else 0.78f + beatPulse * 0.2f
+                            },
+                    ) {
+                        val c1 = fluidColors.firstOrNull() ?: Color(0xFF3A1C71)
+                        val c2 = fluidColors.getOrNull(1) ?: Color(0xFFD76D77)
+                        val c3 = fluidColors.getOrNull(2) ?: Color(0xFFFFAF7B)
+                        val r = size.minDimension * (0.65f + beatPulse * 0.18f)
+                        val cx1 = size.width * (0.5f + 0.28f * kotlin.math.cos(orbitAngle))
+                        val cy1 = size.height * (0.35f + 0.22f * kotlin.math.sin(orbitAngle))
+                        val cx2 = size.width * (0.5f - 0.28f * kotlin.math.cos(orbitAngle + 1.8f))
+                        val cy2 = size.height * (0.68f - 0.20f * kotlin.math.sin(orbitAngle + 1.8f))
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(c1.copy(alpha = 0.75f), Color.Transparent),
+                                center = Offset(cx1, cy1),
+                                radius = r,
+                            ),
+                            radius = r,
+                            center = Offset(cx1, cy1),
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(c2.copy(alpha = 0.65f), Color.Transparent),
+                                center = Offset(cx2, cy2),
+                                radius = r * 1.1f,
+                            ),
+                            radius = r * 1.1f,
+                            center = Offset(cx2, cy2),
+                        )
+                        if (beatFluid && beatPulse > 0.02f) {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(c3.copy(alpha = beatPulse * 0.55f), Color.Transparent),
+                                    center = Offset(size.width * 0.5f, size.height * 0.55f),
+                                    radius = r * (0.8f + beatPulse * 0.35f),
+                                ),
+                                radius = r * (0.8f + beatPulse * 0.35f),
+                                center = Offset(size.width * 0.5f, size.height * 0.55f),
+                            )
+                        }
+                    }
+                }
+
                 // Mount once, behind the controls. A known portrait aspect changes the
                 // invisible view to full-player bounds before its first frame is shown.
                 if (heroMode && heroHeight > 0.dp) {

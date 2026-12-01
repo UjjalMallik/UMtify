@@ -141,6 +141,21 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val canvasOverCellular get() = AppSettings.canvasOverCellular
         override val dynamicThemeVariant get() = AppSettings.dynamicThemeVariant
         override val fullBleedArtwork get() = AppSettings.fullBleedArtwork
+        override val rotatingBackground get() = AppSettings.rotatingBackground
+        override val beatSyncedFluidMotion get() = AppSettings.beatSyncedFluidMotion
+        override val seekbarStyleName: kotlinx.coroutines.flow.StateFlow<String> by lazy {
+            kotlinx.coroutines.flow.MutableStateFlow(AppSettings.seekbarStyle.value.name).also { flow ->
+                kotlinx.coroutines.MainScope().launch {
+                    AppSettings.seekbarStyle.collect { flow.value = it.name }
+                }
+            }
+        }
+        override fun setBeatTelemetryListening(listening: Boolean) {
+            com.music.bitchord.playback.AudioBeatTelemetry.isListening = listening
+            if (!listening) com.music.bitchord.playback.AudioBeatTelemetry.reset()
+        }
+        override fun beatIntensity(): Float = com.music.bitchord.playback.AudioBeatTelemetry.beatIntensity
+        override fun bassEnergy(): Float = com.music.bitchord.playback.AudioBeatTelemetry.bassEnergy
         override val hideSongStatus get() = AppSettings.hideSongStatus
         override val showQueueHistory get() = AppSettings.showQueueHistory
         override val hideVolumeBar get() = AppSettings.hideVolumeBar
