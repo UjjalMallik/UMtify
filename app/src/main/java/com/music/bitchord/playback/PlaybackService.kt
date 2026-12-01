@@ -3805,6 +3805,11 @@ class PlaybackService : MediaLibraryService() {
                     .setPreferredAudioMimeTypes("audio/opus", "audio/flac", "audio/mp4")
                     .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
                     .clearVideoSizeConstraints()
+                    .setAudioOffloadPreferences(
+                        TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                            .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+                            .build()
+                    )
             )
         }
         return ExoPlayer.Builder(this)
@@ -3936,17 +3941,8 @@ class PlaybackService : MediaLibraryService() {
         releaseNative3dEffects()
         if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
 
-        try {
-            nativeVirtualizer = Virtualizer(0, sessionId).apply {
-                val strength = AppSettings.surround3dStrength.value.coerceIn(0, 1000).toShort()
-                if (strengthSupported) {
-                    setStrength(strength)
-                }
-                enabled = AppSettings.surround3d.value
-            }
-        } catch (_: Throwable) {
-            nativeVirtualizer = null
-        }
+        // Legacy platform Virtualizer is intentionally not attached to avoid vocal muddiness and volume drops.
+        nativeVirtualizer = null
 
         try {
             nativeEnvironmentalReverb = EnvironmentalReverb(0, sessionId).apply {

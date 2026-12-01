@@ -993,6 +993,7 @@ object AppSettings {
         dolbyAtmos.value = prefs.getBoolean(KEY_DOLBY_ATMOS, true)
         spatialAudio.value = prefs.getBoolean(KEY_SPATIAL_AUDIO, false)
         studioMasterClarity.value = prefs.getBoolean(KEY_STUDIO_MASTER_CLARITY, true)
+        com.music.bitchord.playback.StudioMasterClarityController.enabled = studioMasterClarity.value
         surround3d.value = prefs.getBoolean(KEY_SURROUND_3D, false)
         surround3dStrength.value = prefs.getInt(KEY_SURROUND_3D_STRENGTH, 800).coerceIn(0, 1000)
         equalizerEnabled.value = prefs.getBoolean(KEY_EQ_ENABLED, false)
@@ -1359,6 +1360,7 @@ object AppSettings {
     }
 
     fun setStudioMasterClarity(value: Boolean) {
+        com.music.bitchord.playback.StudioMasterClarityController.enabled = value
         studioMasterClarity.value = value
         prefs.edit().putBoolean(KEY_STUDIO_MASTER_CLARITY, value).apply()
     }
