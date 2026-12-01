@@ -274,6 +274,10 @@ fun SettingsScreen(
     val signatureApiEnabled by AppSettings.signatureApiEnabled.collectAsStateWithLifecycle()
     val signatureApiUrl by AppSettings.signatureApiUrl.collectAsStateWithLifecycle()
     val fullBleedArtwork by AppSettings.fullBleedArtwork.collectAsStateWithLifecycle()
+    val rotatingBackground by AppSettings.rotatingBackground.collectAsStateWithLifecycle()
+    val beatSyncedFluidMotion by AppSettings.beatSyncedFluidMotion.collectAsStateWithLifecycle()
+    val seekbarStyle by AppSettings.seekbarStyle.collectAsStateWithLifecycle()
+    var showSeekbarStyleDialog by remember { mutableStateOf(false) }
     val legacyMeshGradient by AppSettings.legacyMeshGradient.collectAsStateWithLifecycle()
     val syncedLyrics by AppSettings.syncedLyrics.collectAsStateWithLifecycle()
     val lyricsSources by AppSettings.lyricsSources.collectAsStateWithLifecycle()
@@ -1191,6 +1195,50 @@ fun SettingsScreen(
                         onClick = { AppSettings.setFullBleedArtwork(!fullBleedArtwork) },
                     )
                 }
+            }
+            row("Seekbar Style", "seekbar", "player", "wave") {
+                SettingsRow(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = "Seekbar Style",
+                    subtitle = seekbarStyle.displayName,
+                    onClick = { showSeekbarStyleDialog = true },
+                )
+            }
+            row("Rotating Background", "background", "rotating", "player") {
+                SettingsRow(
+                    icon = Icons.Rounded.Gradient,
+                    title = "Rotating Background",
+                    subtitle = "Animate fluid rotating artwork colors in the player",
+                    trailing = {
+                        Switch(
+                            checked = rotatingBackground,
+                            onCheckedChange = AppSettings::setRotatingBackground,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                    },
+                    onClick = { AppSettings.setRotatingBackground(!rotatingBackground) },
+                )
+            }
+            row("Beat-Synced Fluid Motion", "background", "beat", "fluid", "player") {
+                SettingsRow(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = "Beat-Synced Fluid Motion",
+                    subtitle = "Dynamic color gradient pulses and swirls in sync with the beat",
+                    trailing = {
+                        Switch(
+                            checked = beatSyncedFluidMotion,
+                            onCheckedChange = AppSettings::setBeatSyncedFluidMotion,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                    },
+                    onClick = { AppSettings.setBeatSyncedFluidMotion(!beatSyncedFluidMotion) },
+                )
             }
             val legacyMeshGradientTitle = stringResource(R.string.legacy_mesh_gradient)
             row(legacyMeshGradientTitle, "background", "player") {
@@ -2218,6 +2266,155 @@ fun SettingsScreen(
                 },
             )
         }
+    }
+
+    if (showSeekbarStyleDialog) {
+        var pendingStyle by remember { mutableStateOf(seekbarStyle) }
+        AlertDialog(
+            onDismissRequest = { showSeekbarStyleDialog = false },
+            title = { Text("Seekbar Style") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    com.music.bitchord.data.settings.SeekbarStyle.entries.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            pair.forEach { style ->
+                                val selected = pendingStyle == style
+                                val borderColor = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                                Surface(
+                                    onClick = { pendingStyle = style },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                    },
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = borderColor,
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        val primary = MaterialTheme.colorScheme.primary
+                                        val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+                                        androidx.compose.foundation.Canvas(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(22.dp),
+                                        ) {
+                                            val cy = size.height / 2f
+                                            val splitX = size.width * 0.58f
+                                            when (style) {
+                                                com.music.bitchord.data.settings.SeekbarStyle.CLASSIC_WAVY -> {
+                                                    val path = androidx.compose.ui.graphics.Path()
+                                                    var x = 0f
+                                                    path.moveTo(0f, cy)
+                                                    while (x <= splitX) {
+                                                        val y = cy + kotlin.math.sin(x * 0.32f) * 4f
+                                                        path.lineTo(x, y)
+                                                        x += 2f
+                                                    }
+                                                    drawPath(
+                                                        path,
+                                                        color = primary,
+                                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round),
+                                                    )
+                                                    drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 2.dp.toPx())
+                                                    drawCircle(primary, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
+                                                }
+                                                com.music.bitchord.data.settings.SeekbarStyle.SILK_RIBBON -> {
+                                                    val p1 = androidx.compose.ui.graphics.Path()
+                                                    val p2 = androidx.compose.ui.graphics.Path()
+                                                    p1.moveTo(0f, cy)
+                                                    p2.moveTo(0f, cy)
+                                                    var x = 0f
+                                                    while (x <= splitX) {
+                                                        p1.lineTo(x, cy + kotlin.math.sin(x * 0.22f) * 4.5f)
+                                                        p2.lineTo(x, cy - kotlin.math.sin(x * 0.22f) * 3.5f)
+                                                        x += 2f
+                                                    }
+                                                    drawPath(p2, color = primary.copy(alpha = 0.45f), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                                                    drawPath(p1, color = primary, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                                                    drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 2.dp.toPx())
+                                                    drawCircle(primary, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
+                                                }
+                                                com.music.bitchord.data.settings.SeekbarStyle.FLUID_WAVEFORM -> {
+                                                    val bars = 14
+                                                    val step = size.width / bars
+                                                    for (i in 0 until bars) {
+                                                        val bx = i * step + step * 0.35f
+                                                        val h = (4f + kotlin.math.abs(kotlin.math.sin(i * 0.9f)) * 10f)
+                                                        drawLine(
+                                                            color = if (bx <= splitX) primary else track,
+                                                            start = androidx.compose.ui.geometry.Offset(bx, cy - h / 2f),
+                                                            end = androidx.compose.ui.geometry.Offset(bx, cy + h / 2f),
+                                                            strokeWidth = 2.2.dp.toPx(),
+                                                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                                        )
+                                                    }
+                                                    drawCircle(primary, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
+                                                }
+                                                com.music.bitchord.data.settings.SeekbarStyle.MINIMAL_CAPSULE -> {
+                                                    drawLine(track, androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 4.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                                    drawLine(primary, androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(splitX, cy), strokeWidth = 4.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                                    drawLine(primary, androidx.compose.ui.geometry.Offset(splitX, cy - 6.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, cy + 6.dp.toPx()), strokeWidth = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                                }
+                                                com.music.bitchord.data.settings.SeekbarStyle.LIQUID_PULSE -> {
+                                                    val path = androidx.compose.ui.graphics.Path()
+                                                    path.moveTo(0f, cy)
+                                                    var x = 0f
+                                                    while (x <= splitX) {
+                                                        path.lineTo(x, cy + kotlin.math.sin(x * 0.25f) * 3.5f)
+                                                        x += 2f
+                                                    }
+                                                    drawPath(path, color = primary.copy(alpha = 0.35f), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 6.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                                                    drawPath(path, color = primary, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                                                    drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 2.dp.toPx())
+                                                    drawCircle(primary, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = style.displayName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            if (pair.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        AppSettings.setSeekbarStyle(pendingStyle)
+                        showSeekbarStyleDialog = false
+                    },
+                ) {
+                    Text("Apply")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSeekbarStyleDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     // Everything in the Cached songs folder goes with it, so say so first.

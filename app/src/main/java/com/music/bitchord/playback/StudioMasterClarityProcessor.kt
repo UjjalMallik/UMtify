@@ -137,6 +137,23 @@ class StudioMasterClarityProcessor(
         // Bit-transparent 0.0 dB bypass when disabled and crossfade has settled
         if (!liveEnabled && wetMix <= 0f) {
             wetMix = 0f
+            if (AudioBeatTelemetry.isListening) {
+                val bytesPerSample = when (pcmEncoding) {
+                    C.ENCODING_PCM_16BIT -> 2
+                    C.ENCODING_PCM_24BIT -> 3
+                    else -> 4
+                }
+                val startPos = inputBuffer.position()
+                val frameCount = remaining / (bytesPerSample * channelCount)
+                var frame = 0
+                while (frame < frameCount) {
+                    inputBuffer.position(startPos + frame * bytesPerSample * channelCount)
+                    val s = readSample(inputBuffer)
+                    AudioBeatTelemetry.feedSample(s)
+                    frame += 8
+                }
+                inputBuffer.position(startPos)
+            }
             out.put(inputBuffer)
             out.flip()
             return
@@ -148,9 +165,10 @@ class StudioMasterClarityProcessor(
             else -> 4 // PCM_FLOAT and PCM_32BIT
         }
         val frameCount = remaining / (bytesPerSample * channelCount)
+        val tapBeat = AudioBeatTelemetry.isListening
         for (frame in 0 until frameCount) {
             wetMix = stepMix(wetMix, targetMix)
-            processFrame(inputBuffer, out, wetMix)
+            processFrame(inputBuffer, out, wetMix, tapBeat && (frame and 7) == 0)
         }
         out.flip()
     }
@@ -164,11 +182,12 @@ class StudioMasterClarityProcessor(
         }
     }
 
-    private fun processFrame(input: ByteBuffer, output: ByteBuffer, mix: Float) {
+    private fun processFrame(input: ByteBuffer, output: ByteBuffer, mix: Float, tapBeat: Boolean) {
         val mixD = mix.toDouble()
         if (channelCount == 2) {
             val dryL = readSample(input)
             val dryR = readSample(input)
+            if (tapBeat) AudioBeatTelemetry.feedSample(0.5 * (dryL + dryR))
             val wetL = processChannelSample(dryL, 0) * HEADROOM_GAIN
             val wetR = processChannelSample(dryR, 1) * HEADROOM_GAIN
 
@@ -193,6 +212,7 @@ class StudioMasterClarityProcessor(
         } else {
             for (ch in 0 until channelCount) {
                 val dry = readSample(input)
+                if (tapBeat && ch == 0) AudioBeatTelemetry.feedSample(dry)
                 val wet = processChannelSample(dry, ch) * HEADROOM_GAIN
                 val peak = abs(wet)
                 val coeff = if (peak > limiterEnv) attackCoeff else releaseCoeff

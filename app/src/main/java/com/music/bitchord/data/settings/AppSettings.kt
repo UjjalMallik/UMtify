@@ -147,6 +147,14 @@ enum class SongSort {
  * same flows and applies changes to the live ExoPlayer instance immediately —
  * no restart, no rebinding.
  */
+enum class SeekbarStyle(val displayName: String) {
+    CLASSIC_WAVY("Classic Wavy"),
+    SILK_RIBBON("Silk Ribbon"),
+    FLUID_WAVEFORM("Fluid Waveform"),
+    MINIMAL_CAPSULE("Minimal Capsule"),
+    LIQUID_PULSE("Liquid Pulse"),
+}
+
 object AppSettings {
 
     private lateinit var prefs: SharedPreferences
@@ -608,6 +616,9 @@ object AppSettings {
      * [NowPlayingScreen][com.music.bitchord.ui.player.NowPlayingScreen].
      */
     val fullBleedArtwork = MutableStateFlow(false)
+    val rotatingBackground = MutableStateFlow(false)
+    val beatSyncedFluidMotion = MutableStateFlow(false)
+    val seekbarStyle = MutableStateFlow(SeekbarStyle.CLASSIC_WAVY)
 
     /**
      * Puts v1.5's backdrop back on the player: four quantised blobs drifting
@@ -1069,6 +1080,12 @@ object AppSettings {
         enableJamendoLossless.value = prefs.getBoolean(KEY_ENABLE_JAMENDO_LOSSLESS, false)
         jamendoClientId.value = prefs.getString(KEY_JAMENDO_CLIENT_ID, "") ?: ""
         fullBleedArtwork.value = prefs.getBoolean(KEY_FULL_BLEED_ARTWORK, false)
+        rotatingBackground.value = prefs.getBoolean("rotating_background", false)
+        beatSyncedFluidMotion.value = prefs.getBoolean("beat_synced_fluid_motion", false)
+        com.music.bitchord.playback.AudioBeatTelemetry.isListening = beatSyncedFluidMotion.value
+        seekbarStyle.value = runCatching {
+            SeekbarStyle.valueOf(prefs.getString("seekbar_style", null) ?: SeekbarStyle.CLASSIC_WAVY.name)
+        }.getOrDefault(SeekbarStyle.CLASSIC_WAVY)
         legacyMeshGradient.value = prefs.getBoolean(KEY_LEGACY_MESH_GRADIENT, true)
         lastPlayerScreen.value = runCatching {
             LastPlayerScreen.valueOf(
@@ -1927,6 +1944,23 @@ object AppSettings {
     fun setFullBleedArtwork(value: Boolean) {
         fullBleedArtwork.value = value
         prefs.edit().putBoolean(KEY_FULL_BLEED_ARTWORK, value).apply()
+    }
+
+    fun setRotatingBackground(value: Boolean) {
+        rotatingBackground.value = value
+        prefs.edit().putBoolean("rotating_background", value).apply()
+    }
+
+    fun setBeatSyncedFluidMotion(value: Boolean) {
+        beatSyncedFluidMotion.value = value
+        com.music.bitchord.playback.AudioBeatTelemetry.isListening = value
+        if (!value) com.music.bitchord.playback.AudioBeatTelemetry.reset()
+        prefs.edit().putBoolean("beat_synced_fluid_motion", value).apply()
+    }
+
+    fun setSeekbarStyle(style: SeekbarStyle) {
+        seekbarStyle.value = style
+        prefs.edit().putString("seekbar_style", style.name).apply()
     }
 
     fun setLegacyMeshGradient(value: Boolean) {

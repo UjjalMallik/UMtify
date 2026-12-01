@@ -331,7 +331,7 @@ internal val PLAYER_GUTTER = 22.dp
  */
 private val CARD_ART_GUTTER = 22.dp
 /** Clear air between the sleeve's bottom edge and the stats pill under it. */
-private val STATS_BADGE_GAP = 10.dp
+private val STATS_BADGE_GAP = 5.dp
 /**
  * How wide the player's content is ever allowed to get. A sleeve and a volume
  * slider stretched right across a tablet aren't a bigger player, just a coarser
@@ -3974,7 +3974,7 @@ fun NowPlayingScreen(
 
                     Spacer(
                         Modifier.height(
-                            if (densePortrait) 8.dp else 12.dp,
+                            if (densePortrait) 4.dp else 6.dp,
                         ),
                     )
 
@@ -3983,7 +3983,7 @@ fun NowPlayingScreen(
                     if (!hideVolumeBar) {
                         Spacer(
                             Modifier.height(
-                                if (densePortrait) 8.dp else 12.dp,
+                                if (densePortrait) 4.dp else 6.dp,
                             ),
                         )
 
@@ -3997,7 +3997,7 @@ fun NowPlayingScreen(
                     } else {
                         Spacer(
                             Modifier.height(
-                                if (densePortrait) 8.dp else 10.dp,
+                                if (densePortrait) 6.dp else 8.dp,
                             ),
                         )
                     }
@@ -4005,7 +4005,7 @@ fun NowPlayingScreen(
                     playerActions()
                     Spacer(
                         Modifier.height(
-                            if (densePortrait) 10.dp else 18.dp,
+                            if (densePortrait) 6.dp else 8.dp,
                         ),
                     )
                     }
