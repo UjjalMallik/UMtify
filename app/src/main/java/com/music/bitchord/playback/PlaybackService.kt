@@ -803,23 +803,14 @@ class PlaybackService : MediaLibraryService() {
         }
 
         isFadingOutToPause = true
+        PlaybackFadeController.fadeOut(durationMs = 240)
         var job: Job? = null
         job = scope.launch {
             try {
-                if (startVolume > 0f) {
-                    val steps = PAUSE_FADE_STEPS
-                    for (i in 1..steps) {
-                        if (player !== target) return@launch
-                        val fraction = 1f - (i.toFloat() / steps)
-                        target.volume = (startVolume * fraction).coerceIn(0f, 1f)
-                        delay(PAUSE_FADE_STEP_MS)
-                    }
-                    if (player !== target) return@launch
-                    target.volume = 0f
-                }
-                // Hold 0f briefly so AudioTrack's hardware buffer drains pure silence before pause.
-                delay(PAUSE_DRAIN_DELAY_MS)
+                // 240 ms sample-accurate raised-cosine fade-out + 120 ms silent buffer drain
+                delay(360L)
                 if (player === target) {
+                    target.volume = 0f
                     commitPause()
                 }
             } finally {
@@ -843,6 +834,12 @@ class PlaybackService : MediaLibraryService() {
         isFadingOutToPause = false
         playFadeJob?.cancel()
         playFadeJob = null
+
+        if (wasFadingOut) {
+            PlaybackFadeController.fadeIn(durationMs = 100)
+        } else {
+            PlaybackFadeController.startFromZeroAndFadeIn(durationMs = 90)
+        }
 
         if (crossfade?.isTransitioning() == true) {
             commitPlay()

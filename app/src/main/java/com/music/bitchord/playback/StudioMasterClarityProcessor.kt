@@ -26,6 +26,38 @@ object StudioMasterClarityController {
 }
 
 /**
+ * Lock-free sample-accurate raised-cosine fade envelope applied at the very end
+ * of [StudioMasterClarityProcessor] (even when Studio Master Clarity is OFF)
+ * for glitch-free, pop-free pause and resume from widgets, notifications, and UI.
+ */
+object PlaybackFadeController {
+    @Volatile
+    var targetGain: Float = 1f
+
+    @Volatile
+    var fadeDurationSamples: Int = 4_800
+
+    @Volatile
+    var resetToZero: Boolean = false
+
+    fun fadeOut(durationMs: Int = 240, sampleRateHz: Int = 48_000) {
+        fadeDurationSamples = ((sampleRateHz * durationMs) / 1000).coerceAtLeast(1)
+        targetGain = 0f
+    }
+
+    fun fadeIn(durationMs: Int = 100, sampleRateHz: Int = 48_000) {
+        fadeDurationSamples = ((sampleRateHz * durationMs) / 1000).coerceAtLeast(1)
+        targetGain = 1f
+    }
+
+    fun startFromZeroAndFadeIn(durationMs: Int = 90, sampleRateHz: Int = 48_000) {
+        resetToZero = true
+        fadeDurationSamples = ((sampleRateHz * durationMs) / 1000).coerceAtLeast(1)
+        targetGain = 1f
+    }
+}
+
+/**
  * Pure, zero-phase-smear, 64-bit internal precision DSP processor ("Studio Master Clarity").
  *
  * Supports `PCM_FLOAT`, `PCM_16BIT`, `PCM_24BIT`, and `PCM_32BIT` natively,
@@ -76,6 +108,12 @@ class StudioMasterClarityProcessor(
 
     // Fast xorshift32 PRNG state for TPDF dither on PCM_16BIT output
     private var ditherState: Int = 0x12345678
+
+    // Raised-cosine playback fade envelope state
+    private var currentFadeGain: Double = 1.0
+    private var fadeProgress: Double = 1.0
+    private var fadeStartGain: Double = 1.0
+    private var lastTargetGain: Float = 1f
 
     fun setEnabled(enable: Boolean) {
         StudioMasterClarityController.enabled = enable
@@ -134,9 +172,10 @@ class StudioMasterClarityProcessor(
         val liveEnabled = StudioMasterClarityController.enabled
         val targetMix = if (liveEnabled) 1f else 0f
 
-        // Bit-transparent 0.0 dB bypass when disabled and crossfade has settled
-        if (!liveEnabled && wetMix <= 0f) {
+        // Bit-transparent 0.0 dB bypass when disabled, crossfade settled, and fade envelope at 1.0
+        if (!liveEnabled && wetMix <= 0f && currentFadeGain >= 0.9999 && PlaybackFadeController.targetGain >= 0.9999f && !PlaybackFadeController.resetToZero) {
             wetMix = 0f
+            currentFadeGain = 1.0
             if (AudioBeatTelemetry.isListening) {
                 val bytesPerSample = when (pcmEncoding) {
                     C.ENCODING_PCM_16BIT -> 2
@@ -182,16 +221,48 @@ class StudioMasterClarityProcessor(
         }
     }
 
+    private fun stepFadeGain(): Double {
+        if (PlaybackFadeController.resetToZero) {
+            PlaybackFadeController.resetToZero = false
+            currentFadeGain = 0.0
+            fadeStartGain = 0.0
+            fadeProgress = 0.0
+            lastTargetGain = PlaybackFadeController.targetGain
+        }
+        val target = PlaybackFadeController.targetGain
+        if (target != lastTargetGain) {
+            lastTargetGain = target
+            fadeStartGain = currentFadeGain
+            fadeProgress = 0.0
+        }
+        val targetD = target.toDouble()
+        if (fadeProgress < 1.0) {
+            val step = 1.0 / PlaybackFadeController.fadeDurationSamples.coerceAtLeast(1)
+            fadeProgress = (fadeProgress + step).coerceAtMost(1.0)
+            val sCurve = 0.5 - 0.5 * cos(PI * fadeProgress)
+            currentFadeGain = fadeStartGain + (targetD - fadeStartGain) * sCurve
+        } else {
+            currentFadeGain = targetD
+        }
+        return currentFadeGain
+    }
+
     private fun processFrame(input: ByteBuffer, output: ByteBuffer, mix: Float, tapBeat: Boolean) {
+        val fadeGain = stepFadeGain()
         val mixD = mix.toDouble()
         if (channelCount == 2) {
             val dryL = readSample(input)
             val dryR = readSample(input)
             if (tapBeat) AudioBeatTelemetry.feedSample(0.5 * (dryL + dryR))
+            if (mixD <= 0.0) {
+                writeSample(output, dryL * fadeGain)
+                writeSample(output, dryR * fadeGain)
+                return
+            }
             val wetL = processChannelSample(dryL, 0) * HEADROOM_GAIN
             val wetR = processChannelSample(dryR, 1) * HEADROOM_GAIN
 
-            // Stereo-linked transparent peak protector only above 0.95
+            // Stereo-linked transparent peak protector only above 0.91
             val peak = max(abs(wetL), abs(wetR))
             val coeff = if (peak > limiterEnv) attackCoeff else releaseCoeff
             limiterEnv += coeff * (peak - limiterEnv)
@@ -207,12 +278,16 @@ class StudioMasterClarityProcessor(
 
             val finalL = softClip(wetL * gain)
             val finalR = softClip(wetR * gain)
-            writeSample(output, dryL + (finalL - dryL) * mixD)
-            writeSample(output, dryR + (finalR - dryR) * mixD)
+            writeSample(output, (dryL + (finalL - dryL) * mixD) * fadeGain)
+            writeSample(output, (dryR + (finalR - dryR) * mixD) * fadeGain)
         } else {
             for (ch in 0 until channelCount) {
                 val dry = readSample(input)
                 if (tapBeat && ch == 0) AudioBeatTelemetry.feedSample(dry)
+                if (mixD <= 0.0) {
+                    writeSample(output, dry * fadeGain)
+                    continue
+                }
                 val wet = processChannelSample(dry, ch) * HEADROOM_GAIN
                 val peak = abs(wet)
                 val coeff = if (peak > limiterEnv) attackCoeff else releaseCoeff
@@ -228,7 +303,7 @@ class StudioMasterClarityProcessor(
                 }
 
                 val finalSample = softClip(wet * gain)
-                writeSample(output, dry + (finalSample - dry) * mixD)
+                writeSample(output, (dry + (finalSample - dry) * mixD) * fadeGain)
             }
         }
     }
@@ -305,12 +380,12 @@ class StudioMasterClarityProcessor(
 
     private fun rebuildFilters() {
         val sr = sampleRateHz.toDouble().coerceAtLeast(8_000.0)
-        hpf = Array(channelCount) { Biquad().apply { setHighPass(sr, 24.0, 0.707) } }
-        antiBoom = Array(channelCount) { Biquad().apply { setPeaking(sr, 62.0, 1.0, 1.0) } }
-        deBox = Array(channelCount) { Biquad().apply { setPeaking(sr, 220.0, 1.15, -1.8) } }
-        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, 2_800.0, 0.85, 1.8) } }
-        detail = Array(channelCount) { Biquad().apply { setPeaking(sr, 6_000.0, 0.95, 1.6) } }
-        airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, 11_500.0, 0.7, 2.2) } }
+        hpf = Array(channelCount) { Biquad().apply { setHighPass(sr, 26.0, 0.707) } }
+        antiBoom = Array(channelCount) { Biquad().apply { setPeaking(sr, 60.0, 1.1, 0.8) } }
+        deBox = Array(channelCount) { Biquad().apply { setPeaking(sr, 235.0, 1.2, -2.2) } }
+        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, 3_000.0, 0.85, 2.0) } }
+        detail = Array(channelCount) { Biquad().apply { setPeaking(sr, 6_500.0, 1.0, 1.9) } }
+        airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, 12_000.0, 0.7, 2.6) } }
 
         attackCoeff = 1.0 - exp(-1.0 / (sr * 0.00025)) // 0.25 ms attack
         releaseCoeff = 1.0 - exp(-1.0 / (sr * 0.085))  // 85 ms release
@@ -380,8 +455,8 @@ class StudioMasterClarityProcessor(
     }
 
     private companion object {
-        val HEADROOM_GAIN = 10.0.pow(2.4 / 20.0) // +2.4 dB (~1.318x) Liquid Crystal makeup gain
-        const val LIMITER_THRESHOLD = 0.90
+        val HEADROOM_GAIN = 10.0.pow(2.2 / 20.0) // +2.2 dB (~1.288x) Crystal Clear makeup gain
+        const val LIMITER_THRESHOLD = 0.91
         const val LIMITER_CEILING = 0.985
     }
 }
