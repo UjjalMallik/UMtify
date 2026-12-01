@@ -2281,7 +2281,9 @@ fun NowPlayingScreen(
                 }
                 if (rotatingBg || beatFluid) {
                     val rawColors = rememberArtworkColors(remoteArt, canvasFrame).colors
-                    val palette = remember(rawColors) { buildSixColorLiquidPalette(rawColors) }
+                    val palette = remember(rawColors, art.loaded) {
+                        extractHueBucketPalette(canvasFrame, rawColors)
+                    }
                     var driftTime by remember { mutableFloatStateOf(0f) }
                     var beatPulse by remember { mutableFloatStateOf(0f) }
                     var beatVelocityBoost by remember { mutableFloatStateOf(0f) }
@@ -2299,21 +2301,21 @@ fun NowPlayingScreen(
                                 if (beatFluid) {
                                     val intensity = PlayerSettings.beatIntensity()
                                     val target = (intensity * 0.75f + PlayerSettings.bassEnergy() * 0.25f).coerceIn(0f, 1f)
-                                    val attack = 1f - kotlin.math.exp(-dt * 4.5f)
-                                    val decay = 1f - kotlin.math.exp(-dt * 1.8f)
+                                    val attack = 1f - kotlin.math.exp(-dt * 12f)
+                                    val decay = 1f - kotlin.math.exp(-dt * 4.5f)
                                     beatPulse += (target - beatPulse) * if (target > beatPulse) attack else decay
 
                                     cooldownSec = (cooldownSec - dt).coerceAtLeast(0f)
-                                    if (intensity > 0.30f && cooldownSec <= 0f) {
-                                        cooldownSec = 0.22f
-                                        beatVelocityBoost = (beatVelocityBoost + 2.6f).coerceAtMost(2.6f)
+                                    if (intensity > 0.45f && cooldownSec <= 0f) {
+                                        cooldownSec = 0.18f
+                                        beatVelocityBoost = 3.5f
                                         val nextA = ((activeZoneA + 1 + kotlin.random.Random.nextInt(4)) % 5) + 1
                                         val nextB = ((nextA + 1 + kotlin.random.Random.nextInt(3)) % 5) + 1
                                         activeZoneA = nextA
                                         activeZoneB = nextB
                                         zoneSurge = 1f
                                     } else {
-                                        beatVelocityBoost *= kotlin.math.exp(-dt * 2.8f)
+                                        beatVelocityBoost *= kotlin.math.exp(-dt * 4.5f)
                                         zoneSurge *= (1f - decay)
                                     }
                                 } else {
@@ -2329,64 +2331,83 @@ fun NowPlayingScreen(
                         }
                     }
 
+                    // 2 stacked, zoomed, saturated, blurred copies of the loaded cover artwork
+                    val satFilter = remember {
+                        androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+                            androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.65f) },
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blur(78.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                            .graphicsLayer { alpha = if (heroMode) 0.72f else 0.92f },
+                    ) {
+                        androidx.compose.foundation.Image(
+                            painter = art.painter,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            colorFilter = satFilter,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val s = 1.85f + beatPulse * 0.16f
+                                    scaleX = s
+                                    scaleY = s
+                                    rotationZ = (driftTime * 14f) % 360f
+                                },
+                        )
+                        androidx.compose.foundation.Image(
+                            painter = art.painter,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            colorFilter = satFilter,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = 0.58f
+                                    val s = 2.15f + beatPulse * 0.12f
+                                    scaleX = s
+                                    scaleY = s
+                                    rotationZ = (-driftTime * 11f + 45f) % 360f
+                                    translationX = kotlin.math.sin(driftTime * 0.21f) * 48f
+                                    translationY = kotlin.math.cos(driftTime * 0.17f) * 48f
+                                },
+                        )
+                    }
+
+                    // Hue-Bucket Accent Blooms & Beat-Synced Color Swirl
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
                             .blur(64.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
                             .graphicsLayer {
-                                alpha = if (heroMode) 0.78f else 1f
+                                alpha = if (heroMode) 0.55f else 0.75f
                             },
                     ) {
-                        val anchor = palette[0]
-                        // Rich jewel-tone diagonal linear gradient base (zero black/charcoal)
-                        drawRect(
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    anchor,
-                                    palette[1].copy(alpha = 0.45f),
-                                    palette[2].copy(alpha = 0.40f),
-                                    anchor,
-                                ),
-                                start = Offset(0f, 0f),
-                                end = Offset(size.width, size.height),
-                            ),
-                        )
-
-                        // 5 simultaneous luminous color pockets roaming edge-to-edge (0.05..0.95)
                         val freqsX = floatArrayOf(0.55f, 0.71f, 0.47f, 0.63f, 0.51f)
                         val freqsY = floatArrayOf(0.49f, 0.59f, 0.67f, 0.43f, 0.61f)
                         val phases = floatArrayOf(0.0f, 1.3f, 2.7f, 4.1f, 5.2f)
 
                         for (i in 1..5) {
                             val isSurging = beatFluid && (i == activeZoneA || i == activeZoneB)
-                            val localBoost = if (isSurging) zoneSurge else beatPulse * 0.40f
+                            val localBoost = if (isSurging) zoneSurge else beatPulse * 0.35f
                             val cx = size.width * (0.5f + 0.44f * kotlin.math.sin(driftTime * freqsX[i - 1] + phases[i - 1]) * kotlin.math.cos(driftTime * 0.27f + phases[i - 1]))
                             val cy = size.height * (0.5f + 0.44f * kotlin.math.cos(driftTime * freqsY[i - 1] + phases[i - 1]) * kotlin.math.sin(driftTime * 0.31f + phases[i - 1]))
-                            val r = size.width * (0.66f + 0.06f * (i % 3) + localBoost * 0.24f)
-                            val a = (0.60f + localBoost * 0.22f).coerceAtMost(0.88f)
+                            val r = size.width * (0.58f + 0.06f * (i % 3) + localBoost * 0.22f)
+                            val a = (0.45f + localBoost * 0.30f).coerceAtMost(0.85f)
                             val c = palette[i]
 
                             drawCircle(
                                 brush = Brush.radialGradient(
                                     0.0f to c.copy(alpha = a),
-                                    0.48f to c.copy(alpha = a * 0.52f),
+                                    0.48f to c.copy(alpha = a * 0.48f),
                                     1.0f to Color.Transparent,
                                     center = Offset(cx, cy),
                                     radius = r,
                                 ),
                                 radius = r,
                                 center = Offset(cx, cy),
-                            )
-
-                            // Organic flowing Bezier ribbon accent
-                            val ribbon = Path().apply {
-                                moveTo(cx - r * 0.65f, cy - r * 0.22f)
-                                quadraticTo(cx, cy + r * (0.38f + localBoost * 0.24f), cx + r * 0.68f, cy - r * 0.12f)
-                            }
-                            drawPath(
-                                path = ribbon,
-                                color = c.copy(alpha = (a * 0.50f).coerceAtMost(0.62f)),
-                                style = Stroke(width = r * 0.24f, cap = StrokeCap.Round),
                             )
                         }
                     }
@@ -4215,6 +4236,83 @@ private suspend fun AwaitPointerEventScope.dragQueueIn(
 }
 
 
+
+private fun extractHueBucketPalette(
+    bitmap: ImageBitmap?,
+    fallback: List<Color>,
+): List<Color> {
+    if (bitmap != null && bitmap.width > 0 && bitmap.height > 0) {
+        val pixels = bitmap.toPixelMap()
+        val bucketCount = FloatArray(12)
+        val bucketScore = FloatArray(12)
+        val bucketR = FloatArray(12)
+        val bucketG = FloatArray(12)
+        val bucketB = FloatArray(12)
+
+        val stepX = (bitmap.width / 48).coerceAtLeast(1)
+        val stepY = (bitmap.height / 48).coerceAtLeast(1)
+        var y = 0
+        while (y < bitmap.height) {
+            var x = 0
+            while (x < bitmap.width) {
+                val c = pixels[x, y]
+                val maxC = maxOf(c.red, c.green, c.blue)
+                val minC = minOf(c.red, c.green, c.blue)
+                val l = (maxC + minC) * 0.5f
+                val d = maxC - minC
+                val s = if (d == 0f) 0f else d / (1f - kotlin.math.abs(2f * l - 1f)).coerceAtLeast(0.001f)
+                if (s >= 0.25f && l in 0.10f..0.92f) {
+                    val rawHue = when {
+                        d == 0f -> 0f
+                        maxC == c.red -> ((c.green - c.blue) / d + (if (c.green < c.blue) 6f else 0f)) * 60f
+                        maxC == c.green -> ((c.blue - c.red) / d + 2f) * 60f
+                        else -> ((c.red - c.green) / d + 4f) * 60f
+                    }
+                    val bin = ((rawHue / 30f).toInt()).coerceIn(0, 11)
+                    val score = kotlin.math.pow(s.toDouble(), 2.4).toFloat() * (1f - kotlin.math.abs(l - 0.50f) * 1.4f).coerceAtLeast(0.1f)
+                    bucketCount[bin] += 1f
+                    bucketScore[bin] += score
+                    bucketR[bin] += c.red * score
+                    bucketG[bin] += c.green * score
+                    bucketB[bin] += c.blue * score
+                }
+                x += stepX
+            }
+            y += stepY
+        }
+
+        val ranked = (0 until 12)
+            .filter { bucketCount[it] > 0f }
+            .sortedByDescending { bucketScore[it] }
+        if (ranked.isNotEmpty()) {
+            val picked = ArrayList<Color>(5)
+            val pickedBins = ArrayList<Int>(5)
+            for (bin in ranked) {
+                if (picked.size >= 5) break
+                val farEnough = pickedBins.all { prev ->
+                    val diff = kotlin.math.abs(bin - prev)
+                    kotlin.math.min(diff, 12 - diff) >= 1
+                }
+                if (farEnough) {
+                    val w = bucketScore[bin].coerceAtLeast(0.001f)
+                    picked.add(
+                        Color(
+                            red = (bucketR[bin] / w).coerceIn(0.18f, 0.96f),
+                            green = (bucketG[bin] / w).coerceIn(0.18f, 0.96f),
+                            blue = (bucketB[bin] / w).coerceIn(0.18f, 0.96f),
+                            alpha = 1f,
+                        ),
+                    )
+                    pickedBins.add(bin)
+                }
+            }
+            if (picked.isNotEmpty()) {
+                return buildSixColorLiquidPalette(picked)
+            }
+        }
+    }
+    return buildSixColorLiquidPalette(fallback)
+}
 
 /**
  * Builds a 6-color liquid mesh palette from [source]:

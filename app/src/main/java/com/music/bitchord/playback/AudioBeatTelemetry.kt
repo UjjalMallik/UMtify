@@ -4,14 +4,13 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * Zero-permission, lock-free real-time bass & beat energy telemetry tapped
- * directly from the active PCM pipeline in [StudioMasterClarityProcessor].
+ * Zero-permission, lock-free real-time dual-band spectral-flux beat & bass detector
+ * tapped directly from the active PCM pipeline in [StudioMasterClarityProcessor].
  *
- * Uses an adaptive auto-gain peak tracker so both quiet AAC streams and loud
- * FLAC tracks produce punchy `beatIntensity` (0f..1f) spikes on every kick/bass hit.
+ * Uses a 2-pole low-pass (~140 Hz) for kick/sub-bass and a band-pass (140–500 Hz)
+ * for snare/punch with ultra-fast attack (18 ms) and crisp musical release (190 ms).
  *
- * When [isListening] is `false` (default when Beat-Synced Fluid Motion is OFF),
- * zero math or updates are performed.
+ * When [isListening] is `false`, zero math or updates are performed.
  */
 object AudioBeatTelemetry {
     @Volatile
@@ -37,42 +36,69 @@ object AudioBeatTelemetry {
     @Volatile
     var bassEnergy: Float = 0f
 
-    private var lpState: Double = 0.0
-    private var fastAvg: Double = 0.0
-    private var slowAvg: Double = 0.0
-    private var runningPeak: Double = 0.05
-    private var smoothedBeat: Double = 0.0
+    @Volatile
+    var midEnergy: Float = 0f
+
+    // 2-pole LPF (~140 Hz) state
+    private var lp1: Double = 0.0
+    private var lp2: Double = 0.0
+    // Mid-band (~140–500 Hz) state
+    private var lpMid: Double = 0.0
+
+    private var shortBassMean: Double = 0.001
+    private var shortPunchMean: Double = 0.001
+    private var runningPeak: Double = 0.04
+    private var smoothedKick: Double = 0.0
 
     fun feedSample(monoSample: Double) {
         if (!isListening) return
-        // 1-pole low-pass (~30–160 Hz sub-bass/kick)
-        lpState += 0.14 * (monoSample - lpState)
-        val energy = abs(lpState)
+        // 2-pole low-pass (~140 Hz at stride 8)
+        lp1 += 0.16 * (monoSample - lp1)
+        lp2 += 0.16 * (lp1 - lp2)
+        val instantBass = abs(lp2)
 
-        runningPeak = max(energy, runningPeak * 0.992).coerceAtLeast(0.02)
-        val normEnergy = (energy / runningPeak).coerceIn(0.0, 1.0)
+        // Band-pass (~140–500 Hz)
+        lpMid += 0.42 * (monoSample - lpMid)
+        val instantPunch = abs(lpMid - lp2)
 
-        fastAvg += 0.12 * (normEnergy - fastAvg)
-        slowAvg += 0.006 * (normEnergy - slowAvg)
+        runningPeak = max(instantBass, runningPeak * 0.996).coerceAtLeast(0.015)
+        val normBass = (instantBass / runningPeak).coerceIn(0.0, 1.0)
+        val normPunch = (instantPunch / runningPeak).coerceIn(0.0, 1.0)
 
-        val onset = ((fastAvg - slowAvg * 1.08) * 3.8).coerceIn(0.0, 1.0)
-        smoothedBeat = if (onset > smoothedBeat) {
-            smoothedBeat + 0.45 * (onset - smoothedBeat)
+        // ~200 ms rolling baseline
+        shortBassMean += 0.025 * (normBass - shortBassMean)
+        shortPunchMean += 0.025 * (normPunch - shortPunchMean)
+
+        val bassRatio = normBass / shortBassMean.coerceAtLeast(0.01)
+        val punchRatio = normPunch / shortPunchMean.coerceAtLeast(0.01)
+        val bestRatio = max(
+            if (bassRatio > 1.22) bassRatio else 0.0,
+            if (punchRatio > 1.30) punchRatio else 0.0,
+        )
+        val targetKick = if (bestRatio > 0.0) ((bestRatio - 1.15) / 0.75).coerceIn(0.0, 1.0) else 0.0
+
+        // Ultra-fast attack (~18 ms), crisp musical release (~190 ms)
+        smoothedKick = if (targetKick > smoothedKick) {
+            smoothedKick + 0.55 * (targetKick - smoothedKick)
         } else {
-            smoothedBeat * 0.92
+            smoothedKick * 0.91
         }
 
-        bassEnergy = fastAvg.coerceIn(0.0, 1.0).toFloat()
-        beatIntensity = smoothedBeat.coerceIn(0.0, 1.0).toFloat()
+        bassEnergy = normBass.toFloat()
+        midEnergy = normPunch.toFloat()
+        beatIntensity = smoothedKick.coerceIn(0.0, 1.0).toFloat()
     }
 
     fun reset() {
-        lpState = 0.0
-        fastAvg = 0.0
-        slowAvg = 0.0
-        runningPeak = 0.05
-        smoothedBeat = 0.0
+        lp1 = 0.0
+        lp2 = 0.0
+        lpMid = 0.0
+        shortBassMean = 0.001
+        shortPunchMean = 0.001
+        runningPeak = 0.04
+        smoothedKick = 0.0
         beatIntensity = 0f
         bassEnergy = 0f
+        midEnergy = 0f
     }
 }
