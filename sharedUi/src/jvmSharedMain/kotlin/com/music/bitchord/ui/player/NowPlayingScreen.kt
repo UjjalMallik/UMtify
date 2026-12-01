@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -87,6 +88,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.material3.Text
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
@@ -2276,7 +2278,7 @@ fun NowPlayingScreen(
                     onDispose { PlayerSettings.setBeatTelemetryListening(false) }
                 }
                 if (rotatingBg || beatFluid) {
-                    val fluidColors = rememberArtworkColors(remoteArt, canvasFrame)
+                    val fluidColors = rememberArtworkColors(remoteArt, canvasFrame).colors
                     var orbitAngle by remember { mutableFloatStateOf(0f) }
                     var beatPulse by remember { mutableFloatStateOf(0f) }
                     LaunchedEffect(rotatingBg, beatFluid) {
