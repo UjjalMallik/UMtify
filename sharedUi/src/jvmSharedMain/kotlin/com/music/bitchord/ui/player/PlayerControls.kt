@@ -386,22 +386,38 @@ private fun StyledSeekBar(
                 "HEARTBEAT_MONITOR" -> {
                     drawLine(trackColor, Offset(splitX, cy), Offset(size.width, cy), strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
                     val ecg = Path().apply { moveTo(0f, cy) }
-                    val cycleW = 44.dp.toPx()
-                    val amp = if (isPlaying) (0.35f + ecgPulse * 0.85f) * 9.dp.toPx() else 0f
-                    var x = 0f
-                    while (x <= splitX) {
-                        val u = (x % cycleW) / cycleW
-                        val yOff = when {
-                            u in 0.12f..0.22f -> -0.18f * amp * kotlin.math.sin(((u - 0.12f) / 0.10f) * kotlin.math.PI.toFloat())
-                            u in 0.30f..0.35f -> 0.22f * amp * ((u - 0.30f) / 0.05f)
-                            u in 0.35f..0.41f -> 0.22f * amp - 1.22f * amp * ((u - 0.35f) / 0.06f)
-                            u in 0.41f..0.47f -> -1.0f * amp + 1.38f * amp * ((u - 0.41f) / 0.06f)
-                            u in 0.47f..0.52f -> 0.38f * amp * (1f - (u - 0.47f) / 0.05f)
-                            u in 0.62f..0.76f -> -0.26f * amp * kotlin.math.sin(((u - 0.62f) / 0.14f) * kotlin.math.PI.toFloat())
-                            else -> 0f
+                    val baseAmp = if (isPlaying) (0.45f + ecgPulse * 0.80f) * 9.5.dp.toPx() else 0f
+                    var cursorX = 0f
+                    var beatIdx = 0
+                    while (cursorX < splitX) {
+                        // Deterministic pseudo-random per-beat morphology & spacing
+                        val h1 = ((beatIdx * 1103515245 + 12345) ushr 16) and 0xFF
+                        val h2 = ((beatIdx * 214013 + 2531011) ushr 16) and 0xFF
+                        val gapScale = 0.65f + (h1 / 255f) * 0.90f
+                        val clusterW = (36.dp.toPx() * gapScale).coerceAtLeast(22.dp.toPx())
+                        val rScale = 0.42f + (h2 / 255f) * 0.58f
+                        val isDoubleBeat = (h1 % 5 == 0)
+                        val amp = baseAmp * rScale * (0.82f + 0.18f * kotlin.math.sin(phase * 0.8f + beatIdx))
+
+                        val p1 = cursorX + clusterW * 0.15f
+                        val qX = cursorX + clusterW * 0.30f
+                        val rX = cursorX + clusterW * 0.36f
+                        val sX = cursorX + clusterW * 0.43f
+                        val tX = cursorX + clusterW * 0.60f
+                        val endX = (cursorX + clusterW).coerceAtMost(splitX)
+
+                        if (p1 <= splitX) ecg.lineTo(p1, cy - amp * 0.16f)
+                        if (qX <= splitX) ecg.lineTo(qX, cy + amp * 0.22f)
+                        if (rX <= splitX) ecg.lineTo(rX, cy - amp)
+                        if (sX <= splitX) ecg.lineTo(sX, cy + amp * 0.36f)
+                        if (tX <= splitX) ecg.lineTo(tX, cy - amp * 0.24f)
+                        if (isDoubleBeat && cursorX + clusterW * 0.78f <= splitX) {
+                            ecg.lineTo(cursorX + clusterW * 0.74f, cy - amp * 0.62f)
+                            ecg.lineTo(cursorX + clusterW * 0.80f, cy + amp * 0.25f)
                         }
-                        ecg.lineTo(x, cy + yOff)
-                        x += 2f
+                        ecg.lineTo(endX, cy)
+                        cursorX += clusterW
+                        beatIdx++
                     }
                     drawPath(ecg, color = activeColor.copy(alpha = 0.28f), style = Stroke(width = 5.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                     drawPath(ecg, color = activeColor, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))

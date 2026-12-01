@@ -2278,14 +2278,13 @@ fun NowPlayingScreen(
                     onDispose { PlayerSettings.setBeatTelemetryListening(false) }
                 }
                 if (rotatingBg || beatFluid) {
-                    val fluidColors = rememberArtworkColors(remoteArt, canvasFrame).colors
+                    val rawColors = rememberArtworkColors(remoteArt, canvasFrame).colors
+                    val palette = remember(rawColors) { buildSixColorLiquidPalette(rawColors) }
                     var driftTime by remember { mutableFloatStateOf(0f) }
                     var beatPulse by remember { mutableFloatStateOf(0f) }
-                    var bloomTargetX by remember { mutableFloatStateOf(0.8f) }
-                    var bloomTargetY by remember { mutableFloatStateOf(0.25f) }
-                    var bloomX by remember { mutableFloatStateOf(0.8f) }
-                    var bloomY by remember { mutableFloatStateOf(0.25f) }
-                    var bloomColorIdx by remember { mutableIntStateOf(0) }
+                    var activeZoneA by remember { mutableIntStateOf(1) }
+                    var activeZoneB by remember { mutableIntStateOf(3) }
+                    var zoneSurge by remember { mutableFloatStateOf(0f) }
                     var cooldownSec by remember { mutableFloatStateOf(0f) }
 
                     LaunchedEffect(rotatingBg, beatFluid) {
@@ -2296,93 +2295,84 @@ fun NowPlayingScreen(
                                 lastNanos = nanos
                                 if (beatFluid) {
                                     val target = (PlayerSettings.beatIntensity() * 0.75f + PlayerSettings.bassEnergy() * 0.25f).coerceIn(0f, 1f)
-                                    beatPulse += (target - beatPulse) * (1f - kotlin.math.exp(-dt * 10f))
+                                    val attack = 1f - kotlin.math.exp(-dt * 4.5f)
+                                    val decay = 1f - kotlin.math.exp(-dt * 1.8f)
+                                    beatPulse += (target - beatPulse) * if (target > beatPulse) attack else decay
+
                                     cooldownSec = (cooldownSec - dt).coerceAtLeast(0f)
-                                    if (PlayerSettings.beatIntensity() > 0.42f && cooldownSec <= 0f) {
-                                        cooldownSec = 0.26f
-                                        bloomTargetX = if (kotlin.random.Random.nextBoolean()) 0.1f + kotlin.random.Random.nextFloat() * 0.25f else 0.65f + kotlin.random.Random.nextFloat() * 0.25f
-                                        bloomTargetY = 0.15f + kotlin.random.Random.nextFloat() * 0.70f
-                                        bloomColorIdx = (bloomColorIdx + 1 + kotlin.random.Random.nextInt(2)) % 4
+                                    if (PlayerSettings.beatIntensity() > 0.38f && cooldownSec <= 0f) {
+                                        cooldownSec = 0.22f
+                                        val nextA = ((activeZoneA + 1 + kotlin.random.Random.nextInt(4)) % 5) + 1
+                                        val nextB = ((nextA + 1 + kotlin.random.Random.nextInt(3)) % 5) + 1
+                                        activeZoneA = nextA
+                                        activeZoneB = nextB
+                                        zoneSurge = 1f
+                                    } else {
+                                        zoneSurge *= (1f - decay)
                                     }
-                                    val ease = 1f - kotlin.math.exp(-dt * 3.2f)
-                                    bloomX += (bloomTargetX - bloomX) * ease
-                                    bloomY += (bloomTargetY - bloomY) * ease
                                 } else {
                                     beatPulse = 0f
+                                    zoneSurge = 0f
                                 }
                                 if (rotatingBg || beatFluid) {
-                                    driftTime += dt * (1f + beatPulse * 0.9f)
+                                    driftTime += dt * (1f + beatPulse * 0.65f)
                                 }
                             }
                         }
                     }
+
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
+                            .blur(54.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
                             .graphicsLayer {
-                                alpha = if (heroMode) (0.46f + beatPulse * 0.26f).coerceAtMost(0.82f) else (0.86f + beatPulse * 0.14f).coerceAtMost(1f)
+                                alpha = if (heroMode) 0.72f else 1f
                             },
                     ) {
-                        val c1 = fluidColors.firstOrNull() ?: Color(0xFF4F2CD9)
-                        val c2 = fluidColors.getOrNull(1) ?: Color(0xFFE05688)
-                        val c3 = fluidColors.getOrNull(2) ?: Color(0xFFFF9A5A)
-                        val c4 = fluidColors.getOrNull(3) ?: c1
-                        val palette = listOf(c1, c2, c3, c4)
-                        val maxDim = kotlin.math.max(size.width, size.height)
-
-                        // Base seamless diagonal atmospheric wash
+                        val anchor = palette[0]
+                        // Deep dark anchor base so backdrop never washes out to a flat solid color
                         drawRect(
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    c1.copy(alpha = 0.42f),
-                                    c2.copy(alpha = 0.34f),
-                                    c3.copy(alpha = 0.28f),
-                                ),
-                                start = Offset(0f, 0f),
-                                end = Offset(size.width, size.height),
+                            brush = Brush.verticalGradient(
+                                colors = listOf(anchor, anchor.copy(alpha = 0.95f), Color.Black.copy(alpha = 0.92f)),
                             ),
                         )
 
-                        // 4 ultra-wide, ultra-soft diffused color washes (no round disc edges)
-                        val rWide = maxDim * (1.45f + beatPulse * 0.25f)
-                        fun drawWash(color: Color, cx: Float, cy: Float, radius: Float, baseAlpha: Float) {
-                            val a = (baseAlpha + beatPulse * 0.18f).coerceAtMost(0.85f)
+                        // 5 simultaneous localized color pockets (moderate radii 0.40f..0.60f, zero full-screen floods)
+                        val freqsX = floatArrayOf(0.23f, 0.29f, 0.19f, 0.31f, 0.17f)
+                        val freqsY = floatArrayOf(0.19f, 0.23f, 0.27f, 0.17f, 0.29f)
+                        val phases = floatArrayOf(0.0f, 1.3f, 2.7f, 4.1f, 5.2f)
+
+                        for (i in 1..5) {
+                            val isSurging = beatFluid && (i == activeZoneA || i == activeZoneB)
+                            val localBoost = if (isSurging) zoneSurge else beatPulse * 0.35f
+                            val cx = size.width * (0.5f + 0.38f * kotlin.math.sin(driftTime * freqsX[i - 1] + phases[i - 1]) * kotlin.math.cos(driftTime * 0.13f + phases[i - 1]))
+                            val cy = size.height * (0.5f + 0.38f * kotlin.math.cos(driftTime * freqsY[i - 1] + phases[i - 1]) * kotlin.math.sin(driftTime * 0.15f + phases[i - 1]))
+                            val r = size.width * (0.44f + 0.04f * (i % 3) + localBoost * 0.14f)
+                            val a = (0.48f + localBoost * 0.24f).coerceAtMost(0.82f)
+                            val c = palette[i]
+
                             drawCircle(
                                 brush = Brush.radialGradient(
-                                    0.0f to color.copy(alpha = a),
-                                    0.35f to color.copy(alpha = a * 0.48f),
-                                    0.70f to color.copy(alpha = a * 0.14f),
+                                    0.0f to c.copy(alpha = a),
+                                    0.45f to c.copy(alpha = a * 0.45f),
                                     1.0f to Color.Transparent,
                                     center = Offset(cx, cy),
-                                    radius = radius,
+                                    radius = r,
                                 ),
-                                radius = radius,
+                                radius = r,
                                 center = Offset(cx, cy),
                             )
-                        }
 
-                        val x1 = size.width * (0.5f + 0.45f * kotlin.math.sin(driftTime * 0.23f) * kotlin.math.cos(driftTime * 0.17f))
-                        val y1 = size.height * (0.5f + 0.45f * kotlin.math.cos(driftTime * 0.19f) * kotlin.math.sin(driftTime * 0.31f))
-                        drawWash(c1, x1, y1, rWide, 0.55f)
-
-                        val x2 = size.width * (0.5f - 0.45f * kotlin.math.sin(driftTime * 0.29f + 1.3f) * kotlin.math.cos(driftTime * 0.13f))
-                        val y2 = size.height * (0.5f - 0.45f * kotlin.math.cos(driftTime * 0.21f + 0.7f) * kotlin.math.sin(driftTime * 0.27f))
-                        drawWash(c2, x2, y2, rWide * 1.1f, 0.50f)
-
-                        val x3 = size.width * (0.5f + 0.42f * kotlin.math.cos(driftTime * 0.18f + 2.1f))
-                        val y3 = size.height * (0.5f + 0.42f * kotlin.math.sin(driftTime * 0.24f + 1.1f))
-                        drawWash(c3, x3, y3, rWide * 0.95f, 0.42f)
-
-                        if (beatFluid) {
-                            drawWash(
-                                palette[bloomColorIdx],
-                                size.width * bloomX,
-                                size.height * bloomY,
-                                rWide * (1.15f + beatPulse * 0.35f),
-                                0.35f + beatPulse * 0.28f,
+                            // Organic flowing Bezier ribbon accent
+                            val ribbon = Path().apply {
+                                moveTo(cx - r * 0.6f, cy - r * 0.2f)
+                                quadraticTo(cx, cy + r * (0.35f + localBoost * 0.2f), cx + r * 0.65f, cy - r * 0.1f)
+                            }
+                            drawPath(
+                                path = ribbon,
+                                color = c.copy(alpha = (a * 0.45f).coerceAtMost(0.55f)),
+                                style = Stroke(width = r * 0.22f, cap = StrokeCap.Round),
                             )
-                        } else {
-                            drawWash(c4, size.width * 0.25f, size.height * 0.75f, rWide, 0.38f)
                         }
                     }
                 }
@@ -4210,3 +4200,41 @@ private suspend fun AwaitPointerEventScope.dragQueueIn(
 }
 
 
+
+/**
+ * Builds a 6-color liquid mesh palette from [source]:
+ *  - Index 0: Deep dark anchor (lightness ~0.09) so the backdrop always has depth & contrast.
+ *  - Indices 1..5: 5 distinct luminous colors (derived harmoniously if [source] has fewer).
+ */
+private fun buildSixColorLiquidPalette(source: List<Color>): List<Color> {
+    val base = source.ifEmpty {
+        listOf(
+            Color(0xFF1E2A78),
+            Color(0xFFD7263D),
+            Color(0xFFF46036),
+            Color(0xFF2E294E),
+            Color(0xFF1B998B),
+        )
+    }
+    val first = base.first()
+    val anchor = Color(
+        red = (first.red * 0.22f).coerceIn(0.03f, 0.14f),
+        green = (first.green * 0.22f).coerceIn(0.03f, 0.14f),
+        blue = (first.blue * 0.22f).coerceIn(0.03f, 0.16f),
+        alpha = 1f,
+    )
+    val pockets = ArrayList<Color>(5)
+    for (i in 0 until 5) {
+        val c = base[i % base.size]
+        val boost = if (i >= base.size) 0.14f * (i - base.size + 1) else 0f
+        pockets.add(
+            Color(
+                red = (c.red * 1.12f + boost).coerceIn(0.12f, 0.95f),
+                green = (c.green * 1.12f + boost * 0.6f).coerceIn(0.12f, 0.95f),
+                blue = (c.blue * 1.12f + boost * 0.9f).coerceIn(0.12f, 0.95f),
+                alpha = 1f,
+            ),
+        )
+    }
+    return listOf(anchor) + pockets
+}
