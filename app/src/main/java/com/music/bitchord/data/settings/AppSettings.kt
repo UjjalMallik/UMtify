@@ -1350,19 +1350,77 @@ object AppSettings {
     }
 
     fun setDolbyAtmos(value: Boolean) {
+        if (value && studioMasterClarity.value) {
+            com.music.bitchord.playback.StudioMasterClarityController.enabled = false
+            studioMasterClarity.value = false
+            prefs.edit()
+                .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
+                .putBoolean("clarity_snapshot_active", false)
+                .apply()
+        }
         dolbyAtmos.value = value
         prefs.edit().putBoolean(KEY_DOLBY_ATMOS, value).apply()
     }
 
     fun setSpatialAudio(value: Boolean) {
+        if (value && studioMasterClarity.value) {
+            com.music.bitchord.playback.StudioMasterClarityController.enabled = false
+            studioMasterClarity.value = false
+            prefs.edit()
+                .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
+                .putBoolean("clarity_snapshot_active", false)
+                .apply()
+        }
         spatialAudio.value = value
         prefs.edit().putBoolean(KEY_SPATIAL_AUDIO, value).apply()
     }
 
     fun setStudioMasterClarity(value: Boolean) {
-        com.music.bitchord.playback.StudioMasterClarityController.enabled = value
-        studioMasterClarity.value = value
-        prefs.edit().putBoolean(KEY_STUDIO_MASTER_CLARITY, value).apply()
+        if (value) {
+            val prevAtmos = dolbyAtmos.value
+            val prevSpatial = spatialAudio.value
+            val prevLoudness = loudnessNormalization.value
+            val prevSkip = skipSilence.value
+            prefs.edit()
+                .putBoolean("clarity_snapshot_active", true)
+                .putBoolean("clarity_snap_dolby_atmos", prevAtmos)
+                .putBoolean("clarity_snap_spatial_audio", prevSpatial)
+                .putBoolean("clarity_snap_loudness_norm", prevLoudness)
+                .putBoolean("clarity_snap_skip_silence", prevSkip)
+                .putBoolean(KEY_DOLBY_ATMOS, false)
+                .putBoolean(KEY_SPATIAL_AUDIO, false)
+                .putBoolean(KEY_LOUDNESS_NORMALIZATION, false)
+                .putBoolean(KEY_SKIP_SILENCE, false)
+                .putBoolean(KEY_STUDIO_MASTER_CLARITY, true)
+                .apply()
+            dolbyAtmos.value = false
+            spatialAudio.value = false
+            loudnessNormalization.value = false
+            skipSilence.value = false
+            com.music.bitchord.playback.StudioMasterClarityController.enabled = true
+            studioMasterClarity.value = true
+        } else {
+            com.music.bitchord.playback.StudioMasterClarityController.enabled = false
+            studioMasterClarity.value = false
+            val editor = prefs.edit().putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
+            if (prefs.getBoolean("clarity_snapshot_active", false)) {
+                val restoreAtmos = prefs.getBoolean("clarity_snap_dolby_atmos", false)
+                val restoreSpatial = prefs.getBoolean("clarity_snap_spatial_audio", false)
+                val restoreLoudness = prefs.getBoolean("clarity_snap_loudness_norm", false)
+                val restoreSkip = prefs.getBoolean("clarity_snap_skip_silence", false)
+                editor
+                    .putBoolean("clarity_snapshot_active", false)
+                    .putBoolean(KEY_DOLBY_ATMOS, restoreAtmos)
+                    .putBoolean(KEY_SPATIAL_AUDIO, restoreSpatial)
+                    .putBoolean(KEY_LOUDNESS_NORMALIZATION, restoreLoudness)
+                    .putBoolean(KEY_SKIP_SILENCE, restoreSkip)
+                dolbyAtmos.value = restoreAtmos
+                spatialAudio.value = restoreSpatial
+                loudnessNormalization.value = restoreLoudness
+                skipSilence.value = restoreSkip
+            }
+            editor.apply()
+        }
     }
 
     fun setSurround3d(value: Boolean) {

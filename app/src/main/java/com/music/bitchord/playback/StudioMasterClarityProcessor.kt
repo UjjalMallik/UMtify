@@ -28,21 +28,24 @@ object StudioMasterClarityController {
 /**
  * Mastering-grade 64-bit internal precision DSP processor ("Studio Master Clarity").
  *
- * Signal chain (when enabled):
- *  1. 28 Hz 12 dB/oct high-pass (Q = 0.707) — subsonic protection.
- *  2. 65 Hz bell boost (+1.2 dB, Q = 0.9) — tight, controlled low-end punch.
- *  3. 260 Hz bell cut (-1.8 dB, Q = 1.1) — de-mud / unveil filter.
- *  4. 2.8 kHz bell boost (+1.8 dB, Q = 0.85) — crystal vocal & instrument presence.
- *  5. 5.5 kHz bell boost (+1.4 dB, Q = 1.0) — crisp detail lift.
- *  6. 11.0 kHz high-shelf (+2.4 dB, Q = 0.7) — airy studio shimmer.
- *  7. Natural stereo openness (stereo only): 300 Hz high-pass on Side (L - R) with 1.12x HF width.
- *  8. +1.8 dB clean makeup gain + stereo-linked smooth envelope peak limiter
- *     (0.4 ms attack, 65 ms release, 0.88 threshold, 0.96 ceiling) + tanh safety soft-clipper.
+ * Supports `PCM_FLOAT`, `PCM_16BIT`, `PCM_24BIT`, and `PCM_32BIT` natively,
+ * returning `inputAudioFormat` unchanged so `DefaultAudioSink` / `AudioTrack`
+ * never drops or bypasses the processor on any Android or Bluetooth device.
  *
- * [isActive] always returns `true` for valid PCM_16BIT / PCM_FLOAT formats so
- * `DefaultAudioSink` never drops the processor from the live pipeline. When
- * disabled and `wetMix == 0f`, audio is copied straight through untouched (0 dB
- * bit-transparent bypass), with a click-free ~20 ms crossfade on toggle.
+ * Signal chain (when enabled):
+ *  1. 28 Hz 12 dB/oct high-pass (Q = 0.707) — clears subsonic rumble.
+ *  2. 60 Hz bell boost (+1.5 dB, Q = 1.0) — tight, defined low-end punch.
+ *  3. 240 Hz bell cut (-2.2 dB, Q = 1.15) — lifts low-mid muddiness.
+ *  4. 2.6 kHz bell boost (+2.2 dB, Q = 0.85) — vocal presence.
+ *  5. 5.8 kHz bell boost (+2.0 dB, Q = 0.95) — crisp instrument detail.
+ *  6. 11.5 kHz high-shelf (+2.8 dB, Q = 0.7) — airy studio shimmer.
+ *  7. Natural stereo openness (stereo only): 350 Hz high-pass on Side (L - R) with 1.12x HF width.
+ *  8. +2.2 dB clean makeup gain + stereo-linked smooth envelope peak limiter
+ *     (0.3 ms attack, 70 ms release, 0.86 threshold, 0.97 ceiling) + tanh safety soft-clipper.
+ *
+ * [isActive] always returns `true` for supported PCM formats. When disabled and
+ * `wetMix == 0f`, audio is copied verbatim (0.0 dB bit-transparent bypass), with
+ * a click-free ~25 ms crossfade on toggle.
  */
 @UnstableApi
 class StudioMasterClarityProcessor(
@@ -58,7 +61,7 @@ class StudioMasterClarityProcessor(
 
     private var sampleRateHz: Int = 48_000
     private var channelCount: Int = 2
-    private var isFloatPcm: Boolean = true
+    private var pcmEncoding: Int = C.ENCODING_PCM_FLOAT
 
     private var hpf: Array<Biquad> = emptyArray()
     private var lowPunch: Array<Biquad> = emptyArray()
@@ -84,7 +87,11 @@ class StudioMasterClarityProcessor(
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val encoding = inputAudioFormat.encoding
-        if (encoding != C.ENCODING_PCM_FLOAT && encoding != C.ENCODING_PCM_16BIT) {
+        if (encoding != C.ENCODING_PCM_FLOAT &&
+            encoding != C.ENCODING_PCM_16BIT &&
+            encoding != C.ENCODING_PCM_24BIT &&
+            encoding != C.ENCODING_PCM_32BIT
+        ) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         if (inputAudioFormat.channelCount <= 0 || inputAudioFormat.sampleRate <= 0) {
@@ -92,8 +99,8 @@ class StudioMasterClarityProcessor(
         }
         sampleRateHz = inputAudioFormat.sampleRate
         channelCount = inputAudioFormat.channelCount
-        isFloatPcm = encoding == C.ENCODING_PCM_FLOAT
-        wetStep = 1f / (sampleRateHz * 0.02f).coerceAtLeast(1f)
+        pcmEncoding = encoding
+        wetStep = 1f / (sampleRateHz * 0.025f).coerceAtLeast(1f)
         rebuildFilters()
         return inputAudioFormat
     }
@@ -131,7 +138,7 @@ class StudioMasterClarityProcessor(
         val liveEnabled = StudioMasterClarityController.enabled
         val targetMix = if (liveEnabled) 1f else 0f
 
-        // Bit-transparent 0 dB bypass when disabled and crossfade has settled
+        // Bit-transparent 0.0 dB bypass when disabled and crossfade has settled
         if (!liveEnabled && wetMix <= 0f) {
             wetMix = 0f
             out.put(inputBuffer)
@@ -139,18 +146,15 @@ class StudioMasterClarityProcessor(
             return
         }
 
-        if (isFloatPcm) {
-            val frameCount = remaining / (4 * channelCount)
-            for (frame in 0 until frameCount) {
-                wetMix = stepMix(wetMix, targetMix)
-                processFrameFloat(inputBuffer, out, wetMix)
-            }
-        } else {
-            val frameCount = remaining / (2 * channelCount)
-            for (frame in 0 until frameCount) {
-                wetMix = stepMix(wetMix, targetMix)
-                processFramePcm16(inputBuffer, out, wetMix)
-            }
+        val bytesPerSample = when (pcmEncoding) {
+            C.ENCODING_PCM_16BIT -> 2
+            C.ENCODING_PCM_24BIT -> 3
+            else -> 4 // PCM_FLOAT and PCM_32BIT
+        }
+        val frameCount = remaining / (bytesPerSample * channelCount)
+        for (frame in 0 until frameCount) {
+            wetMix = stepMix(wetMix, targetMix)
+            processFrame(inputBuffer, out, wetMix)
         }
         out.flip()
     }
@@ -164,37 +168,49 @@ class StudioMasterClarityProcessor(
         }
     }
 
-    private fun processFrameFloat(input: ByteBuffer, output: ByteBuffer, mix: Float) {
+    private fun processFrame(input: ByteBuffer, output: ByteBuffer, mix: Float) {
+        val mixD = mix.toDouble()
         if (channelCount == 2) {
-            val dryL = input.getFloat()
-            val dryR = input.getFloat()
-            val (wetL, wetR) = processStereoSample(dryL.toDouble(), dryR.toDouble())
-            output.putFloat(dryL + (wetL.toFloat() - dryL) * mix)
-            output.putFloat(dryR + (wetR.toFloat() - dryR) * mix)
+            val dryL = readSample(input)
+            val dryR = readSample(input)
+            val (wetL, wetR) = processStereoSample(dryL, dryR)
+            writeSample(output, dryL + (wetL - dryL) * mixD)
+            writeSample(output, dryR + (wetR - dryR) * mixD)
         } else {
             for (ch in 0 until channelCount) {
-                val dry = input.getFloat()
-                val wet = processMonoSample(dry.toDouble(), ch)
-                output.putFloat(dry + (wet.toFloat() - dry) * mix)
+                val dry = readSample(input)
+                val wet = processMonoSample(dry, ch)
+                writeSample(output, dry + (wet - dry) * mixD)
             }
         }
     }
 
-    private fun processFramePcm16(input: ByteBuffer, output: ByteBuffer, mix: Float) {
-        if (channelCount == 2) {
-            val dryL = input.getShort() / 32768.0
-            val dryR = input.getShort() / 32768.0
-            val (wetL, wetR) = processStereoSample(dryL, dryR)
-            val outL = dryL + (wetL - dryL) * mix.toDouble()
-            val outR = dryR + (wetR - dryR) * mix.toDouble()
-            output.putShort(floatToPcm16WithTpdfDither(outL))
-            output.putShort(floatToPcm16WithTpdfDither(outR))
-        } else {
-            for (ch in 0 until channelCount) {
-                val dry = input.getShort() / 32768.0
-                val wet = processMonoSample(dry, ch)
-                val out = dry + (wet - dry) * mix.toDouble()
-                output.putShort(floatToPcm16WithTpdfDither(out))
+    private fun readSample(input: ByteBuffer): Double = when (pcmEncoding) {
+        C.ENCODING_PCM_FLOAT -> input.getFloat().toDouble()
+        C.ENCODING_PCM_16BIT -> input.getShort() / 32768.0
+        C.ENCODING_PCM_24BIT -> {
+            val b0 = input.get().toInt() and 0xFF
+            val b1 = input.get().toInt() and 0xFF
+            val b2 = input.get().toInt() // signed high byte
+            ((b2 shl 16) or (b1 shl 8) or b0) / 8388608.0
+        }
+        C.ENCODING_PCM_32BIT -> input.getInt() / 2147483648.0
+        else -> 0.0
+    }
+
+    private fun writeSample(output: ByteBuffer, sample: Double) {
+        when (pcmEncoding) {
+            C.ENCODING_PCM_FLOAT -> output.putFloat(sample.toFloat())
+            C.ENCODING_PCM_16BIT -> output.putShort(floatToPcm16WithTpdfDither(sample))
+            C.ENCODING_PCM_24BIT -> {
+                val v = (sample.coerceIn(-1.0, 1.0) * 8388607.0).toInt().coerceIn(-8388608, 8388607)
+                output.put((v and 0xFF).toByte())
+                output.put(((v ushr 8) and 0xFF).toByte())
+                output.put(((v ushr 16) and 0xFF).toByte())
+            }
+            C.ENCODING_PCM_32BIT -> {
+                val v = (sample.coerceIn(-1.0, 1.0) * 2147483647.0).toInt()
+                output.putInt(v)
             }
         }
     }
@@ -218,7 +234,7 @@ class StudioMasterClarityProcessor(
         l = airShelf[0].process(l)
         r = airShelf[1].process(r)
 
-        // Natural stereo openness: keep bass <300 Hz centered, widen HF side by 1.12x
+        // Natural stereo openness: keep bass <350 Hz centered, widen HF side by 1.12x
         val mid = 0.5 * (l + r)
         val side = 0.5 * (l - r)
         val sideHigh = sideHpf.process(side)
@@ -237,7 +253,6 @@ class StudioMasterClarityProcessor(
         if (limiterEnv > LIMITER_THRESHOLD) {
             gain = LIMITER_THRESHOLD / limiterEnv
         }
-        // Hard-ceiling guard
         val postPeak = peak * gain
         if (postPeak > LIMITER_CEILING) {
             gain *= LIMITER_CEILING / postPeak
@@ -272,7 +287,7 @@ class StudioMasterClarityProcessor(
     }
 
     /**
-     * Gentle tanh safety soft-clipper above [LIMITER_CEILING] (0.96) so peaks
+     * Gentle tanh safety soft-clipper above [LIMITER_CEILING] (0.97) so peaks
      * never hard-clip or crackle even at 100% volume.
      */
     private fun softClip(x: Double): Double {
@@ -304,15 +319,15 @@ class StudioMasterClarityProcessor(
     private fun rebuildFilters() {
         val sr = sampleRateHz.toDouble().coerceAtLeast(8_000.0)
         hpf = Array(channelCount) { Biquad().apply { setHighPass(sr, 28.0, 0.707) } }
-        lowPunch = Array(channelCount) { Biquad().apply { setPeaking(sr, 65.0, 0.9, 1.2) } }
-        deMud = Array(channelCount) { Biquad().apply { setPeaking(sr, 260.0, 1.1, -1.8) } }
-        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, 2_800.0, 0.85, 1.8) } }
-        detail = Array(channelCount) { Biquad().apply { setPeaking(sr, 5_500.0, 1.0, 1.4) } }
-        airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, 11_000.0, 0.7, 2.4) } }
-        sideHpf = Biquad().apply { setHighPass(sr, 300.0, 0.707) }
+        lowPunch = Array(channelCount) { Biquad().apply { setPeaking(sr, 60.0, 1.0, 1.5) } }
+        deMud = Array(channelCount) { Biquad().apply { setPeaking(sr, 240.0, 1.15, -2.2) } }
+        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, 2_600.0, 0.85, 2.2) } }
+        detail = Array(channelCount) { Biquad().apply { setPeaking(sr, 5_800.0, 0.95, 2.0) } }
+        airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, 11_500.0, 0.7, 2.8) } }
+        sideHpf = Biquad().apply { setHighPass(sr, 350.0, 0.707) }
 
-        attackCoeff = 1.0 - exp(-1.0 / (sr * 0.0004))  // 0.4 ms attack
-        releaseCoeff = 1.0 - exp(-1.0 / (sr * 0.065))  // 65 ms release
+        attackCoeff = 1.0 - exp(-1.0 / (sr * 0.0003))  // 0.3 ms attack
+        releaseCoeff = 1.0 - exp(-1.0 / (sr * 0.070))  // 70 ms release
         limiterEnv = 0.0
     }
 
@@ -379,9 +394,9 @@ class StudioMasterClarityProcessor(
     }
 
     private companion object {
-        val MAKEUP_GAIN = 10.0.pow(1.8 / 20.0) // +1.8 dB (~1.230x)
+        val MAKEUP_GAIN = 10.0.pow(2.2 / 20.0) // +2.2 dB (~1.288x)
         const val STEREO_HF_WIDTH = 1.12
-        const val LIMITER_THRESHOLD = 0.88
-        const val LIMITER_CEILING = 0.96
+        const val LIMITER_THRESHOLD = 0.86
+        const val LIMITER_CEILING = 0.97
     }
 }

@@ -3945,6 +3945,8 @@ class PlaybackService : MediaLibraryService() {
         // Legacy platform Virtualizer is intentionally not attached to avoid vocal muddiness and volume drops.
         nativeVirtualizer = null
 
+        if (!AppSettings.surround3d.value) return
+
         try {
             nativeEnvironmentalReverb = EnvironmentalReverb(0, sessionId).apply {
                 setDecayTime(1400)
