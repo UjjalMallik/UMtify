@@ -864,7 +864,7 @@ fun SettingsScreen(
             }
             val studioClarityTitle = "Studio Master Clarity"
             row(studioClarityTitle, "clarity", "airy", "master", "dsp") {
-                SettingRow(
+                SettingsRow(
                     icon = Icons.Rounded.AutoAwesome,
                     title = studioClarityTitle,
                     subtitle = "Crystal-clear open sound · airy detail & natural separation",
