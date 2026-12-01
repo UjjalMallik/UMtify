@@ -91,6 +91,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.material3.Text
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
@@ -2332,6 +2333,7 @@ fun NowPlayingScreen(
                     }
 
                     // 2 stacked, zoomed, saturated, blurred copies of the loaded cover artwork
+                    val fluidArtPainter = coil3.compose.rememberAsyncImagePainter(model = art.request)
                     val satFilter = remember {
                         androidx.compose.ui.graphics.ColorFilter.colorMatrix(
                             androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.65f) },
@@ -2344,7 +2346,7 @@ fun NowPlayingScreen(
                             .graphicsLayer { alpha = if (heroMode) 0.72f else 0.92f },
                     ) {
                         androidx.compose.foundation.Image(
-                            painter = art.painter,
+                            painter = fluidArtPainter,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             colorFilter = satFilter,
@@ -2358,7 +2360,7 @@ fun NowPlayingScreen(
                                 },
                         )
                         androidx.compose.foundation.Image(
-                            painter = art.painter,
+                            painter = fluidArtPainter,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             colorFilter = satFilter,
@@ -4269,7 +4271,7 @@ private fun extractHueBucketPalette(
                         else -> ((c.red - c.green) / d + 4f) * 60f
                     }
                     val bin = ((rawHue / 30f).toInt()).coerceIn(0, 11)
-                    val score = kotlin.math.pow(s.toDouble(), 2.4).toFloat() * (1f - kotlin.math.abs(l - 0.50f) * 1.4f).coerceAtLeast(0.1f)
+                    val score = (s * s * kotlin.math.sqrt(s)) * (1f - kotlin.math.abs(l - 0.50f) * 1.4f).coerceAtLeast(0.1f)
                     bucketCount[bin] += 1f
                     bucketScore[bin] += score
                     bucketR[bin] += c.red * score
