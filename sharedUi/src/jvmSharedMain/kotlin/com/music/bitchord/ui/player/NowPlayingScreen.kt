@@ -423,7 +423,7 @@ private val CONTROL_GAP_SPREAD_MAX = 24.dp
  * switched on — the card must not change size when the volume bar or the
  * action row comes and goes.
  */
-private const val ART_HEIGHT_SHARE = 0.44f
+private const val ART_HEIGHT_SHARE = 0.50f
 /**
  * How much the portrait player may pull back out of its empty vertical gaps
  * before the sleeve is allowed to shrink.
@@ -3799,7 +3799,7 @@ fun NowPlayingScreen(
                             // to record a rating against — and neither does a local
                             // file or a finished download, which carries no YouTube
                             // identity to rate.
-                            if (signedIn && song.localUri == null) {
+                            if (song.localUri == null) {
                                 val liked = likeStatus == LikeStatus.LIKE
                                 PlayerSurfaceButton(
                                     icon = if (liked) BitChordIcons.HeartFilled else BitChordIcons.Heart,
