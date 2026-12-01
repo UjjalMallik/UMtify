@@ -324,16 +324,12 @@ private const val SUBVIEW_STATUS_SCRIM_MIN_ALPHA = 0.40f
 private const val MESH_REFRESH_MS = 3_000L
 
 /** The player's side margin. Scrollable panels reach back across it. */
-internal val PLAYER_GUTTER = 30.dp
+internal val PLAYER_GUTTER = 22.dp
 /**
- * The square photocard's side margin.
- *
- * Narrower than [PLAYER_GUTTER] so the sleeve fills nearly the whole width of a
- * phone — the card is the player's shape in that mode, and a 30dp gutter
- * around it read as a thumbnail with room to spare. The panels keep
- * [PLAYER_GUTTER] of their own.
+ * Matches [PLAYER_GUTTER] so the sleeve, quality badge, title/artist, and
+ * transport controls share identical 22.dp horizontal margins on all phones.
  */
-private val CARD_ART_GUTTER = 24.dp
+private val CARD_ART_GUTTER = 22.dp
 /** Clear air between the sleeve's bottom edge and the stats pill under it. */
 private val STATS_BADGE_GAP = 10.dp
 /**

@@ -26,22 +26,21 @@ object StudioMasterClarityController {
 }
 
 /**
- * Mastering-grade 64-bit internal precision DSP processor ("Studio Master Clarity").
+ * Pure, zero-phase-smear, 64-bit internal precision DSP processor ("Studio Master Clarity").
  *
  * Supports `PCM_FLOAT`, `PCM_16BIT`, `PCM_24BIT`, and `PCM_32BIT` natively,
  * returning `inputAudioFormat` unchanged so `DefaultAudioSink` / `AudioTrack`
  * never drops or bypasses the processor on any Android or Bluetooth device.
  *
- * Signal chain (when enabled):
- *  1. 28 Hz 12 dB/oct high-pass (Q = 0.707) — clears subsonic rumble.
- *  2. 60 Hz bell boost (+1.5 dB, Q = 1.0) — tight, defined low-end punch.
- *  3. 240 Hz bell cut (-2.2 dB, Q = 1.15) — lifts low-mid muddiness.
- *  4. 2.6 kHz bell boost (+2.2 dB, Q = 0.85) — vocal presence.
- *  5. 5.8 kHz bell boost (+2.0 dB, Q = 0.95) — crisp instrument detail.
- *  6. 11.5 kHz high-shelf (+2.8 dB, Q = 0.7) — airy studio shimmer.
- *  7. Natural stereo openness (stereo only): 350 Hz high-pass on Side (L - R) with 1.12x HF width.
- *  8. +2.2 dB clean makeup gain + stereo-linked smooth envelope peak limiter
- *     (0.3 ms attack, 70 ms release, 0.86 threshold, 0.97 ceiling) + tanh safety soft-clipper.
+ * Signal chain (when enabled — strictly matched L/R channels, zero Mid/Side phase shift):
+ *  1. 24 Hz 12 dB/oct high-pass (Q = 0.707) — tightens subsonic rumble without thinning bass.
+ *  2. 210 Hz bell cut (-2.0 dB, Q = 1.1) — removes boominess and low-mid mud.
+ *  3. 420 Hz bell cut (-0.7 dB, Q = 1.2) — clears boxy veil so vocals separate cleanly.
+ *  4. 2.8 kHz bell lift (+1.6 dB, Q = 0.85) — natural vocal & instrument presence.
+ *  5. 6.2 kHz bell lift (+1.5 dB, Q = 0.95) — crisp micro-detail without sibilance.
+ *  6. 11.5 kHz high-shelf (+2.0 dB, Q = 0.7) — open studio air.
+ *  7. -0.6 dB clean headroom + transparent peak protector only above 0.95
+ *     (0.5 ms attack, 90 ms release, 0.985 ceiling, gentle tanh safety clamp) — zero pumping.
  *
  * [isActive] always returns `true` for supported PCM formats. When disabled and
  * `wetMix == 0f`, audio is copied verbatim (0.0 dB bit-transparent bypass), with
@@ -64,14 +63,13 @@ class StudioMasterClarityProcessor(
     private var pcmEncoding: Int = C.ENCODING_PCM_FLOAT
 
     private var hpf: Array<Biquad> = emptyArray()
-    private var lowPunch: Array<Biquad> = emptyArray()
-    private var deMud: Array<Biquad> = emptyArray()
+    private var antiBoom: Array<Biquad> = emptyArray()
+    private var deBox: Array<Biquad> = emptyArray()
     private var presence: Array<Biquad> = emptyArray()
     private var detail: Array<Biquad> = emptyArray()
     private var airShelf: Array<Biquad> = emptyArray()
-    private var sideHpf: Biquad = Biquad()
 
-    // Stereo-linked envelope peak limiter state
+    // Stereo-linked transparent peak protector state
     private var limiterEnv: Double = 0.0
     private var attackCoeff: Double = 0.0
     private var releaseCoeff: Double = 0.0
@@ -109,24 +107,22 @@ class StudioMasterClarityProcessor(
 
     override fun onFlush() {
         for (f in hpf) f.reset()
-        for (f in lowPunch) f.reset()
-        for (f in deMud) f.reset()
+        for (f in antiBoom) f.reset()
+        for (f in deBox) f.reset()
         for (f in presence) f.reset()
         for (f in detail) f.reset()
         for (f in airShelf) f.reset()
-        sideHpf.reset()
         limiterEnv = 0.0
         wetMix = if (StudioMasterClarityController.enabled) 1f else 0f
     }
 
     override fun onReset() {
         hpf = emptyArray()
-        lowPunch = emptyArray()
-        deMud = emptyArray()
+        antiBoom = emptyArray()
+        deBox = emptyArray()
         presence = emptyArray()
         detail = emptyArray()
         airShelf = emptyArray()
-        sideHpf = Biquad()
         limiterEnv = 0.0
     }
 
@@ -173,14 +169,46 @@ class StudioMasterClarityProcessor(
         if (channelCount == 2) {
             val dryL = readSample(input)
             val dryR = readSample(input)
-            val (wetL, wetR) = processStereoSample(dryL, dryR)
-            writeSample(output, dryL + (wetL - dryL) * mixD)
-            writeSample(output, dryR + (wetR - dryR) * mixD)
+            val wetL = processChannelSample(dryL, 0) * HEADROOM_GAIN
+            val wetR = processChannelSample(dryR, 1) * HEADROOM_GAIN
+
+            // Stereo-linked transparent peak protector only above 0.95
+            val peak = max(abs(wetL), abs(wetR))
+            val coeff = if (peak > limiterEnv) attackCoeff else releaseCoeff
+            limiterEnv += coeff * (peak - limiterEnv)
+
+            var gain = 1.0
+            if (limiterEnv > LIMITER_THRESHOLD) {
+                gain = LIMITER_THRESHOLD / limiterEnv
+            }
+            val postPeak = peak * gain
+            if (postPeak > LIMITER_CEILING) {
+                gain *= LIMITER_CEILING / postPeak
+            }
+
+            val finalL = softClip(wetL * gain)
+            val finalR = softClip(wetR * gain)
+            writeSample(output, dryL + (finalL - dryL) * mixD)
+            writeSample(output, dryR + (finalR - dryR) * mixD)
         } else {
             for (ch in 0 until channelCount) {
                 val dry = readSample(input)
-                val wet = processMonoSample(dry, ch)
-                writeSample(output, dry + (wet - dry) * mixD)
+                val wet = processChannelSample(dry, ch) * HEADROOM_GAIN
+                val peak = abs(wet)
+                val coeff = if (peak > limiterEnv) attackCoeff else releaseCoeff
+                limiterEnv += coeff * (peak - limiterEnv)
+
+                var gain = 1.0
+                if (limiterEnv > LIMITER_THRESHOLD) {
+                    gain = LIMITER_THRESHOLD / limiterEnv
+                }
+                val postPeak = peak * gain
+                if (postPeak > LIMITER_CEILING) {
+                    gain *= LIMITER_CEILING / postPeak
+                }
+
+                val finalSample = softClip(wet * gain)
+                writeSample(output, dry + (finalSample - dry) * mixD)
             }
         }
     }
@@ -191,7 +219,7 @@ class StudioMasterClarityProcessor(
         C.ENCODING_PCM_24BIT -> {
             val b0 = input.get().toInt() and 0xFF
             val b1 = input.get().toInt() and 0xFF
-            val b2 = input.get().toInt() // signed high byte
+            val b2 = input.get().toInt() // signed high byte for automatic sign-extension
             ((b2 shl 16) or (b1 shl 8) or b0) / 8388608.0
         }
         C.ENCODING_PCM_32BIT -> input.getInt() / 2147483648.0
@@ -215,79 +243,18 @@ class StudioMasterClarityProcessor(
         }
     }
 
-    private fun processStereoSample(inL: Double, inR: Double): Pair<Double, Double> {
-        var l = hpf[0].process(inL)
-        var r = hpf[1].process(inR)
-
-        l = lowPunch[0].process(l)
-        r = lowPunch[1].process(r)
-
-        l = deMud[0].process(l)
-        r = deMud[1].process(r)
-
-        l = presence[0].process(l)
-        r = presence[1].process(r)
-
-        l = detail[0].process(l)
-        r = detail[1].process(r)
-
-        l = airShelf[0].process(l)
-        r = airShelf[1].process(r)
-
-        // Natural stereo openness: keep bass <350 Hz centered, widen HF side by 1.12x
-        val mid = 0.5 * (l + r)
-        val side = 0.5 * (l - r)
-        val sideHigh = sideHpf.process(side)
-        val sideLow = side - sideHigh
-        val outSide = sideLow + sideHigh * STEREO_HF_WIDTH
-
-        l = (mid + outSide) * MAKEUP_GAIN
-        r = (mid - outSide) * MAKEUP_GAIN
-
-        // Stereo-linked smooth envelope peak limiter
-        val peak = max(abs(l), abs(r))
-        val coeff = if (peak > limiterEnv) attackCoeff else releaseCoeff
-        limiterEnv += coeff * (peak - limiterEnv)
-
-        var gain = 1.0
-        if (limiterEnv > LIMITER_THRESHOLD) {
-            gain = LIMITER_THRESHOLD / limiterEnv
-        }
-        val postPeak = peak * gain
-        if (postPeak > LIMITER_CEILING) {
-            gain *= LIMITER_CEILING / postPeak
-        }
-
-        return softClip(l * gain) to softClip(r * gain)
-    }
-
-    private fun processMonoSample(sample: Double, ch: Int): Double {
+    private fun processChannelSample(sample: Double, ch: Int): Double {
         var s = hpf[ch].process(sample)
-        s = lowPunch[ch].process(s)
-        s = deMud[ch].process(s)
+        s = antiBoom[ch].process(s)
+        s = deBox[ch].process(s)
         s = presence[ch].process(s)
         s = detail[ch].process(s)
         s = airShelf[ch].process(s)
-        s *= MAKEUP_GAIN
-
-        val peak = abs(s)
-        val coeff = if (peak > limiterEnv) attackCoeff else releaseCoeff
-        limiterEnv += coeff * (peak - limiterEnv)
-
-        var gain = 1.0
-        if (limiterEnv > LIMITER_THRESHOLD) {
-            gain = LIMITER_THRESHOLD / limiterEnv
-        }
-        val postPeak = peak * gain
-        if (postPeak > LIMITER_CEILING) {
-            gain *= LIMITER_CEILING / postPeak
-        }
-
-        return softClip(s * gain)
+        return s
     }
 
     /**
-     * Gentle tanh safety soft-clipper above [LIMITER_CEILING] (0.97) so peaks
+     * Gentle tanh safety soft-clipper above [LIMITER_CEILING] (0.985) so peaks
      * never hard-clip or crackle even at 100% volume.
      */
     private fun softClip(x: Double): Double {
@@ -318,16 +285,15 @@ class StudioMasterClarityProcessor(
 
     private fun rebuildFilters() {
         val sr = sampleRateHz.toDouble().coerceAtLeast(8_000.0)
-        hpf = Array(channelCount) { Biquad().apply { setHighPass(sr, 28.0, 0.707) } }
-        lowPunch = Array(channelCount) { Biquad().apply { setPeaking(sr, 60.0, 1.0, 1.5) } }
-        deMud = Array(channelCount) { Biquad().apply { setPeaking(sr, 240.0, 1.15, -2.2) } }
-        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, 2_600.0, 0.85, 2.2) } }
-        detail = Array(channelCount) { Biquad().apply { setPeaking(sr, 5_800.0, 0.95, 2.0) } }
-        airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, 11_500.0, 0.7, 2.8) } }
-        sideHpf = Biquad().apply { setHighPass(sr, 350.0, 0.707) }
+        hpf = Array(channelCount) { Biquad().apply { setHighPass(sr, 24.0, 0.707) } }
+        antiBoom = Array(channelCount) { Biquad().apply { setPeaking(sr, 210.0, 1.1, -2.0) } }
+        deBox = Array(channelCount) { Biquad().apply { setPeaking(sr, 420.0, 1.2, -0.7) } }
+        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, 2_800.0, 0.85, 1.6) } }
+        detail = Array(channelCount) { Biquad().apply { setPeaking(sr, 6_200.0, 0.95, 1.5) } }
+        airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, 11_500.0, 0.7, 2.0) } }
 
-        attackCoeff = 1.0 - exp(-1.0 / (sr * 0.0003))  // 0.3 ms attack
-        releaseCoeff = 1.0 - exp(-1.0 / (sr * 0.070))  // 70 ms release
+        attackCoeff = 1.0 - exp(-1.0 / (sr * 0.0005))  // 0.5 ms attack
+        releaseCoeff = 1.0 - exp(-1.0 / (sr * 0.090))  // 90 ms release
         limiterEnv = 0.0
     }
 
@@ -394,9 +360,8 @@ class StudioMasterClarityProcessor(
     }
 
     private companion object {
-        val MAKEUP_GAIN = 10.0.pow(2.2 / 20.0) // +2.2 dB (~1.288x)
-        const val STEREO_HF_WIDTH = 1.12
-        const val LIMITER_THRESHOLD = 0.86
-        const val LIMITER_CEILING = 0.97
+        val HEADROOM_GAIN = 10.0.pow(-0.6 / 20.0) // -0.6 dB clean headroom
+        const val LIMITER_THRESHOLD = 0.95
+        const val LIMITER_CEILING = 0.985
     }
 }

@@ -994,6 +994,12 @@ object AppSettings {
         spatialAudio.value = prefs.getBoolean(KEY_SPATIAL_AUDIO, false)
         studioMasterClarity.value = prefs.getBoolean(KEY_STUDIO_MASTER_CLARITY, true)
         com.music.bitchord.playback.StudioMasterClarityController.enabled = studioMasterClarity.value
+        if (studioMasterClarity.value) {
+            dolbyAtmos.value = false
+            spatialAudio.value = false
+            loudnessNormalization.value = false
+            skipSilence.value = false
+        }
         surround3d.value = prefs.getBoolean(KEY_SURROUND_3D, false)
         surround3dStrength.value = prefs.getInt(KEY_SURROUND_3D_STRENGTH, 800).coerceIn(0, 1000)
         equalizerEnabled.value = prefs.getBoolean(KEY_EQ_ENABLED, false)
