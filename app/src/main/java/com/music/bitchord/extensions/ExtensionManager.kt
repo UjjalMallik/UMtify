@@ -64,6 +64,7 @@ object ExtensionManager {
     private const val PREFS_NAME = "umtify_extensions"
     private const val PREFS_PLAIN = "umtify_extensions_plain"
     private const val KEY_INSTALLED = "installed_extensions"
+    private const val KEY_UNINSTALLED_BUNDLED = "uninstalled_bundled_extensions"
 
     private lateinit var appContext: Context
     private lateinit var prefs: SharedPreferences
@@ -71,6 +72,7 @@ object ExtensionManager {
 
     private val _installed = MutableStateFlow<List<InstalledExtension>>(emptyList())
     val installed: StateFlow<List<InstalledExtension>> = _installed.asStateFlow()
+    private val uninstalledBundledIds = ConcurrentHashMap.newKeySet<String>()
 
     private val runtimes = ConcurrentHashMap<String, ExtensionRuntime>()
     private val storages = ConcurrentHashMap<String, FileStorage>()
@@ -83,6 +85,8 @@ object ExtensionManager {
         appContext = context.applicationContext
         rootDir = File(appContext.filesDir, "extensions").apply { mkdirs() }
         prefs = EncryptedPrefs.open(appContext, PREFS_NAME, PREFS_PLAIN)
+        uninstalledBundledIds.clear()
+        prefs.getStringSet(KEY_UNINSTALLED_BUNDLED, null)?.let { uninstalledBundledIds.addAll(it) }
         val stored = prefs.getString(KEY_INSTALLED, null)?.let(::decodeStored) ?: emptyList()
         val valid = stored.filter { ext ->
             val dir = extensionDir(ext.id)
@@ -193,8 +197,72 @@ object ExtensionManager {
             sourceUrl = pending.sourceUrl,
         )
         if (existingIdx >= 0) current[existingIdx] = entry else current.add(entry)
+        if (uninstalledBundledIds.remove(id) && ::prefs.isInitialized) {
+            prefs.edit().putStringSet(KEY_UNINSTALLED_BUNDLED, uninstalledBundledIds.toSet()).apply()
+        }
         persist(current)
         return entry
+    }
+
+    /**
+     * One-time / version-aware seeding of pre-packaged `.zip` extensions from `assets/extensions/`.
+     * Safe to call off the main thread during app startup.
+     */
+    fun seedBundledExtensionsIfNeeded() {
+        if (!::appContext.isInitialized) return
+        val assetFiles = runCatching { appContext.assets.list("extensions") }.getOrNull() ?: return
+        for (fileName in assetFiles) {
+            if (!fileName.endsWith(".zip", ignoreCase = true)) continue
+            runCatching {
+                val bytes = appContext.assets.open("extensions/$fileName").use { it.readBytes() }
+                val pkg = ExtensionPackage.read(bytes)
+                val id = pkg.manifest.id
+                if (id in uninstalledBundledIds) return@runCatching
+                val existing = _installed.value.firstOrNull { it.id == id }
+                val shouldInstall = when {
+                    existing == null -> true
+                    existing.sha256 != pkg.sha256 && compareVersions(pkg.manifest.version, existing.manifest.version) > 0 -> true
+                    else -> false
+                }
+                if (shouldInstall) {
+                    val prevAudio = existing?.audioEnabled
+                    val prevDownload = existing?.downloadEnabled
+                    val installed = confirmInstall(
+                        PendingExtensionInstall(
+                            pkg = pkg,
+                            sourceUrl = null,
+                            replacesExisting = existing != null,
+                        )
+                    )
+                    if (existing != null) {
+                        val updated = _installed.value.map { ext ->
+                            if (ext.id == installed.id) {
+                                ext.copy(
+                                    audioEnabled = prevAudio ?: ext.audioEnabled,
+                                    downloadEnabled = prevDownload ?: ext.downloadEnabled,
+                                )
+                            } else ext
+                        }
+                        persist(updated)
+                    }
+                    Log.d(TAG, "Seeded bundled extension $id (${pkg.manifest.version}) from $fileName")
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to seed bundled extension $fileName: ${err.message}")
+            }
+        }
+    }
+
+    private fun compareVersions(a: String, b: String): Int {
+        val partsA = a.trim().split('.').map { it.toIntOrNull() ?: 0 }
+        val partsB = b.trim().split('.').map { it.toIntOrNull() ?: 0 }
+        val maxLen = maxOf(partsA.size, partsB.size)
+        for (i in 0 until maxLen) {
+            val va = partsA.getOrElse(i) { 0 }
+            val vb = partsB.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
     }
 
     fun setAudioEnabled(id: String, enabled: Boolean) {
@@ -230,6 +298,10 @@ object ExtensionManager {
         closeRuntime(id)
         storages.remove(id)
         runCatching { extensionDir(id).deleteRecursively() }
+        uninstalledBundledIds.add(id)
+        if (::prefs.isInitialized) {
+            prefs.edit().putStringSet(KEY_UNINSTALLED_BUNDLED, uninstalledBundledIds.toSet()).apply()
+        }
         persist(_installed.value.filterNot { it.id == id })
     }
 

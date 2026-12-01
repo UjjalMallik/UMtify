@@ -627,6 +627,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private val spatialAudioProcessorA = SpatialAudioProcessor()
     private val spatialAudioProcessorB = SpatialAudioProcessor()
+    private val studioMasterClarity = StudioMasterClarityProcessor(AppSettings.studioMasterClarity.value)
     private val equalizerProcessorA = EqualizerProcessor()
     private val equalizerProcessorB = EqualizerProcessor()
     private val transitionFilterA = TransitionFilterProcessor()
@@ -7544,7 +7545,7 @@ class PlaybackService : MediaLibraryService() {
                 .setEnableAudioTrackPlaybackParams(true)
                 .setAudioProcessorChain(
                     DefaultAudioSink.DefaultAudioProcessorChain(
-                        emptyArray<AudioProcessor>(),
+                        arrayOf(studioMasterClarity),
                         SilenceSkippingAudioProcessor(
                             MIN_SILENCE_US,
                             SilenceSkippingAudioProcessor.DEFAULT_SILENCE_RETENTION_RATIO,
@@ -8018,6 +8019,11 @@ class PlaybackService : MediaLibraryService() {
                 synced to sources
             }.distinctUntilChanged().collect {
                 loadLyricsForCurrentTrack()
+            }
+        }
+        scope.launch {
+            AppSettings.studioMasterClarity.collect { enabled ->
+                studioMasterClarity.setEnabled(enabled)
             }
         }
         scope.launch {

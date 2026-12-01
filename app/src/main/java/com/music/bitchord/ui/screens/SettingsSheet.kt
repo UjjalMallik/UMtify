@@ -261,6 +261,7 @@ fun SettingsScreen(
     // which caches the codec-list walk for the life of the process.
     val dolbyAtmosSupported = DeviceCodecs.playsDolbyAtmos
     val spatialAudio by AppSettings.spatialAudio.collectAsStateWithLifecycle()
+    val studioMasterClarity by AppSettings.studioMasterClarity.collectAsStateWithLifecycle()
     val nerdStats by AppSettings.showNerdStats.collectAsStateWithLifecycle()
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
@@ -859,6 +860,25 @@ fun SettingsScreen(
                         )
                     },
                     onClick = { AppSettings.setSkipSilence(!skipSilence) },
+                )
+            }
+            val studioClarityTitle = "Studio Master Clarity"
+            row(studioClarityTitle, "clarity", "airy", "master", "dsp") {
+                SettingRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = studioClarityTitle,
+                    subtitle = "Crystal-clear open sound · airy detail & natural separation",
+                    trailing = {
+                        Switch(
+                            checked = studioMasterClarity,
+                            onCheckedChange = AppSettings::setStudioMasterClarity,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                    },
+                    onClick = { AppSettings.setStudioMasterClarity(!studioMasterClarity) },
                 )
             }
             val spatialAudioTitle = stringResource(R.string.spatial_audio)

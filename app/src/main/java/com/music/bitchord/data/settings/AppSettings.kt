@@ -351,6 +351,7 @@ object AppSettings {
      * us a stereo stream, so there's no Atmos-style source to render.
      */
     val spatialAudio = MutableStateFlow(false)
+    val studioMasterClarity = MutableStateFlow(true)
 
     /** Master switch for 3D Holographic Surround Virtualizer & Reverb effects. */
     val surround3d = MutableStateFlow(false)
@@ -991,6 +992,7 @@ object AppSettings {
         loudnessOffOnSpeaker.value = prefs.getBoolean(KEY_LOUDNESS_OFF_ON_SPEAKER, true)
         dolbyAtmos.value = prefs.getBoolean(KEY_DOLBY_ATMOS, true)
         spatialAudio.value = prefs.getBoolean(KEY_SPATIAL_AUDIO, false)
+        studioMasterClarity.value = prefs.getBoolean(KEY_STUDIO_MASTER_CLARITY, true)
         surround3d.value = prefs.getBoolean(KEY_SURROUND_3D, false)
         surround3dStrength.value = prefs.getInt(KEY_SURROUND_3D_STRENGTH, 800).coerceIn(0, 1000)
         equalizerEnabled.value = prefs.getBoolean(KEY_EQ_ENABLED, false)
@@ -1354,6 +1356,11 @@ object AppSettings {
     fun setSpatialAudio(value: Boolean) {
         spatialAudio.value = value
         prefs.edit().putBoolean(KEY_SPATIAL_AUDIO, value).apply()
+    }
+
+    fun setStudioMasterClarity(value: Boolean) {
+        studioMasterClarity.value = value
+        prefs.edit().putBoolean(KEY_STUDIO_MASTER_CLARITY, value).apply()
     }
 
     fun setSurround3d(value: Boolean) {
@@ -2546,6 +2553,7 @@ object AppSettings {
     private const val KEY_LOUDNESS_OFF_ON_SPEAKER = "loudness_off_on_speaker"
     private const val KEY_DOLBY_ATMOS = "dolby_atmos"
     private const val KEY_SPATIAL_AUDIO = "spatial_audio"
+    private const val KEY_STUDIO_MASTER_CLARITY = "studio_master_clarity"
     private const val KEY_SURROUND_3D = "surround_3d"
     private const val KEY_SURROUND_3D_STRENGTH = "surround_3d_strength"
     private const val KEY_EQ_ENABLED = "equalizer_enabled"

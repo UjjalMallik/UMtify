@@ -99,6 +99,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         val backgroundInit = thread(name = "startup-init") {
             SourceRegistry.init(this)
             ExtensionManager.init(this)
+            ExtensionManager.seedBundledExtensionsIfNeeded()
             LocalMediaRepository.init(this)
             AndroidStreamHooks.initInnerTubeX(this)
             // Its own directory: canvas clips are looping video, not audio, and

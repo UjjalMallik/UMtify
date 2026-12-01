@@ -13,8 +13,12 @@ import com.music.bitchord.data.sources.addon.AddonException
 import com.music.bitchord.data.sources.addon.DetectedFormat
 import com.music.bitchord.data.sources.addon.SourceFormats
 import com.music.bitchord.data.settings.AudioQuality
+import com.music.bitchord.extensions.ExtensionManager
+import com.music.bitchord.extensions.InstalledExtension
 import com.music.bitchord.playback.audio.LosslessOutput
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.builtins.serializer
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -126,6 +130,10 @@ object SourceRegistry {
     /** Every configured source, enabled or not. */
     val configs = MutableStateFlow<List<SourceConfig>>(emptyList())
 
+    private val _unifiedOrder = MutableStateFlow<List<String>>(emptyList())
+    /** Unified priority order of built-in/addon IDs and `ext:<extensionId>` keys. */
+    val unifiedOrder = _unifiedOrder.asStateFlow()
+
     /**
      * Built instances, keyed by config id, rebuilt whenever [configs] changes.
      *
@@ -150,6 +158,15 @@ object SourceRegistry {
 
         // Publish state and the migration marker in one preferences edit.
         publish(after, persist = false)
+        val storedUnified = prefs.getString(KEY_UNIFIED_ORDER, null)?.let { raw ->
+            runCatching { json.decodeFromString(ListSerializer(String.serializer()), raw) }.getOrNull()
+        }
+        _unifiedOrder.value = storedUnified ?: buildDefaultUnifiedOrder(after)
+        if (storedUnified == null) {
+            prefs.edit()
+                .putString(KEY_UNIFIED_ORDER, json.encodeToString(ListSerializer(String.serializer()), _unifiedOrder.value))
+                .apply()
+        }
         if (after != stored || !defaultSourcesV4Done || !umtifyFirstV5Done) {
             prefs.edit()
                 .putString(KEY_SOURCES, json.encodeToString(ListSerializer(SourceConfig.serializer()), after))
@@ -545,6 +562,68 @@ object SourceRegistry {
 
     fun reorderAddons(orderedIds: List<String>) = reorder(orderedIds)
 
+    /**
+     * Persists a unified priority order containing both built-in/addon [SourceConfig.id]s
+     * and `"ext:<extensionId>"` keys, keeping [SourceRegistry] and [ExtensionManager] in sync.
+     */
+    fun reorderUnified(orderedKeys: List<String>) {
+        val current = _unifiedOrder.value
+        val merged = (orderedKeys + current.filterNot { it in orderedKeys.toSet() }).distinct()
+        _unifiedOrder.value = merged
+        if (::prefs.isInitialized) {
+            prefs.edit()
+                .putString(KEY_UNIFIED_ORDER, json.encodeToString(ListSerializer(String.serializer()), merged))
+                .apply()
+        }
+        val configIds = merged.filterNot { it.startsWith(EXT_KEY_PREFIX) }
+        if (configIds.isNotEmpty()) {
+            reorder(configIds)
+        }
+        val extIds = merged.filter { it.startsWith(EXT_KEY_PREFIX) }.map { it.removePrefix(EXT_KEY_PREFIX) }
+        if (extIds.isNotEmpty()) {
+            ExtensionManager.reorder(extIds)
+        }
+    }
+
+    /**
+     * Returns the full unified key list for [configsList] and [extensions], preserving saved
+     * positions and appending any newly installed items in smart default priority.
+     */
+    fun orderedKeysFor(
+        configsList: List<SourceConfig> = configs.value,
+        extensions: List<InstalledExtension> = ExtensionManager.installed.value,
+    ): List<String> {
+        val saved = _unifiedOrder.value.ifEmpty { buildDefaultUnifiedOrder(configsList) }
+        val validConfigIds = configsList.map { it.id }.toSet()
+        val validExtKeys = extensions.map { "$EXT_KEY_PREFIX${it.id}" }.toSet()
+        val validAll = validConfigIds + validExtKeys
+        val existing = saved.filter { it in validAll }
+        val existingSet = existing.toSet()
+        val missing = (buildDefaultUnifiedOrder(configsList) + validExtKeys).filter { it in validAll && it !in existingSet }
+        return existing + missing
+    }
+
+    private fun buildDefaultUnifiedOrder(configsList: List<SourceConfig>): List<String> {
+        val sc = configsList.firstOrNull { it.kind == SourceKind.SOUNDCLOUD }?.id
+        val js = configsList.firstOrNull { it.kind == SourceKind.JIOSAAVN }?.id
+        val yt = configsList.firstOrNull { it.kind == SourceKind.YOUTUBE }?.id
+        val ia = configsList.firstOrNull { it.kind == SourceKind.INTERNET_ARCHIVE }?.id
+        val ja = configsList.firstOrNull { it.kind == SourceKind.JAMENDO }?.id
+        val addons = configsList.filter { it.kind.isUserAdded }.map { it.id }
+        return buildList {
+            add("${EXT_KEY_PREFIX}io.github.you.qobuz")
+            add("${EXT_KEY_PREFIX}audio.lossless.flac")
+            add("${EXT_KEY_PREFIX}community.spotiflacbridge")
+            addAll(addons)
+            sc?.let(::add)
+            js?.let(::add)
+            add("${EXT_KEY_PREFIX}io.github.prakha194.melzo.stream")
+            yt?.let(::add)
+            ia?.let(::add)
+            ja?.let(::add)
+        }
+    }
+
     private fun publish(next: List<SourceConfig>, persist: Boolean = true) {
         configs.value = next
         // Rebuilt against the previous map so that an untouched source keeps
@@ -723,6 +802,8 @@ object SourceRegistry {
     )
 
     private const val KEY_SOURCES = "sources"
+    private const val KEY_UNIFIED_ORDER = "unified_source_order_v1"
+    const val EXT_KEY_PREFIX = "ext:"
     /** One-shot migration: existing users must explicitly opt in again. */
     private const val KEY_JIOSAAVN_OPT_IN_V1 = "jiosaavn_opt_in_v1"
     private const val KEY_DEFAULT_SOURCES_V2 = "default_sources_v2"

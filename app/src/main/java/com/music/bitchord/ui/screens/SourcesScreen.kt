@@ -162,6 +162,7 @@ fun SourcesScreen(
     val runtimeStates by SourceHealthTracker.states.collectAsStateWithLifecycle()
 
     val installedExtensions by ExtensionManager.installed.collectAsStateWithLifecycle()
+    val unifiedOrder by SourceRegistry.unifiedOrder.collectAsStateWithLifecycle()
     var showInstallDialog by remember { mutableStateOf(false) }
     var installUrl by remember { mutableStateOf("") }
     var isInstalling by remember { mutableStateOf(false) }
@@ -239,20 +240,24 @@ fun SourcesScreen(
     val ceiling = if (metered == true) cellularQuality else wifiQuality
     val cappedByQuality = ceiling != AudioQuality.LOSSLESS
     val streamingSources = remember(configs) { SourceRegistry.streamingGroupConfigs(configs) }
-    val downloadSources = remember(configs) {
-        SourceRegistry.downloadGroupConfigs(configs).sortedWith(
-            compareBy<SourceConfig>(
-                {
-                    when {
-                        it.kind == SourceKind.ADDON -> 0
-                        it.kind == SourceKind.JIOSAAVN -> 1
-                        it.kind == SourceKind.YOUTUBE -> 2
-                        else -> 3
-                    }
-                },
-                { it.displayName.lowercase() },
-            ),
-        )
+    val audioExtensions = remember(installedExtensions) { installedExtensions.filter { it.hasAudioSource } }
+    val unifiedStreamingItems = remember(streamingSources, audioExtensions, unifiedOrder, configs, installedExtensions) {
+        val orderMap = SourceRegistry.orderedKeysFor(configs, installedExtensions)
+            .withIndex()
+            .associate { it.value to it.index }
+        val builtIns = streamingSources.map { UnifiedSourceItem.BuiltIn(it) }
+        val exts = audioExtensions.map { UnifiedSourceItem.Extension(it) }
+        (builtIns + exts).sortedBy { orderMap[it.key] ?: Int.MAX_VALUE }
+    }
+    val downloadSources = remember(configs) { SourceRegistry.downloadGroupConfigs(configs) }
+    val downloadExtensions = remember(installedExtensions) { installedExtensions.filter { it.hasDownloadSource } }
+    val unifiedDownloadItems = remember(downloadSources, downloadExtensions, unifiedOrder, configs, installedExtensions) {
+        val orderMap = SourceRegistry.orderedKeysFor(configs, installedExtensions)
+            .withIndex()
+            .associate { it.value to it.index }
+        val builtIns = downloadSources.map { UnifiedSourceItem.BuiltIn(it) }
+        val exts = downloadExtensions.map { UnifiedSourceItem.Extension(it) }
+        (builtIns + exts).sortedBy { orderMap[it.key] ?: Int.MAX_VALUE }
     }
     val anyLosslessSource = streamingSources.any { it.enabled && it.isComplete && it.kind.canServeLossless }
 
@@ -266,7 +271,9 @@ fun SourcesScreen(
             text = stringResource(R.string.source),
             style = MaterialTheme.typography.displayLarge,
             color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 8.dp, bottom = 14.dp),
+            modifier = Modifier
+                .statusBarsPadding()
+                .padding(start = 72.dp, end = 20.dp, top = 8.dp, bottom = 14.dp),
         )
 
         // Group 1 — AUDIO STREAMING (TRIED IN THIS ORDER) (Draggable; only direct audio/FLAC streaming sources)
@@ -284,22 +291,34 @@ fun SourcesScreen(
             },
         ) {
             ReorderableSources(
-                sources = streamingSources,
-                onReorder = { SourceRegistry.reorder(it.map(SourceConfig::id)) },
-                row = { position, config, handle ->
-                    ManagedSourceRow(
-                        position = position,
-                        config = config,
-                        health = health[config.id],
-                        runtimeStatus = runtimeStates[config.id],
-                        losslessOutput = losslessOutput,
-                        metered = metered == true,
-                        ceiling = ceiling,
-                        onEditSource = onEditSource,
-                        onConfirmJioSaavn = onConfirmJioSaavn,
-                        handle = handle,
-                        applyPlaybackQualityGate = true,
-                    )
+                items = unifiedStreamingItems,
+                keyOf = UnifiedSourceItem::key,
+                onReorder = { SourceRegistry.reorderUnified(it.map(UnifiedSourceItem::key)) },
+                row = { position, item, handle ->
+                    when (item) {
+                        is UnifiedSourceItem.BuiltIn -> ManagedSourceRow(
+                            position = position,
+                            config = item.config,
+                            health = health[item.config.id],
+                            runtimeStatus = runtimeStates[item.config.id],
+                            losslessOutput = losslessOutput,
+                            metered = metered == true,
+                            ceiling = ceiling,
+                            onEditSource = onEditSource,
+                            onConfirmJioSaavn = onConfirmJioSaavn,
+                            handle = handle,
+                            applyPlaybackQualityGate = true,
+                        )
+                        is UnifiedSourceItem.Extension -> ExtensionRow(
+                            position = position,
+                            extension = item.ext,
+                            isDownloadRow = false,
+                            isChecked = item.ext.audioEnabled,
+                            onToggle = { enabled -> ExtensionManager.setAudioEnabled(item.ext.id, enabled) },
+                            onUninstall = { uninstallConfirmExt = item.ext },
+                            handle = handle,
+                        )
+                    }
                 },
             )
 
@@ -307,21 +326,6 @@ fun SourcesScreen(
             if (waiting && losslessOutput.bluetoothCodecUnknown) {
                 BluetoothCodecPermissionRow()
                 RowDivider()
-            }
-
-            val audioExtensions = installedExtensions.filter { it.hasAudioSource }
-            if (audioExtensions.isNotEmpty()) {
-                audioExtensions.forEachIndexed { idx, ext ->
-                    ExtensionRow(
-                        position = streamingSources.size + idx + 1,
-                        extension = ext,
-                        isDownloadRow = false,
-                        isChecked = ext.audioEnabled,
-                        onToggle = { enabled -> ExtensionManager.setAudioEnabled(ext.id, enabled) },
-                        onUninstall = { uninstallConfirmExt = ext },
-                    )
-                    RowDivider()
-                }
             }
 
             AddSourceRow(
@@ -338,57 +342,53 @@ fun SourcesScreen(
         }
 
         // Group 2 — DOWNLOAD PROVIDERS
-        val downloadExtensions = installedExtensions.filter { it.hasDownloadSource }
-        if (downloadSources.isNotEmpty() || downloadExtensions.isNotEmpty()) {
+        if (unifiedDownloadItems.isNotEmpty()) {
             SettingsGroup(
                 header = "DOWNLOAD PROVIDERS",
                 footer = "Select Audio Format & Size queries enabled providers in this list.",
             ) {
-                downloadSources.forEachIndexed { index, config ->
-                    key(config.id) {
-                        ManagedSourceRow(
-                            position = index + 1,
-                            config = config,
-                            health = health[config.id],
-                            runtimeStatus = runtimeStates[config.id],
-                            losslessOutput = losslessOutput,
-                            metered = metered == true,
-                            ceiling = ceiling,
-                            onEditSource = onEditSource,
-                            onConfirmJioSaavn = onConfirmJioSaavn,
-                            checkedOverride = config.isDownloadEnabled,
-                            applyPlaybackQualityGate = false,
-                            allowYoutubeToggle = true,
-                            showStatusPill = true,
-                            isDownloadRow = true,
-                            onToggleOverride = { enabled ->
-                                if (config.kind == SourceKind.JIOSAAVN && enabled && !config.enabled) {
-                                    onConfirmJioSaavn()
-                                } else {
-                                    SourceRegistry.setDownloadEnabled(config.id, enabled)
-                                }
-                            },
-                        )
-                    }
-                    if (index < downloadSources.lastIndex || downloadExtensions.isNotEmpty()) {
-                        RowDivider()
-                    }
-                }
-                downloadExtensions.forEachIndexed { index, ext ->
-                    key("ext_dl_${ext.id}") {
-                        ExtensionRow(
-                            position = downloadSources.size + index + 1,
-                            extension = ext,
-                            isDownloadRow = true,
-                            isChecked = ext.downloadEnabled,
-                            onToggle = { enabled -> ExtensionManager.setDownloadEnabled(ext.id, enabled) },
-                            onUninstall = { uninstallConfirmExt = ext },
-                        )
-                    }
-                    if (index < downloadExtensions.lastIndex) {
-                        RowDivider()
-                    }
-                }
+                ReorderableSources(
+                    items = unifiedDownloadItems,
+                    keyOf = { "dl_${it.key}" },
+                    onReorder = { SourceRegistry.reorderUnified(it.map(UnifiedSourceItem::key)) },
+                    row = { position, item, handle ->
+                        when (item) {
+                            is UnifiedSourceItem.BuiltIn -> ManagedSourceRow(
+                                position = position,
+                                config = item.config,
+                                health = health[item.config.id],
+                                runtimeStatus = runtimeStates[item.config.id],
+                                losslessOutput = losslessOutput,
+                                metered = metered == true,
+                                ceiling = ceiling,
+                                onEditSource = onEditSource,
+                                onConfirmJioSaavn = onConfirmJioSaavn,
+                                handle = handle,
+                                checkedOverride = item.config.isDownloadEnabled,
+                                applyPlaybackQualityGate = false,
+                                allowYoutubeToggle = true,
+                                showStatusPill = true,
+                                isDownloadRow = true,
+                                onToggleOverride = { enabled ->
+                                    if (item.config.kind == SourceKind.JIOSAAVN && enabled && !item.config.enabled) {
+                                        onConfirmJioSaavn()
+                                    } else {
+                                        SourceRegistry.setDownloadEnabled(item.config.id, enabled)
+                                    }
+                                },
+                            )
+                            is UnifiedSourceItem.Extension -> ExtensionRow(
+                                position = position,
+                                extension = item.ext,
+                                isDownloadRow = true,
+                                isChecked = item.ext.downloadEnabled,
+                                onToggle = { enabled -> ExtensionManager.setDownloadEnabled(item.ext.id, enabled) },
+                                onUninstall = { uninstallConfirmExt = item.ext },
+                                handle = handle,
+                            )
+                        }
+                    },
+                )
             }
         }
 
@@ -824,24 +824,35 @@ private fun RemoteLibrarySection(
  * No handle is drawn for a single addon. There is nothing to reorder, and a
  * grip that cannot move anything is a control that lies.
  */
+private sealed interface UnifiedSourceItem {
+    val key: String
+    data class BuiltIn(val config: SourceConfig) : UnifiedSourceItem {
+        override val key: String get() = config.id
+    }
+    data class Extension(val ext: InstalledExtension) : UnifiedSourceItem {
+        override val key: String get() = "${SourceRegistry.EXT_KEY_PREFIX}${ext.id}"
+    }
+}
+
 @Composable
-private fun ReorderableSources(
-    sources: List<SourceConfig>,
-    onReorder: (List<SourceConfig>) -> Unit,
-    row: @Composable (Int, SourceConfig, (@Composable () -> Unit)?) -> Unit,
+private fun <T> ReorderableSources(
+    items: List<T>,
+    keyOf: (T) -> String,
+    onReorder: (List<T>) -> Unit,
+    row: @Composable (Int, T, (@Composable () -> Unit)?) -> Unit,
 ) {
-    if (sources.isEmpty()) return
-    if (sources.size == 1) {
-        row(1, sources.first(), null)
+    if (items.isEmpty()) return
+    if (items.size == 1) {
+        row(1, items.first(), null)
         RowDivider()
         return
     }
 
-    var liveOrder by remember { mutableStateOf(sources) }
+    var liveOrder by remember { mutableStateOf(items) }
     var dragged by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(sources) {
+    LaunchedEffect(items) {
         if (dragged == null) {
-            liveOrder = sources
+            liveOrder = items
         }
     }
 
@@ -852,15 +863,15 @@ private fun ReorderableSources(
 
     fun heightOf(id: String): Float = rowHeights[id] ?: defaultHeightPx
 
-    fun topOf(list: List<SourceConfig>, idx: Int): Float {
+    fun topOf(list: List<T>, idx: Int): Float {
         var sum = 0f
         for (i in 0 until idx.coerceIn(0, list.size)) {
-            sum += heightOf(list[i].id)
+            sum += heightOf(keyOf(list[i]))
         }
         return sum
     }
 
-    fun moveItem(list: List<SourceConfig>, fromIndex: Int, toIndex: Int): List<SourceConfig> {
+    fun moveItem(list: List<T>, fromIndex: Int, toIndex: Int): List<T> {
         val clampedTo = toIndex.coerceIn(0, list.lastIndex)
         if (fromIndex == clampedTo || fromIndex !in list.indices) return list
         val updated = list.toMutableList()
@@ -869,45 +880,46 @@ private fun ReorderableSources(
         return updated
     }
 
-    liveOrder.forEachIndexed { index, config ->
-        key(config.id) {
-            val isDragging = config.id == dragged
+    liveOrder.forEachIndexed { index, item ->
+        val itemKey = keyOf(item)
+        key(itemKey) {
+            val isDragging = itemKey == dragged
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .zIndex(if (isDragging) 5f else 0f)
-                    .onSizeChanged { rowHeights[config.id] = it.height.toFloat() }
+                    .onSizeChanged { rowHeights[itemKey] = it.height.toFloat() }
                     .graphicsLayer {
                         scaleX = if (isDragging) 1.03f else 1f
                         scaleY = if (isDragging) 1.03f else 1f
                         shadowElevation = if (isDragging) 16f else 0f
                         translationY = if (isDragging) {
-                            val currentIdx = liveOrder.indexOfFirst { it.id == config.id }.coerceAtLeast(0)
+                            val currentIdx = liveOrder.indexOfFirst { keyOf(it) == itemKey }.coerceAtLeast(0)
                             (startTopPx + totalDrag) - topOf(liveOrder, currentIdx)
                         } else {
                             0f
                         }
                     },
             ) {
-                row(index + 1, config) {
+                row(index + 1, item) {
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .pointerInput(config.id) {
+                            .pointerInput(itemKey) {
                                 detectDragGestures(
                                     onDragStart = {
-                                        val startIdx = liveOrder.indexOfFirst { it.id == config.id }.coerceAtLeast(0)
-                                        dragged = config.id
+                                        val startIdx = liveOrder.indexOfFirst { keyOf(it) == itemKey }.coerceAtLeast(0)
+                                        dragged = itemKey
                                         totalDrag = 0f
                                         startTopPx = topOf(liveOrder, startIdx)
                                     },
                                     onDrag = { change, delta ->
                                         change.consume()
-                                        val fromIdx = liveOrder.indexOfFirst { it.id == config.id }
+                                        val fromIdx = liveOrder.indexOfFirst { keyOf(it) == itemKey }
                                         if (fromIdx < 0) return@detectDragGestures
 
                                         val totalListHeight = topOf(liveOrder, liveOrder.size)
-                                        val draggedH = heightOf(config.id)
+                                        val draggedH = heightOf(itemKey)
                                         val minTop = 0f
                                         val maxTop = (totalListHeight - draggedH).coerceAtLeast(0f)
                                         val minDrag = minTop - startTopPx
@@ -917,7 +929,7 @@ private fun ReorderableSources(
                                         val draggedCenterY = startTopPx + totalDrag + draggedH * 0.5f
                                         var at = fromIdx
                                         while (at < liveOrder.lastIndex) {
-                                            val nextH = heightOf(liveOrder[at + 1].id)
+                                            val nextH = heightOf(keyOf(liveOrder[at + 1]))
                                             val nextThreshold = topOf(liveOrder, at) + draggedH + nextH * 0.5f
                                             if (draggedCenterY > nextThreshold) {
                                                 liveOrder = moveItem(liveOrder, at, at + 1)
@@ -928,7 +940,7 @@ private fun ReorderableSources(
                                         }
                                         while (at > 0) {
                                             val prevTop = topOf(liveOrder, at - 1)
-                                            val prevH = heightOf(liveOrder[at - 1].id)
+                                            val prevH = heightOf(keyOf(liveOrder[at - 1]))
                                             val prevThreshold = prevTop + prevH * 0.5f
                                             if (draggedCenterY < prevThreshold) {
                                                 liveOrder = moveItem(liveOrder, at, at - 1)
@@ -1053,6 +1065,7 @@ private fun ExtensionRow(
     isChecked: Boolean,
     onToggle: (Boolean) -> Unit,
     onUninstall: () -> Unit,
+    handle: (@Composable () -> Unit)? = null,
 ) {
     val dimmed = !isChecked
     Row(
@@ -1141,6 +1154,7 @@ private fun ExtensionRow(
                 checkedBorderColor = MaterialTheme.colorScheme.primary,
             ),
         )
+        handle?.invoke()
     }
 }
 
