@@ -857,7 +857,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val previous = likeStatusOf(videoId)
         if (previous == status) return
         LikeState.set(videoId, status)
-        if (!YtMusicAuth.isSignedIn) {
+        if (!_signedIn.value) {
             if (status != LikeStatus.LIKE) dropFromLikedLists(videoId)
             return
         }
