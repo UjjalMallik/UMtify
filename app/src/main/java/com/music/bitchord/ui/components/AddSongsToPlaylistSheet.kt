@@ -95,11 +95,17 @@ fun AddSongsToPlaylistSheet(
         delay(300)
         val localMatches = librarySongs.filter {
             it.title.contains(trimmed, ignoreCase = true) ||
-                it.artistsText.contains(trimmed, ignoreCase = true)
+                it.artist.contains(trimmed, ignoreCase = true)
         }
         val remoteMatches = YtMusicRepository.search(trimmed, SearchFilter.SONGS)
             .getOrDefault(emptyList())
-            .mapNotNull { (it as? SearchResult.SongItem)?.song }
+            .mapNotNull {
+                when (it) {
+                    is SearchResult.Track -> it.song
+                    is SearchResult.TopTrack -> it.song
+                    else -> null
+                }
+            }
         searchResults = (localMatches + remoteMatches).distinctBy { it.videoId }
         searching = false
     }
@@ -223,7 +229,7 @@ fun AddSongsToPlaylistSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = song.artistsText,
+                                    text = song.artist,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,

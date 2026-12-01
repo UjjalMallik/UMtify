@@ -166,6 +166,7 @@ import com.music.bitchord.data.settings.CustomFont
 import com.music.bitchord.data.settings.LibrarySort
 import com.music.bitchord.data.settings.ThemeMode
 import com.music.bitchord.ui.components.AccountProfileSelector
+import com.music.bitchord.data.model.DetailPage
 import com.music.bitchord.ui.components.AddSongsToPlaylistSheet
 import com.music.bitchord.ui.components.SpotifyImportAlert
 import com.music.bitchord.ui.screens.WearOsScreen
@@ -4912,14 +4913,11 @@ private fun BitChordApp(
         addSongsTargetPage?.let { target ->
             val livePage = detailStack.lastOrNull { it.browseId == target.browseId } ?: target
             val existingSongs = (livePage.songs as? UiState.Success)?.data.orEmpty()
-            val librarySongs = remember(downloads, localSongs) {
-                (downloads.map { it.song } + localSongs).distinctBy { it.videoId }
-            }
             AddSongsToPlaylistSheet(
                 playlistTitle = livePage.title,
                 existingVideoIds = existingSongs.map { it.videoId }.toSet(),
                 suggestedSongs = livePage.suggestedSongs,
-                librarySongs = librarySongs,
+                librarySongs = emptyList(),
                 onToggleSong = { song, currentlyInPlaylist ->
                     viewModel.toggleSongInPlaylist(livePage.browseId, song, currentlyInPlaylist)
                 },
