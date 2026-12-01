@@ -313,6 +313,7 @@ fun DetailScreen(
      * wouldn't just be refused.
      */
     onToggleLibrary: (() -> Unit)? = null,
+    onAddSongs: (() -> Unit)? = null,
     /**
      * Subscribes to this artist's channel, or unsubscribes —
      * [DetailPage.subscription] says which way round. The artist page's answer
@@ -574,6 +575,7 @@ fun DetailScreen(
                         // A folder's credit says where its tracks live, not who made them.
                         onArtistClick = onArtistClick.takeIf { folder == null },
                         onToggleLibrary = onToggleLibrary,
+                        onAddSongs = onAddSongs,
                     )
                 }
             }
@@ -679,7 +681,24 @@ fun DetailScreen(
 
             when (val state = page.songs) {
                 is UiState.Loading -> detailSkeleton(isArtist)
-                is UiState.Error -> item { MessageState(state.message) }
+                is UiState.Error -> item {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        MessageState(state.message)
+                        if (onAddSongs != null && state.message == stringResource(R.string.no_tracks_here)) {
+                            ActionPill(
+                                icon = BitChordIcons.Plus,
+                                label = "Add Songs",
+                                onClick = onAddSongs,
+                                filled = true,
+                                size = RELEASE_SIDE_BUTTON,
+                            )
+                            Spacer(Modifier.height(24.dp))
+                        }
+                    }
+                }
                 is UiState.Success -> if (folder != null && folderState != null) {
                     localFolderItems(
                         folder = folder,
@@ -909,6 +928,7 @@ private fun ReleaseHeader(
     onShuffle: () -> Unit,
     onArtistClick: ((String, String) -> Unit)?,
     onToggleLibrary: (() -> Unit)?,
+    onAddSongs: (() -> Unit)? = null,
 ) {
     val (credit, meta) = page.headerLines(songs.size, songs.playtime())
     // Every row on a release carries the same credit — see [pageCredit] — so
@@ -1169,6 +1189,13 @@ private fun ReleaseHeader(
                         },
                         onClick = { onToggleLibrary?.invoke() },
                         haptic = if (library.saved) Haptic.ToggleOff else Haptic.ToggleOn,
+                        size = RELEASE_SIDE_BUTTON,
+                    )
+                } else if (onAddSongs != null) {
+                    CircleIconButton(
+                        icon = BitChordIcons.Plus,
+                        contentDescription = "Add Songs",
+                        onClick = onAddSongs,
                         size = RELEASE_SIDE_BUTTON,
                     )
                 } else {

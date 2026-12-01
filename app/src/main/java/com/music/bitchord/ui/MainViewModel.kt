@@ -1385,6 +1385,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun toggleSongInPlaylist(browseId: String, song: Song, currentlyInPlaylist: Boolean) {
+        if (currentlyInPlaylist) {
+            removeFromPlaylist(browseId, song)
+        } else {
+            addSuggestedSong(browseId, song)
+        }
+    }
+
     /**
      * Puts [song] at the end of the playlist page at [browseId], if that page
      * is open — where YouTube itself puts it, so the order survives the next

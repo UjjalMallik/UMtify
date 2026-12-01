@@ -166,6 +166,7 @@ import com.music.bitchord.data.settings.CustomFont
 import com.music.bitchord.data.settings.LibrarySort
 import com.music.bitchord.data.settings.ThemeMode
 import com.music.bitchord.ui.components.AccountProfileSelector
+import com.music.bitchord.ui.components.AddSongsToPlaylistSheet
 import com.music.bitchord.ui.components.SpotifyImportAlert
 import com.music.bitchord.ui.screens.WearOsScreen
 import com.music.bitchord.ui.screens.AccountAndScrobblingScreen
@@ -810,6 +811,7 @@ private fun BitChordApp(
     // creating the playlist is the whole errand.
     var creatingPlaylist by remember { mutableStateOf(false) }
     var showSpotifyImportDialog by remember { mutableStateOf(false) }
+    var addSongsTargetPage by remember { mutableStateOf<DetailPage?>(null) }
     // Which album or playlist the collection menu is open on, or null when it
     // is shut. One slot for every surface that can open it — the shelves on
     // three tabs, the search rows, the artist page's carousels, the release
@@ -2960,6 +2962,7 @@ private fun BitChordApp(
                             },
                             onOpenLogin = { showSpotifyLogin = true },
                             onOpenTokenSetup = { showSpotifyCanvasAuth = true },
+                            onImportSpotifyPlaylist = { showSpotifyImportDialog = true },
                             contentPadding = listPadding,
                         )
                     } else if (key == "discord") {
@@ -3229,6 +3232,17 @@ private fun BitChordApp(
                             // in the track menu.
                             onToggleLibrary = if (signedIn) {
                                 { viewModel.toggleLibrary(page.browseId) }
+                            } else {
+                                null
+                            },
+                            onAddSongs = if (
+                                page.type == BrowseType.PLAYLIST &&
+                                signedIn &&
+                                page.library == null &&
+                                !page.browseId.startsWith("spotify:") &&
+                                !page.browseId.startsWith("local:")
+                            ) {
+                                { addSongsTargetPage = page }
                             } else {
                                 null
                             },
@@ -4892,6 +4906,24 @@ private fun BitChordApp(
                     }
                 },
                 onDismiss = { showSpotifyImportDialog = false },
+            )
+        }
+
+        addSongsTargetPage?.let { target ->
+            val livePage = detailStack.lastOrNull { it.browseId == target.browseId } ?: target
+            val existingSongs = (livePage.songs as? UiState.Success)?.data.orEmpty()
+            val librarySongs = remember(downloads, localSongs) {
+                (downloads.map { it.song } + localSongs).distinctBy { it.videoId }
+            }
+            AddSongsToPlaylistSheet(
+                playlistTitle = livePage.title,
+                existingVideoIds = existingSongs.map { it.videoId }.toSet(),
+                suggestedSongs = livePage.suggestedSongs,
+                librarySongs = librarySongs,
+                onToggleSong = { song, currentlyInPlaylist ->
+                    viewModel.toggleSongInPlaylist(livePage.browseId, song, currentlyInPlaylist)
+                },
+                onDismiss = { addSongsTargetPage = null },
             )
         }
 

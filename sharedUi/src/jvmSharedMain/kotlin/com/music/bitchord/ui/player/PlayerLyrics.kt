@@ -36,6 +36,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -93,7 +95,9 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
@@ -112,6 +116,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -2507,11 +2513,20 @@ private fun PanelVoice(
     // (see [LocalPlayerTint]). Faded across the handover rather than cut, so a
     // line warms to white as it is reached and cools as it is left. Lyrics
     // with no timing have no line being sung, and stay white throughout.
+    val colorSyncedFloatingLyrics by PlayerSettings.colorSyncedFloatingLyrics.collectAsStateWithLifecycle()
     val color by animateColorAsState(
         targetValue = if (isActive || !synced) Color.White else LocalPlayerTint.current,
         label = "lyricLineColor",
     )
-    if (line.isWordSynced && !browsing) {
+    if (colorSyncedFloatingLyrics && isActive && synced && !browsing && rise) {
+        ColorSyncedFloatingLyricLine(
+            line = line,
+            clock = clock,
+            style = style,
+            alignEnd = alignEnd,
+            modifier = modifier,
+        )
+    } else if (line.isWordSynced && !browsing) {
         // Every word-synced line goes through the sweep, not just the playing
         // one — a line that has already been sung is fully revealed and one
         // still to come is not, which falls out of the same arithmetic.
@@ -3171,4 +3186,157 @@ internal fun rememberLyricsTranslation(
         toggleTranslation = toggleTranslation,
         toggleRomanization = toggleRomanization,
     )
+}
+
+
+private data class TimedLyricWord(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long,
+)
+
+private fun distributeLineWordTimings(line: LyricLine): List<TimedLyricWord> {
+    if (line.words.isNotEmpty()) {
+        return line.words.map { TimedLyricWord(it.text, it.startMs, it.endMs.coerceAtLeast(it.startMs + 80L)) }
+    }
+    val tokens = line.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return emptyList()
+    val totalChars = tokens.sumOf { it.length.coerceAtLeast(1) }.coerceAtLeast(1)
+    val estimatedDurationMs = (tokens.size * 340L).coerceIn(1400L, 4200L)
+    var cursor = line.timeMs
+    return tokens.mapIndexed { index, token ->
+        val share = (estimatedDurationMs * token.length.coerceAtLeast(1)) / totalChars
+        val pause = if (token.endsWith(',') || token.endsWith('.') || token.endsWith('!') || token.endsWith('?')) 90L else 0L
+        val start = cursor
+        val end = if (index == tokens.lastIndex) {
+            (line.timeMs + estimatedDurationMs).coerceAtLeast(start + 120L)
+        } else {
+            (start + share + pause).coerceAtLeast(start + 90L)
+        }
+        cursor = end
+        TimedLyricWord(token, start, end)
+    }
+}
+
+private fun deriveLuminousLyricColors(baseColor: Color): Pair<Color, Color> {
+    val r = baseColor.red
+    val g = baseColor.green
+    val b = baseColor.blue
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val d = max - min
+    val l = (max + min) / 2f
+    val s = if (d == 0f) 0f else d / (1f - kotlin.math.abs(2f * l - 1f))
+    val h = when {
+        d == 0f -> 38f
+        max == r -> 60f * (((g - b) / d) % 6f)
+        max == g -> 60f * (((b - r) / d) + 2f)
+        else -> 60f * (((r - g) / d) + 4f)
+    }.let { if (it < 0f) it + 360f else it }
+
+    val effectiveHue = if (s < 0.08f) 38f else h
+    val primary = hslToColor(
+        hue = effectiveHue,
+        saturation = s.coerceIn(0.58f, 0.82f),
+        lightness = l.coerceIn(0.78f, 0.88f),
+    )
+    val secondaryRaw = hslToColor(
+        hue = (effectiveHue + 28f) % 360f,
+        saturation = s.coerceIn(0.50f, 0.72f),
+        lightness = l.coerceIn(0.84f, 0.93f),
+    )
+    val secondary = lerp(secondaryRaw, Color.White, 0.25f)
+    return primary to secondary
+}
+
+private fun hslToColor(hue: Float, saturation: Float, lightness: Float): Color {
+    val c = (1f - kotlin.math.abs(2f * lightness - 1f)) * saturation
+    val x = c * (1f - kotlin.math.abs((hue / 60f) % 2f - 1f))
+    val m = lightness - c / 2f
+    val (r1, g1, b1) = when {
+        hue < 60f -> Triple(c, x, 0f)
+        hue < 120f -> Triple(x, c, 0f)
+        hue < 180f -> Triple(0f, c, x)
+        hue < 240f -> Triple(0f, x, c)
+        hue < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    return Color(
+        red = (r1 + m).coerceIn(0f, 1f),
+        green = (g1 + m).coerceIn(0f, 1f),
+        blue = (b1 + m).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColorSyncedFloatingLyricLine(
+    line: LyricLine,
+    clock: MutableLongState,
+    style: TextStyle,
+    alignEnd: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val tones = LocalPlayerTones.current
+    val (glowPrimary, glowSecondary) = remember(tones.accent) {
+        deriveLuminousLyricColors(tones.accent)
+    }
+    val words = remember(line) { distributeLineWordTimings(line) }
+    val density = LocalDensity.current
+    val liftPx = with(density) { 4.5.dp.toPx() }
+    val settledLiftPx = with(density) { 1.5.dp.toPx() }
+
+    FlowRow(
+        modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(
+            space = 6.dp,
+            alignment = if (alignEnd) Alignment.End else Alignment.Start,
+        ),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        words.forEach { word ->
+            val now = clock.longValue
+            val progress = ((now - word.startMs).toFloat() / (word.endMs - word.startMs).coerceAtLeast(1L))
+                .coerceIn(0f, 1f)
+            val liftCurve = sin(progress * PI).toFloat()
+            val translationY = when {
+                progress <= 0f -> 0f
+                progress >= 1f -> -settledLiftPx
+                else -> (-liftPx * liftCurve) + (-settledLiftPx * progress)
+            }
+            val scale = if (progress > 0f && progress < 1f) 1f + 0.05f * liftCurve else 1f
+            val wordStyle = when {
+                progress <= 0f -> style.copy(color = Color.White.copy(alpha = 0.34f))
+                progress >= 1f -> style.copy(
+                    color = lerp(Color.White, glowSecondary, 0.45f).copy(alpha = 0.95f),
+                    shadow = Shadow(
+                        color = glowPrimary.copy(alpha = 0.25f),
+                        blurRadius = 10f,
+                    ),
+                )
+                else -> style.copy(
+                    brush = Brush.horizontalGradient(
+                        0f to glowPrimary,
+                        progress to glowSecondary,
+                        (progress + 0.08f).coerceAtMost(1f) to Color.White.copy(alpha = 0.34f),
+                        1f to Color.White.copy(alpha = 0.34f),
+                    ),
+                    shadow = Shadow(
+                        color = glowPrimary.copy(alpha = 0.65f * liftCurve),
+                        blurRadius = 18f,
+                    ),
+                )
+            }
+            Text(
+                text = word.text,
+                style = wordStyle,
+                modifier = Modifier.graphicsLayer {
+                    this.translationY = translationY
+                    this.scaleX = scale
+                    this.scaleY = scale
+                },
+            )
+        }
+    }
 }

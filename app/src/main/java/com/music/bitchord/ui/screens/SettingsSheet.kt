@@ -269,6 +269,7 @@ fun SettingsScreen(
     val liquidGlass by AppSettings.liquidGlass.collectAsStateWithLifecycle()
     val liquidGlassSupported = isGlassSupported()
     val lyricsBlur by AppSettings.lyricsBlur.collectAsStateWithLifecycle()
+    val colorSyncedFloatingLyrics by AppSettings.colorSyncedFloatingLyrics.collectAsStateWithLifecycle()
     val animatedCanvas by AppSettings.animatedCanvas.collectAsStateWithLifecycle()
     val canvasOverCellular by AppSettings.canvasOverCellular.collectAsStateWithLifecycle()
     val signatureApiEnabled by AppSettings.signatureApiEnabled.collectAsStateWithLifecycle()
@@ -1401,6 +1402,24 @@ fun SettingsScreen(
                             )
                         },
                         onClick = { AppSettings.setLyricsBlur(!lyricsBlur) },
+                    )
+                }
+                row("Color-Synced Floating Lyrics", "lyrics", "floating") {
+                    SettingsRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "Color-Synced Floating Lyrics",
+                        subtitle = "Glow and gently float each word in cover-art hues as it's sung",
+                        trailing = {
+                            Switch(
+                                checked = colorSyncedFloatingLyrics,
+                                onCheckedChange = AppSettings::setColorSyncedFloatingLyrics,
+                                colors = SwitchDefaults.colors(
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                    checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                ),
+                            )
+                        },
+                        onClick = { AppSettings.setColorSyncedFloatingLyrics(!colorSyncedFloatingLyrics) },
                     )
                 }
                 val lyricsSourcesTitle = stringResource(R.string.lyrics_sources)

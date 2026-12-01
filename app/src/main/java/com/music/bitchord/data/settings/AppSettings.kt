@@ -536,6 +536,7 @@ object AppSettings {
 
     /** Blurs unfocused lyric lines, keeping the active line sharp. */
     val lyricsBlur = MutableStateFlow(true)
+    val colorSyncedFloatingLyrics = MutableStateFlow(true)
 
     /** Positive values delay synced lyrics; negative values bring them forward. */
     val lyricsOffsetMs = MutableStateFlow(0)
@@ -1076,6 +1077,7 @@ object AppSettings {
         fontScale.value = prefs.getFloat(KEY_FONT_SCALE, 1f).coerceIn(MIN_INTERFACE_SCALE, MAX_INTERFACE_SCALE)
         displayScale.value = prefs.getFloat(KEY_DISPLAY_SCALE, 1f).coerceIn(MIN_INTERFACE_SCALE, MAX_INTERFACE_SCALE)
         lyricsBlur.value = prefs.getBoolean(KEY_LYRICS_BLUR, true)
+        colorSyncedFloatingLyrics.value = prefs.getBoolean(KEY_COLOR_SYNCED_FLOATING_LYRICS, true)
         lyricsOffsetMs.value = prefs.getInt(KEY_LYRICS_OFFSET_MS, 0)
             .coerceIn(MIN_LYRICS_OFFSET_MS, MAX_LYRICS_OFFSET_MS)
         translationLanguage.value = prefs.getString(KEY_TRANSLATION_LANGUAGE, "").orEmpty()
@@ -1789,6 +1791,11 @@ object AppSettings {
     fun setLyricsBlur(value: Boolean) {
         lyricsBlur.value = value
         prefs.edit().putBoolean(KEY_LYRICS_BLUR, value).apply()
+    }
+
+    fun setColorSyncedFloatingLyrics(value: Boolean) {
+        colorSyncedFloatingLyrics.value = value
+        prefs.edit().putBoolean(KEY_COLOR_SYNCED_FLOATING_LYRICS, value).apply()
     }
 
     fun setLyricsOffsetMs(value: Int) {
@@ -2739,6 +2746,7 @@ object AppSettings {
     private const val KEY_FONT_SCALE = "font_scale"
     private const val KEY_DISPLAY_SCALE = "display_scale"
     private const val KEY_LYRICS_BLUR = "lyrics_blur"
+    private const val KEY_COLOR_SYNCED_FLOATING_LYRICS = "color_synced_floating_lyrics"
     private const val KEY_LYRICS_OFFSET_MS = "lyrics_offset_ms"
     private const val KEY_TRANSLATION_LANGUAGE = "translation_language"
     private const val KEY_ANIMATED_CANVAS = "animated_canvas"
