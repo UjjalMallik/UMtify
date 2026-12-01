@@ -2287,14 +2287,15 @@ fun NowPlayingScreen(
                             withFrameNanos { nanos ->
                                 val dt = if (lastNanos == 0L) 0f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                                 lastNanos = nanos
-                                if (rotatingBg) {
-                                    orbitAngle = (orbitAngle + dt * 0.45f) % (2f * kotlin.math.PI.toFloat())
-                                }
                                 if (beatFluid) {
-                                    val target = (PlayerSettings.beatIntensity() * 0.7f + PlayerSettings.bassEnergy() * 0.3f).coerceIn(0f, 1f)
-                                    beatPulse += (target - beatPulse) * 0.28f
+                                    val target = (PlayerSettings.beatIntensity() * 0.75f + PlayerSettings.bassEnergy() * 0.25f).coerceIn(0f, 1f)
+                                    beatPulse += (target - beatPulse) * 0.32f
                                 } else {
                                     beatPulse = 0f
+                                }
+                                if (rotatingBg || beatFluid) {
+                                    val speedBoost = 1f + beatPulse * 1.5f
+                                    orbitAngle = (orbitAngle + dt * 0.55f * speedBoost) % (2f * kotlin.math.PI.toFloat())
                                 }
                             }
                         }
@@ -2303,20 +2304,25 @@ fun NowPlayingScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                alpha = if (heroMode) 0.38f + beatPulse * 0.25f else 0.78f + beatPulse * 0.2f
+                                alpha = if (heroMode) (0.48f + beatPulse * 0.28f).coerceAtMost(0.85f) else (0.85f + beatPulse * 0.15f).coerceAtMost(1f)
                             },
                     ) {
-                        val c1 = fluidColors.firstOrNull() ?: Color(0xFF3A1C71)
-                        val c2 = fluidColors.getOrNull(1) ?: Color(0xFFD76D77)
-                        val c3 = fluidColors.getOrNull(2) ?: Color(0xFFFFAF7B)
-                        val r = size.minDimension * (0.65f + beatPulse * 0.18f)
-                        val cx1 = size.width * (0.5f + 0.28f * kotlin.math.cos(orbitAngle))
-                        val cy1 = size.height * (0.35f + 0.22f * kotlin.math.sin(orbitAngle))
-                        val cx2 = size.width * (0.5f - 0.28f * kotlin.math.cos(orbitAngle + 1.8f))
-                        val cy2 = size.height * (0.68f - 0.20f * kotlin.math.sin(orbitAngle + 1.8f))
+                        val c1 = fluidColors.firstOrNull() ?: Color(0xFF4F2CD9)
+                        val c2 = fluidColors.getOrNull(1) ?: Color(0xFFE05688)
+                        val c3 = fluidColors.getOrNull(2) ?: Color(0xFFFF9A5A)
+                        val c4 = fluidColors.getOrNull(3) ?: c1.copy(alpha = 0.9f)
+                        val r = size.minDimension * (0.68f + beatPulse * 0.30f)
+                        val cx1 = size.width * (0.5f + 0.36f * kotlin.math.cos(orbitAngle))
+                        val cy1 = size.height * (0.35f + 0.28f * kotlin.math.sin(orbitAngle))
+                        val cx2 = size.width * (0.5f - 0.36f * kotlin.math.cos(orbitAngle + 1.7f))
+                        val cy2 = size.height * (0.65f - 0.28f * kotlin.math.sin(orbitAngle + 1.7f))
+                        val cx3 = size.width * (0.5f + 0.32f * kotlin.math.sin(orbitAngle * 0.8f + 0.9f))
+                        val cy3 = size.height * (0.50f + 0.30f * kotlin.math.cos(orbitAngle * 0.8f + 0.9f))
+                        val cx4 = size.width * (0.5f - 0.30f * kotlin.math.sin(orbitAngle * 1.1f))
+                        val cy4 = size.height * (0.45f - 0.25f * kotlin.math.cos(orbitAngle * 1.1f))
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(c1.copy(alpha = 0.75f), Color.Transparent),
+                                colors = listOf(c1.copy(alpha = (0.65f + beatPulse * 0.25f).coerceAtMost(0.95f)), Color.Transparent),
                                 center = Offset(cx1, cy1),
                                 radius = r,
                             ),
@@ -2325,24 +2331,31 @@ fun NowPlayingScreen(
                         )
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(c2.copy(alpha = 0.65f), Color.Transparent),
+                                colors = listOf(c2.copy(alpha = (0.60f + beatPulse * 0.25f).coerceAtMost(0.90f)), Color.Transparent),
                                 center = Offset(cx2, cy2),
-                                radius = r * 1.1f,
+                                radius = r * 1.05f,
                             ),
-                            radius = r * 1.1f,
+                            radius = r * 1.05f,
                             center = Offset(cx2, cy2),
                         )
-                        if (beatFluid && beatPulse > 0.02f) {
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(c3.copy(alpha = beatPulse * 0.55f), Color.Transparent),
-                                    center = Offset(size.width * 0.5f, size.height * 0.55f),
-                                    radius = r * (0.8f + beatPulse * 0.35f),
-                                ),
-                                radius = r * (0.8f + beatPulse * 0.35f),
-                                center = Offset(size.width * 0.5f, size.height * 0.55f),
-                            )
-                        }
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(c3.copy(alpha = (0.50f + beatPulse * 0.30f).coerceAtMost(0.88f)), Color.Transparent),
+                                center = Offset(cx3, cy3),
+                                radius = r * 0.9f,
+                            ),
+                            radius = r * 0.9f,
+                            center = Offset(cx3, cy3),
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(c4.copy(alpha = (0.45f + beatPulse * 0.25f).coerceAtMost(0.85f)), Color.Transparent),
+                                center = Offset(cx4, cy4),
+                                radius = r * 0.85f,
+                            ),
+                            radius = r * 0.85f,
+                            center = Offset(cx4, cy4),
+                        )
                     }
                 }
 

@@ -150,9 +150,14 @@ enum class SongSort {
 enum class SeekbarStyle(val displayName: String) {
     CLASSIC_WAVY("Classic Wavy"),
     FLUID_WAVEFORM("Fluid Waveform"),
-    MINIMAL_CAPSULE("Minimal Capsule"),
-    LIQUID_GLASS("Liquid Glass"),
-    COMET_TRAIL("Comet Trail"),
+    DOUBLE_HELIX("DNA Helix"),
+    AURORA_MOUNTAIN("Aurora Ridge"),
+    DOT_MATRIX("Starlight Dots"),
+    HEARTBEAT_PULSE("Pulse ECG"),
+    NEON_DASH("Segmented Dash"),
+    PRISM_RIBBON("Prism Ribbon"),
+    ZIGZAG_SPARK("Crystal Saw"),
+    MINIMAL_GLOW("Minimal Glow"),
 }
 
 object AppSettings {
