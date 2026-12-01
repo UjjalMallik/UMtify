@@ -408,7 +408,7 @@ private fun StyledSeekBar(
                     drawCircle(activeColor.copy(alpha = 0.35f), radius = 7.5.dp.toPx() * thumbScale, center = Offset(splitX, cy))
                     drawCircle(Color.White, radius = 3.5.dp.toPx() * thumbScale, center = Offset(splitX, cy))
                 }
-                else -> {
+                "LIQUID_CAPSULE" -> {
                     // LIQUID_CAPSULE ("Minimal Capsule")
                     val barH = 10.dp.toPx()
                     val top = cy - barH / 2f
