@@ -55,7 +55,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.ScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Album
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Animation
@@ -2424,7 +2425,7 @@ fun SettingsScreen(
                                                 Box(
                                                     modifier = Modifier
                                                         .size(34.dp)
-                                                        .clip(RoundedCornerShape(topStartPercent = 50, topEnd = 6.dp, bottomStartPercent = 50, bottomEndPercent = 50))
+                                                        .clip(RoundedCornerShape(topStartPercent = 50, topEndPercent = 18, bottomEndPercent = 50, bottomStartPercent = 50))
                                                         .background(accent),
                                                 )
                                             }
@@ -4151,6 +4152,7 @@ private fun DynamicThemeVariantSelector(
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
+    val pillShape = RoundedCornerShape(percent = 50)
     Row(
         modifier = modifier
             .fillMaxWidth()
