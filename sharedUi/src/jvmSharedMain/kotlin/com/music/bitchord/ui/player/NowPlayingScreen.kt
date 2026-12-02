@@ -2246,8 +2246,6 @@ fun NowPlayingScreen(
                             queueSubtitle = queueSubtitle,
                             isPlaying = isPlaying,
                             isLoading = isLoading,
-                            positionMs = position.positionMs,
-                            durationMs = durationMs,
                             likeStatus = likeStatus,
                             artwork = { artMod ->
                                 AsyncImage(
@@ -2306,7 +2304,6 @@ fun NowPlayingScreen(
                             onPlayPause = onPlayPause,
                             onNext = onNext,
                             onPrevious = onPrevious,
-                            onSeekFraction = onSeekFraction,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
@@ -4155,6 +4152,40 @@ fun NowPlayingScreen(
                         }
                     }
                     val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
+                    if (lyricsOpen && playerInterfaceStyle != PlayerInterfaceStyle.UMTIFY_DEFAULT) {
+                        val lyricsColors = resolvePlayerColors(variant = playerColorVariant)
+                        CustomLyricsControlsFooter(
+                            style = playerInterfaceStyle,
+                            colors = lyricsColors,
+                            isPlaying = isPlaying,
+                            isLoading = isLoading,
+                            seekbar = { seekMod ->
+                                Box(modifier = seekMod) {
+                                    PlayerScrubber(
+                                        shown = shown,
+                                        durationMs = durationMs,
+                                        isPlaying = isPlaying && position.advancing,
+                                        loading = audioVersionSwitching,
+                                        mixing = mixing && !scrub.scrubbing,
+                                        transitionWindow = transitionWindow
+                                            ?.takeIf { !scrub.scrubbing && it.end > it.start }
+                                            ?.let { it.start..it.end },
+                                        onScrub = onScrub,
+                                        onScrubFinished = onScrubFinished,
+                                    ) {}
+                                }
+                            },
+                            volumeBar = { volMod ->
+                                if (!hideVolumeBar) {
+                                    Box(modifier = volMod) { PlayerVolumeBar() }
+                                }
+                            },
+                            playerActions = playerActions,
+                            onPlayPause = onPlayPause,
+                            onNext = onNext,
+                            onPrevious = onPrevious,
+                        )
+                    } else {
                     PlayerScrubber(
                         shown = shown,
                         durationMs = durationMs,
@@ -4242,6 +4273,7 @@ fun NowPlayingScreen(
                             (8.dp * uiScale).coerceAtLeast(4.dp),
                         ),
                     )
+                    }
                     }
                     }
                     }

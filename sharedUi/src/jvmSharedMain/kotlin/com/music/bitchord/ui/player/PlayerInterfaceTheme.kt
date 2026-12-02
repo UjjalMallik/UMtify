@@ -19,19 +19,19 @@ enum class PlayerInterfaceStyle(
     UMTIFY_DEFAULT("UMtify (Default)", ActionDockStyle.SOFT_CAPSULE_PILL),
     ARCH_DROP("Arch Drop", ActionDockStyle.SOFT_CAPSULE_PILL),
     VINYL_SLEEVE("Vinyl Sleeve", ActionDockStyle.HAIRLINE_OUTLINE),
-    NEUMORPHIC_HALO("Neumorphic Halo", ActionDockStyle.SCULPTED_NEUMORPHIC),
-    TEARDROP_CARD("Teardrop Card", ActionDockStyle.SOFT_CAPSULE_PILL),
-    AURA_ORBIT("Aura Orbit", ActionDockStyle.BORDERLESS_MINIMAL),
-    OBSIDIAN_DIAL("Obsidian Dial", ActionDockStyle.DECK_SEGMENTED),
     EDITORIAL_GLASS("Editorial Glass", ActionDockStyle.GLASS_RIBBON),
     MINIMAL_STUDIO("Minimal Studio", ActionDockStyle.BORDERLESS_MINIMAL),
     CASSETTE_DECK("Cassette Deck", ActionDockStyle.DECK_SEGMENTED),
-    FLOATING_FRAME("Floating Frame", ActionDockStyle.HAIRLINE_OUTLINE),
-    SPLIT_HORIZON("Split Horizon", ActionDockStyle.GLASS_RIBBON);
+    PHANTOM_TURNTABLE("Phantom Turntable", ActionDockStyle.SCULPTED_NEUMORPHIC),
+    SYNTH_VINYL("Synth Vinyl", ActionDockStyle.GLASS_RIBBON),
+    VINYL_RISING("Vinyl Rising", ActionDockStyle.BORDERLESS_MINIMAL);
 
     companion object {
-        fun fromName(name: String?): PlayerInterfaceStyle =
-            entries.firstOrNull { it.name == name } ?: UMTIFY_DEFAULT
+        fun fromName(name: String?): PlayerInterfaceStyle = when (name) {
+            "OBSIDIAN_DIAL" -> PHANTOM_TURNTABLE
+            "NEUMORPHIC_HALO", "TEARDROP_CARD", "AURA_ORBIT", "FLOATING_FRAME", "SPLIT_HORIZON" -> UMTIFY_DEFAULT
+            else -> entries.firstOrNull { it.name == name } ?: UMTIFY_DEFAULT
+        }
     }
 }
 

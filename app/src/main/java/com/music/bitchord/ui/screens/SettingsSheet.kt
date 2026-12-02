@@ -2386,24 +2386,6 @@ fun SettingsScreen(
                                                         Box(Modifier.offset(x = (-6).dp).size(30.dp).clip(RoundedCornerShape(6.dp)).background(accent))
                                                     }
                                                 }
-                                                PlayerInterfaceStyle.NEUMORPHIC_HALO -> {
-                                                    Box(Modifier.size(38.dp).clip(CircleShape).border(2.5.dp, accent, CircleShape), contentAlignment = Alignment.Center) {
-                                                        Box(Modifier.size(22.dp).clip(CircleShape).background(accent.copy(alpha = 0.7f)))
-                                                    }
-                                                }
-                                                PlayerInterfaceStyle.TEARDROP_CARD -> {
-                                                    Box(Modifier.size(32.dp).clip(RoundedCornerShape(topStartPercent = 50, topEndPercent = 18, bottomEndPercent = 50, bottomStartPercent = 50)).background(accent))
-                                                }
-                                                PlayerInterfaceStyle.AURA_ORBIT -> {
-                                                    Box(Modifier.size(40.dp).clip(CircleShape).border(2.dp, accent.copy(alpha = 0.85f), CircleShape), contentAlignment = Alignment.Center) {
-                                                        Box(Modifier.size(24.dp).clip(CircleShape).background(accent.copy(alpha = 0.6f)))
-                                                    }
-                                                }
-                                                PlayerInterfaceStyle.OBSIDIAN_DIAL -> {
-                                                    Box(Modifier.size(40.dp).clip(CircleShape).border(2.dp, accent, CircleShape), contentAlignment = Alignment.Center) {
-                                                        Box(Modifier.size(20.dp).clip(CircleShape).background(accent.copy(alpha = 0.85f)))
-                                                    }
-                                                }
                                                 PlayerInterfaceStyle.EDITORIAL_GLASS -> {
                                                     Column(Modifier.fillMaxSize()) {
                                                         Box(Modifier.fillMaxWidth().weight(1f).background(accent.copy(alpha = 0.75f)))
@@ -2414,15 +2396,23 @@ fun SettingsScreen(
                                                     Box(Modifier.size(34.dp).clip(RoundedCornerShape(4.dp)).background(accent.copy(alpha = 0.9f)))
                                                 }
                                                 PlayerInterfaceStyle.CASSETTE_DECK -> {
-                                                    Box(Modifier.width(46.dp).height(30.dp).clip(RoundedCornerShape(6.dp)).border(1.5.dp, accent, RoundedCornerShape(6.dp)).background(accent.copy(alpha = 0.25f)))
+                                                    Box(Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)).border(1.5.dp, accent, RoundedCornerShape(6.dp)).background(accent.copy(alpha = 0.25f)))
                                                 }
-                                                PlayerInterfaceStyle.FLOATING_FRAME -> {
-                                                    Box(Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.16f)).padding(4.dp)) {
-                                                        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(4.dp)).background(accent))
+                                                PlayerInterfaceStyle.PHANTOM_TURNTABLE -> {
+                                                    Box(Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.8f)).border(1.5.dp, accent, CircleShape), contentAlignment = Alignment.Center) {
+                                                        Box(Modifier.size(16.dp).clip(CircleShape).background(accent))
                                                     }
                                                 }
-                                                PlayerInterfaceStyle.SPLIT_HORIZON -> {
-                                                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(accent.copy(alpha = 0.85f), pendingColor.previewSecondary))))
+                                                PlayerInterfaceStyle.SYNTH_VINYL -> {
+                                                    Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xFF0E1016)).border(2.5.dp, accent, CircleShape), contentAlignment = Alignment.Center) {
+                                                        Box(Modifier.size(20.dp).clip(CircleShape).background(accent.copy(alpha = 0.85f)))
+                                                    }
+                                                }
+                                                PlayerInterfaceStyle.VINYL_RISING -> {
+                                                    Box(contentAlignment = Alignment.BottomCenter) {
+                                                        Box(Modifier.offset(y = (-10).dp).size(30.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.85f)).border(1.dp, accent, CircleShape))
+                                                        Box(Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)).background(accent))
+                                                    }
                                                 }
                                             }
                                         }
