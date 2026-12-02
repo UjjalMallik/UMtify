@@ -1348,7 +1348,7 @@ private fun BitChordApp(
     val tabs = remember(homeLabel, exploreLabel, libraryLabel, searchLabel) {
         listOf(
             BottomTab(homeLabel, BitChordIcons.Home),
-            BottomTab(searchLabel, Icons.Rounded.Search),
+            BottomTab(searchLabel, BitChordIcons.TabSearch),
             BottomTab(libraryLabel, BitChordIcons.TabLibrary),
             BottomTab(searchLabel, BitChordIcons.TabSearch),
         )
@@ -3311,10 +3311,6 @@ private fun BitChordApp(
                                     currentSong = player.song,
                                     isPlaying = player.isPlaying,
                                     onSearchClick = { onTabSelected(TAB_SEARCH) },
-                                    onListenTogetherClick = {
-                                        settingsSubScreen = "listen_together"
-                                        showListenTogether = true
-                                    },
                                 )
                             } else {
                                 HomeScreen(

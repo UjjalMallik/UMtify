@@ -1910,7 +1910,7 @@ object AppSettings {
     }
 
     private val _homeCategoryAffinity = MutableStateFlow(readHomeCategoryAffinity())
-    val homeCategoryAffinity: StateFlow<Map<String, Int>> = _homeCategoryAffinity.asStateFlow()
+    val homeCategoryAffinity: StateFlow<Map<String, Int>> get() = _homeCategoryAffinity
 
     fun recordHomeCategoryInteraction(categoryId: String, weight: Int = 1) {
         if (categoryId == "all" || weight <= 0) return

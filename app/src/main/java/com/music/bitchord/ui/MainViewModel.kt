@@ -366,9 +366,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     "Bengali Bangla hits Coke Studio Rabindra"
                 else -> "${category.label} music songs"
             }
-            val online = runCatching {
-                repo.search(query, SearchFilter.SONGS)
-                    .filterIsInstance<SearchResult.SongResult>()
+            val online: List<Song> = runCatching {
+                YtMusicRepository.searchPage(query, SearchFilter.SONGS)
+                    .getOrNull()?.rows.orEmpty()
+                    .filterIsInstance<SearchResult.Song>()
                     .map { it.song }
                     .filter { song ->
                         com.music.bitchord.ui.screens.MoodFilterRules.passesNegativeGuardrail(
