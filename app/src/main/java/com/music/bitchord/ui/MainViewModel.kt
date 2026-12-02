@@ -369,7 +369,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val online: List<Song> = runCatching {
                 YtMusicRepository.searchPage(query, SearchFilter.SONGS)
                     .getOrNull()?.rows.orEmpty()
-                    .filterIsInstance<SearchResult.Song>()
+                    .filterIsInstance<SearchResult.Track>()
                     .map { it.song }
                     .filter { song ->
                         com.music.bitchord.ui.screens.MoodFilterRules.passesNegativeGuardrail(
