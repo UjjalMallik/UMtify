@@ -2970,11 +2970,13 @@ fun NowPlayingScreen(
                         // for the controls at all, so it is held to [ART_HEIGHT_SHARE]
                         // of the window's height, which depends on the window and not
                         // on which rows are showing.
-                        val coverWidth = maxWidth.coerceAtLeast(200.dp)
-                        val minCoverToControlsGap = 18.dp * uiScale
+                        val fullSquareSize = maxWidth.coerceAtLeast(200.dp)
+                        val minCoverToControlsGap = 12.dp * uiScale
                         val availableCoverHeight = (maxHeight - minCoverToControlsGap - HEADER_HEIGHT - statsSlot)
                             .coerceAtLeast(THUMB_SIZE)
-                        val coverHeight = availableCoverHeight.coerceIn(coverWidth * 0.84f, coverWidth)
+                        val finalSquareSize = minOf(fullSquareSize, availableCoverHeight).coerceAtLeast(THUMB_SIZE)
+                        val coverWidth = finalSquareSize
+                        val coverHeight = finalSquareSize
                         val coverToPillOrTitleGap = (maxHeight - coverHeight - HEADER_HEIGHT - statsSlot)
                             .coerceAtLeast(minCoverToControlsGap)
                         val fullArt = coverHeight
@@ -3030,7 +3032,7 @@ fun NowPlayingScreen(
                         fun artHeight(): Dp = lerp(coverHeight, THUMB_SIZE, p())
                         fun artSize(): Dp = artHeight()
                         fun artTop(): Dp = lerp(groupTop, 0.dp, p())
-                        fun artStart(): Dp = 0.dp
+                        fun artStart(): Dp = lerp(((maxWidth - finalSquareSize) / 2f).coerceAtLeast(0.dp), 0.dp, p())
                         fun regularTitleTop(): Dp =
                             lerp(groupTop + coverHeight + coverToPillOrTitleGap + statsSlot, 0.dp, p())
                         // Once Spotify's control deck has left, keep the only remaining

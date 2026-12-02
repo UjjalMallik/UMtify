@@ -92,7 +92,7 @@ data class BottomTab(
  * Shared with [GlassNavBar], which is meant to measure the same as this bar
  * rather than merely near it.
  */
-internal val PILL_INSET = 6.dp
+internal val PILL_INSET = 4.dp
 
 /**
  * How far the floating bars stand off the bottom edge: the system navigation
@@ -534,7 +534,7 @@ private fun BottomBarItem(
             contentDescription = tab.label,
             tint = tint,
             modifier = Modifier
-                .size(25.dp)
+                .size(22.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
