@@ -2244,7 +2244,7 @@ fun NowPlayingScreen(
                             colors = resolvedColors,
                             song = song,
                             queueSubtitle = queueSubtitle,
-                            statsForNerdsText = null,
+                            isCoverLoaded = art.loaded,
                             isPlaying = isPlaying,
                             isLoading = isLoading,
                             likeStatus = likeStatus,
