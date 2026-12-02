@@ -1370,7 +1370,11 @@ fun NowPlayingScreen(
     // never fires again. Keyed on the cover there is nothing to reset: the
     // bitmap really is still loaded, so the state stays true.
     val stableTrackId = song.videoId.takeIf { it.isNotBlank() } ?: song.localUri.orEmpty()
-    val art = rememberPlayerArtwork(remoteArt, if (heroMode) ART_PX else CARD_ART_PX, trackId = stableTrackId)
+    val art = rememberPlayerArtwork(
+        remoteArt,
+        if (heroMode || playerInterfaceStyle != PlayerInterfaceStyle.UMTIFY_DEFAULT) ART_PX else CARD_ART_PX,
+        trackId = stableTrackId,
+    )
     // Sticky, unlike [PlayerArtwork.loaded]: the banner is the shape of the player rather
     // than a property of the track in it. Waiting on each new cover would
     // collapse the banner into a card and blow it back out on every skip —
@@ -2233,10 +2237,14 @@ fun NowPlayingScreen(
                             variant = playerColorVariant,
                         )
                         val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
+                        val queueSubtitle = song.album?.takeIf { it.isNotBlank() }?.let { "Playing from $it" }
+                            ?: song.artist.takeIf { it.isNotBlank() }?.let { "Playing from $it" }
+                            ?: "Playing from UMtify"
                         CustomPlayerInterfaceLayout(
                             style = playerInterfaceStyle,
                             colors = resolvedColors,
                             song = song,
+                            queueSubtitle = queueSubtitle,
                             isPlaying = isPlaying,
                             isLoading = isLoading,
                             positionMs = position.positionMs,
@@ -2257,16 +2265,18 @@ fun NowPlayingScreen(
                                 )
                             },
                             lyricsPreview = {
-                                // Tapping opens the lyrics sheet
-                                Text(
-                                    text = "Lyrics",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = resolvedColors.textSecondary,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { toggleLyrics() }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
+                                if (syncedLyricsEnabled) {
+                                    CurrentLyricStrip(
+                                        lines = lyricsTranslation.displayedLyrics,
+                                        trackKey = song.videoId,
+                                        playhead = lyricsPlayhead,
+                                        isPlaying = isPlaying && position.advancing,
+                                        durationMs = durationMs,
+                                        lyricsUnavailable = lyricsUnavailable,
+                                        loadingText = lyricsLoadingText,
+                                        onClick = openLyrics,
+                                    )
+                                }
                             },
                             seekbar = { seekMod ->
                                 Box(modifier = seekMod) {
@@ -2284,7 +2294,13 @@ fun NowPlayingScreen(
                                     ) {}
                                 }
                             },
-                            volumeBar = { _ -> },
+                            volumeBar = { volMod ->
+                                if (!hideVolumeBar) {
+                                    Box(modifier = volMod) {
+                                        PlayerVolumeBar()
+                                    }
+                                }
+                            },
                             playerActions = playerActions,
                             onToggleLike = onToggleLike,
                             onShare = onShare,
