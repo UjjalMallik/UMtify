@@ -334,7 +334,7 @@ internal val PLAYER_GUTTER = 22.dp
  * Matches [PLAYER_GUTTER] so the sleeve, quality badge, title/artist, and
  * transport controls share identical 22.dp horizontal margins on all phones.
  */
-private val CARD_ART_GUTTER = 22.dp
+private val CARD_ART_GUTTER = 20.dp
 /** Clear air between the sleeve's bottom edge and the stats pill under it. */
 private val STATS_BADGE_GAP = 5.dp
 /**
@@ -1727,6 +1727,11 @@ fun NowPlayingScreen(
     val landscape = landscapePlayerAvailable(windowWidth, windowHeight)
     // Short portrait windows get the tight rhythm — see [DENSE_PLAYER_HEIGHT].
     val densePortrait = !landscape && windowHeight < DENSE_PLAYER_HEIGHT
+    val horizontalPad = 20.dp
+    val targetCoverWidth = (minOf(windowWidth, PLAYER_MAX_WIDTH) - horizontalPad * 2).coerceAtLeast(200.dp)
+    val remainingForControls = windowHeight - targetCoverWidth
+    val idealControlsHeight = 440.dp
+    val uiScale = (remainingForControls / idealControlsHeight).coerceIn(0.74f, 1.0f)
     // Tablet-sized players use the full-cover blur in all three states. On a
     // phone only the lyrics and queue replace the main player's seam-aware,
     // reflected mesh; the main player deliberately keeps its existing look.
@@ -2824,7 +2829,8 @@ fun NowPlayingScreen(
                     // keeps the cover from growing and shrinking as the figures
                     // arrive at the start of each track.
                     val showNerdStats by PlayerSettings.showNerdStats.collectAsStateWithLifecycle()
-                    val statsSlot = if (showNerdStats) NERD_STATS_BADGE_HEIGHT + STATS_BADGE_GAP else 0.dp
+                    val statsTitleGap = (6.dp * uiScale).coerceIn(4.dp, 7.dp)
+                    val statsSlot = if (showNerdStats) NERD_STATS_BADGE_HEIGHT + statsTitleGap else 0.dp
                     // Height the artwork block below turns out not to need, spent by the
                     // controls at the foot of the screen. Filled in from inside the box,
                     // where the sleeve's real size is known; see [lastControlSpread].
@@ -2878,22 +2884,20 @@ fun NowPlayingScreen(
                         // for the controls at all, so it is held to [ART_HEIGHT_SHARE]
                         // of the window's height, which depends on the window and not
                         // on which rows are showing.
-                        val artCeiling = minOf(maxWidth, windowHeight * ART_HEIGHT_SHARE)
-                        // Held to what the box has actually got as a last resort, for
-                        // the single frame it takes the gaps below to catch up with a
-                        // change in their own height, and for the genuinely tiny window
-                        // where even the ceiling above does not fit: a sleeve a few dp
-                        // under for a frame is a better failure than a credits row
-                        // overhanging the lyric strip. Everywhere else the tighten
-                        // below finds this room in the gaps instead.
-                        val fullArt = minOf(artCeiling, maxHeight - ART_TITLE_GAP - HEADER_HEIGHT - statsSlot)
+                        val coverWidth = maxWidth.coerceAtLeast(200.dp)
+                        val minCoverToControlsGap = 18.dp * uiScale
+                        val availableCoverHeight = (maxHeight - minCoverToControlsGap - HEADER_HEIGHT - statsSlot)
                             .coerceAtLeast(THUMB_SIZE)
+                        val coverHeight = availableCoverHeight.coerceIn(coverWidth * 0.84f, coverWidth)
+                        val coverToPillOrTitleGap = (maxHeight - coverHeight - HEADER_HEIGHT - statsSlot)
+                            .coerceAtLeast(minCoverToControlsGap)
+                        val fullArt = coverHeight
                         // What's left over once the sleeve, the gap and the credits have
                         // had theirs. A few dp on a phone; the better part of a
                         // centimetre on anything taller, and since the group is centred,
                         // half of it used to land between the credits and the lyric strip
                         // as one wide hole in the middle of the controls.
-                        val slack = (roomy - artCeiling - ART_TITLE_GAP - HEADER_HEIGHT - statsSlot)
+                        val slack = (roomy - coverWidth - minCoverToControlsGap - HEADER_HEIGHT - statsSlot)
                             .coerceAtLeast(0.dp)
                         // Handed to the two gaps around the transport row instead, which
                         // is where a tall screen should be doing its breathing.
@@ -2932,18 +2936,17 @@ fun NowPlayingScreen(
                         // the pair sits centred while the queue is closed — in whatever
                         // the controls couldn't take, which on all but the tallest
                         // screens is nothing.
-                        val groupTop = (maxHeight - fullArt - ART_TITLE_GAP - HEADER_HEIGHT - statsSlot)
+                        val groupTop = (maxHeight - coverHeight - coverToPillOrTitleGap - HEADER_HEIGHT - statsSlot)
                             .coerceAtLeast(0.dp)
                         // Functions of the collapse, called at placement and measure
                         // — see [p]. Composition never reads them.
-                        fun artSize(): Dp = lerp(fullArt, THUMB_SIZE, p())
+                        fun artWidth(): Dp = lerp(coverWidth, THUMB_SIZE, p())
+                        fun artHeight(): Dp = lerp(coverHeight, THUMB_SIZE, p())
+                        fun artSize(): Dp = artHeight()
                         fun artTop(): Dp = lerp(groupTop, 0.dp, p())
-                        // Expanded and height-bound, the sleeve is narrower than the
-                        // player and has to be centred in it; collapsed, it belongs
-                        // hard against the left edge with the credits beside it.
-                        fun artStart(): Dp = lerp((maxWidth - fullArt) / 2, 0.dp, p())
+                        fun artStart(): Dp = 0.dp
                         fun regularTitleTop(): Dp =
-                            lerp(groupTop + fullArt + statsSlot + ART_TITLE_GAP, 0.dp, p())
+                            lerp(groupTop + coverHeight + coverToPillOrTitleGap + statsSlot, 0.dp, p())
                         // Once Spotify's control deck has left, keep the only remaining
                         // player chrome against the bottom edge instead of stranding it
                         // where the artwork's title normally sits near mid-screen.
@@ -3519,9 +3522,10 @@ fun NowPlayingScreen(
                                 // here because this size is animated and aspectRatio
                                 // would recompose for every frame of the collapse.
                                 .layout { measurable, constraints ->
-                                    val side = artSize().roundToPx()
+                                    val w = artWidth().roundToPx()
+                                    val h = artHeight().roundToPx()
                                     val placeable = measurable.measure(
-                                        constraints.constrain(Constraints.fixed(side, side)),
+                                        constraints.constrain(Constraints.fixed(w, h)),
                                     )
                                     layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
                                 }
@@ -3602,7 +3606,7 @@ fun NowPlayingScreen(
                                         IntOffset(
                                             x = 0,
                                             y = (
-                                                currentTitleTop() - ART_TITLE_GAP -
+                                                currentTitleTop() - statsTitleGap -
                                                     NERD_STATS_BADGE_HEIGHT
                                             ).roundToPx(),
                                         )
@@ -4102,7 +4106,7 @@ fun NowPlayingScreen(
                     // sleeve on a phone whose controls would otherwise squeeze it.
                     Spacer(
                         Modifier.height(
-                            if (densePortrait) 4.dp else 8.dp,
+                            (8.dp * uiScale).coerceAtLeast(4.dp),
                         ),
                     )
 
@@ -4120,7 +4124,7 @@ fun NowPlayingScreen(
 
                     Spacer(
                         Modifier.height(
-                            if (densePortrait) 4.dp else 6.dp,
+                            (6.dp * uiScale).coerceAtLeast(3.dp),
                         ),
                     )
 
@@ -4129,7 +4133,7 @@ fun NowPlayingScreen(
                     if (!hideVolumeBar) {
                         Spacer(
                             Modifier.height(
-                                if (densePortrait) 4.dp else 6.dp,
+                                (6.dp * uiScale).coerceAtLeast(3.dp),
                             ),
                         )
 
@@ -4137,13 +4141,13 @@ fun NowPlayingScreen(
 
                         Spacer(
                             Modifier.height(
-                                if (densePortrait) 4.dp else 6.dp,
+                                (6.dp * uiScale).coerceAtLeast(3.dp),
                             ),
                         )
                     } else {
                         Spacer(
                             Modifier.height(
-                                if (densePortrait) 6.dp else 8.dp,
+                                (8.dp * uiScale).coerceAtLeast(4.dp),
                             ),
                         )
                     }
@@ -4151,7 +4155,7 @@ fun NowPlayingScreen(
                     playerActions()
                     Spacer(
                         Modifier.height(
-                            if (densePortrait) 6.dp else 8.dp,
+                            (8.dp * uiScale).coerceAtLeast(4.dp),
                         ),
                     )
                     }
