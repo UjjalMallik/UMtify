@@ -2239,7 +2239,7 @@ fun NowPlayingScreen(
                             song = song,
                             isPlaying = isPlaying,
                             isLoading = isLoading,
-                            positionMs = shown.value,
+                            positionMs = position.positionMs,
                             durationMs = durationMs,
                             likeStatus = likeStatus,
                             artwork = { artMod ->

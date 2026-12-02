@@ -263,7 +263,7 @@ private fun ShareAndLikeRow(
     onShare: () -> Unit,
     onToggleLike: () -> Unit,
 ) {
-    val isLiked = likeStatus == LikeStatus.LIKED
+    val isLiked = likeStatus == LikeStatus.LIKE
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -531,7 +531,7 @@ private fun ArchDropPlayerLayout(
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = song.artistDisplay,
+                            text = song.artist,
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -714,7 +714,7 @@ private fun VinylSleevePlayerLayout(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = song.artistDisplay,
+                        text = song.artist,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -857,7 +857,7 @@ private fun NeumorphicHaloPlayerLayout(
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = song.artistDisplay,
+                        text = song.artist,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -1005,7 +1005,7 @@ private fun TeardropCardPlayerLayout(
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = song.artistDisplay,
+                            text = song.artist,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -1112,7 +1112,7 @@ private fun AuraOrbitPlayerLayout(
                 textAlign = TextAlign.Center,
             )
             Text(
-                text = song.artistDisplay,
+                text = song.artist,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary,
                 maxLines = 1,
@@ -1181,7 +1181,7 @@ private fun AuraOrbitPlayerLayout(
                     onPlayPause = onPlayPause,
                     onNext = onNext,
                 )
-                val isLiked = likeStatus == LikeStatus.LIKED
+                val isLiked = likeStatus == LikeStatus.LIKE
                 IconButton(onClick = onToggleLike, modifier = Modifier.size(40.dp)) {
                     Icon(
                         imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -1310,7 +1310,7 @@ private fun ObsidianDialPlayerLayout(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = song.artistDisplay,
+                        text = song.artist,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary,
                         maxLines = 1,
