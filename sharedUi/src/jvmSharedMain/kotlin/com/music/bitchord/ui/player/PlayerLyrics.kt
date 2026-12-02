@@ -3203,59 +3203,124 @@ private data class TimedLyricWord(
     val text: String,
     val startMs: Long,
     val endMs: Long,
+    val leadingWhitespace: String = "",
 )
 
-private fun containsIndicScript(text: String): Boolean =
-    text.any { it in '\u0900'..'\u0DFF' }
+private fun containsNonLatinScript(text: String): Boolean =
+    text.any { ch ->
+        ch in '\u0370'..'\u04FF' || // Greek, Cyrillic
+            ch in '\u0590'..'\u06FF' || // Hebrew, Arabic
+            ch in '\u0750'..'\u077F' || // Arabic Supplement
+            ch in '\u08A0'..'\u08FF' || // Arabic Extended-A
+            ch in '\u0900'..'\u17FF' || // Indic (Devanagari, Bengali, Gurmukhi, etc.) + Thai/Lao/Myanmar/Khmer
+            ch in '\u3040'..'\u30FF' || // Hiragana, Katakana
+            ch in '\u4E00'..'\u9FFF' || // CJK Unified Ideographs
+            ch in '\uAC00'..'\uD7AF'    // Hangul Syllables
+    }
 
 private fun distributeLineWordTimings(line: LyricLine): List<TimedLyricWord> {
-    if (line.words.isNotEmpty()) {
-        val merged = mutableListOf<TimedLyricWord>()
-        var currentText = StringBuilder()
-        var currentStart = 0L
-        var currentEnd = 0L
-        for (w in line.words) {
-            val raw = w.text
-            if (raw.isEmpty()) continue
-            if (currentText.isEmpty()) {
-                currentText.append(raw)
-                currentStart = w.startMs
-                currentEnd = w.endMs.coerceAtLeast(w.startMs + 80L)
-            } else if (raw.first().isWhitespace() || currentText.last().isWhitespace()) {
-                val wordStr = currentText.toString().trim()
-                if (wordStr.isNotEmpty()) {
-                    merged.add(TimedLyricWord(wordStr, currentStart, currentEnd.coerceAtLeast(currentStart + 80L)))
+    val text = line.text
+    if (text.isBlank()) return emptyList()
+
+    // Case A: Space-delimited text (English, Latin, Bengali, Hindi, Punjabi, Arabic/Urdu, Cyrillic, etc.)
+    if (text.any { it.isWhitespace() }) {
+        val matches = Regex("\\S+").findAll(text).toList()
+        if (matches.isEmpty()) return emptyList()
+
+        if (line.words.isNotEmpty()) {
+            val aligned = ArrayList<TimedLyricWord>(matches.size)
+            var tokenIdx = 0
+            var alignmentOk = true
+            for (index in matches.indices) {
+                val match = matches[index]
+                val wordStr = match.value
+                val leading = if (index == 0) "" else text.substring(matches[index - 1].range.last + 1, match.range.first)
+                val targetLen = wordStr.length
+                var consumedLen = 0
+                var firstStart = -1L
+                var lastEnd = 0L
+                while (consumedLen < targetLen && tokenIdx < line.words.size) {
+                    val t = line.words[tokenIdx]
+                    val cleanT = t.text.filterNot { it.isWhitespace() }
+                    tokenIdx++
+                    if (cleanT.isEmpty()) continue
+                    if (firstStart == -1L) firstStart = t.startMs
+                    lastEnd = maxOf(lastEnd, t.endMs)
+                    consumedLen += cleanT.length
                 }
-                currentText = StringBuilder(raw.trimStart())
-                currentStart = w.startMs
-                currentEnd = w.endMs.coerceAtLeast(w.startMs + 80L)
-            } else {
-                currentText.append(raw)
-                currentEnd = maxOf(currentEnd, w.endMs)
+                if (firstStart == -1L) {
+                    alignmentOk = false
+                    break
+                }
+                aligned.add(
+                    TimedLyricWord(
+                        text = wordStr,
+                        startMs = firstStart,
+                        endMs = lastEnd.coerceAtLeast(firstStart + 80L),
+                        leadingWhitespace = leading,
+                    ),
+                )
             }
+            if (alignmentOk && aligned.isNotEmpty()) return aligned
         }
-        val lastWord = currentText.toString().trim()
-        if (lastWord.isNotEmpty()) {
-            merged.add(TimedLyricWord(lastWord, currentStart, currentEnd.coerceAtLeast(currentStart + 80L)))
+
+        // Fallback: proportional character-weighted word timing preserving exact whitespace
+        val totalChars = matches.sumOf { it.value.length.coerceAtLeast(1) }.coerceAtLeast(1)
+        val estimatedDurationMs = (matches.size * 340L).coerceIn(1400L, 4200L)
+        var cursor = line.timeMs
+        return matches.mapIndexed { index, match ->
+            val token = match.value
+            val leading = if (index == 0) "" else text.substring(matches[index - 1].range.last + 1, match.range.first)
+            val share = (estimatedDurationMs * token.length.coerceAtLeast(1)) / totalChars
+            val pause = if (token.endsWith(',') || token.endsWith('.') || token.endsWith('!') || token.endsWith('?')) 90L else 0L
+            val start = cursor
+            val end = if (index == matches.lastIndex) {
+                (line.timeMs + estimatedDurationMs).coerceAtLeast(start + 120L)
+            } else {
+                (start + share + pause).coerceAtLeast(start + 90L)
+            }
+            cursor = end
+            TimedLyricWord(token, start, end, leadingWhitespace = leading)
         }
-        if (merged.isNotEmpty()) return merged
     }
-    val tokens = line.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-    if (tokens.isEmpty()) return emptyList()
-    val totalChars = tokens.sumOf { it.length.coerceAtLeast(1) }.coerceAtLeast(1)
-    val estimatedDurationMs = (tokens.size * 340L).coerceIn(1400L, 4200L)
+
+    // Case B: Spaceless scripts (CJK, Thai, etc.) — never insert bogus spaces
+    if (line.words.isNotEmpty()) {
+        return line.words
+            .filter { it.text.isNotEmpty() }
+            .map { TimedLyricWord(it.text, it.startMs, it.endMs.coerceAtLeast(it.startMs + 80L)) }
+    }
+    val chunks = mutableListOf<String>()
+    var i = 0
+    while (i < text.length) {
+        val sb = StringBuilder()
+        var count = 0
+        while (i < text.length && count < 2) {
+            val ch = text[i]
+            sb.append(ch)
+            i++
+            if (ch.isHighSurrogate() && i < text.length && text[i].isLowSurrogate()) {
+                sb.append(text[i])
+                i++
+            }
+            count++
+        }
+        chunks.add(sb.toString())
+    }
+    if (chunks.isEmpty()) return emptyList()
+    val totalChars = chunks.sumOf { it.length.coerceAtLeast(1) }.coerceAtLeast(1)
+    val estimatedDurationMs = (chunks.size * 340L).coerceIn(1400L, 4200L)
     var cursor = line.timeMs
-    return tokens.mapIndexed { index, token ->
-        val share = (estimatedDurationMs * token.length.coerceAtLeast(1)) / totalChars
-        val pause = if (token.endsWith(',') || token.endsWith('.') || token.endsWith('!') || token.endsWith('?')) 90L else 0L
+    return chunks.mapIndexed { index, chunk ->
+        val share = (estimatedDurationMs * chunk.length.coerceAtLeast(1)) / totalChars
         val start = cursor
-        val end = if (index == tokens.lastIndex) {
+        val end = if (index == chunks.lastIndex) {
             (line.timeMs + estimatedDurationMs).coerceAtLeast(start + 120L)
         } else {
-            (start + share + pause).coerceAtLeast(start + 90L)
+            (start + share).coerceAtLeast(start + 90L)
         }
         cursor = end
-        TimedLyricWord(token, start, end)
+        TimedLyricWord(chunk, start, end)
     }
 }
 
@@ -3316,11 +3381,12 @@ private fun PersistentMultiColorLyricLine(
 ) {
     val lineSeed = (line.timeMs / 1000L).toInt().coerceAtLeast(0)
     val words = remember(line) { distributeLineWordTimings(line) }
-    val isIndic = remember(line.text) { containsIndicScript(line.text) }
-    val resolvedStyle = remember(style, isIndic, alignEnd) {
+    val isNonLatin = remember(line.text) { containsNonLatinScript(line.text) }
+    val resolvedStyle = remember(style, isNonLatin, alignEnd) {
         style.copy(
             textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
-            fontFamily = if (isIndic) FontFamily.Default else style.fontFamily,
+            textDirection = TextDirection.Content,
+            fontFamily = if (isNonLatin) FontFamily.Default else style.fontFamily,
             lineHeight = if (style.fontSize != androidx.compose.ui.unit.TextUnit.Unspecified) {
                 style.fontSize * 1.42f
             } else {
@@ -3331,7 +3397,7 @@ private fun PersistentMultiColorLyricLine(
     val annotated = remember(words, lineSeed) {
         buildAnnotatedString {
             words.forEachIndexed { wordIndex, word ->
-                if (wordIndex > 0) append(" ")
+                if (word.leadingWhitespace.isNotEmpty()) append(word.leadingWhitespace)
                 val wordColor = VIVID_LYRIC_PALETTE[(lineSeed * 3 + wordIndex) % VIVID_LYRIC_PALETTE.size]
                 withStyle(SpanStyle(color = wordColor.copy(alpha = 0.92f))) {
                     append(word.text)
@@ -3377,11 +3443,12 @@ private fun ColorSyncedFloatingLyricLine(
 ) {
     val lineSeed = (line.timeMs / 1000L).toInt().coerceAtLeast(0)
     val words = remember(line) { distributeLineWordTimings(line) }
-    val isIndic = remember(line.text) { containsIndicScript(line.text) }
-    val resolvedStyle = remember(style, isIndic, alignEnd) {
+    val isNonLatin = remember(line.text) { containsNonLatinScript(line.text) }
+    val resolvedStyle = remember(style, isNonLatin, alignEnd) {
         style.copy(
             textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
-            fontFamily = if (isIndic) FontFamily.Default else style.fontFamily,
+            textDirection = TextDirection.Content,
+            fontFamily = if (isNonLatin) FontFamily.Default else style.fontFamily,
             lineHeight = if (style.fontSize != androidx.compose.ui.unit.TextUnit.Unspecified) {
                 style.fontSize * 1.42f
             } else {
@@ -3392,7 +3459,7 @@ private fun ColorSyncedFloatingLyricLine(
     val now = clock.longValue
     val annotated = buildAnnotatedString {
         words.forEachIndexed { wordIndex, word ->
-            if (wordIndex > 0) append(" ")
+            if (word.leadingWhitespace.isNotEmpty()) append(word.leadingWhitespace)
             val wordColor = VIVID_LYRIC_PALETTE[(lineSeed * 3 + wordIndex) % VIVID_LYRIC_PALETTE.size]
             val progress = ((now - word.startMs).toFloat() / (word.endMs - word.startMs).coerceAtLeast(1L))
                 .coerceIn(0f, 1f)
