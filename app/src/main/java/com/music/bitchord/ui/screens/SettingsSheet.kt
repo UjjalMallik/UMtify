@@ -2380,20 +2380,11 @@ fun SettingsScreen(
                                                         Box(Modifier.padding(bottom = 4.dp).size(20.dp).clip(CircleShape).background(accent))
                                                     }
                                                 }
-                                                PlayerInterfaceStyle.VINYL_SLEEVE -> {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Box(Modifier.offset(x = 10.dp).size(28.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.85f)).border(1.5.dp, accent, CircleShape))
-                                                        Box(Modifier.offset(x = (-6).dp).size(30.dp).clip(RoundedCornerShape(6.dp)).background(accent))
-                                                    }
-                                                }
                                                 PlayerInterfaceStyle.EDITORIAL_GLASS -> {
                                                     Column(Modifier.fillMaxSize()) {
                                                         Box(Modifier.fillMaxWidth().weight(1f).background(accent.copy(alpha = 0.75f)))
                                                         Box(Modifier.fillMaxWidth().weight(1f).background(Color.White.copy(alpha = 0.16f)))
                                                     }
-                                                }
-                                                PlayerInterfaceStyle.MINIMAL_STUDIO -> {
-                                                    Box(Modifier.size(34.dp).clip(RoundedCornerShape(4.dp)).background(accent.copy(alpha = 0.9f)))
                                                 }
                                                 PlayerInterfaceStyle.CASSETTE_DECK -> {
                                                     Box(Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)).border(1.5.dp, accent, RoundedCornerShape(6.dp)).background(accent.copy(alpha = 0.25f)))

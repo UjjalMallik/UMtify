@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,7 +67,7 @@ import androidx.compose.ui.unit.sp
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
 import kotlin.math.PI
-import kotlin.math.min
+import kotlin.math.cos
 import kotlin.math.sin
 
 @Composable
@@ -75,6 +76,7 @@ fun CustomPlayerInterfaceLayout(
     colors: PlayerResolvedColors,
     song: Song,
     queueSubtitle: String,
+    statsForNerdsText: String?,
     isPlaying: Boolean,
     isLoading: Boolean,
     likeStatus: LikeStatus,
@@ -94,45 +96,169 @@ fun CustomPlayerInterfaceLayout(
     when (style) {
         PlayerInterfaceStyle.UMTIFY_DEFAULT -> Unit
         PlayerInterfaceStyle.ARCH_DROP -> ArchDropPlayerLayout(
-            colors, song, queueSubtitle, isPlaying, isLoading, likeStatus,
-            artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
-            onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
-        )
-        PlayerInterfaceStyle.VINYL_SLEEVE -> VinylSleevePlayerLayout(
-            colors, song, queueSubtitle, isPlaying, isLoading, likeStatus,
+            colors, song, queueSubtitle, statsForNerdsText, isPlaying, isLoading, likeStatus,
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
             onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
         )
         PlayerInterfaceStyle.EDITORIAL_GLASS -> EditorialGlassPlayerLayout(
-            colors, song, queueSubtitle, isPlaying, isLoading, likeStatus,
-            artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
-            onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
-        )
-        PlayerInterfaceStyle.MINIMAL_STUDIO -> MinimalStudioPlayerLayout(
-            colors, song, queueSubtitle, isPlaying, isLoading, likeStatus,
+            colors, song, queueSubtitle, statsForNerdsText, isPlaying, isLoading, likeStatus,
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
             onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
         )
         PlayerInterfaceStyle.CASSETTE_DECK -> CassetteDeckPlayerLayout(
-            colors, song, queueSubtitle, isPlaying, isLoading, likeStatus,
+            colors, song, queueSubtitle, statsForNerdsText, isPlaying, isLoading, likeStatus,
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
             onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
         )
         PlayerInterfaceStyle.PHANTOM_TURNTABLE -> PhantomTurntablePlayerLayout(
-            colors, song, queueSubtitle, isPlaying, isLoading, likeStatus,
+            colors, song, queueSubtitle, statsForNerdsText, isPlaying, isLoading, likeStatus,
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
             onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
         )
         PlayerInterfaceStyle.SYNTH_VINYL -> SynthVinylPlayerLayout(
-            colors, song, queueSubtitle, isPlaying, isLoading, likeStatus,
+            colors, song, queueSubtitle, statsForNerdsText, isPlaying, isLoading, likeStatus,
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
             onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
         )
         PlayerInterfaceStyle.VINYL_RISING -> VinylRisingPlayerLayout(
-            colors, song, queueSubtitle, isPlaying, isLoading, likeStatus,
+            colors, song, queueSubtitle, statsForNerdsText, isPlaying, isLoading, likeStatus,
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
             onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
         )
+    }
+}
+
+@Composable
+fun BespokeStatsPill(
+    text: String?,
+    style: PlayerInterfaceStyle,
+    colors: PlayerResolvedColors,
+    modifier: Modifier = Modifier,
+) {
+    val cleanText = text?.takeIf { it.isNotBlank() } ?: return
+    when (style) {
+        PlayerInterfaceStyle.UMTIFY_DEFAULT -> Unit
+        PlayerInterfaceStyle.ARCH_DROP -> {
+            Row(
+                modifier = modifier
+                    .clip(CircleShape)
+                    .background(colors.cardSurface)
+                    .border(1.dp, colors.primaryAccent.copy(alpha = 0.28f), CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Rounded.GraphicEq, null, tint = colors.primaryAccent, modifier = Modifier.size(13.dp))
+                Text(cleanText, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        PlayerInterfaceStyle.EDITORIAL_GLASS -> {
+            Box(
+                modifier = modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.cardSurface.copy(alpha = 0.72f))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Text(cleanText, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        PlayerInterfaceStyle.CASSETTE_DECK -> {
+            Box(
+                modifier = modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .border(1.dp, colors.primaryAccent.copy(alpha = 0.40f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    cleanText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
+                    color = colors.primaryAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        PlayerInterfaceStyle.PHANTOM_TURNTABLE -> {
+            Row(
+                modifier = modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF0E1014))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(colors.primaryAccent))
+                Text(cleanText, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        PlayerInterfaceStyle.SYNTH_VINYL -> {
+            Box(
+                modifier = modifier
+                    .clip(CircleShape)
+                    .background(colors.cardSurface.copy(alpha = 0.55f))
+                    .border(
+                        1.dp,
+                        Brush.horizontalGradient(listOf(colors.primaryAccent.copy(alpha = 0.75f), colors.secondaryAccent.copy(alpha = 0.75f))),
+                        CircleShape,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Text(cleanText, style = MaterialTheme.typography.labelSmall, color = colors.textPrimary.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        PlayerInterfaceStyle.VINYL_RISING -> {
+            Box(
+                modifier = modifier
+                    .shadow(4.dp, CircleShape, clip = false)
+                    .clip(CircleShape)
+                    .background(colors.cardSurface)
+                    .border(1.dp, colors.cardBorder, CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Text(cleanText, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+fun CustomLyricsHeader(
+    style: PlayerInterfaceStyle,
+    colors: PlayerResolvedColors,
+    song: Song,
+    likeStatus: LikeStatus,
+    artwork: @Composable (Modifier) -> Unit,
+    onShare: () -> Unit,
+    onToggleLike: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val artShape: Shape = when (style) {
+        PlayerInterfaceStyle.ARCH_DROP, PlayerInterfaceStyle.PHANTOM_TURNTABLE, PlayerInterfaceStyle.SYNTH_VINYL -> CircleShape
+        else -> RoundedCornerShape(10.dp)
+    }
+    Row(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(artShape)
+                .border(1.5.dp, colors.primaryAccent.copy(alpha = 0.55f), artShape),
+        ) { artwork(Modifier.fillMaxSize()) }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(song.title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.artist, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (style == PlayerInterfaceStyle.PHANTOM_TURNTABLE) {
+            PhantomHardwareKeyRow(colors, likeStatus, onShare, onToggleLike)
+        } else {
+            ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
+        }
     }
 }
 
@@ -177,7 +303,7 @@ fun CustomLyricsControlsFooter(
                     }
                 }
             }
-            PlayerInterfaceStyle.SYNTH_VINYL, PlayerInterfaceStyle.VINYL_SLEEVE -> {
+            PlayerInterfaceStyle.SYNTH_VINYL -> {
                 TransportButtonsRow(
                     colors, isPlaying, isLoading,
                     playButtonSize = 62.dp, sideButtonSize = 44.dp,
@@ -190,14 +316,6 @@ fun CustomLyricsControlsFooter(
                     colors, isPlaying, isLoading,
                     playButtonSize = 58.dp, sideButtonSize = 44.dp,
                     playShape = RoundedCornerShape(16.dp), sideShape = RoundedCornerShape(14.dp),
-                    onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
-                )
-            }
-            PlayerInterfaceStyle.MINIMAL_STUDIO -> {
-                TransportButtonsRow(
-                    colors, isPlaying, isLoading,
-                    playButtonSize = 60.dp, sideButtonSize = 44.dp,
-                    borderless = true,
                     onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
                 )
             }
@@ -342,6 +460,45 @@ private fun ShareAndLikeRow(
 }
 
 @Composable
+private fun PhantomHardwareKeyRow(
+    colors: PlayerResolvedColors,
+    likeStatus: LikeStatus,
+    onShare: () -> Unit,
+    onToggleLike: () -> Unit,
+) {
+    val isLiked = likeStatus == LikeStatus.LIKE
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.controlSurface)
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                .clickable(onClick = onShare),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Share, "Share", tint = colors.iconTint.copy(alpha = 0.88f), modifier = Modifier.size(18.dp))
+        }
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isLiked) colors.primaryAccent.copy(alpha = 0.22f) else colors.controlSurface)
+                .border(1.dp, if (isLiked) colors.primaryAccent else Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                .clickable(onClick = onToggleLike),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                "Like",
+                tint = if (isLiked) colors.primaryAccent else colors.iconTint.copy(alpha = 0.88f),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun TransportButtonsRow(
     colors: PlayerResolvedColors,
     isPlaying: Boolean,
@@ -435,23 +592,11 @@ private fun Tactile3DCircleButton(
             .size(size)
             .drawBehind {
                 val r = this.size.minDimension / 2f
-                drawCircle(
-                    color = Color.Black.copy(alpha = 0.55f),
-                    radius = r,
-                    center = Offset(center.x + 4.dp.toPx(), center.y + 5.dp.toPx()),
-                )
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.12f),
-                    radius = r,
-                    center = Offset(center.x - 2.dp.toPx(), center.y - 2.dp.toPx()),
-                )
+                drawCircle(Color.Black.copy(alpha = 0.55f), r, center = Offset(center.x + 4.dp.toPx(), center.y + 5.dp.toPx()))
+                drawCircle(Color.White.copy(alpha = 0.12f), r, center = Offset(center.x - 2.dp.toPx(), center.y - 2.dp.toPx()))
             }
             .clip(CircleShape)
-            .background(
-                Brush.radialGradient(
-                    listOf(fill.copy(alpha = 1f), fill.copy(alpha = 0.82f)),
-                ),
-            )
+            .background(Brush.radialGradient(listOf(fill.copy(alpha = 1f), fill.copy(alpha = 0.82f))))
             .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -469,6 +614,7 @@ private fun ArchDropPlayerLayout(
     colors: PlayerResolvedColors,
     song: Song,
     queueSubtitle: String,
+    statsForNerdsText: String?,
     isPlaying: Boolean,
     isLoading: Boolean,
     likeStatus: LikeStatus,
@@ -491,7 +637,7 @@ private fun ArchDropPlayerLayout(
             .background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgMid, colors.bgBottom))),
     ) {
         val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
-        val artSize = (265.dp * uiScale).coerceIn(210.dp, 275.dp)
+        val artSize = (275.dp * uiScale).coerceIn(210.dp, 285.dp)
 
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -501,12 +647,12 @@ private fun ArchDropPlayerLayout(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(bottomStart = 175.dp, bottomEnd = 175.dp))
+                    .clip(RoundedCornerShape(bottomStartPercent = 50, bottomEndPercent = 50))
                     .background(colors.cardSurface)
-                    .border(1.dp, colors.cardBorder, RoundedCornerShape(bottomStart = 175.dp, bottomEnd = 175.dp))
+                    .border(1.dp, colors.cardBorder, RoundedCornerShape(bottomStartPercent = 50, bottomEndPercent = 50))
                     .statusBarsPadding()
                     .padding(horizontal = 24.dp)
-                    .padding(bottom = 24.dp * uiScale),
+                    .padding(bottom = 26.dp * uiScale),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 PlayerDragHandle(colors)
@@ -530,7 +676,7 @@ private fun ArchDropPlayerLayout(
                         .size(artSize)
                         .shadow(16.dp, CircleShape, clip = false)
                         .clip(CircleShape)
-                        .border(2.5.dp, colors.primaryAccent.copy(alpha = 0.55f), CircleShape),
+                        .border(1.5.dp, colors.primaryAccent.copy(alpha = 0.6f), CircleShape),
                 ) { artwork(Modifier.fillMaxSize()) }
             }
 
@@ -539,8 +685,9 @@ private fun ArchDropPlayerLayout(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
             ) {
-                qualityPill()
+                BespokeStatsPill(statsForNerdsText, PlayerInterfaceStyle.ARCH_DROP, colors)
                 lyricsPreview()
+                qualityPill()
                 seekbar(Modifier.fillMaxWidth())
                 Box(
                     modifier = Modifier
@@ -564,124 +711,7 @@ private fun ArchDropPlayerLayout(
 }
 
 /* -------------------------------------------------------------------------- */
-/* 2. VINYL SLEEVE                                                            */
-/* -------------------------------------------------------------------------- */
-
-@Composable
-private fun VinylSleevePlayerLayout(
-    colors: PlayerResolvedColors,
-    song: Song,
-    queueSubtitle: String,
-    isPlaying: Boolean,
-    isLoading: Boolean,
-    likeStatus: LikeStatus,
-    artwork: @Composable (Modifier) -> Unit,
-    qualityPill: @Composable () -> Unit,
-    lyricsPreview: @Composable () -> Unit,
-    seekbar: @Composable (Modifier) -> Unit,
-    volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
-    onToggleLike: () -> Unit,
-    onShare: () -> Unit,
-    onPlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val spinAngle = rememberSpinAngle(isPlaying = isPlaying, degreesPerSecond = 28f)
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgMid, colors.bgBottom)))
-            .statusBarsPadding()
-            .padding(horizontal = 20.dp),
-    ) {
-        val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
-        val sleeveSize = (min(maxWidth.value, maxHeight.value * 0.42f) * 0.72f).dp.coerceIn(195.dp, 265.dp)
-
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                PlayerDragHandle(colors)
-                Text(queueSubtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
-            }
-
-            Box(
-                modifier = Modifier.fillMaxWidth().height(sleeveSize + 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .offset(x = sleeveSize * 0.28f)
-                        .size(sleeveSize * 0.92f)
-                        .graphicsLayer { rotationZ = spinAngle }
-                        .clip(CircleShape)
-                        .background(Color(0xFF141418))
-                        .border(2.dp, Color.White.copy(alpha = 0.14f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val r = size.minDimension / 2f
-                        for (i in 1..5) {
-                            drawCircle(Color.White.copy(alpha = 0.07f), r * (0.42f + i * 0.1f), style = Stroke(1.2.dp.toPx()))
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(sleeveSize * 0.30f)
-                            .clip(CircleShape)
-                            .background(colors.primaryAccent)
-                            .border(3.dp, Color(0xFF141418), CircleShape),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .offset(x = -sleeveSize * 0.14f)
-                        .size(sleeveSize)
-                        .shadow(18.dp, RoundedCornerShape(20.dp), clip = false)
-                        .clip(RoundedCornerShape(20.dp))
-                        .border(1.5.dp, colors.cardBorder, RoundedCornerShape(20.dp)),
-                ) { artwork(Modifier.fillMaxSize()) }
-            }
-
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
-            ) {
-                qualityPill()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
-                }
-                lyricsPreview()
-                seekbar(Modifier.fillMaxWidth())
-                TransportButtonsRow(
-                    colors, isPlaying, isLoading,
-                    playButtonSize = 62.dp * uiScale, sideButtonSize = 44.dp * uiScale,
-                    outlinedSides = true,
-                    onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
-                )
-                volumeBar(Modifier.fillMaxWidth())
-                AdaptivePlayerActionDock(ActionDockStyle.HAIRLINE_OUTLINE, colors) { playerActions() }
-                Spacer(Modifier.height(6.dp))
-            }
-        }
-    }
-}
-
-/* -------------------------------------------------------------------------- */
-/* 3. EDITORIAL GLASS                                                         */
+/* 2. EDITORIAL GLASS                                                         */
 /* -------------------------------------------------------------------------- */
 
 @Composable
@@ -689,6 +719,7 @@ private fun EditorialGlassPlayerLayout(
     colors: PlayerResolvedColors,
     song: Song,
     queueSubtitle: String,
+    statsForNerdsText: String?,
     isPlaying: Boolean,
     isLoading: Boolean,
     likeStatus: LikeStatus,
@@ -722,9 +753,10 @@ private fun EditorialGlassPlayerLayout(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp)
                         .clip(RoundedCornerShape(22.dp)),
                 ) { artwork(Modifier.fillMaxSize()) }
+                BespokeStatsPill(statsForNerdsText, PlayerInterfaceStyle.EDITORIAL_GLASS, colors, Modifier.padding(bottom = 8.dp))
             }
 
             Column(
@@ -772,92 +804,7 @@ private fun EditorialGlassPlayerLayout(
 }
 
 /* -------------------------------------------------------------------------- */
-/* 4. MINIMAL STUDIO                                                          */
-/* -------------------------------------------------------------------------- */
-
-@Composable
-private fun MinimalStudioPlayerLayout(
-    colors: PlayerResolvedColors,
-    song: Song,
-    queueSubtitle: String,
-    isPlaying: Boolean,
-    isLoading: Boolean,
-    likeStatus: LikeStatus,
-    artwork: @Composable (Modifier) -> Unit,
-    qualityPill: @Composable () -> Unit,
-    lyricsPreview: @Composable () -> Unit,
-    seekbar: @Composable (Modifier) -> Unit,
-    volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
-    onToggleLike: () -> Unit,
-    onShare: () -> Unit,
-    onPlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgBottom)))
-            .statusBarsPadding()
-            .padding(horizontal = 20.dp),
-    ) {
-        val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
-        val artSize = ((maxWidth - 40.dp) * 0.88f).coerceAtMost(maxHeight * 0.44f)
-
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                PlayerDragHandle(colors)
-                Text(queueSubtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(artSize)
-                    .shadow(20.dp, RoundedCornerShape(14.dp), clip = false)
-                    .clip(RoundedCornerShape(14.dp)),
-            ) { artwork(Modifier.fillMaxSize()) }
-
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
-            ) {
-                qualityPill()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
-                }
-                lyricsPreview()
-                seekbar(Modifier.fillMaxWidth())
-                TransportButtonsRow(
-                    colors, isPlaying, isLoading,
-                    playButtonSize = 62.dp * uiScale, sideButtonSize = 46.dp * uiScale,
-                    borderless = true,
-                    onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
-                )
-                volumeBar(Modifier.fillMaxWidth())
-                AdaptivePlayerActionDock(ActionDockStyle.BORDERLESS_MINIMAL, colors) { playerActions() }
-                Spacer(Modifier.height(6.dp))
-            }
-        }
-    }
-}
-
-/* -------------------------------------------------------------------------- */
-/* 5. CASSETTE DECK                                                           */
+/* 3. CASSETTE DECK                                                           */
 /* -------------------------------------------------------------------------- */
 
 @Composable
@@ -865,6 +812,7 @@ private fun CassetteDeckPlayerLayout(
     colors: PlayerResolvedColors,
     song: Song,
     queueSubtitle: String,
+    statsForNerdsText: String?,
     isPlaying: Boolean,
     isLoading: Boolean,
     likeStatus: LikeStatus,
@@ -889,7 +837,7 @@ private fun CassetteDeckPlayerLayout(
             .padding(horizontal = 20.dp),
     ) {
         val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
-        val artSize = (285.dp * uiScale).coerceAtMost(maxWidth - 48.dp)
+        val artSize = (maxWidth - 40.dp).coerceAtMost(maxHeight * 0.40f)
 
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -917,7 +865,7 @@ private fun CassetteDeckPlayerLayout(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
             ) {
-                qualityPill()
+                BespokeStatsPill(statsForNerdsText, PlayerInterfaceStyle.CASSETTE_DECK, colors)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -930,6 +878,7 @@ private fun CassetteDeckPlayerLayout(
                     ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
                 }
                 lyricsPreview()
+                qualityPill()
                 seekbar(Modifier.fillMaxWidth())
                 TransportButtonsRow(
                     colors, isPlaying, isLoading,
@@ -946,7 +895,7 @@ private fun CassetteDeckPlayerLayout(
 }
 
 /* -------------------------------------------------------------------------- */
-/* 6. PHANTOM TURNTABLE                                                       */
+/* 4. PHANTOM TURNTABLE (3D Architectural Hi-Fi Redesign)                     */
 /* -------------------------------------------------------------------------- */
 
 @Composable
@@ -954,6 +903,7 @@ private fun PhantomTurntablePlayerLayout(
     colors: PlayerResolvedColors,
     song: Song,
     queueSubtitle: String,
+    statsForNerdsText: String?,
     isPlaying: Boolean,
     isLoading: Boolean,
     likeStatus: LikeStatus,
@@ -970,8 +920,8 @@ private fun PhantomTurntablePlayerLayout(
     onPrevious: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val spinAngle = rememberSpinAngle(isPlaying = isPlaying, degreesPerSecond = 18f)
-    val armAngle by animateFloatAsState(targetValue = if (isPlaying) 0f else -24f, animationSpec = tween(480))
+    val spinAngle = rememberSpinAngle(isPlaying = isPlaying, degreesPerSecond = 20f)
+    val armAngle by animateFloatAsState(targetValue = if (isPlaying) 0f else -22f, animationSpec = tween(480))
 
     BoxWithConstraints(
         modifier = modifier
@@ -981,7 +931,8 @@ private fun PhantomTurntablePlayerLayout(
             .padding(horizontal = 20.dp),
     ) {
         val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
-        val platterSize = (285.dp * uiScale).coerceAtMost(maxWidth - 32.dp)
+        val plinthSize = (285.dp * uiScale).coerceAtMost(maxWidth - 24.dp)
+        val platterSize = plinthSize - 24.dp
 
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -991,100 +942,80 @@ private fun PhantomTurntablePlayerLayout(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 PlayerDragHandle(colors)
                 Text(queueSubtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Spacer(Modifier.width(72.dp))
-                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                        Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                    }
-                    ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
-                }
             }
 
-            // 3D Matte Platter Well + Spinning 24-Groove Vinyl + Articulated Metallic Tonearm
-            Box(modifier = Modifier.size(platterSize), contentAlignment = Alignment.Center) {
-                // Recessed platter well
+            // 3D Matte-Obsidian Plinth + Strobe Platter + Straight Counterweight Tonearm
+            Box(
+                modifier = Modifier
+                    .size(plinthSize)
+                    .shadow(20.dp, RoundedCornerShape(32.dp), clip = false)
+                    .clip(RoundedCornerShape(32.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xFF1F2228), Color(0xFF121418))))
+                    .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(32.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                // 4 Corner machined screws + pitch-strobe dot ring
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val m = 16.dp.toPx()
+                    listOf(
+                        Offset(m, m),
+                        Offset(size.width - m, m),
+                        Offset(m, size.height - m),
+                        Offset(size.width - m, size.height - m),
+                    ).forEach { c ->
+                        drawCircle(Color(0xFF2D313A), 3.dp.toPx(), center = c)
+                    }
+                    val strobeRadius = (platterSize.toPx() / 2f) + 5.dp.toPx()
+                    for (i in 0 until 48) {
+                        val rad = (i * (360.0 / 48.0)) * PI / 180.0
+                        val dotPos = Offset(
+                            center.x + (strobeRadius * cos(rad)).toFloat(),
+                            center.y + (strobeRadius * sin(rad)).toFloat(),
+                        )
+                        drawCircle(colors.primaryAccent.copy(alpha = 0.45f), 1.3.dp.toPx(), center = dotPos)
+                    }
+                }
+
+                // Spinning brushed dark-titanium platter + machined aluminum record clamp
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .border(1.5.dp, Color.White.copy(alpha = 0.08f), CircleShape),
-                )
-                // Spinning vinyl disc
-                Box(
-                    modifier = Modifier
-                        .size(platterSize - 14.dp)
+                        .size(platterSize)
                         .graphicsLayer { rotationZ = spinAngle }
                         .clip(CircleShape)
-                        .background(Color(0xFF0E0F12)),
+                        .background(Brush.radialGradient(listOf(Color(0xFF1A1D24), Color(0xFF0C0D11))))
+                        .border(1.5.dp, Color.White.copy(alpha = 0.12f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val r = size.minDimension / 2f
-                        for (i in 1..24) {
-                            val ratio = 0.44f + (i / 24f) * 0.52f
-                            drawCircle(
-                                color = Color.White.copy(alpha = if (i % 2 == 0) 0.08f else 0.04f),
-                                radius = r * ratio,
-                                style = Stroke(0.8.dp.toPx()),
-                            )
+                        for (i in 1..20) {
+                            drawCircle(Color.White.copy(alpha = if (i % 2 == 0) 0.07f else 0.03f), r * (0.48f + i * 0.024f), style = Stroke(0.8.dp.toPx()))
                         }
-                        drawCircle(
-                            brush = Brush.sweepGradient(
-                                listOf(
-                                    Color.White.copy(alpha = 0.14f),
-                                    Color.Transparent,
-                                    Color.White.copy(alpha = 0.12f),
-                                    Color.Transparent,
-                                    Color.White.copy(alpha = 0.14f),
-                                ),
-                            ),
-                            radius = r * 0.96f,
-                        )
                     }
-                    // Center HD album label + metallic spindle
                     Box(
                         modifier = Modifier
-                            .size((platterSize - 14.dp) * 0.40f)
+                            .size(platterSize * 0.46f)
                             .clip(CircleShape)
-                            .border(2.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                            .border(2.5.dp, Color(0xFFB6BCC8), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         artwork(Modifier.fillMaxSize())
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFD0D4DC)),
-                        )
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFFE0E4EC)))
                     }
                 }
 
-                // 3D Metallic Articulated Tonearm (top-right gimbal pivot)
+                // Straight Architectural Studio Tonearm (top-right gimbal + counterweight)
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val pivot = Offset(size.width * 0.88f, size.height * 0.14f)
-                    // Gimbal base
-                    drawCircle(Color.Black.copy(alpha = 0.55f), 14.dp.toPx(), center = Offset(pivot.x + 2.dp.toPx(), pivot.y + 3.dp.toPx()))
-                    drawCircle(Color(0xFF2B2E36), 13.dp.toPx(), center = pivot)
-                    drawCircle(Color(0xFF8C92A0), 13.dp.toPx(), center = pivot, style = Stroke(1.5.dp.toPx()))
-
+                    val pivot = Offset(size.width * 0.86f, size.height * 0.16f)
+                    drawCircle(Color(0xFF282C34), 14.dp.toPx(), center = pivot)
+                    drawCircle(Color(0xFF9EA4B0), 14.dp.toPx(), center = pivot, style = Stroke(1.5.dp.toPx()))
                     rotate(degrees = armAngle, pivot = pivot) {
-                        val elbow = Offset(pivot.x - size.width * 0.06f, pivot.y + size.height * 0.34f)
-                        val tip = Offset(pivot.x - size.width * 0.24f, pivot.y + size.height * 0.52f)
-                        val armPath = Path().apply {
-                            moveTo(pivot.x, pivot.y)
-                            quadraticTo(elbow.x, elbow.y, tip.x, tip.y)
-                        }
-                        drawPath(armPath, Color.Black.copy(alpha = 0.45f), style = Stroke(6.dp.toPx(), cap = StrokeCap.Round))
-                        drawPath(armPath, Color(0xFFB4BAC6), style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
-                        drawPath(armPath, Color.White.copy(alpha = 0.65f), style = Stroke(1.2.dp.toPx(), cap = StrokeCap.Round))
-                        drawCircle(colors.primaryAccent, 4.dp.toPx(), center = tip)
+                        val counterEnd = Offset(pivot.x + 12.dp.toPx(), pivot.y - 12.dp.toPx())
+                        drawLine(Color(0xFF7B8290), pivot, counterEnd, strokeWidth = 8.dp.toPx(), cap = StrokeCap.Butt)
+                        val tip = Offset(pivot.x - size.width * 0.24f, pivot.y + size.height * 0.50f)
+                        drawLine(Color.Black.copy(alpha = 0.45f), Offset(pivot.x + 2.dp.toPx(), pivot.y + 3.dp.toPx()), Offset(tip.x + 2.dp.toPx(), tip.y + 3.dp.toPx()), strokeWidth = 5.dp.toPx(), cap = StrokeCap.Round)
+                        drawLine(Color(0xFFC2C8D4), pivot, tip, strokeWidth = 3.8.dp.toPx(), cap = StrokeCap.Round)
+                        drawCircle(colors.primaryAccent, 4.5.dp.toPx(), center = tip)
                     }
                 }
             }
@@ -1094,8 +1025,20 @@ private fun PhantomTurntablePlayerLayout(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
             ) {
-                qualityPill()
+                BespokeStatsPill(statsForNerdsText, PlayerInterfaceStyle.PHANTOM_TURNTABLE, colors)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    PhantomHardwareKeyRow(colors, likeStatus, onShare, onToggleLike)
+                }
                 lyricsPreview()
+                qualityPill()
                 seekbar(Modifier.fillMaxWidth())
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1104,7 +1047,7 @@ private fun PhantomTurntablePlayerLayout(
                     Tactile3DCircleButton(52.dp * uiScale, colors, false, onPrevious) {
                         Icon(Icons.Rounded.SkipPrevious, "Previous", tint = colors.iconTint, modifier = Modifier.size(26.dp))
                     }
-                    Tactile3DCircleButton(72.dp * uiScale, colors, true, onPlayPause) {
+                    Tactile3DCircleButton(70.dp * uiScale, colors, true, onPlayPause) {
                         if (isLoading) {
                             CircularProgressIndicator(Modifier.size(26.dp), color = colors.onAccent, strokeWidth = 2.5.dp)
                         } else {
@@ -1124,7 +1067,7 @@ private fun PhantomTurntablePlayerLayout(
 }
 
 /* -------------------------------------------------------------------------- */
-/* 7. SYNTH VINYL                                                             */
+/* 5. SYNTH VINYL                                                             */
 /* -------------------------------------------------------------------------- */
 
 @Composable
@@ -1132,6 +1075,7 @@ private fun SynthVinylPlayerLayout(
     colors: PlayerResolvedColors,
     song: Song,
     queueSubtitle: String,
+    statsForNerdsText: String?,
     isPlaying: Boolean,
     isLoading: Boolean,
     likeStatus: LikeStatus,
@@ -1159,7 +1103,7 @@ private fun SynthVinylPlayerLayout(
             .statusBarsPadding(),
     ) {
         val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
-        val vinylSize = (255.dp * uiScale).coerceAtMost(maxWidth - 40.dp)
+        val vinylSize = (250.dp * uiScale).coerceAtMost(maxWidth - 40.dp)
 
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -1169,8 +1113,7 @@ private fun SynthVinylPlayerLayout(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 PlayerDragHandle(colors)
                 Text(queueSubtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
-                // 3 Animated Multi-Strand Sine-Wave Ribbons
-                Canvas(modifier = Modifier.fillMaxWidth().height(34.dp)) {
+                Canvas(modifier = Modifier.fillMaxWidth().height(32.dp)) {
                     val midY = size.height / 2f
                     val strands = listOf(
                         Triple(colors.primaryAccent, 10.dp.toPx(), 0f),
@@ -1190,7 +1133,6 @@ private fun SynthVinylPlayerLayout(
                 }
             }
 
-            // Neon-Rim Spinning Vinyl + Horizontal Glowing Tonearm
             Box(modifier = Modifier.size(vinylSize), contentAlignment = Alignment.Center) {
                 Box(
                     modifier = Modifier
@@ -1215,7 +1157,6 @@ private fun SynthVinylPlayerLayout(
                     ) { artwork(Modifier.fillMaxSize()) }
                 }
 
-                // Horizontal curved glowing tonearm (bottom-right)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val pivot = Offset(size.width * 0.92f, size.height * 0.84f)
                     drawCircle(colors.primaryAccent, 7.dp.toPx(), center = pivot)
@@ -1230,8 +1171,10 @@ private fun SynthVinylPlayerLayout(
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
+                verticalArrangement = Arrangement.spacedBy(6.dp * uiScale),
             ) {
+                BespokeStatsPill(statsForNerdsText, PlayerInterfaceStyle.SYNTH_VINYL, colors)
+                qualityPill()
                 seekbar(Modifier.fillMaxWidth())
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1245,39 +1188,31 @@ private fun SynthVinylPlayerLayout(
                     }
                     ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
                 }
-                qualityPill()
                 lyricsPreview()
                 TransportButtonsRow(
                     colors, isPlaying, isLoading,
-                    playButtonSize = 68.dp * uiScale, sideButtonSize = 48.dp * uiScale,
+                    playButtonSize = 66.dp * uiScale, sideButtonSize = 46.dp * uiScale,
                     outlinedSides = true,
                     onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
                 )
                 volumeBar(Modifier.fillMaxWidth())
             }
 
-            // Full-width luminous gradient-tinted bottom strip
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(colors.primaryAccent.copy(alpha = 0.20f), colors.secondaryAccent.copy(alpha = 0.14f)),
-                        ),
-                    )
+                    .background(Brush.horizontalGradient(listOf(colors.primaryAccent.copy(alpha = 0.20f), colors.secondaryAccent.copy(alpha = 0.14f))))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    playerActions()
-                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) { playerActions() }
             }
         }
     }
 }
 
 /* -------------------------------------------------------------------------- */
-/* 8. VINYL RISING                                                            */
+/* 6. VINYL RISING                                                            */
 /* -------------------------------------------------------------------------- */
 
 @Composable
@@ -1285,6 +1220,7 @@ private fun VinylRisingPlayerLayout(
     colors: PlayerResolvedColors,
     song: Song,
     queueSubtitle: String,
+    statsForNerdsText: String?,
     isPlaying: Boolean,
     isLoading: Boolean,
     likeStatus: LikeStatus,
@@ -1301,7 +1237,7 @@ private fun VinylRisingPlayerLayout(
     onPrevious: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val spinAngle = rememberSpinAngle(isPlaying = isPlaying, degreesPerSecond = 24f)
+    val spinAngle = rememberSpinAngle(isPlaying = isPlaying, degreesPerSecond = 22f)
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -1310,8 +1246,8 @@ private fun VinylRisingPlayerLayout(
             .padding(horizontal = 20.dp),
     ) {
         val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
-        val sleeveSize = (265.dp * uiScale).coerceAtMost(maxWidth - 48.dp)
-        val vinylSize = (255.dp * uiScale).coerceAtMost(sleeveSize - 8.dp)
+        val sleeveSize = (maxWidth - 44.dp).coerceAtMost(maxHeight * 0.38f)
+        val vinylSize = sleeveSize * 0.94f
 
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -1323,11 +1259,11 @@ private fun VinylRisingPlayerLayout(
                 Text(queueSubtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
             }
 
-            // Top-peeking spinning vinyl behind elevated 1:1 square HD sleeve
+            // Top-peeking spinning vinyl with visible diagonal specular wedges behind large 1:1 sleeve
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(sleeveSize + vinylSize * 0.34f),
+                    .height(sleeveSize + vinylSize * 0.30f),
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 Box(
@@ -1337,20 +1273,33 @@ private fun VinylRisingPlayerLayout(
                         .graphicsLayer { rotationZ = spinAngle }
                         .clip(CircleShape)
                         .background(Color(0xFF101115))
-                        .border(1.5.dp, Color.White.copy(alpha = 0.14f), CircleShape),
+                        .border(1.5.dp, Color.White.copy(alpha = 0.16f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val r = size.minDimension / 2f
-                        for (i in 1..10) {
-                            drawCircle(Color.White.copy(alpha = 0.07f), r * (0.45f + i * 0.05f), style = Stroke(1.dp.toPx()))
+                        for (i in 1..14) {
+                            drawCircle(Color.White.copy(alpha = if (i % 2 == 0) 0.08f else 0.04f), r * (0.44f + i * 0.038f), style = Stroke(1.dp.toPx()))
                         }
+                        drawCircle(
+                            brush = Brush.sweepGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.18f),
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.16f),
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.18f),
+                                ),
+                            ),
+                            radius = r * 0.96f,
+                        )
                     }
                     Box(
                         modifier = Modifier
                             .size(vinylSize * 0.34f)
                             .clip(CircleShape)
-                            .background(colors.primaryAccent),
+                            .background(colors.primaryAccent)
+                            .border(2.dp, Color.White.copy(alpha = 0.3f), CircleShape),
                     )
                 }
 
@@ -1367,7 +1316,7 @@ private fun VinylRisingPlayerLayout(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
             ) {
-                qualityPill()
+                BespokeStatsPill(statsForNerdsText, PlayerInterfaceStyle.VINYL_RISING, colors)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1380,11 +1329,11 @@ private fun VinylRisingPlayerLayout(
                     ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
                 }
                 lyricsPreview()
+                qualityPill()
                 seekbar(Modifier.fillMaxWidth())
                 TransportButtonsRow(
                     colors, isPlaying, isLoading,
                     playButtonSize = 62.dp * uiScale, sideButtonSize = 44.dp * uiScale,
-                    borderless = false,
                     onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
                 )
                 volumeBar(Modifier.fillMaxWidth())

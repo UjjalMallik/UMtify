@@ -18,9 +18,7 @@ enum class PlayerInterfaceStyle(
 ) {
     UMTIFY_DEFAULT("UMtify (Default)", ActionDockStyle.SOFT_CAPSULE_PILL),
     ARCH_DROP("Arch Drop", ActionDockStyle.SOFT_CAPSULE_PILL),
-    VINYL_SLEEVE("Vinyl Sleeve", ActionDockStyle.HAIRLINE_OUTLINE),
     EDITORIAL_GLASS("Editorial Glass", ActionDockStyle.GLASS_RIBBON),
-    MINIMAL_STUDIO("Minimal Studio", ActionDockStyle.BORDERLESS_MINIMAL),
     CASSETTE_DECK("Cassette Deck", ActionDockStyle.DECK_SEGMENTED),
     PHANTOM_TURNTABLE("Phantom Turntable", ActionDockStyle.SCULPTED_NEUMORPHIC),
     SYNTH_VINYL("Synth Vinyl", ActionDockStyle.GLASS_RIBBON),
@@ -28,8 +26,9 @@ enum class PlayerInterfaceStyle(
 
     companion object {
         fun fromName(name: String?): PlayerInterfaceStyle = when (name) {
+            "VINYL_SLEEVE" -> VINYL_RISING
             "OBSIDIAN_DIAL" -> PHANTOM_TURNTABLE
-            "NEUMORPHIC_HALO", "TEARDROP_CARD", "AURA_ORBIT", "FLOATING_FRAME", "SPLIT_HORIZON" -> UMTIFY_DEFAULT
+            "MINIMAL_STUDIO", "NEUMORPHIC_HALO", "TEARDROP_CARD", "AURA_ORBIT", "FLOATING_FRAME", "SPLIT_HORIZON" -> UMTIFY_DEFAULT
             else -> entries.firstOrNull { it.name == name } ?: UMTIFY_DEFAULT
         }
     }
