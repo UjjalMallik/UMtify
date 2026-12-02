@@ -323,6 +323,66 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _homeRecentlyPlayedLoading = MutableStateFlow(false)
+
+    private val _selectedHomeCategory = MutableStateFlow(com.music.bitchord.ui.screens.HomeMusicCategory.ALL)
+    val selectedHomeCategory: StateFlow<com.music.bitchord.ui.screens.HomeMusicCategory> = _selectedHomeCategory.asStateFlow()
+
+    private val _homeCategorySongs = MutableStateFlow<List<Song>>(emptyList())
+    val homeCategorySongs: StateFlow<List<Song>> = _homeCategorySongs.asStateFlow()
+
+    private val _homeCategoryLoading = MutableStateFlow(false)
+    val homeCategoryLoading: StateFlow<Boolean> = _homeCategoryLoading.asStateFlow()
+
+    private var categoryJob: Job? = null
+
+    fun selectHomeCategory(category: com.music.bitchord.ui.screens.HomeMusicCategory) {
+        _selectedHomeCategory.value = category
+        categoryJob?.cancel()
+        if (category == com.music.bitchord.ui.screens.HomeMusicCategory.ALL) {
+            _homeCategorySongs.value = emptyList()
+            _homeCategoryLoading.value = false
+            return
+        }
+        AppSettings.recordHomeCategoryInteraction(category.id, weight = 2)
+        val liked = (_library.value as? UiState.Success)?.data?.likedSongs.orEmpty()
+        val localMatches = liked.filter { song ->
+            com.music.bitchord.ui.screens.MoodFilterRules.matches(
+                category = category,
+                title = song.title,
+                artist = song.artist,
+            )
+        }
+        _homeCategorySongs.value = localMatches
+        _homeCategoryLoading.value = true
+        categoryJob = viewModelScope.launch {
+            val topArtist = liked.groupingBy { it.artist }.eachCount()
+                .entries.maxByOrNull { it.value }?.key?.takeIf { it.isNotBlank() }
+            val query = when (category) {
+                com.music.bitchord.ui.screens.HomeMusicCategory.SAD ->
+                    listOfNotNull(topArtist, "sad heartbreak emotional songs").joinToString(" ")
+                com.music.bitchord.ui.screens.HomeMusicCategory.ROMANCE ->
+                    listOfNotNull(topArtist, "romantic love songs").joinToString(" ")
+                com.music.bitchord.ui.screens.HomeMusicCategory.BENGALI_DESI ->
+                    "Bengali Bangla hits Coke Studio Rabindra"
+                else -> "${category.label} music songs"
+            }
+            val online = runCatching {
+                repo.search(query, SearchFilter.SONGS)
+                    .filterIsInstance<SearchResult.SongResult>()
+                    .map { it.song }
+                    .filter { song ->
+                        com.music.bitchord.ui.screens.MoodFilterRules.passesNegativeGuardrail(
+                            category = category,
+                            title = song.title,
+                            artist = song.artist,
+                        )
+                    }
+            }.getOrDefault(emptyList())
+            val merged = (localMatches + online).distinctBy { it.videoId }
+            _homeCategorySongs.value = merged
+            _homeCategoryLoading.value = false
+        }
+    }
     val homeRecentlyPlayedLoading: StateFlow<Boolean> = _homeRecentlyPlayedLoading.asStateFlow()
     private val homeLoadGeneration = AtomicLong(0L)
 

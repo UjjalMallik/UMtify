@@ -1348,7 +1348,7 @@ private fun BitChordApp(
     val tabs = remember(homeLabel, exploreLabel, libraryLabel, searchLabel) {
         listOf(
             BottomTab(homeLabel, BitChordIcons.Home),
-            BottomTab(exploreLabel, BitChordIcons.TabExplore),
+            BottomTab(searchLabel, Icons.Rounded.Search),
             BottomTab(libraryLabel, BitChordIcons.TabLibrary),
             BottomTab(searchLabel, BitChordIcons.TabSearch),
         )
@@ -3311,6 +3311,10 @@ private fun BitChordApp(
                                     currentSong = player.song,
                                     isPlaying = player.isPlaying,
                                     onSearchClick = { onTabSelected(TAB_SEARCH) },
+                                    onListenTogetherClick = {
+                                        settingsSubScreen = "listen_together"
+                                        showListenTogether = true
+                                    },
                                 )
                             } else {
                                 HomeScreen(
@@ -3394,6 +3398,28 @@ private fun BitChordApp(
                                     loadingMore = homeLoadingMore,
                                     recentlyPlayedLoading = homeRecentlyPlayedLoading,
                                     onSearchClick = { onTabSelected(TAB_SEARCH) },
+                                    onListenTogetherClick = {
+                                        settingsSubScreen = "listen_together"
+                                        showListenTogether = true
+                                    },
+                                    categories = remember(
+                                        AppSettings.homeCategoryAffinity.collectAsStateWithLifecycle().value,
+                                    ) {
+                                        val affinity = AppSettings.homeCategoryAffinity.value
+                                        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                                        com.music.bitchord.ui.screens.MoodFilterRules.rankCategories(
+                                            affinityScores = affinity,
+                                            recentAndLikedTexts = emptyList(),
+                                            currentHour = hour,
+                                        )
+                                    },
+                                    selectedCategory = viewModel.selectedHomeCategory.collectAsStateWithLifecycle().value,
+                                    onCategorySelected = viewModel::selectHomeCategory,
+                                    categorySongs = viewModel.homeCategorySongs.collectAsStateWithLifecycle().value,
+                                    categoryLoading = viewModel.homeCategoryLoading.collectAsStateWithLifecycle().value,
+                                    onPlayCategorySongs = { songs, index, label ->
+                                        playFrom(songs, index, QueueSource(label, PlaybackSourceType.HOME))
+                                    },
                                 )
                             }
                         }
@@ -3443,6 +3469,7 @@ private fun BitChordApp(
                             contentPadding = listPadding,
                             customOrder = exploreOrder,
                             onReorder = AppSettings::setExploreCardOrder,
+                            onSearchClick = { onTabSelected(TAB_SEARCH) },
                         )
                         TAB_SEARCH -> SearchScreen(
                             query = query,
@@ -5374,6 +5401,11 @@ private fun BitChordApp(
                 onOpenSettings = {
                     showAccountSelector = false
                     showSettings = true
+                },
+                onAccountIntegrations = {
+                    showAccountSelector = false
+                    settingsSubScreen = "account_scrobbling"
+                    showAccountScrobbling = true
                 },
                 onDismiss = { showAccountSelector = false },
                 bottomPadding = bottomBarsDp + 10.dp,

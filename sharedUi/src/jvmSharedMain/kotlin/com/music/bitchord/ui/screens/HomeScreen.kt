@@ -32,11 +32,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import com.music.bitchord.ui.components.ShelfRow
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -218,6 +223,13 @@ fun HomeScreen(
     currentSong: Song? = null,
     isPlaying: Boolean = false,
     onSearchClick: (() -> Unit)? = null,
+    onListenTogetherClick: (() -> Unit)? = null,
+    categories: List<HomeMusicCategory> = HomeMusicCategory.entries,
+    selectedCategory: HomeMusicCategory = HomeMusicCategory.ALL,
+    onCategorySelected: ((HomeMusicCategory) -> Unit)? = null,
+    categorySongs: List<Song> = emptyList(),
+    categoryLoading: Boolean = false,
+    onPlayCategorySongs: ((List<Song>, Int, String) -> Unit)? = null,
 ) {
     val recentsViewType by AppUi.host.homeRecentsViewType.collectAsStateWithLifecycle()
     if (state is UiState.Success && state.data.isNotEmpty()) {
@@ -253,13 +265,81 @@ fun HomeScreen(
             contentPadding = contentPadding,
         ) {
             if (title != null) {
-                item(key = "home-title", contentType = "header") { HomeTitle(title, wordmark, onSearchClick) }
+                item(key = "home-title", contentType = "header") {
+                    HomeTitle(title, wordmark, onListenTogetherClick)
+                }
             }
             if (!signedIn && onSignIn != null) {
                 item(key = "sign-in-banner", contentType = "banner") {
                     SignInBanner(onSignIn = onSignIn, modifier = Modifier.padding(bottom = 8.dp))
                 }
             }
+            if (onCategorySelected != null && categories.isNotEmpty()) {
+                item(key = "home-mood-categories", contentType = "category-strip") {
+                    HomeCategoryChipStrip(
+                        categories = categories,
+                        selectedCategory = selectedCategory,
+                        onCategorySelected = onCategorySelected,
+                    )
+                }
+            }
+            if (selectedCategory != HomeMusicCategory.ALL) {
+                item(key = "home-category-header", contentType = "category-header") {
+                    HomeCategoryFeedHeader(
+                        category = selectedCategory,
+                        hasSongs = categorySongs.isNotEmpty(),
+                        onPlayAll = {
+                            if (categorySongs.isNotEmpty()) {
+                                onPlayCategorySongs?.invoke(categorySongs, 0, selectedCategory.label)
+                            }
+                        },
+                        onShuffle = {
+                            if (categorySongs.isNotEmpty()) {
+                                val shuffled = categorySongs.shuffled()
+                                onPlayCategorySongs?.invoke(shuffled, 0, selectedCategory.label)
+                            }
+                        },
+                    )
+                }
+                if (categoryLoading && categorySongs.isEmpty()) {
+                    item(key = "home-category-loading", contentType = "loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(32.dp),
+                                strokeWidth = 2.5.dp,
+                            )
+                        }
+                    }
+                } else if (categorySongs.isEmpty()) {
+                    item(key = "home-category-empty", contentType = "empty") {
+                        Text(
+                            text = "No matching ${selectedCategory.label.lowercase()} tracks found yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 24.dp),
+                        )
+                    }
+                } else {
+                    itemsIndexed(
+                        items = categorySongs,
+                        key = { index, song -> "cat-${selectedCategory.id}-${song.videoId}-$index" },
+                        contentType = { _, _ -> "category-song" },
+                    ) { index, song ->
+                        HomeCategorySongRow(
+                            song = song,
+                            isCurrent = currentSong?.videoId == song.videoId,
+                            onClick = {
+                                onPlayCategorySongs?.invoke(categorySongs, index, selectedCategory.label)
+                            },
+                        )
+                    }
+                }
+            } else {
             when {
                 displayShelves != null && displayShelves.isNotEmpty() -> {
                     if (recentlyPlayedLoading && state is UiState.Loading) {
@@ -318,6 +398,7 @@ fun HomeScreen(
                     )
                     if (loadingMore) feedMoreSkeleton()
                 }
+            }
             }
         }
     }
@@ -1078,11 +1159,10 @@ fun CompactTrackRow(
 private fun HomeTitle(
     title: String,
     wordmark: @Composable () -> Unit,
-    onSearchClick: (() -> Unit)? = null,
+    onListenTogetherClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val style = MaterialTheme.typography.displayLarge
-    val pillShape = RoundedCornerShape(percent = 50)
     Column(modifier = modifier.padding(horizontal = PAGE_GUTTER).padding(top = 2.dp, bottom = 8.dp)) {
         Row(
             modifier = Modifier
@@ -1098,48 +1178,21 @@ private fun HomeTitle(
             ) {
                 wordmark()
             }
-            if (onSearchClick != null) {
-                Spacer(Modifier.width(12.dp))
+            if (onListenTogetherClick != null) {
+                Spacer(Modifier.weight(1f))
                 val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-                val searchBorder = remember(isLight) {
-                    if (isLight) {
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.Black.copy(alpha = 0.18f),
-                                Color.Black.copy(alpha = 0.10f),
-                            ),
-                        )
-                    } else {
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.45f),
-                                Color.White.copy(alpha = 0.12f),
-                            ),
-                        )
-                    }
-                }
-                Row(
+                Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(36.dp)
-                        .liquidGlassCard(shape = pillShape, isLight = isLight)
-                        .clickable(onClick = onSearchClick)
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .size(40.dp)
+                        .liquidGlassCard(shape = CircleShape, isLight = isLight)
+                        .clickable(onClick = onListenTogetherClick),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
+                        imageVector = Icons.Rounded.Groups,
+                        contentDescription = "Listen together",
                         tint = if (isLight) Color(0xFF1E1E1E) else Color.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Search songs, artists...",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = if (isLight) Color(0xFF1E1E1E) else Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -1925,5 +1978,182 @@ internal fun ShelfCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun HomeCategoryChipStrip(
+    categories: List<HomeMusicCategory>,
+    selectedCategory: HomeMusicCategory,
+    onCategorySelected: (HomeMusicCategory) -> Unit,
+) {
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = PAGE_GUTTER, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        itemsIndexed(
+            items = categories,
+            key = { _, cat -> "home-cat-${cat.id}" },
+        ) { _, category ->
+            val selected = category == selectedCategory
+            val shape = RoundedCornerShape(percent = 50)
+            val bgColor = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else if (isLight) {
+                Color.Black.copy(alpha = 0.07f)
+            } else {
+                Color.White.copy(alpha = 0.10f)
+            }
+            val textColor = if (selected) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onBackground
+            }
+            Box(
+                modifier = Modifier
+                    .clip(shape)
+                    .background(bgColor)
+                    .border(
+                        width = if (selected) 0.dp else 0.8.dp,
+                        color = if (selected) Color.Transparent else Color.White.copy(alpha = 0.14f),
+                        shape = shape,
+                    )
+                    .clickable { onCategorySelected(category) }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = category.label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = textColor,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeCategoryFeedHeader(
+    category: HomeMusicCategory,
+    hasSongs: Boolean,
+    onPlayAll: () -> Unit,
+    onShuffle: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PAGE_GUTTER, vertical = 10.dp),
+    ) {
+        Text(
+            text = category.label,
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = category.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (hasSongs) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val pillShape = RoundedCornerShape(percent = 50)
+                Row(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable(onClick = onPlayAll)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Play All",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        .clickable(onClick = onShuffle)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Shuffle",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeCategorySongRow(
+    song: Song,
+    isCurrent: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Artwork(
+            url = song.thumbnailUrl,
+            contentDescription = song.title,
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(10.dp)),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = song.title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                ),
+                color = if (isCurrent) PlayingAccent else MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (song.artist.isNotBlank()) {
+                Text(
+                    text = song.artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -34,6 +35,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -58,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -102,6 +105,7 @@ fun ExploreScreen(
     showTitle: Boolean = true,
     customOrder: List<String> = emptyList(),
     onReorder: ((List<String>) -> Unit)? = null,
+    onSearchClick: (() -> Unit)? = null,
 ) {
     var selectedFilter by remember { mutableStateOf("All Vibes") }
     val filterOptions = remember {
@@ -209,6 +213,39 @@ fun ExploreScreen(
                                 bottom = 8.dp,
                             ),
                         )
+                    }
+                }
+
+                if (onSearchClick != null) {
+                    item(key = "explore-search-bar", contentType = "search-bar") {
+                        val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+                        val pillShape = RoundedCornerShape(percent = 50)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PAGE_GUTTER)
+                                .padding(top = 4.dp, bottom = 10.dp)
+                                .height(42.dp)
+                                .liquidGlassCard(shape = pillShape, isLight = isLight)
+                                .clickable(onClick = onSearchClick)
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = if (isLight) Color(0xFF1E1E1E) else Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Search songs, artists...",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = if (isLight) Color(0xFF1E1E1E) else Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
 

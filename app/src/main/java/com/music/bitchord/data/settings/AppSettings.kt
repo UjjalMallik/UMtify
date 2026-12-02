@@ -1909,6 +1909,35 @@ object AppSettings {
         prefs.edit().putString(KEY_EXPLORE_CARD_ORDER, value.joinToString(",")).apply()
     }
 
+    private val _homeCategoryAffinity = MutableStateFlow(readHomeCategoryAffinity())
+    val homeCategoryAffinity: StateFlow<Map<String, Int>> = _homeCategoryAffinity.asStateFlow()
+
+    fun recordHomeCategoryInteraction(categoryId: String, weight: Int = 1) {
+        if (categoryId == "all" || weight <= 0) return
+        val updated = _homeCategoryAffinity.value.toMutableMap()
+        updated[categoryId] = (updated[categoryId] ?: 0) + weight
+        _homeCategoryAffinity.value = updated
+        val encoded = updated.entries.joinToString(",") { "${it.key}:${it.value}" }
+        prefs.edit().putString(KEY_HOME_CATEGORY_AFFINITY, encoded).apply()
+    }
+
+    private fun readHomeCategoryAffinity(): Map<String, Int> {
+        val stored = prefs.getString(KEY_HOME_CATEGORY_AFFINITY, null) ?: return emptyMap()
+        if (stored.isBlank()) return emptyMap()
+        return stored.split(",")
+            .mapNotNull { entry ->
+                val parts = entry.split(":")
+                if (parts.size == 2) {
+                    val key = parts[0].trim()
+                    val score = parts[1].trim().toIntOrNull()
+                    if (key.isNotEmpty() && score != null && score > 0) key to score else null
+                } else {
+                    null
+                }
+            }
+            .toMap()
+    }
+
     private fun readExploreCardOrder(): List<String> {
         val stored = prefs.getString(KEY_EXPLORE_CARD_ORDER, null) ?: return emptyList()
         return stored.split(",").map { it.trim() }.filter { it.isNotEmpty() }
@@ -2820,6 +2849,7 @@ object AppSettings {
     private const val KEY_LYRICS_SOURCES_SEEN = "lyrics_sources_seen"
     private const val KEY_LYRICS_SOURCE_ORDER = "lyrics_source_order"
     private const val KEY_EXPLORE_CARD_ORDER = "explore_card_order"
+    private const val KEY_HOME_CATEGORY_AFFINITY = "home_category_affinity"
     private const val KEY_PRIORITIZE_SYLLABLE_SYNC = "prioritize_syllable_sync"
     private const val KEY_PAXSENIX_API_KEY = "paxsenix_api_key"
     private const val KEY_FILTER_NON_MUSIC_AUDIO = "filter_non_music_audio"

@@ -517,62 +517,6 @@ fun SettingsScreen(
             containerModifier = Modifier.liquidGlassCard(RoundedCornerShape(22.dp)),
         )
 
-        // The two ways of being connected — an account, and a party — side by
-        // side as cards rather than rows, because both are entry points to a
-        // screen of their own rather than settings to flip here. Offline is the
-        // third way of being connected, which is a switch rather than a place to
-        // go, so it gets its own full-width card underneath.
-        val accountTitle = stringResource(R.string.account_integrations)
-        val listenTogetherTitle = stringResource(R.string.listen_together)
-        val offlineModeTitle = stringResource(R.string.offline_mode)
-        // Asked in the same breath as the rows they replace, so a search that
-        // matches one of these still counts as a hit and still shows it.
-        val showAccountCard =
-            search.matches(accountTitle, "scrobbling", "listenbrainz", "sign in", "profile", "email")
-        val showListenCard =
-            search.matches(listenTogetherTitle, "jam", "party", "sync", "friends")
-        if (showAccountCard || showListenCard) {
-            Spacer(Modifier.height(14.dp))
-            Row(
-                // IntrinsicSize.Max rather than a guessed height: the two cards
-                // are as tall as whichever of them has more to say, so their
-                // bottoms line up whatever the account's email or the party's
-                // code happens to be.
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Max)
-                    .padding(horizontal = GROUP_INSET),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (showAccountCard) {
-                    SettingsFeatureCard(
-                        icon = Icons.Rounded.Person,
-                        title = accountTitle,
-                        subtitle = account?.email?.takeIf { it.isNotBlank() }
-                            ?: stringResource(if (signedIn) R.string.signed_in else R.string.not_signed_in),
-                        onClick = onAccountScrobbling,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    )
-                }
-                if (showListenCard) {
-                    SettingsFeatureCard(
-                        icon = Icons.Rounded.Groups,
-                        title = listenTogetherTitle,
-                        subtitle = party.code?.let {
-                            stringResource(R.string.listen_together_in_party, it)
-                        } ?: stringResource(R.string.listen_together_subtitle),
-                        badge = party.members.size.takeIf { party.inParty && it > 1 }?.toString(),
-                        onClick = onListenTogether,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    )
-                }
-            }
-        }
-
         // The row that used to sit at the top of this group was called
         // "Lossless / HQ Audio" and toggled `SourceRegistry.setModuleEnabled` —
         // it switched the *module source* on and off, not lossless. Sources
