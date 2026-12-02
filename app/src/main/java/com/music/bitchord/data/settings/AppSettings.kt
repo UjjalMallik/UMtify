@@ -2014,8 +2014,36 @@ object AppSettings {
     }
 
     fun setPlayerInterfaceStyle(style: PlayerInterfaceStyle) {
+        val prevStyle = playerInterfaceStyle.value
         playerInterfaceStyle.value = style
         prefs.edit().putString(KEY_PLAYER_INTERFACE_STYLE, style.name).apply()
+
+        if (style != PlayerInterfaceStyle.UMTIFY_DEFAULT) {
+            if (prevStyle == PlayerInterfaceStyle.UMTIFY_DEFAULT &&
+                !prefs.getBoolean(KEY_HAS_DEFAULT_PLAYER_VISUAL_SNAPSHOT, false)
+            ) {
+                prefs.edit()
+                    .putBoolean(KEY_SNAPSHOT_FULL_BLEED_ARTWORK, fullBleedArtwork.value)
+                    .putBoolean(KEY_SNAPSHOT_ROTATING_BACKGROUND, rotatingBackground.value)
+                    .putBoolean(KEY_SNAPSHOT_BEAT_SYNCED_FLUID_MOTION, beatSyncedFluidMotion.value)
+                    .putBoolean(KEY_SNAPSHOT_LEGACY_MESH_GRADIENT, legacyMeshGradient.value)
+                    .putBoolean(KEY_SNAPSHOT_ANIMATED_CANVAS, animatedCanvas.value)
+                    .putBoolean(KEY_HAS_DEFAULT_PLAYER_VISUAL_SNAPSHOT, true)
+                    .apply()
+            }
+            setFullBleedArtwork(false)
+            setRotatingBackground(false)
+            setBeatSyncedFluidMotion(false)
+            setLegacyMeshGradient(false)
+            setAnimatedCanvas(false)
+        } else if (prefs.getBoolean(KEY_HAS_DEFAULT_PLAYER_VISUAL_SNAPSHOT, false)) {
+            setFullBleedArtwork(prefs.getBoolean(KEY_SNAPSHOT_FULL_BLEED_ARTWORK, false))
+            setRotatingBackground(prefs.getBoolean(KEY_SNAPSHOT_ROTATING_BACKGROUND, false))
+            setBeatSyncedFluidMotion(prefs.getBoolean(KEY_SNAPSHOT_BEAT_SYNCED_FLUID_MOTION, false))
+            setLegacyMeshGradient(prefs.getBoolean(KEY_SNAPSHOT_LEGACY_MESH_GRADIENT, true))
+            setAnimatedCanvas(prefs.getBoolean(KEY_SNAPSHOT_ANIMATED_CANVAS, false))
+            prefs.edit().putBoolean(KEY_HAS_DEFAULT_PLAYER_VISUAL_SNAPSHOT, false).apply()
+        }
     }
 
     fun setPlayerColorVariant(variant: PlayerColorVariant) {
@@ -2736,6 +2764,12 @@ object AppSettings {
     private const val KEY_DYNAMIC_THEME_VARIANT = "dynamic_theme_variant"
     private const val KEY_PLAYER_INTERFACE_STYLE = "player_interface_style"
     private const val KEY_PLAYER_COLOR_VARIANT = "player_color_variant"
+    private const val KEY_HAS_DEFAULT_PLAYER_VISUAL_SNAPSHOT = "has_default_player_visual_snapshot"
+    private const val KEY_SNAPSHOT_FULL_BLEED_ARTWORK = "snapshot_full_bleed_artwork"
+    private const val KEY_SNAPSHOT_ROTATING_BACKGROUND = "snapshot_rotating_background"
+    private const val KEY_SNAPSHOT_BEAT_SYNCED_FLUID_MOTION = "snapshot_beat_synced_fluid_motion"
+    private const val KEY_SNAPSHOT_LEGACY_MESH_GRADIENT = "snapshot_legacy_mesh_gradient"
+    private const val KEY_SNAPSHOT_ANIMATED_CANVAS = "snapshot_animated_canvas"
     private const val KEY_CUSTOM_DYNAMIC_COLORS = "custom_dynamic_colors"
     private const val KEY_REPLAY_GLASS_THEME = "replay_glass_theme"
     private const val KEY_AUTOPLAY = "autoplay"

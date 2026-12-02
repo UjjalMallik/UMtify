@@ -2928,7 +2928,7 @@ fun NowPlayingScreen(
                             .widthIn(max = PLAYER_MAX_WIDTH)
                             .fillMaxWidth()
                             .padding(
-                                top = if (densePortrait) 2.dp else ART_BOX_TOP_PAD,
+                                top = if (densePortrait) 10.dp else ART_BOX_TOP_PAD + 10.dp,
                                 // One sixth of the tighten lands here: padding only,
                                 // so a short window gives up air under the credits
                                 // rather than artwork.

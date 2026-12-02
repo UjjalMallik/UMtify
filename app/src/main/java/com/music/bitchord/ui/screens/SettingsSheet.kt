@@ -1186,6 +1186,14 @@ fun SettingsScreen(
                     onClick = { showPlayerInterfaceDialog = true },
                 )
             }
+            val isDefaultPlayer = playerInterfaceStyle == PlayerInterfaceStyle.UMTIFY_DEFAULT
+            val showDefaultOnlyToast = {
+                Toast.makeText(
+                    context,
+                    "Set default UMtify player interface, otherwise this won't work",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
             // Left out where the player won't honour it: a window too wide for
             // the player to fill and too narrow to stand a page beside it keeps
             // the sleeve either way. A docked pane is a phone's width, so it does
@@ -1199,15 +1207,16 @@ fun SettingsScreen(
                         subtitle = stringResource(R.string.full_screen_cover_art_subtitle),
                         trailing = {
                             Switch(
-                                checked = fullBleedArtwork,
-                                onCheckedChange = AppSettings::setFullBleedArtwork,
+                                checked = isDefaultPlayer && fullBleedArtwork,
+                                onCheckedChange = { if (isDefaultPlayer) AppSettings.setFullBleedArtwork(it) else showDefaultOnlyToast() },
+                                enabled = isDefaultPlayer,
                                 colors = SwitchDefaults.colors(
                                     checkedTrackColor = MaterialTheme.colorScheme.primary,
                                     checkedBorderColor = MaterialTheme.colorScheme.primary,
                                 ),
                             )
                         },
-                        onClick = { AppSettings.setFullBleedArtwork(!fullBleedArtwork) },
+                        onClick = { if (isDefaultPlayer) AppSettings.setFullBleedArtwork(!fullBleedArtwork) else showDefaultOnlyToast() },
                     )
                 }
             }
@@ -1226,15 +1235,16 @@ fun SettingsScreen(
                     subtitle = "Animate fluid rotating artwork colors in the player",
                     trailing = {
                         Switch(
-                            checked = rotatingBackground,
-                            onCheckedChange = AppSettings::setRotatingBackground,
+                            checked = isDefaultPlayer && rotatingBackground,
+                            onCheckedChange = { if (isDefaultPlayer) AppSettings.setRotatingBackground(it) else showDefaultOnlyToast() },
+                            enabled = isDefaultPlayer,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
                             ),
                         )
                     },
-                    onClick = { AppSettings.setRotatingBackground(!rotatingBackground) },
+                    onClick = { if (isDefaultPlayer) AppSettings.setRotatingBackground(!rotatingBackground) else showDefaultOnlyToast() },
                 )
             }
             row("Beat-Synced Fluid Motion", "background", "beat", "fluid", "player") {
@@ -1244,15 +1254,16 @@ fun SettingsScreen(
                     subtitle = "Dynamic color gradient pulses and swirls in sync with the beat",
                     trailing = {
                         Switch(
-                            checked = beatSyncedFluidMotion,
-                            onCheckedChange = AppSettings::setBeatSyncedFluidMotion,
+                            checked = isDefaultPlayer && beatSyncedFluidMotion,
+                            onCheckedChange = { if (isDefaultPlayer) AppSettings.setBeatSyncedFluidMotion(it) else showDefaultOnlyToast() },
+                            enabled = isDefaultPlayer,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
                             ),
                         )
                     },
-                    onClick = { AppSettings.setBeatSyncedFluidMotion(!beatSyncedFluidMotion) },
+                    onClick = { if (isDefaultPlayer) AppSettings.setBeatSyncedFluidMotion(!beatSyncedFluidMotion) else showDefaultOnlyToast() },
                 )
             }
             val legacyMeshGradientTitle = stringResource(R.string.legacy_mesh_gradient)
@@ -1263,15 +1274,16 @@ fun SettingsScreen(
                     subtitle = stringResource(R.string.legacy_mesh_gradient_subtitle),
                     trailing = {
                         Switch(
-                            checked = legacyMeshGradient,
-                            onCheckedChange = AppSettings::setLegacyMeshGradient,
+                            checked = isDefaultPlayer && legacyMeshGradient,
+                            onCheckedChange = { if (isDefaultPlayer) AppSettings.setLegacyMeshGradient(it) else showDefaultOnlyToast() },
+                            enabled = isDefaultPlayer,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
                             ),
                         )
                     },
-                    onClick = { AppSettings.setLegacyMeshGradient(!legacyMeshGradient) },
+                    onClick = { if (isDefaultPlayer) AppSettings.setLegacyMeshGradient(!legacyMeshGradient) else showDefaultOnlyToast() },
                 )
             }
             val animatedCoverArtTitle = stringResource(R.string.animated_cover_art)
@@ -1285,15 +1297,16 @@ fun SettingsScreen(
                     subtitle = stringResource(R.string.animated_cover_art_subtitle),
                     trailing = {
                         Switch(
-                            checked = animatedCanvas,
-                            onCheckedChange = AppSettings::setAnimatedCanvas,
+                            checked = isDefaultPlayer && animatedCanvas,
+                            onCheckedChange = { if (isDefaultPlayer) AppSettings.setAnimatedCanvas(it) else showDefaultOnlyToast() },
+                            enabled = isDefaultPlayer,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
                             ),
                         )
                     },
-                    onClick = { AppSettings.setAnimatedCanvas(!animatedCanvas) },
+                    onClick = { if (isDefaultPlayer) AppSettings.setAnimatedCanvas(!animatedCanvas) else showDefaultOnlyToast() },
                 )
             }
             // Reads as part of the Animated cover art option above it, not

@@ -651,7 +651,7 @@ private fun ArchDropPlayerLayout(
                     .border(1.dp, colors.cardBorder, RoundedCornerShape(bottomStartPercent = 50, bottomEndPercent = 50))
                     .statusBarsPadding()
                     .padding(horizontal = 24.dp)
-                    .padding(bottom = 24.dp * uiScale),
+                    .padding(bottom = (24.dp + 36.dp) * uiScale),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 PlayerDragHandle(colors)
@@ -798,15 +798,11 @@ private fun EditorialGlassPlayerLayout(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(
+                Box(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(queueSubtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, modifier = Modifier.weight(1f))
                     BespokeStatsPill(realStatsForNerdsText, PlayerInterfaceStyle.EDITORIAL_GLASS, colors)
-                    Spacer(Modifier.width(6.dp))
-                    qualityPill()
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -821,6 +817,7 @@ private fun EditorialGlassPlayerLayout(
                 }
                 lyricsPreview()
                 seekbar(Modifier.fillMaxWidth())
+                qualityPill()
                 TransportButtonsRow(
                     colors, isPlaying, isLoading,
                     playButtonSize = 58.dp * uiScale, sideButtonSize = 42.dp * uiScale,
@@ -867,7 +864,7 @@ private fun CassetteDeckPlayerLayout(
             .padding(horizontal = 16.dp),
     ) {
         val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
-        val artSize = (maxWidth - 32.dp).coerceAtMost(maxHeight * 0.42f)
+        val artSize = (maxWidth - 20.dp).coerceAtMost(maxHeight * 0.44f)
 
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -1123,7 +1120,7 @@ private fun SynthVinylPlayerLayout(
             .statusBarsPadding(),
     ) {
         val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
-        val vinylSize = (250.dp * uiScale).coerceAtMost(maxWidth - 40.dp)
+        val vinylSize = (maxWidth - 52.dp).coerceAtMost(310.dp * uiScale)
 
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -1181,25 +1178,24 @@ private fun SynthVinylPlayerLayout(
                             ),
                             radius = r * 0.96f,
                         )
-                        // Fine concentric micro-grooves
-                        for (i in 1..16) {
-                            drawCircle(Color.White.copy(alpha = if (i % 2 == 0) 0.08f else 0.04f), r * (0.56f + i * 0.025f), style = Stroke(0.9.dp.toPx()))
+                        // 28 fine concentric micro-grooves
+                        for (i in 1..28) {
+                            drawCircle(Color.White.copy(alpha = if (i % 2 == 0) 0.08f else 0.035f), r * (0.54f + i * 0.015f), style = Stroke(0.75.dp.toPx()))
                         }
-                        // Concentric glowing synth equalizer arcs in mid-track zone
-                        drawArc(
-                            color = colors.primaryAccent.copy(alpha = 0.55f),
-                            startAngle = 20f,
-                            sweepAngle = 70f,
-                            useCenter = false,
-                            style = Stroke(2.dp.toPx(), cap = StrokeCap.Round),
-                        )
-                        drawArc(
-                            color = colors.secondaryAccent.copy(alpha = 0.55f),
-                            startAngle = 200f,
-                            sweepAngle = 70f,
-                            useCenter = false,
-                            style = Stroke(2.dp.toPx(), cap = StrokeCap.Round),
-                        )
+                        // Two subtle concentric glowing synth rings mid-disc
+                        drawCircle(colors.primaryAccent.copy(alpha = 0.28f), r * 0.68f, style = Stroke(1.2.dp.toPx()))
+                        drawCircle(colors.secondaryAccent.copy(alpha = 0.24f), r * 0.84f, style = Stroke(1.2.dp.toPx()))
+                        // Segmented 270-degree outer equalizer/frequency tick arc
+                        for (s in 0 until 24) {
+                            val segStart = -135f + s * 11.25f
+                            drawArc(
+                                color = if (s % 2 == 0) colors.primaryAccent.copy(alpha = 0.72f) else colors.secondaryAccent.copy(alpha = 0.55f),
+                                startAngle = segStart,
+                                sweepAngle = 6.5f,
+                                useCenter = false,
+                                style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round),
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -1209,13 +1205,24 @@ private fun SynthVinylPlayerLayout(
                     ) { artwork(Modifier.fillMaxSize()) }
                 }
 
+                // Articulated 3D Futuristic Synth Tonearm (bottom-right gimbal + dual-beam shaft + prism headshell)
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val pivot = Offset(size.width * 0.92f, size.height * 0.84f)
-                    drawCircle(colors.primaryAccent, 7.dp.toPx(), center = pivot)
+                    val pivot = Offset(size.width * 0.90f, size.height * 0.84f)
+                    // 3D layered gimbal pivot base
+                    drawCircle(Color.Black.copy(alpha = 0.55f), 14.dp.toPx(), center = Offset(pivot.x + 2.dp.toPx(), pivot.y + 3.dp.toPx()))
+                    drawCircle(Color(0xFF232732), 13.dp.toPx(), center = pivot)
+                    drawCircle(colors.primaryAccent.copy(alpha = 0.85f), 13.dp.toPx(), center = pivot, style = Stroke(1.5.dp.toPx()))
+                    drawCircle(Color(0xFFD0D6E2), 5.dp.toPx(), center = pivot)
                     rotate(degrees = armAngle, pivot = pivot) {
-                        val tip = Offset(size.width * 0.58f, size.height * 0.78f)
-                        drawLine(colors.secondaryAccent, pivot, tip, strokeWidth = 3.5.dp.toPx(), cap = StrokeCap.Round)
-                        drawCircle(colors.primaryAccent, 5.dp.toPx(), center = tip)
+                        val counterEnd = Offset(pivot.x + 11.dp.toPx(), pivot.y + 8.dp.toPx())
+                        drawLine(Color(0xFF6B7282), pivot, counterEnd, strokeWidth = 7.dp.toPx(), cap = StrokeCap.Butt)
+                        val tip = Offset(size.width * 0.56f, size.height * 0.77f)
+                        drawLine(Color.Black.copy(alpha = 0.45f), Offset(pivot.x + 2.dp.toPx(), pivot.y + 3.dp.toPx()), Offset(tip.x + 2.dp.toPx(), tip.y + 3.dp.toPx()), strokeWidth = 5.dp.toPx(), cap = StrokeCap.Round)
+                        drawLine(Color(0xFFC0C6D4), pivot, tip, strokeWidth = 3.8.dp.toPx(), cap = StrokeCap.Round)
+                        drawLine(colors.secondaryAccent.copy(alpha = 0.85f), pivot, tip, strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                        // Prism cartridge headshell + glowing stylus tip
+                        drawCircle(Color(0xFF1A1D24), 6.dp.toPx(), center = tip)
+                        drawCircle(colors.primaryAccent, 3.5.dp.toPx(), center = tip)
                     }
                 }
             }
