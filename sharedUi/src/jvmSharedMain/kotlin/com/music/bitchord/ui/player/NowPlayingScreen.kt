@@ -2237,8 +2237,7 @@ fun NowPlayingScreen(
                             variant = playerColorVariant,
                         )
                         val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
-                        val queueSubtitle = song.album?.takeIf { it.isNotBlank() }?.let { "Playing from $it" }
-                            ?: song.artist.takeIf { it.isNotBlank() }?.let { "Playing from $it" }
+                        val queueSubtitle = song.artist.takeIf { it.isNotBlank() }?.let { "Playing from $it" }
                             ?: "Playing from UMtify"
                         CustomPlayerInterfaceLayout(
                             style = playerInterfaceStyle,
