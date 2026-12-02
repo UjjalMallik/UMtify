@@ -2231,11 +2231,6 @@ fun NowPlayingScreen(
                     if (playerInterfaceStyle != PlayerInterfaceStyle.UMTIFY_DEFAULT && !lyricsOpen && !queueOpen) {
                         val resolvedColors = resolvePlayerColors(
                             variant = playerColorVariant,
-                            dynamicPrimary = meshPalette.accent,
-                            dynamicSecondary = meshPalette.secondary,
-                            dynamicBgTop = meshPalette.top,
-                            dynamicBgMid = meshPalette.middle,
-                            dynamicBgBottom = meshPalette.bottom,
                         )
                         val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
                         CustomPlayerInterfaceLayout(
@@ -2244,11 +2239,16 @@ fun NowPlayingScreen(
                             song = song,
                             isPlaying = isPlaying,
                             isLoading = isLoading,
-                            position = position,
+                            positionMs = shown.value,
                             durationMs = durationMs,
                             likeStatus = likeStatus,
                             artwork = { artMod ->
-                                art.Painter(modifier = artMod)
+                                AsyncImage(
+                                    model = art.request,
+                                    contentDescription = song.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = artMod,
+                                )
                             },
                             qualityPill = {
                                 PlaybackQualityLabel(
@@ -2274,7 +2274,7 @@ fun NowPlayingScreen(
                                         shown = shown,
                                         durationMs = durationMs,
                                         isPlaying = isPlaying && position.advancing,
-                                        loading = versionSwitching,
+                                        loading = audioVersionSwitching,
                                         mixing = mixing && !scrub.scrubbing,
                                         transitionWindow = transitionWindow
                                             ?.takeIf { !scrub.scrubbing && it.end > it.start }

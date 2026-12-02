@@ -60,8 +60,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.music.bitchord.model.LikeStatus
-import com.music.bitchord.model.Song
+import com.music.bitchord.data.model.LikeStatus
+import com.music.bitchord.data.model.Song
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -75,7 +75,7 @@ fun CustomPlayerInterfaceLayout(
     song: Song,
     isPlaying: Boolean,
     isLoading: Boolean,
-    position: PlaybackPosition,
+    positionMs: Long,
     durationMs: Long,
     likeStatus: LikeStatus,
     artwork: @Composable (Modifier) -> Unit,
@@ -99,7 +99,7 @@ fun CustomPlayerInterfaceLayout(
             song = song,
             isPlaying = isPlaying,
             isLoading = isLoading,
-            position = position,
+            positionMs = positionMs,
             durationMs = durationMs,
             likeStatus = likeStatus,
             artwork = artwork,
@@ -120,7 +120,7 @@ fun CustomPlayerInterfaceLayout(
             song = song,
             isPlaying = isPlaying,
             isLoading = isLoading,
-            position = position,
+            positionMs = positionMs,
             durationMs = durationMs,
             likeStatus = likeStatus,
             artwork = artwork,
@@ -141,7 +141,7 @@ fun CustomPlayerInterfaceLayout(
             song = song,
             isPlaying = isPlaying,
             isLoading = isLoading,
-            position = position,
+            positionMs = positionMs,
             durationMs = durationMs,
             likeStatus = likeStatus,
             artwork = artwork,
@@ -163,7 +163,7 @@ fun CustomPlayerInterfaceLayout(
             song = song,
             isPlaying = isPlaying,
             isLoading = isLoading,
-            position = position,
+            positionMs = positionMs,
             durationMs = durationMs,
             likeStatus = likeStatus,
             artwork = artwork,
@@ -184,7 +184,7 @@ fun CustomPlayerInterfaceLayout(
             song = song,
             isPlaying = isPlaying,
             isLoading = isLoading,
-            position = position,
+            positionMs = positionMs,
             durationMs = durationMs,
             likeStatus = likeStatus,
             artwork = artwork,
@@ -205,7 +205,7 @@ fun CustomPlayerInterfaceLayout(
             song = song,
             isPlaying = isPlaying,
             isLoading = isLoading,
-            position = position,
+            positionMs = positionMs,
             durationMs = durationMs,
             likeStatus = likeStatus,
             artwork = artwork,
@@ -458,7 +458,7 @@ private fun ArchDropPlayerLayout(
     song: Song,
     isPlaying: Boolean,
     isLoading: Boolean,
-    position: PlaybackPosition,
+    positionMs: Long,
     durationMs: Long,
     likeStatus: LikeStatus,
     artwork: @Composable (Modifier) -> Unit,
@@ -606,7 +606,7 @@ private fun VinylSleevePlayerLayout(
     song: Song,
     isPlaying: Boolean,
     isLoading: Boolean,
-    position: PlaybackPosition,
+    positionMs: Long,
     durationMs: Long,
     likeStatus: LikeStatus,
     artwork: @Composable (Modifier) -> Unit,
@@ -761,7 +761,7 @@ private fun NeumorphicHaloPlayerLayout(
     song: Song,
     isPlaying: Boolean,
     isLoading: Boolean,
-    position: PlaybackPosition,
+    positionMs: Long,
     durationMs: Long,
     likeStatus: LikeStatus,
     artwork: @Composable (Modifier) -> Unit,
@@ -778,7 +778,7 @@ private fun NeumorphicHaloPlayerLayout(
     onSeekFraction: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val progress = if (durationMs > 0L) (position.ms.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
     BoxWithConstraints(
         modifier = modifier
@@ -916,7 +916,7 @@ private fun TeardropCardPlayerLayout(
     song: Song,
     isPlaying: Boolean,
     isLoading: Boolean,
-    position: PlaybackPosition,
+    positionMs: Long,
     durationMs: Long,
     likeStatus: LikeStatus,
     artwork: @Composable (Modifier) -> Unit,
@@ -934,7 +934,7 @@ private fun TeardropCardPlayerLayout(
 ) {
     val teardropShape = RoundedCornerShape(
         topStartPercent = 50,
-        topEnd = 16.dp,
+        topEndPercent = 12,
         bottomStartPercent = 50,
         bottomEndPercent = 50,
     )
@@ -1065,7 +1065,7 @@ private fun AuraOrbitPlayerLayout(
     song: Song,
     isPlaying: Boolean,
     isLoading: Boolean,
-    position: PlaybackPosition,
+    positionMs: Long,
     durationMs: Long,
     likeStatus: LikeStatus,
     artwork: @Composable (Modifier) -> Unit,
@@ -1081,7 +1081,7 @@ private fun AuraOrbitPlayerLayout(
     onSeekFraction: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val progress = if (durationMs > 0L) (position.ms.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
     BoxWithConstraints(
         modifier = modifier
@@ -1123,7 +1123,7 @@ private fun AuraOrbitPlayerLayout(
             qualityPill()
             Spacer(Modifier.height(4.dp * uiScale))
             Text(
-                text = "${formatPlayerTime(position.ms)}  |  ${formatPlayerTime(durationMs)}",
+                text = "${formatPlayerTime(positionMs)}  |  ${formatPlayerTime(durationMs)}",
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.primaryAccent,
             )
@@ -1211,7 +1211,7 @@ private fun ObsidianDialPlayerLayout(
     song: Song,
     isPlaying: Boolean,
     isLoading: Boolean,
-    position: PlaybackPosition,
+    positionMs: Long,
     durationMs: Long,
     likeStatus: LikeStatus,
     artwork: @Composable (Modifier) -> Unit,
@@ -1229,7 +1229,7 @@ private fun ObsidianDialPlayerLayout(
     modifier: Modifier = Modifier,
 ) {
     val spinAngle = rememberSpinAngle(isPlaying = isPlaying, degreesPerSecond = 18f)
-    val progress = if (durationMs > 0L) (position.ms.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
     BoxWithConstraints(
         modifier = modifier
