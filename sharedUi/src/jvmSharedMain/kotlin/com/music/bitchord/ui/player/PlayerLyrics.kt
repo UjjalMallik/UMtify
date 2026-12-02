@@ -36,8 +36,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -98,6 +96,11 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
@@ -3202,9 +3205,40 @@ private data class TimedLyricWord(
     val endMs: Long,
 )
 
+private fun containsIndicScript(text: String): Boolean =
+    text.any { it in '\u0900'..'\u0DFF' }
+
 private fun distributeLineWordTimings(line: LyricLine): List<TimedLyricWord> {
     if (line.words.isNotEmpty()) {
-        return line.words.map { TimedLyricWord(it.text, it.startMs, it.endMs.coerceAtLeast(it.startMs + 80L)) }
+        val merged = mutableListOf<TimedLyricWord>()
+        var currentText = StringBuilder()
+        var currentStart = 0L
+        var currentEnd = 0L
+        for (w in line.words) {
+            val raw = w.text
+            if (raw.isEmpty()) continue
+            if (currentText.isEmpty()) {
+                currentText.append(raw)
+                currentStart = w.startMs
+                currentEnd = w.endMs.coerceAtLeast(w.startMs + 80L)
+            } else if (raw.first().isWhitespace() || currentText.last().isWhitespace()) {
+                val wordStr = currentText.toString().trim()
+                if (wordStr.isNotEmpty()) {
+                    merged.add(TimedLyricWord(wordStr, currentStart, currentEnd.coerceAtLeast(currentStart + 80L)))
+                }
+                currentText = StringBuilder(raw.trimStart())
+                currentStart = w.startMs
+                currentEnd = w.endMs.coerceAtLeast(w.startMs + 80L)
+            } else {
+                currentText.append(raw)
+                currentEnd = maxOf(currentEnd, w.endMs)
+            }
+        }
+        val lastWord = currentText.toString().trim()
+        if (lastWord.isNotEmpty()) {
+            merged.add(TimedLyricWord(lastWord, currentStart, currentEnd.coerceAtLeast(currentStart + 80L)))
+        }
+        if (merged.isNotEmpty()) return merged
     }
     val tokens = line.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
     if (tokens.isEmpty()) return emptyList()
@@ -3262,6 +3296,17 @@ private fun buildHarmonicLyricPalette(baseColor: Color, lineSeed: Int): List<Col
     return List(blended.size) { i -> blended[(i + offset) % blended.size] }
 }
 
+private val VIVID_LYRIC_PALETTE = listOf(
+    Color(0xFFFF3B5C), // Vivid Coral Red
+    Color(0xFFFF9524), // Radiant Amber Orange
+    Color(0xFFFFE135), // Electric Gold Yellow
+    Color(0xFF42F56C), // Vibrant Neon Mint / Lime
+    Color(0xFF28D7FF), // Crystal Cyan / Sky
+    Color(0xFF4D8DFF), // Bright Electric Blue
+    Color(0xFFA855FF), // Luminous Violet Purple
+    Color(0xFFFF4FD8), // Vivid Hot Magenta
+)
+
 @Composable
 private fun PersistentMultiColorLyricLine(
     line: LyricLine,
@@ -3269,25 +3314,36 @@ private fun PersistentMultiColorLyricLine(
     alignEnd: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val tones = LocalPlayerTones.current
     val lineSeed = (line.timeMs / 1000L).toInt().coerceAtLeast(0)
-    val palette = remember(tones.accent, lineSeed) {
-        buildHarmonicLyricPalette(tones.accent, lineSeed)
+    val words = remember(line) { distributeLineWordTimings(line) }
+    val isIndic = remember(line.text) { containsIndicScript(line.text) }
+    val resolvedStyle = remember(style, isIndic, alignEnd) {
+        style.copy(
+            textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
+            fontFamily = if (isIndic) FontFamily.Default else style.fontFamily,
+            lineHeight = if (style.fontSize != androidx.compose.ui.unit.TextUnit.Unspecified) {
+                style.fontSize * 1.42f
+            } else {
+                style.lineHeight
+            },
+        )
     }
-    val persistentColors = remember(palette) {
-        palette.map { it.copy(alpha = 0.84f) }
+    val annotated = remember(words, lineSeed) {
+        buildAnnotatedString {
+            words.forEachIndexed { wordIndex, word ->
+                if (wordIndex > 0) append(" ")
+                val wordColor = VIVID_LYRIC_PALETTE[(lineSeed * 3 + wordIndex) % VIVID_LYRIC_PALETTE.size]
+                withStyle(SpanStyle(color = wordColor.copy(alpha = 0.92f))) {
+                    append(word.text)
+                }
+            }
+        }
     }
     Text(
-        text = line.text,
-        style = style.copy(
-            textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
-            brush = Brush.horizontalGradient(colors = persistentColors),
-            shadow = Shadow(
-                color = palette.first().copy(alpha = 0.28f),
-                blurRadius = 10f,
-            ),
-        ),
-        modifier = modifier.fillMaxWidth(),
+        text = annotated,
+        style = resolvedStyle,
+        softWrap = true,
+        modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
     )
 }
 
@@ -3311,7 +3367,6 @@ private fun hslToColor(hue: Float, saturation: Float, lightness: Float): Color {
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ColorSyncedFloatingLyricLine(
     line: LyricLine,
@@ -3320,74 +3375,75 @@ private fun ColorSyncedFloatingLyricLine(
     alignEnd: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val tones = LocalPlayerTones.current
     val lineSeed = (line.timeMs / 1000L).toInt().coerceAtLeast(0)
-    val palette = remember(tones.accent, lineSeed) {
-        buildHarmonicLyricPalette(tones.accent, lineSeed)
-    }
     val words = remember(line) { distributeLineWordTimings(line) }
-    val density = LocalDensity.current
-    val liftPx = with(density) { 4.5.dp.toPx() }
-    val settledLiftPx = with(density) { 1.dp.toPx() }
-
-    FlowRow(
-        modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(
-            space = 8.dp,
-            alignment = if (alignEnd) Alignment.End else Alignment.Start,
-        ),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        words.forEachIndexed { index, word ->
-            val wordStart = palette[index % palette.size]
-            val wordMid = palette[(index + 1) % palette.size]
-            val wordEnd = palette[(index + 2) % palette.size]
-            val now = clock.longValue
+    val isIndic = remember(line.text) { containsIndicScript(line.text) }
+    val resolvedStyle = remember(style, isIndic, alignEnd) {
+        style.copy(
+            textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
+            fontFamily = if (isIndic) FontFamily.Default else style.fontFamily,
+            lineHeight = if (style.fontSize != androidx.compose.ui.unit.TextUnit.Unspecified) {
+                style.fontSize * 1.42f
+            } else {
+                style.lineHeight
+            },
+        )
+    }
+    val now = clock.longValue
+    val annotated = buildAnnotatedString {
+        words.forEachIndexed { wordIndex, word ->
+            if (wordIndex > 0) append(" ")
+            val wordColor = VIVID_LYRIC_PALETTE[(lineSeed * 3 + wordIndex) % VIVID_LYRIC_PALETTE.size]
             val progress = ((now - word.startMs).toFloat() / (word.endMs - word.startMs).coerceAtLeast(1L))
                 .coerceIn(0f, 1f)
-            val liftCurve = sin(progress * PI).toFloat()
-            val translationY = when {
-                progress <= 0f -> 0f
-                progress >= 1f -> -settledLiftPx
-                else -> (-liftPx * liftCurve) + (-settledLiftPx * progress)
+            when {
+                progress <= 0f -> {
+                    withStyle(
+                        SpanStyle(
+                            color = Color.White.copy(alpha = 0.50f),
+                            baselineShift = BaselineShift.None,
+                        ),
+                    ) {
+                        append(word.text)
+                    }
+                }
+                progress >= 1f -> {
+                    withStyle(
+                        SpanStyle(
+                            color = wordColor.copy(alpha = 1.0f),
+                            shadow = Shadow(
+                                color = wordColor.copy(alpha = 0.35f),
+                                blurRadius = 6f,
+                            ),
+                            baselineShift = BaselineShift.None,
+                        ),
+                    ) {
+                        append(word.text)
+                    }
+                }
+                else -> {
+                    val liftCurve = sin(progress * PI).toFloat()
+                    val activeColor = lerp(wordColor, Color.White, 0.18f * liftCurve)
+                    withStyle(
+                        SpanStyle(
+                            color = activeColor,
+                            shadow = Shadow(
+                                color = wordColor.copy(alpha = 0.72f),
+                                blurRadius = 10f,
+                            ),
+                            baselineShift = BaselineShift(0.09f * liftCurve),
+                        ),
+                    ) {
+                        append(word.text)
+                    }
+                }
             }
-            val scale = if (progress > 0f && progress < 1f) 1f + 0.05f * liftCurve else 1f
-            val wordStyle = when {
-                progress <= 0f -> style.copy(color = Color.White.copy(alpha = 0.34f))
-                progress >= 1f -> style.copy(
-                    brush = Brush.horizontalGradient(listOf(wordStart, wordMid, wordEnd)),
-                    shadow = Shadow(
-                        color = wordMid.copy(alpha = 0.35f),
-                        blurRadius = 12f,
-                    ),
-                )
-                else -> style.copy(
-                    brush = Brush.horizontalGradient(
-                        0f to wordStart,
-                        (progress * 0.6f) to wordMid,
-                        progress to wordEnd,
-                        (progress + 0.08f).coerceAtMost(1f) to Color.White.copy(alpha = 0.34f),
-                        1f to Color.White.copy(alpha = 0.34f),
-                    ),
-                    shadow = Shadow(
-                        color = wordMid.copy(alpha = 0.65f * liftCurve),
-                        blurRadius = 18f,
-                    ),
-                )
-            }
-            Text(
-                text = word.text,
-                style = wordStyle,
-                softWrap = false,
-                maxLines = 1,
-                modifier = Modifier
-                    .padding(vertical = 2.dp)
-                    .graphicsLayer {
-                        this.translationY = translationY
-                        this.scaleX = scale
-                        this.scaleY = scale
-                    },
-            )
         }
     }
+    Text(
+        text = annotated,
+        style = resolvedStyle,
+        softWrap = true,
+        modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
+    )
 }

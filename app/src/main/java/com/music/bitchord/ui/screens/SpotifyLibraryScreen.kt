@@ -188,7 +188,7 @@ fun SpotifyLibraryScreen(
                 }
             }
             items(
-                playlists.filterNot { it.id == "liked" || it.name.equals("Liked Songs", ignoreCase = true) },
+                playlists,
                 key = { it.id },
             ) { item ->
                 LibraryRow(
