@@ -1350,7 +1350,9 @@ fun NowPlayingScreen(
     // the floating photocard. Both share the same controls, credits and
     // gestures — only the sleeve's shape changes.
     val fullBleedArt by PlayerSettings.fullBleedArtwork.collectAsStateWithLifecycle()
-    val heroMode = fullBleedArt && playerFillsWindow(windowWidth)
+    val playerInterfaceStyle by PlayerSettings.playerInterfaceStyle.collectAsStateWithLifecycle()
+    val playerColorVariant by PlayerSettings.playerColorVariant.collectAsStateWithLifecycle()
+    val heroMode = fullBleedArt && playerFillsWindow(windowWidth) && playerInterfaceStyle == PlayerInterfaceStyle.UMTIFY_DEFAULT
     // Spotify's Canvas still never claims the whole screen here. The clip
     // plays inside whichever sleeve is up; the full-screen Canvas deck below
     // is dormant until that presentation is decided on its own.
@@ -2226,6 +2228,73 @@ fun NowPlayingScreen(
                         .fillMaxSize()
                         .then(dockHost),
                 ) {
+                    if (playerInterfaceStyle != PlayerInterfaceStyle.UMTIFY_DEFAULT && !lyricsOpen && !queueOpen) {
+                        val resolvedColors = resolvePlayerColors(
+                            variant = playerColorVariant,
+                            dynamicPrimary = meshPalette.accent,
+                            dynamicSecondary = meshPalette.secondary,
+                            dynamicBgTop = meshPalette.top,
+                            dynamicBgMid = meshPalette.middle,
+                            dynamicBgBottom = meshPalette.bottom,
+                        )
+                        val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
+                        CustomPlayerInterfaceLayout(
+                            style = playerInterfaceStyle,
+                            colors = resolvedColors,
+                            song = song,
+                            isPlaying = isPlaying,
+                            isLoading = isLoading,
+                            position = position,
+                            durationMs = durationMs,
+                            likeStatus = likeStatus,
+                            artwork = { artMod ->
+                                art.Painter(modifier = artMod)
+                            },
+                            qualityPill = {
+                                PlaybackQualityLabel(
+                                    song = song,
+                                    isLoading = isLoading,
+                                )
+                            },
+                            lyricsPreview = {
+                                // Tapping opens the lyrics sheet
+                                Text(
+                                    text = "Lyrics",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = resolvedColors.textSecondary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { toggleLyrics() }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            },
+                            seekbar = { seekMod ->
+                                Box(modifier = seekMod) {
+                                    PlayerScrubber(
+                                        shown = shown,
+                                        durationMs = durationMs,
+                                        isPlaying = isPlaying && position.advancing,
+                                        loading = versionSwitching,
+                                        mixing = mixing && !scrub.scrubbing,
+                                        transitionWindow = transitionWindow
+                                            ?.takeIf { !scrub.scrubbing && it.end > it.start }
+                                            ?.let { it.start..it.end },
+                                        onScrub = onScrub,
+                                        onScrubFinished = onScrubFinished,
+                                    ) {}
+                                }
+                            },
+                            volumeBar = { _ -> },
+                            playerActions = playerActions,
+                            onToggleLike = onToggleLike,
+                            onShare = onShare,
+                            onPlayPause = onPlayPause,
+                            onNext = onNext,
+                            onPrevious = onPrevious,
+                            onSeekFraction = onSeekFraction,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
 
                 // Anchored to the sleeve's bottom edge, so the screen carries on in the
                 // colours the artwork ended in rather than in a quantiser's idea of what
@@ -4163,6 +4232,7 @@ fun NowPlayingScreen(
                     }
                     }
                 }
+                    }
                 }
 
                 playerOverlays()

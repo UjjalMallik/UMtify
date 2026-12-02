@@ -278,6 +278,8 @@ interface PlayerSettingsSource {
     val rotatingBackground: StateFlow<Boolean>
     val beatSyncedFluidMotion: StateFlow<Boolean>
     val seekbarStyleName: StateFlow<String>
+    val playerInterfaceStyle: StateFlow<PlayerInterfaceStyle>
+    val playerColorVariant: StateFlow<PlayerColorVariant>
     fun setBeatTelemetryListening(listening: Boolean) {}
     fun setSeekbarTelemetryListening(listening: Boolean) {}
     fun beatIntensity(): Float = 0f

@@ -156,7 +156,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
-import com.music.bitchord.ui.theme.DYNAMIC_VARIANT_COVER_ART
 import com.music.bitchord.ui.theme.PremiumDynamicThemeVariants
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -207,6 +206,8 @@ import com.music.bitchord.data.settings.DownloadQuality
 import com.music.bitchord.data.settings.ThemeMode
 import com.music.bitchord.data.stats.Backup
 import com.music.bitchord.playback.AudioCache
+import com.music.bitchord.ui.player.PlayerColorVariant
+import com.music.bitchord.ui.player.PlayerInterfaceStyle
 import com.music.bitchord.ui.player.fullBleedArtworkAvailable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -279,6 +280,9 @@ fun SettingsScreen(
     val beatSyncedFluidMotion by AppSettings.beatSyncedFluidMotion.collectAsStateWithLifecycle()
     val seekbarStyle by AppSettings.seekbarStyle.collectAsStateWithLifecycle()
     var showSeekbarStyleDialog by remember { mutableStateOf(false) }
+    val playerInterfaceStyle by AppSettings.playerInterfaceStyle.collectAsStateWithLifecycle()
+    val playerColorVariant by AppSettings.playerColorVariant.collectAsStateWithLifecycle()
+    var showPlayerInterfaceDialog by remember { mutableStateOf(false) }
     val legacyMeshGradient by AppSettings.legacyMeshGradient.collectAsStateWithLifecycle()
     val syncedLyrics by AppSettings.syncedLyrics.collectAsStateWithLifecycle()
     val lyricsSources by AppSettings.lyricsSources.collectAsStateWithLifecycle()
@@ -1172,6 +1176,14 @@ fun SettingsScreen(
             onToggle = { playerOpen = !playerOpen },
             forceExpanded = searchQuery.isNotBlank(),
         ) {
+            row("Player Interface", "interface", "theme", "player") {
+                SettingsRow(
+                    icon = Icons.Rounded.Palette,
+                    title = "Player Interface",
+                    subtitle = "${playerInterfaceStyle.displayName} · ${playerColorVariant.displayName}",
+                    onClick = { showPlayerInterfaceDialog = true },
+                )
+            }
             // Left out where the player won't honour it: a window too wide for
             // the player to fill and too narrow to stand a page beside it keeps
             // the sleeve either way. A docked pane is a phone's width, so it does
@@ -2285,6 +2297,261 @@ fun SettingsScreen(
                 },
             )
         }
+    }
+
+    if (showPlayerInterfaceDialog) {
+        var pendingInterface by remember { mutableStateOf(playerInterfaceStyle) }
+        var pendingColor by remember { mutableStateOf(playerColorVariant) }
+        AlertDialog(
+            onDismissRequest = { showPlayerInterfaceDialog = false },
+            title = {
+                Text(
+                    text = "Player Interface & Colors",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 520.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text(
+                        text = "Player Style",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    PlayerInterfaceStyle.entries.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            pair.forEach { style ->
+                                val isSelected = pendingInterface == style
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(
+                                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        )
+                                        .border(
+                                            width = if (isSelected) 2.dp else 1.dp,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                            shape = RoundedCornerShape(16.dp),
+                                        )
+                                        .clickable { pendingInterface = style }
+                                        .padding(10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(66.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(pendingColor.previewSecondary),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        val accent = pendingColor.previewPrimary
+                                        when (style) {
+                                            PlayerInterfaceStyle.UMTIFY_DEFAULT -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(accent.copy(alpha = 0.85f)),
+                                                )
+                                            }
+                                            PlayerInterfaceStyle.ARCH_DROP -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(44.dp)
+                                                        .align(Alignment.TopCenter)
+                                                        .clip(RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp))
+                                                        .background(accent.copy(alpha = 0.35f)),
+                                                    contentAlignment = Alignment.BottomCenter,
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .padding(bottom = 4.dp)
+                                                            .size(22.dp)
+                                                            .clip(CircleShape)
+                                                            .background(accent),
+                                                    )
+                                                }
+                                            }
+                                            PlayerInterfaceStyle.VINYL_SLEEVE -> {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .offset(x = 10.dp)
+                                                            .size(30.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color.Black.copy(alpha = 0.85f))
+                                                            .border(1.5.dp, accent, CircleShape),
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .offset(x = (-6).dp)
+                                                            .size(32.dp)
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(accent),
+                                                    )
+                                                }
+                                            }
+                                            PlayerInterfaceStyle.NEUMORPHIC_HALO -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(CircleShape)
+                                                        .border(2.5.dp, accent, CircleShape),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(24.dp)
+                                                            .clip(CircleShape)
+                                                            .background(accent.copy(alpha = 0.7f)),
+                                                    )
+                                                }
+                                            }
+                                            PlayerInterfaceStyle.TEARDROP_CARD -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(RoundedCornerShape(topStartPercent = 50, topEnd = 6.dp, bottomStartPercent = 50, bottomEndPercent = 50))
+                                                        .background(accent),
+                                                )
+                                            }
+                                            PlayerInterfaceStyle.AURA_ORBIT -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(42.dp)
+                                                        .clip(CircleShape)
+                                                        .border(2.dp, accent.copy(alpha = 0.85f), CircleShape),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(26.dp)
+                                                            .clip(CircleShape)
+                                                            .background(accent.copy(alpha = 0.6f)),
+                                                    )
+                                                }
+                                            }
+                                            PlayerInterfaceStyle.OBSIDIAN_DIAL -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(42.dp)
+                                                        .clip(CircleShape)
+                                                        .border(2.dp, accent, CircleShape),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(22.dp)
+                                                            .clip(CircleShape)
+                                                            .background(accent.copy(alpha = 0.85f)),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = style.displayName,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (pair.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Standard Color Palette",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    PlayerColorVariant.entries.chunked(4).forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            row.forEach { variant ->
+                                val isSelected = pendingColor == variant
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { pendingColor = variant }
+                                        .padding(vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(variant.previewSecondary, variant.previewPrimary),
+                                                ),
+                                            )
+                                            .border(
+                                                width = if (isSelected) 2.5.dp else 1.dp,
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.25f),
+                                                shape = CircleShape,
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = variant.displayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        AppSettings.setPlayerInterfaceStyle(pendingInterface)
+                        AppSettings.setPlayerColorVariant(pendingColor)
+                        showPlayerInterfaceDialog = false
+                    },
+                ) {
+                    Text("Apply")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPlayerInterfaceDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     if (showSeekbarStyleDialog) {
@@ -3884,7 +4151,6 @@ private fun DynamicThemeVariantSelector(
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
-    val pillShape = RoundedCornerShape(percent = 50)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -3892,63 +4158,7 @@ private fun DynamicThemeVariantSelector(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 1. Cover Art Option (Default)
-        val isCoverArtSelected = selectedVariant == DYNAMIC_VARIANT_COVER_ART
-        val rainbowBorder = remember {
-            Brush.sweepGradient(
-                listOf(
-                    Color(0xFFE11D48),
-                    Color(0xFFF59E0B),
-                    Color(0xFF10B981),
-                    Color(0xFF0EA5E9),
-                    Color(0xFF8B5CF6),
-                    Color(0xFFEC4899),
-                    Color(0xFFE11D48),
-                ),
-            )
-        }
-        Row(
-            modifier = Modifier
-                .height(40.dp)
-                .clip(pillShape)
-                .background(
-                    if (isCoverArtSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                )
-                .border(
-                    width = if (isCoverArtSelected) 2.dp else 1.dp,
-                    brush = if (isCoverArtSelected) rainbowBorder else Brush.linearGradient(
-                        listOf(Color.White.copy(alpha = 0.15f), Color.White.copy(alpha = 0.05f)),
-                    ),
-                    shape = pillShape,
-                )
-                .clickable { onSelectVariant(DYNAMIC_VARIANT_COVER_ART) }
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Album,
-                contentDescription = null,
-                tint = if (isCoverArtSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = "Album Cover",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = if (isCoverArtSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (isCoverArtSelected) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-        }
-
-        // 2. Built-in Premium Preset Variants
+        // 1. Built-in Premium Preset Variants
         PremiumDynamicThemeVariants.forEach { preset ->
             val isSelected = selectedVariant == preset.id
             ThemeVariantCircleSwatch(

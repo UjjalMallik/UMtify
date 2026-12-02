@@ -13,6 +13,8 @@ import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.sources.SourceKind
 import com.music.bitchord.playback.EqLayout
 import com.music.bitchord.playback.EqualizerPreset
+import com.music.bitchord.ui.player.PlayerColorVariant
+import com.music.bitchord.ui.player.PlayerInterfaceStyle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -409,7 +411,7 @@ object AppSettings {
 
     val playbackSpeed = MutableStateFlow(1.0f)
     val themeMode = MutableStateFlow(ThemeMode.DYNAMIC)
-    val dynamicThemeVariant = MutableStateFlow("COVER_ART")
+    val dynamicThemeVariant = MutableStateFlow("EMERALD_GLASS")
     val customDynamicColors = MutableStateFlow<List<Int>>(emptyList())
     val replayGlassTheme = MutableStateFlow("AUTO")
 
@@ -622,6 +624,8 @@ object AppSettings {
     val rotatingBackground = MutableStateFlow(false)
     val beatSyncedFluidMotion = MutableStateFlow(false)
     val seekbarStyle = MutableStateFlow(SeekbarStyle.CLASSIC_WAVY)
+    val playerInterfaceStyle = MutableStateFlow(PlayerInterfaceStyle.UMTIFY_DEFAULT)
+    val playerColorVariant = MutableStateFlow(PlayerColorVariant.DYNAMIC_COVER)
 
     /**
      * Puts v1.5's backdrop back on the player: four quantised blobs drifting
@@ -1042,7 +1046,12 @@ object AppSettings {
         themeMode.value = runCatching {
             ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DYNAMIC")
         }.getOrDefault(ThemeMode.DYNAMIC)
-        dynamicThemeVariant.value = prefs.getString(KEY_DYNAMIC_THEME_VARIANT, "COVER_ART") ?: "COVER_ART"
+        val savedDynamicVariant = prefs.getString(KEY_DYNAMIC_THEME_VARIANT, null)
+        dynamicThemeVariant.value = if (savedDynamicVariant.isNullOrBlank() || savedDynamicVariant == "COVER_ART") {
+            "EMERALD_GLASS"
+        } else {
+            savedDynamicVariant
+        }
         customDynamicColors.value = readCustomDynamicColors()
         replayGlassTheme.value = prefs.getString(KEY_REPLAY_GLASS_THEME, "AUTO") ?: "AUTO"
         autoplay.value = prefs.getBoolean(KEY_AUTOPLAY, true)
@@ -1105,6 +1114,8 @@ object AppSettings {
             null -> SeekbarStyle.CLASSIC_WAVY
             else -> runCatching { SeekbarStyle.valueOf(saved) }.getOrDefault(SeekbarStyle.CLASSIC_WAVY)
         }
+        playerInterfaceStyle.value = PlayerInterfaceStyle.fromName(prefs.getString(KEY_PLAYER_INTERFACE_STYLE, null))
+        playerColorVariant.value = PlayerColorVariant.fromName(prefs.getString(KEY_PLAYER_COLOR_VARIANT, null))
         legacyMeshGradient.value = prefs.getBoolean(KEY_LEGACY_MESH_GRADIENT, true)
         lastPlayerScreen.value = runCatching {
             LastPlayerScreen.valueOf(
@@ -1624,7 +1635,7 @@ object AppSettings {
             customDynamicColors.value = current
             writeCustomDynamicColors(current)
             if (dynamicThemeVariant.value == "CUSTOM_$colorArgb") {
-                setDynamicThemeVariant("COVER_ART")
+                setDynamicThemeVariant("EMERALD_GLASS")
             }
         }
     }
@@ -2000,6 +2011,16 @@ object AppSettings {
     fun setSeekbarStyle(style: SeekbarStyle) {
         seekbarStyle.value = style
         prefs.edit().putString("seekbar_style", style.name).apply()
+    }
+
+    fun setPlayerInterfaceStyle(style: PlayerInterfaceStyle) {
+        playerInterfaceStyle.value = style
+        prefs.edit().putString(KEY_PLAYER_INTERFACE_STYLE, style.name).apply()
+    }
+
+    fun setPlayerColorVariant(variant: PlayerColorVariant) {
+        playerColorVariant.value = variant
+        prefs.edit().putString(KEY_PLAYER_COLOR_VARIANT, variant.name).apply()
     }
 
     fun setLegacyMeshGradient(value: Boolean) {
@@ -2713,6 +2734,8 @@ object AppSettings {
     private const val KEY_SPEED = "playback_speed"
     private const val KEY_THEME = "theme_mode"
     private const val KEY_DYNAMIC_THEME_VARIANT = "dynamic_theme_variant"
+    private const val KEY_PLAYER_INTERFACE_STYLE = "player_interface_style"
+    private const val KEY_PLAYER_COLOR_VARIANT = "player_color_variant"
     private const val KEY_CUSTOM_DYNAMIC_COLORS = "custom_dynamic_colors"
     private const val KEY_REPLAY_GLASS_THEME = "replay_glass_theme"
     private const val KEY_AUTOPLAY = "autoplay"

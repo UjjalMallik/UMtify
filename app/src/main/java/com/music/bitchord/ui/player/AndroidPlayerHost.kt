@@ -151,6 +151,8 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
                 }
             }
         }
+        override val playerInterfaceStyle get() = AppSettings.playerInterfaceStyle
+        override val playerColorVariant get() = AppSettings.playerColorVariant
         override fun setBeatTelemetryListening(listening: Boolean) {
             com.music.bitchord.playback.AudioBeatTelemetry.backgroundMotionListening = listening
             if (!com.music.bitchord.playback.AudioBeatTelemetry.isListening) {
