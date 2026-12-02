@@ -1126,6 +1126,7 @@ object AppSettings {
         lyricsSources.value = readLyricsSources()
         lyricsSourceOrder.value = readLyricsSourceOrder()
         exploreCardOrder.value = readExploreCardOrder()
+        _homeCategoryAffinity.value = readHomeCategoryAffinity()
         prioritizeSyllableSync.value = prefs.getBoolean(KEY_PRIORITIZE_SYLLABLE_SYNC, false)
         paxSenixApiKey.value = prefs.getString(KEY_PAXSENIX_API_KEY, "").orEmpty()
         com.music.bitchord.data.lyrics.PaxSenix.setApiKey(paxSenixApiKey.value)
@@ -1909,7 +1910,7 @@ object AppSettings {
         prefs.edit().putString(KEY_EXPLORE_CARD_ORDER, value.joinToString(",")).apply()
     }
 
-    private val _homeCategoryAffinity = MutableStateFlow(readHomeCategoryAffinity())
+    private val _homeCategoryAffinity = MutableStateFlow<Map<String, Int>>(emptyMap())
     val homeCategoryAffinity: StateFlow<Map<String, Int>> get() = _homeCategoryAffinity
 
     fun recordHomeCategoryInteraction(categoryId: String, weight: Int = 1) {
@@ -1917,25 +1918,30 @@ object AppSettings {
         val updated = _homeCategoryAffinity.value.toMutableMap()
         updated[categoryId] = (updated[categoryId] ?: 0) + weight
         _homeCategoryAffinity.value = updated
-        val encoded = updated.entries.joinToString(",") { "${it.key}:${it.value}" }
-        prefs.edit().putString(KEY_HOME_CATEGORY_AFFINITY, encoded).apply()
+        if (::prefs.isInitialized) {
+            val encoded = updated.entries.joinToString(",") { "${it.key}:${it.value}" }
+            prefs.edit().putString(KEY_HOME_CATEGORY_AFFINITY, encoded).apply()
+        }
     }
 
     private fun readHomeCategoryAffinity(): Map<String, Int> {
-        val stored = prefs.getString(KEY_HOME_CATEGORY_AFFINITY, null) ?: return emptyMap()
-        if (stored.isBlank()) return emptyMap()
-        return stored.split(",")
-            .mapNotNull { entry ->
-                val parts = entry.split(":")
-                if (parts.size == 2) {
-                    val key = parts[0].trim()
-                    val score = parts[1].trim().toIntOrNull()
-                    if (key.isNotEmpty() && score != null && score > 0) key to score else null
-                } else {
-                    null
+        if (!::prefs.isInitialized) return emptyMap()
+        return runCatching {
+            val stored = prefs.getString(KEY_HOME_CATEGORY_AFFINITY, null) ?: return@runCatching emptyMap()
+            if (stored.isBlank()) return@runCatching emptyMap()
+            stored.split(",")
+                .mapNotNull { entry ->
+                    val parts = entry.split(":")
+                    if (parts.size == 2) {
+                        val key = parts[0].trim()
+                        val score = parts[1].trim().toIntOrNull()
+                        if (key.isNotEmpty() && score != null && score > 0) key to score else null
+                    } else {
+                        null
+                    }
                 }
-            }
-            .toMap()
+                .toMap()
+        }.getOrDefault(emptyMap())
     }
 
     private fun readExploreCardOrder(): List<String> {
