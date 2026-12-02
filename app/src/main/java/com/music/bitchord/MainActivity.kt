@@ -3398,17 +3398,7 @@ private fun BitChordApp(
                                         settingsSubScreen = "listen_together"
                                         showListenTogether = true
                                     },
-                                    categories = remember(
-                                        AppSettings.homeCategoryAffinity.collectAsStateWithLifecycle().value,
-                                    ) {
-                                        val affinity = AppSettings.homeCategoryAffinity.value
-                                        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-                                        com.music.bitchord.ui.screens.MoodFilterRules.rankCategories(
-                                            affinityScores = affinity,
-                                            recentAndLikedTexts = emptyList(),
-                                            currentHour = hour,
-                                        )
-                                    },
+                                    categories = viewModel.rankedHomeCategories.collectAsStateWithLifecycle().value,
                                     selectedCategory = viewModel.selectedHomeCategory.collectAsStateWithLifecycle().value,
                                     onCategorySelected = viewModel::selectHomeCategory,
                                     categorySongs = viewModel.homeCategorySongs.collectAsStateWithLifecycle().value,

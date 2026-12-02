@@ -1084,9 +1084,10 @@ internal fun TransportRow(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     compact: Boolean = false,
+    buttonHeight: Dp = if (compact) 44.dp else 54.dp,
 ) {
-    BoxWithConstraints(Modifier.fillMaxWidth().height(if (compact) 44.dp else 64.dp)) {
-        val disc = if (compact) 44.dp else 64.dp
+    BoxWithConstraints(Modifier.fillMaxWidth().height(buttonHeight)) {
+        val disc = buttonHeight
         val gap = if (compact) 8.dp else 14.dp
         // The pill takes what the two discs leave it, up to a measure where a
         // label still reads as a button rather than a bar. On a narrow phone
@@ -1147,6 +1148,7 @@ private val TRANSPORT_WAVE_HEIGHT = 44.dp
 internal fun TransportWaveVisualizer(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
+    height: Dp = TRANSPORT_WAVE_HEIGHT,
 ) {
     val tones = LocalPlayerTones.current
     val level by animateFloatAsState(
@@ -1158,7 +1160,7 @@ internal fun TransportWaveVisualizer(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(TRANSPORT_WAVE_HEIGHT)
+            .height(height)
             .padding(horizontal = 24.dp)
             .drawBehind {
                 drawLiquidRibbon(
@@ -1561,6 +1563,7 @@ internal fun VolumeRow(
 @Composable
 internal fun PlayerVolumeBar(
     modifier: Modifier = Modifier,
+    height: Dp = 36.dp,
 ) {
     val system = PlayerPlatform.host.volume
     val systemVolume by system.level.collectAsStateWithLifecycle()
@@ -1580,7 +1583,7 @@ internal fun PlayerVolumeBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(36.dp),
+            .height(height),
         contentAlignment = Alignment.Center,
     ) {
         VolumeRow(
@@ -1655,14 +1658,15 @@ internal fun PlayerActionBar(
     sleepTimerActive: Boolean = false,
     visibility: PlayerActionVisibility = PlayerActionVisibility(),
     modifier: Modifier = Modifier,
+    barHeight: Dp = 42.dp,
 ) {
-    BoxWithConstraints(modifier.fillMaxWidth().height(42.dp)) {
+    BoxWithConstraints(modifier.fillMaxWidth().height(barHeight)) {
         val gap = 6.dp
         // Measured first so every key below can size its own glyph.
         val keyWidth = ((maxWidth - gap * (visibility.shownCount - 1)) /
             visibility.shownCount.coerceAtLeast(1))
             .coerceIn(36.dp, 48.dp)
-        val keyHeight = (keyWidth * 0.88f).coerceIn(34.dp, 42.dp)
+        val keyHeight = (keyWidth * 0.88f).coerceIn(34.dp, barHeight)
         val iconSize = (keyWidth * 0.42f).coerceIn(16.dp, 20.dp)
         val queue: @Composable (Modifier) -> Unit = { m ->
             PlayerTonalKey(

@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -395,16 +396,16 @@ private fun AdaptivePlayerActionDock(
 }
 
 @Composable
-private fun rememberSpinAngle(isPlaying: Boolean, degreesPerSecond: Float = 24f): Float {
-    var angle by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
+private fun rememberSpinAngle(isPlaying: Boolean, degreesPerSecond: Float = 24f): State<Float> {
+    val angle = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying, degreesPerSecond) {
         if (!isPlaying) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             withFrameNanos { nanos ->
                 if (lastNanos != 0L) {
                     val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    angle = (angle + degreesPerSecond * dt) % 360f
+                    angle.floatValue = (angle.floatValue + degreesPerSecond * dt) % 360f
                 }
                 lastNanos = nanos
             }
@@ -998,7 +999,7 @@ private fun PhantomTurntablePlayerLayout(
                 Box(
                     modifier = Modifier
                         .size(platterSize)
-                        .graphicsLayer { rotationZ = spinAngle }
+                        .graphicsLayer { rotationZ = spinAngle.value }
                         .clip(CircleShape)
                         .background(Brush.radialGradient(listOf(Color(0xFF1A1D24), Color(0xFF0C0D11))))
                         .border(1.5.dp, Color.White.copy(alpha = 0.14f), CircleShape),
@@ -1110,7 +1111,8 @@ private fun SynthVinylPlayerLayout(
     modifier: Modifier = Modifier,
 ) {
     val spinAngle = rememberSpinAngle(isPlaying = isPlaying, degreesPerSecond = 26f)
-    val wavePhase = rememberSpinAngle(isPlaying = isPlaying, degreesPerSecond = 90f) * (PI.toFloat() / 180f)
+    val waveAngle = rememberSpinAngle(isPlaying = isPlaying, degreesPerSecond = 90f)
+    val strandPath = remember { Path() }
     val armAngle by animateFloatAsState(targetValue = if (isPlaying) 0f else 18f, animationSpec = tween(420))
 
     BoxWithConstraints(
@@ -1132,20 +1134,21 @@ private fun SynthVinylPlayerLayout(
                 Text(queueSubtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
                 Canvas(modifier = Modifier.fillMaxWidth().height(32.dp)) {
                     val midY = size.height / 2f
+                    val wavePhase = waveAngle.value * (PI.toFloat() / 180f)
                     val strands = listOf(
                         Triple(colors.primaryAccent, 10.dp.toPx(), 0f),
                         Triple(colors.secondaryAccent, 7.dp.toPx(), 1.4f),
                         Triple(colors.primaryAccent.copy(alpha = 0.45f), 12.dp.toPx(), 2.8f),
                     )
                     strands.forEach { (strandColor, amp, phaseOffset) ->
-                        val path = Path()
+                        strandPath.reset()
                         val steps = 48
                         for (i in 0..steps) {
                             val x = (i / steps.toFloat()) * size.width
                             val y = midY + sin((i / steps.toFloat()) * 4f * PI.toFloat() + wavePhase + phaseOffset) * amp
-                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            if (i == 0) strandPath.moveTo(x, y) else strandPath.lineTo(x, y)
                         }
-                        drawPath(path, strandColor, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+                        drawPath(strandPath, strandColor, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
                     }
                 }
             }
@@ -1155,7 +1158,7 @@ private fun SynthVinylPlayerLayout(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { rotationZ = spinAngle }
+                        .graphicsLayer { rotationZ = spinAngle.value }
                         .clip(CircleShape)
                         .background(Color(0xFF0E1016))
                         .border(3.dp, Brush.sweepGradient(listOf(colors.primaryAccent, colors.secondaryAccent, colors.primaryAccent)), CircleShape),

@@ -345,18 +345,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         AppSettings.recordHomeCategoryInteraction(category.id, weight = 2)
         val liked = (_library.value as? UiState.Success)?.data?.likedSongs.orEmpty()
-        val localMatches = liked.filter { song ->
-            com.music.bitchord.ui.screens.MoodFilterRules.matches(
-                category = category,
-                title = song.title,
-                artist = song.artist,
-            )
-        }
-        _homeCategorySongs.value = localMatches
+        val recentHistory = (_history.value as? UiState.Success)?.data.orEmpty()
         _homeCategoryLoading.value = true
-        categoryJob = viewModelScope.launch {
-            val topArtist = liked.groupingBy { it.artist }.eachCount()
-                .entries.maxByOrNull { it.value }?.key?.takeIf { it.isNotBlank() }
+        categoryJob = viewModelScope.launch(Dispatchers.Default) {
+            val localMatches = runCatching {
+                (liked + recentHistory)
+                    .distinctBy { it.videoId }
+                    .filter { song ->
+                        com.music.bitchord.ui.screens.MoodFilterRules.matches(
+                            category = category,
+                            title = song.title,
+                            artist = song.artist,
+                        )
+                    }
+            }.getOrDefault(emptyList())
+            _homeCategorySongs.value = localMatches
+
+            val topArtist = runCatching {
+                (liked + recentHistory).groupingBy { it.artist }.eachCount()
+                    .entries.maxByOrNull { it.value }?.key?.takeIf { it.isNotBlank() }
+            }.getOrNull()
             val query = when (category) {
                 com.music.bitchord.ui.screens.HomeMusicCategory.SAD ->
                     listOfNotNull(topArtist, "sad heartbreak emotional songs").joinToString(" ")
@@ -826,6 +834,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _library = MutableStateFlow<UiState<LibraryPage>>(UiState.Loading)
     val library: StateFlow<UiState<LibraryPage>> = _library.asStateFlow()
+
+    val rankedHomeCategories: StateFlow<List<com.music.bitchord.ui.screens.HomeMusicCategory>> =
+        combine(AppSettings.homeCategoryAffinity, _library, _history) { affinity, lib, hist ->
+            runCatching {
+                val likedTexts = (lib as? UiState.Success)?.data?.likedSongs.orEmpty()
+                    .take(80)
+                    .map { "${it.title} ${it.artist}" }
+                val historyTexts = (hist as? UiState.Success)?.data.orEmpty()
+                    .take(80)
+                    .map { "${it.title} ${it.artist}" }
+                val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                com.music.bitchord.ui.screens.MoodFilterRules.rankCategories(
+                    affinityScores = affinity,
+                    recentAndLikedTexts = likedTexts + historyTexts,
+                    currentHour = hour,
+                )
+            }.getOrDefault(com.music.bitchord.ui.screens.HomeMusicCategory.entries)
+        }.flowOn(Dispatchers.Default)
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5_000),
+                com.music.bitchord.ui.screens.HomeMusicCategory.entries,
+            )
 
     /** In-memory cache is partitioned by account and profile; it is never shared. */
     private data class ListenerSnapshot(

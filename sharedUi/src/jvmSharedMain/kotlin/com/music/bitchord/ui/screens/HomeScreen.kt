@@ -1161,11 +1161,10 @@ private fun HomeTitle(
     onListenTogetherClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val style = MaterialTheme.typography.displayLarge
-    Column(modifier = modifier.padding(horizontal = PAGE_GUTTER).padding(top = 2.dp, bottom = 8.dp)) {
+    Column(modifier = modifier.padding(horizontal = PAGE_GUTTER).padding(top = 2.dp, bottom = 4.dp)) {
         Row(
             modifier = Modifier
-                .padding(bottom = 14.dp)
+                .padding(bottom = 4.dp)
                 .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1196,11 +1195,6 @@ private fun HomeTitle(
                 }
             }
         }
-        Text(
-            text = title,
-            style = style,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
     }
 }
 
@@ -1995,6 +1989,7 @@ private fun HomeCategoryChipStrip(
         itemsIndexed(
             items = categories,
             key = { _, cat -> "home-cat-${cat.id}" },
+            contentType = { _, _ -> "home-category-chip" },
         ) { _, category ->
             val selected = category == selectedCategory
             val shape = RoundedCornerShape(percent = 50)
@@ -2126,8 +2121,15 @@ private fun HomeCategorySongRow(
             .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val context = LocalPlatformContext.current
+        val imageRequest = remember(song.thumbnailUrl) {
+            ImageRequest.Builder(context)
+                .data(song.thumbnailUrl?.artworkAt(HEADER_ART_PX))
+                .crossfade(200)
+                .build()
+        }
         AsyncImage(
-            model = song.thumbnailUrl,
+            model = imageRequest,
             contentDescription = song.title,
             contentScale = ContentScale.Crop,
             modifier = Modifier

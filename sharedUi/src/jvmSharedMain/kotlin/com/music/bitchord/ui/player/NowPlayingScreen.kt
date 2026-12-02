@@ -330,12 +330,12 @@ private const val SUBVIEW_STATUS_SCRIM_MIN_ALPHA = 0.40f
 private const val MESH_REFRESH_MS = 3_000L
 
 /** The player's side margin. Scrollable panels reach back across it. */
-internal val PLAYER_GUTTER = 22.dp
+internal val PLAYER_GUTTER = 16.dp
 /**
  * Matches [PLAYER_GUTTER] so the sleeve, quality badge, title/artist, and
- * transport controls share identical 22.dp horizontal margins on all phones.
+ * transport controls share identical 16.dp horizontal margins on all phones.
  */
-private val CARD_ART_GUTTER = 20.dp
+private val CARD_ART_GUTTER = 16.dp
 /** Clear air between the sleeve's bottom edge and the stats pill under it. */
 private val STATS_BADGE_GAP = 5.dp
 /**
@@ -1624,6 +1624,12 @@ fun NowPlayingScreen(
         }
     }
 
+    val horizontalPad = 16.dp
+    val targetCoverWidth = (minOf(windowWidth, PLAYER_MAX_WIDTH) - horizontalPad * 2).coerceAtLeast(240.dp)
+    val remainingForControls = windowHeight - targetCoverWidth
+    val idealControlsHeight = 400.dp
+    val uiScale = (remainingForControls / idealControlsHeight).coerceIn(0.68f, 1.0f)
+
     // The row both layouts end on: playback modes, queue, sleep timer and the
     // track menu, with the output and party line just beneath them. Hidden
     // outright when the master switch is off or every key was switched off —
@@ -1644,13 +1650,14 @@ fun NowPlayingScreen(
                 menuIcon = if (showRevertCue) Icons.AutoMirrored.Rounded.Undo else Icons.Rounded.MoreHoriz,
                 sleepTimerActive = sleepTimerActive,
                 visibility = actionVisibility,
+                barHeight = (44.dp * uiScale).coerceAtLeast(36.dp),
             )
             // Keep the current output capsule visible in every state, with the
             // way into Listen Together beside it when there is no party to open.
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height((8.dp * uiScale).coerceAtLeast(4.dp)))
         }
         Box(
-            modifier = Modifier.fillMaxWidth().height(30.dp),
+            modifier = Modifier.fillMaxWidth().height((30.dp * uiScale).coerceAtLeast(26.dp)),
             contentAlignment = Alignment.TopCenter,
         ) {
             OutputCaption(
@@ -1734,11 +1741,6 @@ fun NowPlayingScreen(
     val landscape = landscapePlayerAvailable(windowWidth, windowHeight)
     // Short portrait windows get the tight rhythm — see [DENSE_PLAYER_HEIGHT].
     val densePortrait = !landscape && windowHeight < DENSE_PLAYER_HEIGHT
-    val horizontalPad = 20.dp
-    val targetCoverWidth = (minOf(windowWidth, PLAYER_MAX_WIDTH) - horizontalPad * 2).coerceAtLeast(200.dp)
-    val remainingForControls = windowHeight - targetCoverWidth
-    val idealControlsHeight = 440.dp
-    val uiScale = (remainingForControls / idealControlsHeight).coerceIn(0.74f, 1.0f)
     // Tablet-sized players use the full-cover blur in all three states. On a
     // phone only the lyrics and queue replace the main player's seam-aware,
     // reflected mesh; the main player deliberately keeps its existing look.
@@ -2384,7 +2386,8 @@ fun NowPlayingScreen(
                     var zoneSurge by remember { mutableFloatStateOf(0f) }
                     var cooldownSec by remember { mutableFloatStateOf(0f) }
 
-                    LaunchedEffect(rotatingBg, beatFluid) {
+                    LaunchedEffect(rotatingBg, beatFluid, isPlaying) {
+                        if (!isPlaying) return@LaunchedEffect
                         var lastNanos = 0L
                         while (true) {
                             withFrameNanos { nanos ->
@@ -2928,7 +2931,7 @@ fun NowPlayingScreen(
                             .widthIn(max = PLAYER_MAX_WIDTH)
                             .fillMaxWidth()
                             .padding(
-                                top = if (densePortrait) 10.dp else ART_BOX_TOP_PAD + 10.dp,
+                                top = if (densePortrait) 6.dp else (6.dp * uiScale).coerceAtLeast(4.dp),
                                 // One sixth of the tighten lands here: padding only,
                                 // so a short window gives up air under the credits
                                 // rather than artwork.
@@ -2970,8 +2973,8 @@ fun NowPlayingScreen(
                         // for the controls at all, so it is held to [ART_HEIGHT_SHARE]
                         // of the window's height, which depends on the window and not
                         // on which rows are showing.
-                        val fullSquareSize = maxWidth.coerceAtLeast(200.dp)
-                        val minCoverToControlsGap = 12.dp * uiScale
+                        val fullSquareSize = maxWidth.coerceAtLeast(240.dp)
+                        val minCoverToControlsGap = (10.dp * uiScale).coerceAtLeast(6.dp)
                         val availableCoverHeight = (maxHeight - minCoverToControlsGap - HEADER_HEIGHT - statsSlot)
                             .coerceAtLeast(THUMB_SIZE)
                         val finalSquareSize = minOf(fullSquareSize, availableCoverHeight).coerceAtLeast(THUMB_SIZE)
@@ -3059,8 +3062,8 @@ fun NowPlayingScreen(
                         // a card, then slide in beside the header thumbnail as it
                         // collapses. Both ends move, so the whole row aligns to
                         // the photocard rather than to the player's gutters.
-                        fun titleStart(): Dp = lerp(artStart(), THUMB_SIZE + 12.dp, p())
-                        fun titleEnd(): Dp = lerp(artStart(), 0.dp, p())
+                        fun titleStart(): Dp = lerp(0.dp, THUMB_SIZE + 12.dp, p())
+                        fun titleEnd(): Dp = 0.dp
 
                         // How far down the *screen* the sleeve's bottom edge sits, which
                         // is where the full-bleed banner has to stop for the credits
@@ -4125,7 +4128,7 @@ fun NowPlayingScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(34.dp),
+                            .height((28.dp * uiScale).coerceAtLeast(22.dp)),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (!lyricsOpen && syncedLyricsEnabled) {
@@ -4228,7 +4231,7 @@ fun NowPlayingScreen(
                     // sleeve on a phone whose controls would otherwise squeeze it.
                     Spacer(
                         Modifier.height(
-                            (8.dp * uiScale).coerceAtLeast(4.dp),
+                            (6.dp * uiScale).coerceAtLeast(4.dp),
                         ),
                     )
 
@@ -4242,34 +4245,40 @@ fun NowPlayingScreen(
                         onPlayPause = onPlayPause,
                         onNext = onNext,
                         compact = densePortrait,
+                        buttonHeight = if (densePortrait) 44.dp else (54.dp * uiScale).coerceAtLeast(44.dp),
                     )
 
                     Spacer(
                         Modifier.height(
-                            (6.dp * uiScale).coerceAtLeast(3.dp),
+                            (4.dp * uiScale).coerceAtLeast(2.dp),
                         ),
                     )
 
-                    TransportWaveVisualizer(isPlaying = isPlaying)
+                    TransportWaveVisualizer(
+                        isPlaying = isPlaying,
+                        height = (24.dp * uiScale).coerceAtLeast(14.dp),
+                    )
 
                     if (!hideVolumeBar) {
                         Spacer(
                             Modifier.height(
-                                (6.dp * uiScale).coerceAtLeast(3.dp),
+                                (4.dp * uiScale).coerceAtLeast(2.dp),
                             ),
                         )
 
-                        PlayerVolumeBar()
+                        PlayerVolumeBar(
+                            height = (26.dp * uiScale).coerceAtLeast(20.dp),
+                        )
 
                         Spacer(
                             Modifier.height(
-                                (6.dp * uiScale).coerceAtLeast(3.dp),
+                                (4.dp * uiScale).coerceAtLeast(2.dp),
                             ),
                         )
                     } else {
                         Spacer(
                             Modifier.height(
-                                (8.dp * uiScale).coerceAtLeast(4.dp),
+                                (6.dp * uiScale).coerceAtLeast(4.dp),
                             ),
                         )
                     }
