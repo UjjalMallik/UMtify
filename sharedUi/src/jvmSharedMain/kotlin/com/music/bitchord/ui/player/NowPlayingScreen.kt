@@ -2239,12 +2239,15 @@ fun NowPlayingScreen(
                         val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
                         val queueSubtitle = song.artist.takeIf { it.isNotBlank() }?.let { "Playing from $it" }
                             ?: "Playing from UMtify"
+                        val showNerdStats by PlayerSettings.showNerdStats.collectAsStateWithLifecycle()
+                        val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
+                        val realStatsForNerdsText = if (showNerdStats && !song.isVideo) nerdStats?.describe() else null
                         CustomPlayerInterfaceLayout(
                             style = playerInterfaceStyle,
                             colors = resolvedColors,
                             song = song,
                             queueSubtitle = queueSubtitle,
-                            isCoverLoaded = art.loaded,
+                            realStatsForNerdsText = realStatsForNerdsText,
                             isPlaying = isPlaying,
                             isLoading = isLoading,
                             likeStatus = likeStatus,

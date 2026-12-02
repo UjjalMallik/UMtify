@@ -2637,7 +2637,7 @@ private fun ShimmerText(
  * about the copy being played.
  */
 @Composable
-private fun NerdStats.Snapshot.describe(): String? {
+internal fun NerdStats.Snapshot.describe(): String? {
     val parts = buildList {
         val codec = when {
             isDolbyAtmos -> "E-AC-3 Atmos"

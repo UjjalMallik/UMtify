@@ -28,14 +28,12 @@ enum class PlayerInterfaceStyle(
     EDITORIAL_GLASS("Editorial Glass", ActionDockStyle.GLASS_RIBBON),
     CASSETTE_DECK("Cassette Deck", ActionDockStyle.DECK_SEGMENTED),
     PHANTOM_TURNTABLE("Phantom Turntable", ActionDockStyle.SCULPTED_NEUMORPHIC),
-    SYNTH_VINYL("Synth Vinyl", ActionDockStyle.GLASS_RIBBON),
-    VINYL_RISING("Vinyl Rising", ActionDockStyle.BORDERLESS_MINIMAL);
+    SYNTH_VINYL("Synth Vinyl", ActionDockStyle.GLASS_RIBBON);
 
     companion object {
         fun fromName(name: String?): PlayerInterfaceStyle = when (name) {
-            "VINYL_SLEEVE" -> VINYL_RISING
             "OBSIDIAN_DIAL" -> PHANTOM_TURNTABLE
-            "MINIMAL_STUDIO", "NEUMORPHIC_HALO", "TEARDROP_CARD", "AURA_ORBIT", "FLOATING_FRAME", "SPLIT_HORIZON" -> UMTIFY_DEFAULT
+            "VINYL_RISING", "VINYL_SLEEVE", "MINIMAL_STUDIO", "NEUMORPHIC_HALO", "TEARDROP_CARD", "AURA_ORBIT", "FLOATING_FRAME", "SPLIT_HORIZON" -> UMTIFY_DEFAULT
             else -> entries.firstOrNull { it.name == name } ?: UMTIFY_DEFAULT
         }
     }

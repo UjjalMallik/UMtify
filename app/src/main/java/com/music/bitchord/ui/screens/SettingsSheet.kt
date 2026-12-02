@@ -2399,12 +2399,6 @@ fun SettingsScreen(
                                                         Box(Modifier.size(20.dp).clip(CircleShape).background(accent.copy(alpha = 0.85f)))
                                                     }
                                                 }
-                                                PlayerInterfaceStyle.VINYL_RISING -> {
-                                                    Box(contentAlignment = Alignment.BottomCenter) {
-                                                        Box(Modifier.offset(y = (-10).dp).size(30.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.85f)).border(1.dp, accent, CircleShape))
-                                                        Box(Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)).background(accent))
-                                                    }
-                                                }
                                             }
                                         }
                                         Text(
