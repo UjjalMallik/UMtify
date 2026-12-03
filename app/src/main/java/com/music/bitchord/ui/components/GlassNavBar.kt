@@ -541,8 +541,9 @@ private fun ProfileCircle(
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
+                .padding(4.5.dp)
                 .clip(CircleShape)
-                .thumbnailBorder(CircleShape),
+                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
         )
     } else {
         Box(
