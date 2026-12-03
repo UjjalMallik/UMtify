@@ -4918,6 +4918,7 @@ private fun BitChordApp(
             }
             ModalBottomSheet(
                 onDismissRequest = dismiss,
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 containerColor = MaterialTheme.colorScheme.background,
             ) {
                 PlaylistPickerSheet(

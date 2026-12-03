@@ -161,7 +161,7 @@ fun PlaylistPickerSheet(
                     color = MaterialTheme.colorScheme.outline,
                 )
                 LazyColumn(
-                    modifier = Modifier.weight(1f, fill = true),
+                    modifier = Modifier.weight(1f, fill = false),
                     contentPadding = PaddingValues(bottom = if (selected.isNotEmpty()) 12.dp else 20.dp),
                 ) {
                     items(playlists, key = { it.playlistId }) { playlist ->
