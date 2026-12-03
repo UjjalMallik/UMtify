@@ -385,7 +385,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
             }.getOrDefault(emptyList())
-            val merged = (localMatches + online).distinctBy { it.videoId }
+            val merged = (localMatches + online)
+                .distinctBy { it.videoId }
+                .filter { com.music.bitchord.data.model.SongContentFilter.isAllowed(it) }
             _homeCategorySongs.value = merged
             _homeCategoryLoading.value = false
         }
