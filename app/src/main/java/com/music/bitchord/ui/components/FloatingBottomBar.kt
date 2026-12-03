@@ -457,7 +457,8 @@ fun FloatingBottomBar(
                     contentDescription = stringResource(R.string.settings),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(26.dp)
+                        .fillMaxSize()
+                        .padding(2.dp)
                         .clip(CircleShape)
                         .thumbnailBorder(CircleShape),
                 )

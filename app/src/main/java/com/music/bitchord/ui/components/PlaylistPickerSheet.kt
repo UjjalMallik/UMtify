@@ -163,7 +163,7 @@ fun PlaylistPickerSheet(
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .heightIn(max = 320.dp),
+                        .heightIn(max = 260.dp),
                     contentPadding = PaddingValues(bottom = if (selected.isNotEmpty()) 12.dp else 20.dp),
                 ) {
                     items(playlists, key = { it.playlistId }) { playlist ->
@@ -184,13 +184,16 @@ fun PlaylistPickerSheet(
                 ) {
                     Button(
                         onClick = { onAdd(playlists.filter { it.playlistId in selected }) },
+                        shape = CircleShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 22.dp, vertical = 10.dp)
+                            .height(50.dp)
                             .navigationBarsPadding(),
                     ) {
                         Text(
-                            pluralStringResource(R.plurals.add_to_playlists_count, selected.size, selected.size),
+                            if (selected.size == 1) "Save to playlist"
+                            else "Save to ${selected.size} playlists",
                         )
                     }
                 }
