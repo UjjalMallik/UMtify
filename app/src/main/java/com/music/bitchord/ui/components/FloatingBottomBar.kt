@@ -459,7 +459,6 @@ fun FloatingBottomBar(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(2.dp)
                         .clip(CircleShape)
                         .thumbnailBorder(CircleShape),
                 )
