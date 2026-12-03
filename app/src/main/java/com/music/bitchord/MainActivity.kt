@@ -3431,6 +3431,7 @@ private fun BitChordApp(
                                         showListenTogether = true
                                     },
                                     categories = viewModel.rankedHomeCategories.collectAsStateWithLifecycle().value,
+                                    showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.collectAsStateWithLifecycle().value,
                                     onCategoryOrderChanged = { order ->
                                         viewModel.saveCustomHomeCategoryOrder(order.map { it.name })
                                     },

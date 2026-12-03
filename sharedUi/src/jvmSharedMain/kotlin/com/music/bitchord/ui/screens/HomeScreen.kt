@@ -147,7 +147,10 @@ private const val RECENT_TRACKS_PER_COLUMN = 3
  * 4. Because you play [Local Song] (Local → Online Smart Bridge)
  * 5. Remaining sections (Listen again, Song mixes, New releases, etc.)
  */
-fun orderHomeShelvesStrictly(shelves: List<HomeShelf>): List<HomeShelf> {
+fun orderHomeShelvesStrictly(
+    shelves: List<HomeShelf>,
+    showTimeOfDayMixes: Boolean = true,
+): List<HomeShelf> {
     val recents = mutableListOf<HomeShelf>()
     val timeOfDay = mutableListOf<HomeShelf>()
     val topArtists = mutableListOf<HomeShelf>()
@@ -175,7 +178,9 @@ fun orderHomeShelvesStrictly(shelves: List<HomeShelf>): List<HomeShelf> {
     // The fixed order is the layout contract: "Because you play…" can never be
     // drawn above "Your Top Artists", whatever order the network happened to
     // deliver them in.
-    val singleTimeOfDay = if (timeOfDay.size <= 1) {
+    val singleTimeOfDay = if (!showTimeOfDayMixes) {
+        emptyList()
+    } else if (timeOfDay.size <= 1) {
         timeOfDay
     } else {
         val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
@@ -259,6 +264,7 @@ fun HomeScreen(
     selectedCategory: HomeMusicCategory = HomeMusicCategory.ALL,
     onCategorySelected: ((HomeMusicCategory) -> Unit)? = null,
     onCategoryOrderChanged: ((List<HomeMusicCategory>) -> Unit)? = null,
+    showTimeOfDayMixes: Boolean = true,
     categorySongs: List<Song> = emptyList(),
     categoryLoading: Boolean = false,
     onPlayCategorySongs: ((List<Song>, Int, String) -> Unit)? = null,
@@ -483,8 +489,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     firstIsHero: Boolean = true,
     recentsViewType: LibraryViewType,
     onRecentsViewTypeToggle: () -> Unit,
+    showTimeOfDayMixes: Boolean = true,
 ) {
-    val orderedShelves = orderHomeShelvesStrictly(shelves)
+    val orderedShelves = orderHomeShelvesStrictly(shelves, showTimeOfDayMixes = showTimeOfDayMixes)
     orderedShelves.forEach { shelf ->
         // Keyed by title rather than by position: the order is now stable, so a
         // section arriving late must not take the identity of the one below it

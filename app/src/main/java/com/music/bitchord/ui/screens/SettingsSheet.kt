@@ -934,6 +934,23 @@ fun SettingsScreen(
                     },
                     onClick = { AppSettings.setAllowLightTheme(!allowLightTheme) },
                 )
+                val showTimeOfDayMixes by AppSettings.showTimeOfDayMixes.collectAsStateWithLifecycle()
+                SettingsRow(
+                    icon = Icons.Rounded.Schedule,
+                    title = "Time-of-day mixes",
+                    subtitle = "Show Morning, Afternoon, Evening & Late Night mix cards on Home",
+                    trailing = {
+                        Switch(
+                            checked = showTimeOfDayMixes,
+                            onCheckedChange = AppSettings::setShowTimeOfDayMixes,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                    },
+                    onClick = { AppSettings.setShowTimeOfDayMixes(!showTimeOfDayMixes) },
+                )
             }
             val customFontTitle = stringResource(R.string.custom_font)
             row(customFontTitle, "font", "typeface", "ttf", "otf") {
@@ -4071,6 +4088,46 @@ private fun DynamicThemeVariantSelector(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // 0. Dynamic Album Cover Swatch Pill
+        val isCoverSelected = selectedVariant.isBlank() || selectedVariant == "COVER"
+        Row(
+            modifier = Modifier
+                .clip(pillShape)
+                .background(
+                    if (isCoverSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                )
+                .border(
+                    width = if (isCoverSelected) 1.5.dp else 1.dp,
+                    color = if (isCoverSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                    shape = pillShape,
+                )
+                .clickable { onSelectVariant("COVER") }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Album,
+                contentDescription = null,
+                tint = if (isCoverSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "Album Cover",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isCoverSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            )
+            if (isCoverSelected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+
         // 1. Built-in Premium Preset Variants
         PremiumDynamicThemeVariants.forEach { preset ->
             val isSelected = selectedVariant == preset.id

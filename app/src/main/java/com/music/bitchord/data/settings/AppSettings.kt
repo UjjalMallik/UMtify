@@ -414,6 +414,7 @@ object AppSettings {
     val playbackSpeed = MutableStateFlow(1.0f)
     val themeMode = MutableStateFlow(ThemeMode.DARK)
     val allowLightTheme = MutableStateFlow(false)
+    val showTimeOfDayMixes = MutableStateFlow(true)
     val dynamicThemeVariant = MutableStateFlow("EMERALD_GLASS")
     val customDynamicColors = MutableStateFlow<List<Int>>(emptyList())
     val replayGlassTheme = MutableStateFlow("AUTO")
@@ -1047,6 +1048,7 @@ object AppSettings {
         equalizerPreset.value = EqualizerPreset.matching(equalizerBands.value)
         playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
         allowLightTheme.value = prefs.getBoolean(KEY_ALLOW_LIGHT_THEME, false)
+        showTimeOfDayMixes.value = prefs.getBoolean(KEY_SHOW_TIME_OF_DAY_MIXES, true)
         val loadedTheme = runCatching {
             ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DARK")
         }.getOrDefault(ThemeMode.DARK)
@@ -1636,6 +1638,11 @@ object AppSettings {
         } else if (themeMode.value == ThemeMode.LIGHT || themeMode.value == ThemeMode.SYSTEM) {
             setThemeMode(ThemeMode.DARK)
         }
+    }
+
+    fun setShowTimeOfDayMixes(enabled: Boolean) {
+        showTimeOfDayMixes.value = enabled
+        prefs.edit().putBoolean(KEY_SHOW_TIME_OF_DAY_MIXES, enabled).apply()
     }
 
     fun setDynamicThemeVariant(variant: String) {
@@ -2849,6 +2856,7 @@ object AppSettings {
     private const val KEY_SPEED = "playback_speed"
     private const val KEY_THEME = "theme_mode"
     private const val KEY_ALLOW_LIGHT_THEME = "allow_light_theme"
+    private const val KEY_SHOW_TIME_OF_DAY_MIXES = "show_time_of_day_mixes"
     private const val KEY_DYNAMIC_THEME_VARIANT = "dynamic_theme_variant"
     private const val KEY_PLAYER_INTERFACE_STYLE = "player_interface_style"
     private const val KEY_PLAYER_COLOR_VARIANT = "player_color_variant"
