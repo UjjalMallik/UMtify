@@ -52,8 +52,7 @@ enum class PlayerColorVariant(
     MIDNIGHT_INDIGO("Midnight", Color(0xFF9AB2FF), Color(0xFF171F3A)),
     BURGUNDY_VELVET("Velvet", Color(0xFFF2A8BE), Color(0xFF441A28)),
     ESPRESSO_GOLD("Espresso", Color(0xFFE5BC7A), Color(0xFF2E221B)),
-    FOREST_PINE("Pine", Color(0xFF8ED6BA), Color(0xFF152D26)),
-    FROST_LIGHT("Frost Light", Color(0xFF5A67D8), Color(0xFFF4F6FB));
+    FOREST_PINE("Pine", Color(0xFF8ED6BA), Color(0xFF152D26));
 
     companion object {
         fun fromName(name: String?): PlayerColorVariant =
@@ -255,19 +254,5 @@ fun resolvePlayerColors(
         primaryAccent = Color(0xFF8ED6BA),
         secondaryAccent = Color(0xFFC1EAD9),
         isLightSurface = false,
-    )
-
-    PlayerColorVariant.FROST_LIGHT -> buildResolvedColors(
-        bgTop = Color(0xFFF4F6FB),
-        bgMid = Color(0xFFE8ECF5),
-        bgBottom = Color(0xFFDFE5F2),
-        cardSurface = Color(0xFFFFFFFF),
-        cardBorder = Color(0xFF5A67D8).copy(alpha = 0.16f),
-        controlSurface = Color(0xFFEAEFF8),
-        dockSurface = Color(0xFFFFFFFF),
-        pillSurface = Color(0xFFEDF0F8),
-        primaryAccent = Color(0xFF5A67D8),
-        secondaryAccent = Color(0xFF434190),
-        isLightSurface = true,
     )
 }

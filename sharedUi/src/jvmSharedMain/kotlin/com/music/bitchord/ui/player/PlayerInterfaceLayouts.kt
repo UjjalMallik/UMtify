@@ -126,6 +126,263 @@ fun CustomPlayerInterfaceLayout(
 }
 
 @Composable
+private fun BespokeStatsWithActionsRow(
+    statsText: String?,
+    style: PlayerInterfaceStyle,
+    colors: PlayerResolvedColors,
+    likeStatus: LikeStatus,
+    onShare: () -> Unit,
+    onToggleLike: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isLiked = likeStatus == LikeStatus.LIKE
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        when (style) {
+            PlayerInterfaceStyle.ARCH_DROP -> {
+                val leftWingShape = RoundedCornerShape(
+                    topStartPercent = 50,
+                    bottomStartPercent = 50,
+                    topEndPercent = 22,
+                    bottomEndPercent = 22,
+                )
+                val rightWingShape = RoundedCornerShape(
+                    topStartPercent = 22,
+                    bottomStartPercent = 22,
+                    topEndPercent = 50,
+                    bottomEndPercent = 50,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(width = 42.dp, height = 36.dp)
+                        .clip(leftWingShape)
+                        .background(colors.controlSurface)
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.horizontalGradient(
+                                listOf(
+                                    colors.primaryAccent.copy(alpha = 0.45f),
+                                    colors.secondaryAccent.copy(alpha = 0.25f),
+                                ),
+                            ),
+                            shape = leftWingShape,
+                        )
+                        .clickable(onClick = onShare),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Share, "Share", tint = colors.onControlSurface, modifier = Modifier.size(17.dp))
+                }
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    BespokeStatsPill(statsText, style, colors)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(width = 42.dp, height = 36.dp)
+                        .clip(rightWingShape)
+                        .background(if (isLiked) colors.primaryAccent.copy(alpha = 0.22f) else colors.controlSurface)
+                        .border(
+                            width = 1.dp,
+                            color = colors.primaryAccent.copy(alpha = if (isLiked) 0.9f else 0.45f),
+                            shape = rightWingShape,
+                        )
+                        .clickable(onClick = onToggleLike),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        if (isLiked) "Unlike" else "Like",
+                        tint = if (isLiked) colors.primaryAccent else colors.onControlSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            PlayerInterfaceStyle.EDITORIAL_GLASS -> {
+                val glassBorder = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.34f), colors.primaryAccent.copy(alpha = 0.28f)),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(colors.controlSurface)
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(1.dp, glassBorder, CircleShape)
+                        .clickable(onClick = onShare),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Share, "Share", tint = colors.onControlSurface, modifier = Modifier.size(17.dp))
+                }
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    BespokeStatsPill(statsText, style, colors)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (isLiked) colors.primaryAccent.copy(alpha = 0.22f) else colors.controlSurface)
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(
+                            width = 1.dp,
+                            brush = if (isLiked) {
+                                Brush.verticalGradient(listOf(colors.primaryAccent, colors.secondaryAccent))
+                            } else {
+                                glassBorder
+                            },
+                            shape = CircleShape,
+                        )
+                        .clickable(onClick = onToggleLike),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        if (isLiked) "Unlike" else "Like",
+                        tint = if (isLiked) colors.primaryAccent else colors.onControlSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            PlayerInterfaceStyle.CASSETTE_DECK -> {
+                val keyShape = RoundedCornerShape(10.dp)
+                val keyBorder = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.22f), colors.primaryAccent.copy(alpha = 0.35f)),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(keyShape)
+                        .background(colors.controlSurface)
+                        .border(1.dp, keyBorder, keyShape)
+                        .clickable(onClick = onShare),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Share, "Share", tint = colors.onControlSurface, modifier = Modifier.size(17.dp))
+                }
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    BespokeStatsPill(statsText, style, colors)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(keyShape)
+                        .background(if (isLiked) colors.primaryAccent.copy(alpha = 0.22f) else colors.controlSurface)
+                        .border(
+                            width = 1.dp,
+                            brush = if (isLiked) {
+                                Brush.verticalGradient(listOf(colors.primaryAccent, colors.secondaryAccent))
+                            } else {
+                                keyBorder
+                            },
+                            shape = keyShape,
+                        )
+                        .clickable(onClick = onToggleLike),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        if (isLiked) "Unlike" else "Like",
+                        tint = if (isLiked) colors.primaryAccent else colors.onControlSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            PlayerInterfaceStyle.PHANTOM_TURNTABLE -> {
+                val podShape = RoundedCornerShape(12.dp)
+                val podBorder = Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.28f), colors.primaryAccent.copy(alpha = 0.35f)),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(width = 38.dp, height = 36.dp)
+                        .shadow(4.dp, podShape, clip = false)
+                        .clip(podShape)
+                        .background(colors.controlSurface)
+                        .border(1.dp, podBorder, podShape)
+                        .clickable(onClick = onShare),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Share, "Share", tint = colors.onControlSurface, modifier = Modifier.size(17.dp))
+                }
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    BespokeStatsPill(statsText, style, colors)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(width = 38.dp, height = 36.dp)
+                        .shadow(4.dp, podShape, clip = false)
+                        .clip(podShape)
+                        .background(if (isLiked) colors.primaryAccent.copy(alpha = 0.22f) else colors.controlSurface)
+                        .border(
+                            width = 1.dp,
+                            brush = if (isLiked) {
+                                Brush.linearGradient(listOf(colors.primaryAccent, colors.secondaryAccent))
+                            } else {
+                                podBorder
+                            },
+                            shape = podShape,
+                        )
+                        .clickable(onClick = onToggleLike),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        if (isLiked) "Unlike" else "Like",
+                        tint = if (isLiked) colors.primaryAccent else colors.onControlSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            PlayerInterfaceStyle.SYNTH_VINYL, PlayerInterfaceStyle.UMTIFY_DEFAULT -> {
+                val neonRing = Brush.sweepGradient(
+                    listOf(colors.primaryAccent, colors.secondaryAccent, colors.primaryAccent),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .shadow(6.dp, CircleShape, clip = false)
+                        .clip(CircleShape)
+                        .background(colors.controlSurface.copy(alpha = 0.85f))
+                        .border(1.5.dp, neonRing, CircleShape)
+                        .clickable(onClick = onShare),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Share, "Share", tint = colors.onControlSurface, modifier = Modifier.size(17.dp))
+                }
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    BespokeStatsPill(statsText, style, colors)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .shadow(6.dp, CircleShape, clip = false)
+                        .clip(CircleShape)
+                        .background(
+                            if (isLiked) colors.primaryAccent.copy(alpha = 0.24f)
+                            else colors.controlSurface.copy(alpha = 0.85f),
+                        )
+                        .border(1.5.dp, neonRing, CircleShape)
+                        .clickable(onClick = onToggleLike),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        if (isLiked) "Unlike" else "Like",
+                        tint = if (isLiked) colors.primaryAccent else colors.onControlSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun BespokeStatsPill(
     text: String?,
     style: PlayerInterfaceStyle,
@@ -672,49 +929,20 @@ private fun ArchDropPlayerLayout(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
             ) {
-                BespokeStatsPill(realStatsForNerdsText, PlayerInterfaceStyle.ARCH_DROP, colors)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                BespokeStatsWithActionsRow(
+                    statsText = realStatsForNerdsText,
+                    style = PlayerInterfaceStyle.ARCH_DROP,
+                    colors = colors,
+                    likeStatus = likeStatus,
+                    onShare = onShare,
+                    onToggleLike = onToggleLike,
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    val leftWingShape = RoundedCornerShape(topStartPercent = 50, bottomStartPercent = 50, topEndPercent = 24, bottomEndPercent = 24)
-                    val rightWingShape = RoundedCornerShape(topStartPercent = 24, bottomStartPercent = 24, topEndPercent = 50, bottomEndPercent = 50)
-                    val isLiked = likeStatus == LikeStatus.LIKE
-                    Box(
-                        modifier = Modifier
-                            .size(width = 46.dp, height = 38.dp)
-                            .clip(leftWingShape)
-                            .background(colors.controlSurface)
-                            .border(1.dp, colors.primaryAccent.copy(alpha = 0.45f), leftWingShape)
-                            .clickable(onClick = onShare),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.Share, "Share", tint = colors.onControlSurface, modifier = Modifier.size(18.dp))
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, fontSize = (19 * uiScale).sp), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                        Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(width = 46.dp, height = 38.dp)
-                            .clip(rightWingShape)
-                            .background(if (isLiked) colors.primaryAccent.copy(alpha = 0.22f) else colors.controlSurface)
-                            .border(1.dp, colors.primaryAccent.copy(alpha = if (isLiked) 0.85f else 0.45f), rightWingShape)
-                            .clickable(onClick = onToggleLike),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            if (isLiked) "Unlike" else "Like",
-                            tint = if (isLiked) colors.primaryAccent else colors.onControlSurface,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
+                    Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, fontSize = (19 * uiScale).sp), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                    Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 }
                 lyricsPreview()
                 qualityPill()
@@ -799,22 +1027,17 @@ private fun EditorialGlassPlayerLayout(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    BespokeStatsPill(realStatsForNerdsText, PlayerInterfaceStyle.EDITORIAL_GLASS, colors)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
+                BespokeStatsWithActionsRow(
+                    statsText = realStatsForNerdsText,
+                    style = PlayerInterfaceStyle.EDITORIAL_GLASS,
+                    colors = colors,
+                    likeStatus = likeStatus,
+                    onShare = onShare,
+                    onToggleLike = onToggleLike,
+                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 lyricsPreview()
                 seekbar(Modifier.fillMaxWidth())
@@ -893,18 +1116,18 @@ private fun CassetteDeckPlayerLayout(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
             ) {
-                BespokeStatsPill(realStatsForNerdsText, PlayerInterfaceStyle.CASSETTE_DECK, colors)
+                BespokeStatsWithActionsRow(
+                    statsText = realStatsForNerdsText,
+                    style = PlayerInterfaceStyle.CASSETTE_DECK,
+                    colors = colors,
+                    likeStatus = likeStatus,
+                    onShare = onShare,
+                    onToggleLike = onToggleLike,
+                )
                 qualityPill()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 lyricsPreview()
                 seekbar(Modifier.fillMaxWidth())
@@ -1043,18 +1266,18 @@ private fun PhantomTurntablePlayerLayout(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp * uiScale),
             ) {
-                BespokeStatsPill(realStatsForNerdsText, PlayerInterfaceStyle.PHANTOM_TURNTABLE, colors)
+                BespokeStatsWithActionsRow(
+                    statsText = realStatsForNerdsText,
+                    style = PlayerInterfaceStyle.PHANTOM_TURNTABLE,
+                    colors = colors,
+                    likeStatus = likeStatus,
+                    onShare = onShare,
+                    onToggleLike = onToggleLike,
+                )
                 qualityPill()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    PhantomHardwareKeyRow(colors, likeStatus, onShare, onToggleLike)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 lyricsPreview()
                 seekbar(Modifier.fillMaxWidth())
@@ -1235,20 +1458,19 @@ private fun SynthVinylPlayerLayout(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp * uiScale),
             ) {
-                BespokeStatsPill(realStatsForNerdsText, PlayerInterfaceStyle.SYNTH_VINYL, colors)
+                BespokeStatsWithActionsRow(
+                    statsText = realStatsForNerdsText,
+                    style = PlayerInterfaceStyle.SYNTH_VINYL,
+                    colors = colors,
+                    likeStatus = likeStatus,
+                    onShare = onShare,
+                    onToggleLike = onToggleLike,
+                )
                 qualityPill()
                 seekbar(Modifier.fillMaxWidth())
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Spacer(Modifier.width(72.dp))
-                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                        Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                    }
-                    ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
+                Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                    Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 }
                 lyricsPreview()
                 TransportButtonsRow(
