@@ -3470,7 +3470,7 @@ private fun BitChordApp(
                             refreshing = MainViewModel.Feed.EXPLORE in refreshing,
                             onRefresh = { viewModel.refresh(MainViewModel.Feed.EXPLORE) },
                             pullState = explorePull,
-                            contentPadding = listPadding,
+                            contentPadding = homeListPadding,
                             customOrder = exploreOrder,
                             onReorder = AppSettings::setExploreCardOrder,
                             onSearchClick = { onTabSelected(TAB_SEARCH) },
@@ -3730,7 +3730,7 @@ private fun BitChordApp(
                             refreshing = MainViewModel.Feed.LIBRARY in refreshing,
                             onRefresh = { viewModel.refresh(MainViewModel.Feed.LIBRARY) },
                             pullState = libraryPull,
-                            contentPadding = listPadding,
+                            contentPadding = homeListPadding,
                             links = libraryLinks(),
                             deviceItems = libraryDeviceItems(downloadedReleases) + localPlaylistItems,
                         )
@@ -4084,6 +4084,56 @@ private fun BitChordApp(
                             }
                         }
                         if (!showSettings && !showAccountScrobbling) {
+                            if (showHistory && detail == null) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                        .then(
+                                            if (hasDownloadError) {
+                                                Modifier.border(
+                                                    width = 1.5.dp,
+                                                    color = Color(0xFFFF4D4F),
+                                                    shape = CircleShape,
+                                                )
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .clickable {
+                                            scope.launch {
+                                                historyListState.animateScrollToItem(0)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (hasDownloadError) Icons.Rounded.ErrorOutline else Icons.Rounded.DownloadDone,
+                                        contentDescription = stringResource(R.string.downloads),
+                                        tint = if (hasDownloadError) Color(0xFFFF4D4F) else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    if (hasDownloadError) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .size(8.dp)
+                                                .background(Color(0xFFFF4D4F), CircleShape),
+                                        )
+                                    } else if (activeDownloadsCount > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .size(8.dp)
+                                                .background(MaterialTheme.colorScheme.primary, CircleShape),
+                                        )
+                                    }
+                                }
+                            }
                             // Left of the account photo, and only on a Library
                             // "Show all" grid — the same control the Downloads
                             // folder offers (see `LocalSearchField`), adapted to

@@ -1085,6 +1085,7 @@ internal fun TransportRow(
     onNext: () -> Unit,
     compact: Boolean = false,
     buttonHeight: Dp = if (compact) 44.dp else 54.dp,
+    progress: Float = 0f,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().height(buttonHeight)) {
         val disc = buttonHeight
@@ -1115,6 +1116,7 @@ internal fun TransportRow(
                 width = pill,
                 height = disc,
                 compact = compact,
+                progress = progress,
                 onClick = onPlayPause,
             )
             TransportDisc(
@@ -1419,6 +1421,7 @@ private fun PlayPausePill(
     width: Dp,
     height: Dp,
     compact: Boolean,
+    progress: Float = 0f,
     onClick: () -> Unit,
 ) {
     val haptics = rememberHaptics()
@@ -1444,6 +1447,11 @@ private fun PlayPausePill(
     // counter-flowing at speeds that are not whole turns, so a looping 0..1
     // float would visibly snap every few seconds.
     val wavePhase = rememberWavePhase(isPlaying)
+    val smoothProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 220, easing = LinearEasing),
+        label = "playPillProgress",
+    )
     Box(
         modifier = Modifier
             .width(width)
@@ -1461,6 +1469,73 @@ private fun PlayPausePill(
                     waveLevel = waveLevel.value,
                     phaseSeconds = wavePhase.floatValue,
                 )
+                if (smoothProgress > 0.005f) {
+                    val w = size.width
+                    val h = size.height
+                    val fillEndX = w * smoothProgress
+                    val edgeFactor = sin(smoothProgress * PI.toFloat()).coerceAtLeast(0f)
+                    val amp = 5.dp.toPx() * edgeFactor
+                    val phase = wavePhase.floatValue * 2.4f
+                    val steps = 24
+
+                    fun buildWaveFillPath(phaseOffset: Float, ampScale: Float): Path {
+                        val path = Path()
+                        path.moveTo(0f, 0f)
+                        for (i in 0..steps) {
+                            val t = i.toFloat() / steps
+                            val y = h * t
+                            val x = (fillEndX + sin(t * PI.toFloat() * 2.2f + phase + phaseOffset) * amp * ampScale)
+                                .coerceIn(0f, w)
+                            path.lineTo(x, y)
+                        }
+                        path.lineTo(0f, h)
+                        path.close()
+                        return path
+                    }
+
+                    val backPath = buildWaveFillPath(phaseOffset = 0f, ampScale = 0.85f)
+                    drawPath(
+                        path = backPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                tones.secondaryContainer.copy(alpha = 0.28f),
+                                tones.accent.copy(alpha = 0.16f),
+                            ),
+                        ),
+                    )
+
+                    val frontPath = buildWaveFillPath(phaseOffset = 1.35f, ampScale = 1.0f)
+                    drawPath(
+                        path = frontPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                tones.accent.copy(alpha = 0.44f),
+                                tones.secondaryContainer.copy(alpha = 0.26f),
+                            ),
+                        ),
+                    )
+
+                    if (edgeFactor > 0.05f) {
+                        val crestPath = Path()
+                        for (i in 0..steps) {
+                            val t = i.toFloat() / steps
+                            val y = h * t
+                            val x = (fillEndX + sin(t * PI.toFloat() * 2.2f + phase + 1.35f) * amp)
+                                .coerceIn(0f, w)
+                            if (i == 0) crestPath.moveTo(x, y) else crestPath.lineTo(x, y)
+                        }
+                        drawPath(
+                            path = crestPath,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.55f),
+                                    tones.accent.copy(alpha = 0.85f),
+                                ),
+                            ),
+                            style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                    }
+                }
             }
             .clickable(
                 interactionSource = interactionSource,

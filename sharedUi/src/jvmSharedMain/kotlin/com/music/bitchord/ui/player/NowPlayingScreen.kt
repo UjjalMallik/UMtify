@@ -4234,6 +4234,11 @@ fun NowPlayingScreen(
                         ),
                     )
 
+                    val playProgress = if (durationMs > 0L) {
+                        (scrub.shown(position.positionMs, durationMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
                     TransportRow(
                         isPlaying = isPlaying,
                         isLoading = isLoading || audioVersionSwitching,
@@ -4245,6 +4250,7 @@ fun NowPlayingScreen(
                         onNext = onNext,
                         compact = densePortrait,
                         buttonHeight = if (densePortrait) 44.dp else (54.dp * uiScale).coerceAtLeast(44.dp),
+                        progress = playProgress,
                     )
 
                     Spacer(

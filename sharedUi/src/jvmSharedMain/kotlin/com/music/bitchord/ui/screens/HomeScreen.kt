@@ -51,14 +51,18 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -2067,8 +2071,9 @@ private fun HomeCategoryChipStrip(
     }
     var draggedCategory by remember { mutableStateOf<HomeMusicCategory?>(null) }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    val chipWidths = remember { mutableStateMapOf<String, Float>() }
     val haptics = LocalHapticFeedback.current
-    val swapThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
+    val spacingPx = with(LocalDensity.current) { 8.dp.toPx() }
 
     LazyRow(
         contentPadding = PaddingValues(horizontal = PAGE_GUTTER, vertical = 8.dp),
@@ -2097,6 +2102,13 @@ private fun HomeCategoryChipStrip(
             }
             val dragModifier = if (index >= 1 && onCategoryOrderChanged != null) {
                 Modifier
+                    .animateItem(
+                        placementSpec = spring(
+                            dampingRatio = 0.85f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    )
+                    .onSizeChanged { chipWidths[category.name] = it.width.toFloat() }
                     .zIndex(if (isDragged) 10f else 0f)
                     .graphicsLayer {
                         translationX = if (isDragged) dragOffsetX else 0f
@@ -2115,18 +2127,24 @@ private fun HomeCategoryChipStrip(
                                 dragOffsetX += dragAmount.x
                                 val currentIdx = liveCategories.indexOf(category)
                                 if (currentIdx >= 1) {
-                                    if (dragOffsetX > swapThresholdPx && currentIdx < liveCategories.lastIndex) {
-                                        val next = liveCategories[currentIdx + 1]
-                                        liveCategories[currentIdx + 1] = category
-                                        liveCategories[currentIdx] = next
-                                        dragOffsetX -= swapThresholdPx
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    } else if (dragOffsetX < -swapThresholdPx && currentIdx > 1) {
-                                        val prev = liveCategories[currentIdx - 1]
-                                        liveCategories[currentIdx - 1] = category
-                                        liveCategories[currentIdx] = prev
-                                        dragOffsetX += swapThresholdPx
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (dragOffsetX > 0f && currentIdx < liveCategories.lastIndex) {
+                                        val nextCat = liveCategories[currentIdx + 1]
+                                        val stepPx = (chipWidths[nextCat.name] ?: 140f) + spacingPx
+                                        if (dragOffsetX >= stepPx * 0.5f) {
+                                            liveCategories[currentIdx + 1] = category
+                                            liveCategories[currentIdx] = nextCat
+                                            dragOffsetX -= stepPx
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    } else if (dragOffsetX < 0f && currentIdx > 1) {
+                                        val prevCat = liveCategories[currentIdx - 1]
+                                        val stepPx = (chipWidths[prevCat.name] ?: 140f) + spacingPx
+                                        if (-dragOffsetX >= stepPx * 0.5f) {
+                                            liveCategories[currentIdx - 1] = category
+                                            liveCategories[currentIdx] = prevCat
+                                            dragOffsetX += stepPx
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
                                     }
                                 }
                             },
@@ -2143,6 +2161,13 @@ private fun HomeCategoryChipStrip(
                     }
             } else {
                 Modifier
+                    .animateItem(
+                        placementSpec = spring(
+                            dampingRatio = 0.85f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    )
+                    .onSizeChanged { chipWidths[category.name] = it.width.toFloat() }
             }
             Box(
                 modifier = dragModifier
