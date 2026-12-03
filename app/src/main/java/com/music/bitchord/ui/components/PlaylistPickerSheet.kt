@@ -153,9 +153,12 @@ fun PlaylistPickerSheet(
                     thickness = 0.5.dp,
                     color = MaterialTheme.colorScheme.outline,
                 )
-                // Capped so a long list can't push the sheet past the screen;
-                // it scrolls inside the sheet instead.
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .heightIn(max = 320.dp),
+                    contentPadding = PaddingValues(bottom = if (selected.isNotEmpty()) 12.dp else 20.dp),
+                ) {
                     items(playlists, key = { it.playlistId }) { playlist ->
                         val ticked = playlist.playlistId in selected
                         PlaylistRow(
@@ -167,21 +170,22 @@ fun PlaylistPickerSheet(
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Button(
-                    onClick = { onAdd(playlists.filter { it.playlistId in selected }) },
-                    enabled = selected.isNotEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 22.dp),
+                AnimatedVisibility(
+                    visible = selected.isNotEmpty(),
+                    enter = fadeIn() + slideInVertically { it },
+                    exit = fadeOut() + slideOutVertically { it },
                 ) {
-                    Text(
-                        if (selected.isEmpty()) {
-                            stringResource(R.string.add_to_playlist)
-                        } else {
-                            pluralStringResource(R.plurals.add_to_playlists_count, selected.size, selected.size)
-                        },
-                    )
+                    Button(
+                        onClick = { onAdd(playlists.filter { it.playlistId in selected }) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 22.dp, vertical = 10.dp)
+                            .navigationBarsPadding(),
+                    ) {
+                        Text(
+                            pluralStringResource(R.plurals.add_to_playlists_count, selected.size, selected.size),
+                        )
+                    }
                 }
             }
         }
