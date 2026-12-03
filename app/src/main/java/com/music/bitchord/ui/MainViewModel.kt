@@ -832,6 +832,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _library = MutableStateFlow<UiState<LibraryPage>>(UiState.Loading)
     val library: StateFlow<UiState<LibraryPage>> = _library.asStateFlow()
+    val likedPlaylistIds: StateFlow<Set<String>> = AppSettings.likedPlaylistIds
+    val savedPlaylists: StateFlow<List<com.music.bitchord.data.settings.SavedPlaylistEntry>> = AppSettings.savedPlaylists
 
     val rankedHomeCategories: StateFlow<List<com.music.bitchord.ui.screens.HomeMusicCategory>> =
         combine(
@@ -1051,6 +1053,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         videoId,
         if (likeStatusOf(videoId) == LikeStatus.LIKE) LikeStatus.INDIFFERENT else LikeStatus.LIKE,
     )
+
+    fun toggleLikePlaylist(playlistId: String) {
+        val nowLiked = AppSettings.toggleLikePlaylist(playlistId)
+        emitMessage(if (nowLiked) "Liked playlist" else "Removed like")
+    }
+
+    fun toggleSavePlaylist(
+        browseId: String,
+        title: String,
+        subtitle: String,
+        thumbnailUrl: String?,
+        trackCount: Int = 0,
+    ) {
+        val entry = com.music.bitchord.data.settings.SavedPlaylistEntry(
+            id = browseId,
+            title = title,
+            subtitle = subtitle,
+            thumbnailUrl = thumbnailUrl,
+            trackCount = trackCount,
+        )
+        val nowSaved = AppSettings.toggleSavePlaylist(entry)
+        editPlaylistShelf { items ->
+            if (nowSaved) {
+                if (items.any { it.browseId == browseId }) items
+                else listOf(
+                    ShelfItem(
+                        browseId = browseId,
+                        title = title,
+                        subtitle = subtitle.ifBlank { text(R.string.playlist) },
+                        thumbnailUrl = thumbnailUrl,
+                        type = BrowseType.PLAYLIST,
+                    ),
+                ) + items
+            } else {
+                items.filterNot { it.browseId == browseId }
+            }
+        }
+        emitMessage(if (nowSaved) "Saved to Playlists" else "Removed from Playlists")
+    }
 
     /** As [toggleLike], for the thumb-down. */
     fun toggleDislike(videoId: String): LikeStatus? {
@@ -2472,8 +2513,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // this ViewModel's scope, so it is cancelled with the screen and
                 // a liked track past the first page still reads as liked.
                 page.likedContinuation?.let { token -> syncLikedMusic(identity, token) }
-                if (page.isEmpty) UiState.Error(text(R.string.library_empty))
-                else UiState.Success(page.copy(likedContinuation = null))
+                val savedEntries = AppSettings.savedPlaylists.value
+                val mergedPage = if (savedEntries.isEmpty()) {
+                    page.copy(likedContinuation = null)
+                } else {
+                    val existingShelf = page.shelves.firstOrNull { it.title == YtMusicRepository.PLAYLISTS_SHELF }
+                    val existingIds = existingShelf?.items?.mapTo(HashSet()) { it.browseId }.orEmpty()
+                    val extraItems = savedEntries.filter { it.id !in existingIds }.map { entry ->
+                        ShelfItem(
+                            browseId = entry.id,
+                            title = entry.title,
+                            subtitle = entry.subtitle.ifBlank { text(R.string.playlist) },
+                            thumbnailUrl = entry.thumbnailUrl,
+                            type = BrowseType.PLAYLIST,
+                        )
+                    }
+                    val updatedShelves = when {
+                        extraItems.isEmpty() -> page.shelves
+                        existingShelf == null -> listOf(HomeShelf(YtMusicRepository.PLAYLISTS_SHELF, extraItems)) + page.shelves
+                        else -> page.shelves.map {
+                            if (it === existingShelf) existingShelf.copy(items = extraItems + existingShelf.items) else it
+                        }
+                    }
+                    page.copy(shelves = updatedShelves, likedContinuation = null)
+                }
+                if (mergedPage.isEmpty) UiState.Error(text(R.string.library_empty))
+                else UiState.Success(mergedPage)
             },
             onFailure = { UiState.Error(it.friendly()) },
         )

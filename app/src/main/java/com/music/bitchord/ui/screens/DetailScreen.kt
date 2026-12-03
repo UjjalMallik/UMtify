@@ -51,7 +51,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import com.music.bitchord.data.model.LibraryState
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -314,6 +318,10 @@ fun DetailScreen(
      */
     onToggleLibrary: (() -> Unit)? = null,
     onAddSongs: (() -> Unit)? = null,
+    isExternalLiked: Boolean = false,
+    onToggleExternalLike: (() -> Unit)? = null,
+    isExternalSaved: Boolean = false,
+    onToggleExternalSave: (() -> Unit)? = null,
     /**
      * Subscribes to this artist's channel, or unsubscribes —
      * [DetailPage.subscription] says which way round. The artist page's answer
@@ -576,6 +584,10 @@ fun DetailScreen(
                         onArtistClick = onArtistClick.takeIf { folder == null },
                         onToggleLibrary = onToggleLibrary,
                         onAddSongs = onAddSongs,
+                        isExternalLiked = isExternalLiked,
+                        onToggleExternalLike = onToggleExternalLike,
+                        isExternalSaved = isExternalSaved,
+                        onToggleExternalSave = onToggleExternalSave,
                     )
                 }
             }
@@ -929,6 +941,10 @@ private fun ReleaseHeader(
     onArtistClick: ((String, String) -> Unit)?,
     onToggleLibrary: (() -> Unit)?,
     onAddSongs: (() -> Unit)? = null,
+    isExternalLiked: Boolean = false,
+    onToggleExternalLike: (() -> Unit)? = null,
+    isExternalSaved: Boolean = false,
+    onToggleExternalSave: (() -> Unit)? = null,
 ) {
     val (credit, meta) = page.headerLines(songs.size, songs.playtime())
     // Every row on a release carries the same credit — see [pageCredit] — so
@@ -1208,6 +1224,38 @@ private fun ReleaseHeader(
                         size = RELEASE_SIDE_BUTTON,
                         enabled = false,
                     )
+                }
+            }
+            if (onToggleExternalLike != null || onToggleExternalSave != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = RELEASE_ACTIONS_MAX_WIDTH)
+                        .fillMaxWidth()
+                        .padding(horizontal = HEADER_GUTTER),
+                    horizontalArrangement = Arrangement.spacedBy(RELEASE_ACTION_GAP),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    onToggleExternalLike?.let { toggleLike ->
+                        ActionPill(
+                            icon = if (isExternalLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            label = if (isExternalLiked) "Liked" else "Like",
+                            onClick = toggleLike,
+                            filled = isExternalLiked,
+                            size = 42.dp,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    onToggleExternalSave?.let { toggleSave ->
+                        ActionPill(
+                            icon = if (isExternalSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                            label = if (isExternalSaved) "Saved" else "Save",
+                            onClick = toggleSave,
+                            filled = isExternalSaved,
+                            size = 42.dp,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }

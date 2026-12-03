@@ -751,6 +751,8 @@ private fun BitChordApp(
     var editingSignatureApi by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var focusErroredDownloads by remember { mutableStateOf(false) }
+    val likedPlaylistIds by viewModel.likedPlaylistIds.collectAsStateWithLifecycle()
+    val savedPlaylists by viewModel.savedPlaylists.collectAsStateWithLifecycle()
     val activeDownloads by com.music.bitchord.download.Downloads.active.collectAsStateWithLifecycle()
     val hasDownloadError = activeDownloads.values.any { it is com.music.bitchord.download.DownloadState.Failed }
     val activeDownloadsCount = activeDownloads.values.count {
@@ -3272,6 +3274,36 @@ private fun BitChordApp(
                             } else {
                                 null
                             },
+                            isExternalLiked = page.browseId in likedPlaylistIds,
+                            onToggleExternalLike = if (
+                                page.type == BrowseType.PLAYLIST &&
+                                !(signedIn && viewModel.playlistOwned.collectAsStateWithLifecycle().value[page.browseId] == true) &&
+                                !page.browseId.startsWith("local:") &&
+                                !page.browseId.startsWith("spotify:")
+                            ) {
+                                { viewModel.toggleLikePlaylist(page.browseId) }
+                            } else {
+                                null
+                            },
+                            isExternalSaved = savedPlaylists.any { it.id == page.browseId },
+                            onToggleExternalSave = if (
+                                page.type == BrowseType.PLAYLIST &&
+                                !(signedIn && viewModel.playlistOwned.collectAsStateWithLifecycle().value[page.browseId] == true) &&
+                                !page.browseId.startsWith("local:") &&
+                                !page.browseId.startsWith("spotify:")
+                            ) {
+                                {
+                                    viewModel.toggleSavePlaylist(
+                                        browseId = page.browseId,
+                                        title = page.title,
+                                        subtitle = page.subtitle.orEmpty(),
+                                        thumbnailUrl = page.thumbnailUrl,
+                                        trackCount = (page.songs as? UiState.Success)?.data?.size ?: 0,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             // Same rule for the artist page's subscribe circle:
                             // a channel subscription is the account's, so a
                             // guest is never shown the button.
@@ -5039,10 +5071,36 @@ private fun BitChordApp(
             val remote = target.browseId?.startsWith("local:") == false
             val pinnedPlaylists by AppSettings.pinnedPlaylists.collectAsStateWithLifecycle()
             val pinnableId = target.browseId?.takeIf { target.type == BrowseType.PLAYLIST }
+            val isUserOwnedTarget = target.type == BrowseType.PLAYLIST && (
+                (signedIn && pinnableId != null && ownedPlaylists[pinnableId] == true) ||
+                    pinnableId?.startsWith("local:") == true ||
+                    pinnableId?.startsWith("spotify:") == true
+                )
+            val showExternalPlaylistActions = target.type == BrowseType.PLAYLIST && pinnableId != null && !isUserOwnedTarget
             BrowseActionsSheet(
                 // The live answer, not the one the target was built with.
                 target = target.copy(playlist = playlist),
                 presentation = presentation,
+                isLiked = pinnableId != null && pinnableId in likedPlaylistIds,
+                onToggleLike = if (showExternalPlaylistActions) {
+                    { viewModel.toggleLikePlaylist(pinnableId!!) }
+                } else {
+                    null
+                },
+                isSaved = pinnableId != null && savedPlaylists.any { it.id == pinnableId },
+                onToggleSave = if (showExternalPlaylistActions) {
+                    {
+                        viewModel.toggleSavePlaylist(
+                            browseId = pinnableId!!,
+                            title = target.title,
+                            subtitle = target.subtitle,
+                            thumbnailUrl = target.thumbnailUrl,
+                            trackCount = target.songs.size,
+                        )
+                    }
+                } else {
+                    null
+                },
                 onRenameInSheet = {
                     browseRenameInSheet = true
                     browseMenuOrigin = null

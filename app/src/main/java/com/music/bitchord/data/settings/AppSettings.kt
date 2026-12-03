@@ -98,6 +98,14 @@ enum class DownloadQuality(
     ),
 }
 
+data class SavedPlaylistEntry(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val thumbnailUrl: String?,
+    val trackCount: Int = 0,
+)
+
 enum class ThemeMode(val label: String) {
     SYSTEM("System"), LIGHT("Light"), DARK("Dark"), DYNAMIC("Dynamic")
 }
@@ -415,6 +423,8 @@ object AppSettings {
     val themeMode = MutableStateFlow(ThemeMode.DARK)
     val allowLightTheme = MutableStateFlow(false)
     val showTimeOfDayMixes = MutableStateFlow(true)
+    val likedPlaylistIds = MutableStateFlow<Set<String>>(emptySet())
+    val savedPlaylists = MutableStateFlow<List<SavedPlaylistEntry>>(emptyList())
     val dynamicThemeVariant = MutableStateFlow("EMERALD_GLASS")
     val customDynamicColors = MutableStateFlow<List<Int>>(emptyList())
     val replayGlassTheme = MutableStateFlow("AUTO")
@@ -1049,6 +1059,32 @@ object AppSettings {
         playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
         allowLightTheme.value = prefs.getBoolean(KEY_ALLOW_LIGHT_THEME, false)
         showTimeOfDayMixes.value = prefs.getBoolean(KEY_SHOW_TIME_OF_DAY_MIXES, true)
+        likedPlaylistIds.value = prefs.getStringSet(KEY_LIKED_PLAYLIST_IDS, emptySet())?.toSet() ?: emptySet()
+        savedPlaylists.value = runCatching {
+            val raw = prefs.getString(KEY_SAVED_PLAYLISTS, null).orEmpty()
+            if (raw.isBlank()) {
+                emptyList()
+            } else {
+                val arr = org.json.JSONArray(raw)
+                buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val id = obj.optString("id")
+                        if (id.isNotBlank()) {
+                            add(
+                                SavedPlaylistEntry(
+                                    id = id,
+                                    title = obj.optString("title"),
+                                    subtitle = obj.optString("subtitle"),
+                                    thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
+                                    trackCount = obj.optInt("trackCount", 0),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
         val loadedTheme = runCatching {
             ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DARK")
         }.getOrDefault(ThemeMode.DARK)
@@ -1643,6 +1679,63 @@ object AppSettings {
     fun setShowTimeOfDayMixes(enabled: Boolean) {
         showTimeOfDayMixes.value = enabled
         prefs.edit().putBoolean(KEY_SHOW_TIME_OF_DAY_MIXES, enabled).apply()
+    }
+
+    fun toggleLikePlaylist(playlistId: String): Boolean {
+        val next = likedPlaylistIds.value.toMutableSet()
+        val nowLiked = if (playlistId in next) {
+            next.remove(playlistId)
+            false
+        } else {
+            next.add(playlistId)
+            true
+        }
+        likedPlaylistIds.value = next
+        prefs.edit().putStringSet(KEY_LIKED_PLAYLIST_IDS, next).apply()
+        return nowLiked
+    }
+
+    fun isPlaylistSaved(playlistId: String): Boolean =
+        savedPlaylists.value.any { it.id == playlistId }
+
+    fun savePlaylist(entry: SavedPlaylistEntry) {
+        if (savedPlaylists.value.any { it.id == entry.id }) return
+        val next = listOf(entry) + savedPlaylists.value
+        persistSavedPlaylists(next)
+    }
+
+    fun unsavePlaylist(playlistId: String) {
+        val next = savedPlaylists.value.filterNot { it.id == playlistId }
+        if (next.size != savedPlaylists.value.size) {
+            persistSavedPlaylists(next)
+        }
+    }
+
+    fun toggleSavePlaylist(entry: SavedPlaylistEntry): Boolean {
+        return if (isPlaylistSaved(entry.id)) {
+            unsavePlaylist(entry.id)
+            false
+        } else {
+            savePlaylist(entry)
+            true
+        }
+    }
+
+    private fun persistSavedPlaylists(list: List<SavedPlaylistEntry>) {
+        savedPlaylists.value = list
+        val arr = org.json.JSONArray()
+        list.forEach { item ->
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("id", item.id)
+                    put("title", item.title)
+                    put("subtitle", item.subtitle)
+                    put("thumbnailUrl", item.thumbnailUrl.orEmpty())
+                    put("trackCount", item.trackCount)
+                },
+            )
+        }
+        prefs.edit().putString(KEY_SAVED_PLAYLISTS, arr.toString()).apply()
     }
 
     fun setDynamicThemeVariant(variant: String) {
@@ -2857,6 +2950,8 @@ object AppSettings {
     private const val KEY_THEME = "theme_mode"
     private const val KEY_ALLOW_LIGHT_THEME = "allow_light_theme"
     private const val KEY_SHOW_TIME_OF_DAY_MIXES = "show_time_of_day_mixes"
+    private const val KEY_LIKED_PLAYLIST_IDS = "liked_playlist_ids"
+    private const val KEY_SAVED_PLAYLISTS = "saved_external_playlists"
     private const val KEY_DYNAMIC_THEME_VARIANT = "dynamic_theme_variant"
     private const val KEY_PLAYER_INTERFACE_STYLE = "player_interface_style"
     private const val KEY_PLAYER_COLOR_VARIANT = "player_color_variant"
