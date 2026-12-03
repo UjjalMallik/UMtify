@@ -435,12 +435,25 @@ class MainActivity : AppCompatActivity() {
             }
             val player = rememberPlayerState(controller)
             val dynamicVariant by AppSettings.dynamicThemeVariant.collectAsStateWithLifecycle()
+            val allowLightTheme by AppSettings.allowLightTheme.collectAsStateWithLifecycle()
             val variantColor = remember(dynamicVariant) { resolveVariantColor(dynamicVariant) }
-            val darkTheme = when (theme) {
-                ThemeMode.SYSTEM -> isSystemInDarkTheme()
-                ThemeMode.LIGHT -> false
-                ThemeMode.DARK -> true
-                ThemeMode.DYNAMIC -> isSystemInDarkTheme()
+            val darkTheme = when {
+                !allowLightTheme -> true
+                theme == ThemeMode.LIGHT -> false
+                theme == ThemeMode.DARK -> true
+                else -> !allowLightTheme
+            }
+            LaunchedEffect(allowLightTheme) {
+                androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
+                    if (allowLightTheme) androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO
+                    else androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES,
+                )
+                window.setBackgroundDrawable(
+                    android.graphics.drawable.ColorDrawable(
+                        if (allowLightTheme) android.graphics.Color.WHITE
+                        else android.graphics.Color.parseColor("#110E13"),
+                    ),
+                )
             }
             val dynamicScheme = if (theme == ThemeMode.DYNAMIC) {
                 if (variantColor != null) {
@@ -737,6 +750,7 @@ private fun BitChordApp(
     var editingPartyServer by remember { mutableStateOf(false) }
     var editingSignatureApi by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
+    var showHistoryDownloadsSheet by remember { mutableStateOf(false) }
     var focusErroredDownloads by remember { mutableStateOf(false) }
     val activeDownloads by com.music.bitchord.download.Downloads.active.collectAsStateWithLifecycle()
     val hasDownloadError = activeDownloads.values.any { it is com.music.bitchord.download.DownloadState.Failed }
@@ -2916,6 +2930,50 @@ private fun BitChordApp(
                             onRetry = viewModel::loadHistory,
                             contentPadding = listPadding,
                         )
+                        if (showHistoryDownloadsSheet) {
+                            ModalBottomSheet(
+                                onDismissRequest = { showHistoryDownloadsSheet = false },
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                                ) {
+                                    Text(
+                                        text = "Downloads · ${savedDownloads.size} songs downloaded",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Spacer(Modifier.height(12.dp))
+                                    if (activeDownloads.isEmpty() && savedDownloads.isEmpty()) {
+                                        Text(
+                                            text = "No downloads yet",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(bottom = 24.dp),
+                                        )
+                                    } else {
+                                        activeDownloads.entries
+                                            .sortedByDescending { it.value is com.music.bitchord.download.DownloadState.Failed }
+                                            .forEach { (videoId, dlState) ->
+                                                val isFailed = dlState is com.music.bitchord.download.DownloadState.Failed
+                                                val statusText = when (dlState) {
+                                                    is com.music.bitchord.download.DownloadState.Queued -> "Queued"
+                                                    is com.music.bitchord.download.DownloadState.Running -> "Downloading ${(dlState.fraction * 100).toInt()}%"
+                                                    is com.music.bitchord.download.DownloadState.Failed -> "Error: ${dlState.reason}"
+                                                }
+                                                Text(
+                                                    text = "$videoId — $statusText",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (isFailed) Color(0xFFFF4D4F) else MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.padding(vertical = 4.dp),
+                                                )
+                                            }
+                                        Spacer(Modifier.height(20.dp))
+                                    }
+                                }
+                            }
+                        }
                     } else if (key == "library_show_all") {
                         libraryShowAll?.let { shelf ->
                             LibraryGridPage(
@@ -4107,9 +4165,7 @@ private fun BitChordApp(
                                             },
                                         )
                                         .clickable {
-                                            scope.launch {
-                                                historyListState.animateScrollToItem(0)
-                                            }
+                                            showHistoryDownloadsSheet = true
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {

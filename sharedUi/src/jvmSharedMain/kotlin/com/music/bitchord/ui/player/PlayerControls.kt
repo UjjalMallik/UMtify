@@ -1472,64 +1472,74 @@ private fun PlayPausePill(
                 if (smoothProgress > 0.005f) {
                     val w = size.width
                     val h = size.height
-                    val fillEndX = w * smoothProgress
-                    val edgeFactor = sin(smoothProgress * PI.toFloat()).coerceAtLeast(0f)
-                    val amp = 5.dp.toPx() * edgeFactor
-                    val phase = wavePhase.floatValue * 2.4f
-                    val steps = 24
+                    val fillTopY = h * (1f - smoothProgress)
+                    val edgeFactor = sin(smoothProgress * PI.toFloat()).coerceIn(0.15f, 1f)
+                    val waveAmp = 4.5.dp.toPx() * edgeFactor
+                    val phase = wavePhase.floatValue * 2.6f
+                    val steps = 28
 
-                    fun buildWaveFillPath(phaseOffset: Float, ampScale: Float): Path {
+                    fun buildBottomUpWavePath(
+                        freq: Float,
+                        phaseVal: Float,
+                        ampScale: Float,
+                    ): Path {
                         val path = Path()
-                        path.moveTo(0f, 0f)
+                        path.moveTo(0f, h)
                         for (i in 0..steps) {
                             val t = i.toFloat() / steps
-                            val y = h * t
-                            val x = (fillEndX + sin(t * PI.toFloat() * 2.2f + phase + phaseOffset) * amp * ampScale)
-                                .coerceIn(0f, w)
+                            val x = w * t
+                            val y = (fillTopY + sin(t * PI.toFloat() * freq + phaseVal) * waveAmp * ampScale)
+                                .coerceIn(0f, h)
                             path.lineTo(x, y)
                         }
-                        path.lineTo(0f, h)
+                        path.lineTo(w, h)
                         path.close()
                         return path
                     }
 
-                    val backPath = buildWaveFillPath(phaseOffset = 0f, ampScale = 0.85f)
+                    val backPath = buildBottomUpWavePath(freq = 2.4f, phaseVal = -phase * 0.85f, ampScale = 0.8f)
                     drawPath(
                         path = backPath,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                tones.secondaryContainer.copy(alpha = 0.28f),
-                                tones.accent.copy(alpha = 0.16f),
+                                tones.secondaryContainer.copy(alpha = 0.24f),
+                                tones.accent.copy(alpha = 0.08f),
                             ),
+                            startY = fillTopY,
+                            endY = h,
                         ),
                     )
 
-                    val frontPath = buildWaveFillPath(phaseOffset = 1.35f, ampScale = 1.0f)
+                    val frontPath = buildBottomUpWavePath(freq = 2.0f, phaseVal = phase, ampScale = 1.0f)
                     drawPath(
                         path = frontPath,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                tones.accent.copy(alpha = 0.44f),
-                                tones.secondaryContainer.copy(alpha = 0.26f),
+                                tones.accent.copy(alpha = 0.34f),
+                                tones.secondaryContainer.copy(alpha = 0.16f),
+                                Color.White.copy(alpha = 0.07f),
                             ),
+                            startY = fillTopY,
+                            endY = h,
                         ),
                     )
 
-                    if (edgeFactor > 0.05f) {
+                    if (smoothProgress < 0.99f) {
                         val crestPath = Path()
                         for (i in 0..steps) {
                             val t = i.toFloat() / steps
-                            val y = h * t
-                            val x = (fillEndX + sin(t * PI.toFloat() * 2.2f + phase + 1.35f) * amp)
-                                .coerceIn(0f, w)
+                            val x = w * t
+                            val y = (fillTopY + sin(t * PI.toFloat() * 2.0f + phase) * waveAmp)
+                                .coerceIn(0f, h)
                             if (i == 0) crestPath.moveTo(x, y) else crestPath.lineTo(x, y)
                         }
                         drawPath(
                             path = crestPath,
-                            brush = Brush.verticalGradient(
+                            brush = Brush.horizontalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.55f),
-                                    tones.accent.copy(alpha = 0.85f),
+                                    tones.accent.copy(alpha = 0.55f),
+                                    Color.White.copy(alpha = 0.72f),
+                                    tones.secondaryContainer.copy(alpha = 0.65f),
                                 ),
                             ),
                             style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round),

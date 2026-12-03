@@ -412,7 +412,8 @@ object AppSettings {
     val equalizerPreset = MutableStateFlow(EqualizerPreset.FLAT)
 
     val playbackSpeed = MutableStateFlow(1.0f)
-    val themeMode = MutableStateFlow(ThemeMode.DYNAMIC)
+    val themeMode = MutableStateFlow(ThemeMode.DARK)
+    val allowLightTheme = MutableStateFlow(false)
     val dynamicThemeVariant = MutableStateFlow("EMERALD_GLASS")
     val customDynamicColors = MutableStateFlow<List<Int>>(emptyList())
     val replayGlassTheme = MutableStateFlow("AUTO")
@@ -1045,9 +1046,15 @@ object AppSettings {
         equalizerBands.value = readEqualizerBands()
         equalizerPreset.value = EqualizerPreset.matching(equalizerBands.value)
         playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
-        themeMode.value = runCatching {
-            ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DYNAMIC")
-        }.getOrDefault(ThemeMode.DYNAMIC)
+        allowLightTheme.value = prefs.getBoolean(KEY_ALLOW_LIGHT_THEME, false)
+        val loadedTheme = runCatching {
+            ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DARK")
+        }.getOrDefault(ThemeMode.DARK)
+        themeMode.value = if (!allowLightTheme.value && (loadedTheme == ThemeMode.SYSTEM || loadedTheme == ThemeMode.LIGHT)) {
+            ThemeMode.DARK
+        } else {
+            loadedTheme
+        }
         val savedDynamicVariant = prefs.getString(KEY_DYNAMIC_THEME_VARIANT, null)
         dynamicThemeVariant.value = if (savedDynamicVariant.isNullOrBlank() || savedDynamicVariant == "COVER_ART") {
             "EMERALD_GLASS"
@@ -1612,8 +1619,23 @@ object AppSettings {
     }
 
     fun setThemeMode(value: ThemeMode) {
-        themeMode.value = value
-        prefs.edit().putString(KEY_THEME, value.name).apply()
+        val resolved = if (!allowLightTheme.value && (value == ThemeMode.SYSTEM || value == ThemeMode.LIGHT)) {
+            ThemeMode.DARK
+        } else {
+            value
+        }
+        themeMode.value = resolved
+        prefs.edit().putString(KEY_THEME, resolved.name).apply()
+    }
+
+    fun setAllowLightTheme(enabled: Boolean) {
+        allowLightTheme.value = enabled
+        prefs.edit().putBoolean(KEY_ALLOW_LIGHT_THEME, enabled).apply()
+        if (enabled) {
+            setThemeMode(ThemeMode.LIGHT)
+        } else if (themeMode.value == ThemeMode.LIGHT || themeMode.value == ThemeMode.SYSTEM) {
+            setThemeMode(ThemeMode.DARK)
+        }
     }
 
     fun setDynamicThemeVariant(variant: String) {
@@ -2826,6 +2848,7 @@ object AppSettings {
     private const val KEY_EQ_BANDS = "equalizer_bands"
     private const val KEY_SPEED = "playback_speed"
     private const val KEY_THEME = "theme_mode"
+    private const val KEY_ALLOW_LIGHT_THEME = "allow_light_theme"
     private const val KEY_DYNAMIC_THEME_VARIANT = "dynamic_theme_variant"
     private const val KEY_PLAYER_INTERFACE_STYLE = "player_interface_style"
     private const val KEY_PLAYER_COLOR_VARIANT = "player_color_variant"

@@ -894,12 +894,14 @@ fun SettingsScreen(
             forceExpanded = searchQuery.isNotBlank(),
         ) {
             val themeTitle = stringResource(R.string.theme)
+            val allowLightTheme by AppSettings.allowLightTheme.collectAsStateWithLifecycle()
+            val visibleThemeModes = listOf(ThemeMode.DARK, ThemeMode.DYNAMIC)
             row(themeTitle, "dark mode", "light mode", "dynamic theme", "cover art") {
                 SettingsRow(icon = Icons.Rounded.Brightness4, title = themeTitle)
                 SegmentedControl(
-                    options = ThemeMode.entries.map { it.localizedLabel() },
-                    selectedIndex = ThemeMode.entries.indexOf(theme),
-                    onSelect = { AppSettings.setThemeMode(ThemeMode.entries[it]) },
+                    options = visibleThemeModes.map { it.localizedLabel() },
+                    selectedIndex = visibleThemeModes.indexOf(theme).coerceAtLeast(0),
+                    onSelect = { AppSettings.setThemeMode(visibleThemeModes[it]) },
                     modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
                 )
                 AnimatedVisibility(
@@ -916,6 +918,13 @@ fun SettingsScreen(
                         modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
                     )
                 }
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Brightness4,
+                    title = "Light mode",
+                    subtitle = "Off by default — enable to use light surfaces",
+                    checked = allowLightTheme,
+                    onCheckedChange = AppSettings::setAllowLightTheme,
+                )
             }
             val customFontTitle = stringResource(R.string.custom_font)
             row(customFontTitle, "font", "typeface", "ttf", "otf") {
