@@ -370,8 +370,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     listOfNotNull(topArtist, "sad heartbreak emotional songs").joinToString(" ")
                 com.music.bitchord.ui.screens.HomeMusicCategory.ROMANCE ->
                     listOfNotNull(topArtist, "romantic love songs").joinToString(" ")
-                com.music.bitchord.ui.screens.HomeMusicCategory.BENGALI_DESI ->
-                    "Bengali Bangla hits Coke Studio Rabindra"
                 else -> "${category.label} music songs"
             }
             val online: List<Song> = runCatching {

@@ -920,22 +920,6 @@ fun SettingsScreen(
                         modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
                     )
                 }
-                SettingsRow(
-                    icon = Icons.Rounded.Brightness4,
-                    title = "Light mode",
-                    subtitle = "Off by default — enable to use light surfaces",
-                    trailing = {
-                        Switch(
-                            checked = allowLightTheme,
-                            onCheckedChange = AppSettings::setAllowLightTheme,
-                            colors = SwitchDefaults.colors(
-                                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                checkedBorderColor = MaterialTheme.colorScheme.primary,
-                            ),
-                        )
-                    },
-                    onClick = { AppSettings.setAllowLightTheme(!allowLightTheme) },
-                )
                 val showTimeOfDayMixes by AppSettings.showTimeOfDayMixes.collectAsStateWithLifecycle()
                 SettingsRow(
                     icon = Icons.Rounded.Schedule,

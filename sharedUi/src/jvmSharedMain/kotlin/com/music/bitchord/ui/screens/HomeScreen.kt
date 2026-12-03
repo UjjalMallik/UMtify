@@ -408,6 +408,7 @@ fun HomeScreen(
                                 },
                             )
                         },
+                        showTimeOfDayMixes = showTimeOfDayMixes,
                     )
                     if (loadingMore) feedMoreSkeleton()
                 }
@@ -441,6 +442,7 @@ fun HomeScreen(
                                 },
                             )
                         },
+                        showTimeOfDayMixes = showTimeOfDayMixes,
                     )
                     if (loadingMore) feedMoreSkeleton()
                 }

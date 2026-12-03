@@ -21,7 +21,6 @@ enum class HomeMusicCategory(
     COMMUTE("commute", "Commute", "Roadtrips, Driving & On The Move"),
     SLEEP("sleep", "Sleep", "Ambient, Calm & Peaceful Night"),
     LATE_NIGHT("late_night", "Late Night", "Midnight Vibes, Atmospheric & Slowed"),
-    BENGALI_DESI("bengali_desi", "Bengali & Desi", "Bangla Hits, Rabindra, Coke Studio & Desi Soul"),
     PODCASTS("podcasts", "Podcasts", "Talks, Stories & Audio Shows"),
 }
 
@@ -167,7 +166,6 @@ object MoodFilterRules {
         HomeMusicCategory.COMMUTE -> commutePositive
         HomeMusicCategory.SLEEP -> sleepPositive
         HomeMusicCategory.LATE_NIGHT -> lateNightPositive
-        HomeMusicCategory.BENGALI_DESI -> bengaliDesiPositive
         HomeMusicCategory.PODCASTS -> podcastsPositive
     }
 
@@ -184,7 +182,6 @@ object MoodFilterRules {
         HomeMusicCategory.COMMUTE -> commuteNegative
         HomeMusicCategory.SLEEP -> sleepNegative
         HomeMusicCategory.LATE_NIGHT -> lateNightNegative
-        HomeMusicCategory.BENGALI_DESI -> emptyList()
         HomeMusicCategory.PODCASTS -> emptyList()
     }
 
