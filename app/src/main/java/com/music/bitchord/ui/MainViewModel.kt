@@ -1054,6 +1054,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (likeStatusOf(videoId) == LikeStatus.LIKE) LikeStatus.INDIFFERENT else LikeStatus.LIKE,
     )
 
+    private fun emitMessage(message: String) {
+        android.widget.Toast.makeText(getApplication(), message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     fun toggleLikePlaylist(playlistId: String) {
         val nowLiked = AppSettings.toggleLikePlaylist(playlistId)
         emitMessage(if (nowLiked) "Liked playlist" else "Removed like")
@@ -1079,11 +1083,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (items.any { it.browseId == browseId }) items
                 else listOf(
                     ShelfItem(
-                        browseId = browseId,
                         title = title,
                         subtitle = subtitle.ifBlank { text(R.string.playlist) },
                         thumbnailUrl = thumbnailUrl,
-                        type = BrowseType.PLAYLIST,
+                        videoId = null,
+                        browseId = browseId,
                     ),
                 ) + items
             } else {
@@ -2521,11 +2525,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val existingIds = existingShelf?.items?.mapTo(HashSet()) { it.browseId }.orEmpty()
                     val extraItems = savedEntries.filter { it.id !in existingIds }.map { entry ->
                         ShelfItem(
-                            browseId = entry.id,
                             title = entry.title,
                             subtitle = entry.subtitle.ifBlank { text(R.string.playlist) },
                             thumbnailUrl = entry.thumbnailUrl,
-                            type = BrowseType.PLAYLIST,
+                            videoId = null,
+                            browseId = entry.id,
                         )
                     }
                     val updatedShelves = when {
