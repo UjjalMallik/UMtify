@@ -4235,7 +4235,7 @@ fun NowPlayingScreen(
                     )
 
                     val playProgress = if (durationMs > 0L) {
-                        (scrub.shown(position.positionMs, durationMs).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        scrub.shown(position.positionMs, durationMs).coerceIn(0f, 1f)
                     } else {
                         0f
                     }

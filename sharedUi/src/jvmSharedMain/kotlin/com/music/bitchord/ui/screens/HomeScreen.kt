@@ -175,7 +175,22 @@ fun orderHomeShelvesStrictly(shelves: List<HomeShelf>): List<HomeShelf> {
     // The fixed order is the layout contract: "Because you play…" can never be
     // drawn above "Your Top Artists", whatever order the network happened to
     // deliver them in.
-    return recents + timeOfDay + topArtists + localBridge + others
+    val singleTimeOfDay = if (timeOfDay.size <= 1) {
+        timeOfDay
+    } else {
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val preferredKeyword = when (hour) {
+            in 5..11 -> "morning"
+            in 12..16 -> "afternoon"
+            in 17..20 -> "evening"
+            else -> "late night"
+        }
+        listOf(
+            timeOfDay.firstOrNull { it.title.contains(preferredKeyword, ignoreCase = true) }
+                ?: timeOfDay.last(),
+        )
+    }
+    return recents + singleTimeOfDay + topArtists + localBridge + others
 }
 
 private fun List<ShelfItem>.playingItemMatcher(song: Song?): (ShelfItem) -> Boolean {
