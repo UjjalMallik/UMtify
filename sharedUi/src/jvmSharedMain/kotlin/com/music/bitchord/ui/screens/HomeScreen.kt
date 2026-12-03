@@ -38,7 +38,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -49,6 +51,14 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.zIndex
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -223,9 +233,13 @@ fun HomeScreen(
     isPlaying: Boolean = false,
     onSearchClick: (() -> Unit)? = null,
     onListenTogetherClick: (() -> Unit)? = null,
+    onHistoryClick: (() -> Unit)? = null,
+    hasDownloadError: Boolean = false,
+    activeDownloadsCount: Int = 0,
     categories: List<HomeMusicCategory> = HomeMusicCategory.entries,
     selectedCategory: HomeMusicCategory = HomeMusicCategory.ALL,
     onCategorySelected: ((HomeMusicCategory) -> Unit)? = null,
+    onCategoryOrderChanged: ((List<HomeMusicCategory>) -> Unit)? = null,
     categorySongs: List<Song> = emptyList(),
     categoryLoading: Boolean = false,
     onPlayCategorySongs: ((List<Song>, Int, String) -> Unit)? = null,
@@ -265,7 +279,14 @@ fun HomeScreen(
         ) {
             if (title != null) {
                 item(key = "home-title", contentType = "header") {
-                    HomeTitle(title, wordmark, onListenTogetherClick)
+                    HomeTitle(
+                        title = title,
+                        wordmark = wordmark,
+                        onListenTogetherClick = onListenTogetherClick,
+                        onHistoryClick = onHistoryClick,
+                        hasDownloadError = hasDownloadError,
+                        activeDownloadsCount = activeDownloadsCount,
+                    )
                 }
             }
             if (!signedIn && onSignIn != null) {
@@ -279,6 +300,7 @@ fun HomeScreen(
                         categories = categories,
                         selectedCategory = selectedCategory,
                         onCategorySelected = onCategorySelected,
+                        onCategoryOrderChanged = onCategoryOrderChanged,
                     )
                 }
             }
@@ -1159,6 +1181,9 @@ private fun HomeTitle(
     title: String,
     wordmark: @Composable () -> Unit,
     onListenTogetherClick: (() -> Unit)? = null,
+    onHistoryClick: (() -> Unit)? = null,
+    hasDownloadError: Boolean = false,
+    activeDownloadsCount: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.padding(horizontal = PAGE_GUTTER).padding(top = 2.dp, bottom = 4.dp)) {
@@ -1176,22 +1201,77 @@ private fun HomeTitle(
             ) {
                 wordmark()
             }
-            if (onListenTogetherClick != null) {
+            if (onHistoryClick != null || onListenTogetherClick != null) {
                 Spacer(Modifier.weight(1f))
                 val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .liquidGlassCard(shape = CircleShape, isLight = isLight)
-                        .clickable(onClick = onListenTogetherClick),
-                    contentAlignment = Alignment.Center,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Groups,
-                        contentDescription = "Listen together",
-                        tint = if (isLight) Color(0xFF1E1E1E) else Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    if (onHistoryClick != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .liquidGlassCard(shape = CircleShape, isLight = isLight)
+                                .then(
+                                    if (hasDownloadError) {
+                                        Modifier.border(
+                                            width = 1.5.dp,
+                                            color = Color(0xFFFF4D4F),
+                                            shape = CircleShape,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .clickable(onClick = onHistoryClick),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (hasDownloadError) Icons.Rounded.ErrorOutline else Icons.Rounded.History,
+                                contentDescription = "History",
+                                tint = when {
+                                    hasDownloadError -> Color(0xFFFF4D4F)
+                                    isLight -> Color(0xFF1E1E1E)
+                                    else -> Color.White
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                            if (hasDownloadError) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .size(8.dp)
+                                        .background(Color(0xFFFF4D4F), CircleShape),
+                                )
+                            } else if (activeDownloadsCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .size(8.dp)
+                                        .background(MaterialTheme.colorScheme.primary, CircleShape),
+                                )
+                            }
+                        }
+                    }
+                    if (onListenTogetherClick != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .liquidGlassCard(shape = CircleShape, isLight = isLight)
+                                .clickable(onClick = onListenTogetherClick),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Groups,
+                                contentDescription = "Listen together",
+                                tint = if (isLight) Color(0xFF1E1E1E) else Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1979,19 +2059,29 @@ private fun HomeCategoryChipStrip(
     categories: List<HomeMusicCategory>,
     selectedCategory: HomeMusicCategory,
     onCategorySelected: (HomeMusicCategory) -> Unit,
+    onCategoryOrderChanged: ((List<HomeMusicCategory>) -> Unit)? = null,
 ) {
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val liveCategories = remember(categories) {
+        mutableStateListOf<HomeMusicCategory>().apply { addAll(categories) }
+    }
+    var draggedCategory by remember { mutableStateOf<HomeMusicCategory?>(null) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    val haptics = LocalHapticFeedback.current
+    val swapThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
+
     LazyRow(
         contentPadding = PaddingValues(horizontal = PAGE_GUTTER, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
         itemsIndexed(
-            items = categories,
+            items = liveCategories,
             key = { _, cat -> "home-cat-${cat.id}" },
             contentType = { _, _ -> "home-category-chip" },
-        ) { _, category ->
+        ) { index, category ->
             val selected = category == selectedCategory
+            val isDragged = draggedCategory == category
             val shape = RoundedCornerShape(percent = 50)
             val bgColor = if (selected) {
                 MaterialTheme.colorScheme.primary
@@ -2005,13 +2095,70 @@ private fun HomeCategoryChipStrip(
             } else {
                 MaterialTheme.colorScheme.onBackground
             }
+            val dragModifier = if (index >= 1 && onCategoryOrderChanged != null) {
+                Modifier
+                    .zIndex(if (isDragged) 10f else 0f)
+                    .graphicsLayer {
+                        translationX = if (isDragged) dragOffsetX else 0f
+                        scaleX = if (isDragged) 1.07f else 1f
+                        scaleY = if (isDragged) 1.07f else 1f
+                    }
+                    .pointerInput(category.name) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                draggedCategory = category
+                                dragOffsetX = 0f
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragOffsetX += dragAmount.x
+                                val currentIdx = liveCategories.indexOf(category)
+                                if (currentIdx >= 1) {
+                                    if (dragOffsetX > swapThresholdPx && currentIdx < liveCategories.lastIndex) {
+                                        val next = liveCategories[currentIdx + 1]
+                                        liveCategories[currentIdx + 1] = category
+                                        liveCategories[currentIdx] = next
+                                        dragOffsetX -= swapThresholdPx
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (dragOffsetX < -swapThresholdPx && currentIdx > 1) {
+                                        val prev = liveCategories[currentIdx - 1]
+                                        liveCategories[currentIdx - 1] = category
+                                        liveCategories[currentIdx] = prev
+                                        dragOffsetX += swapThresholdPx
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                draggedCategory = null
+                                dragOffsetX = 0f
+                                onCategoryOrderChanged(liveCategories.toList())
+                            },
+                            onDragCancel = {
+                                draggedCategory = null
+                                dragOffsetX = 0f
+                            },
+                        )
+                    }
+            } else {
+                Modifier
+            }
             Box(
-                modifier = Modifier
+                modifier = dragModifier
                     .clip(shape)
                     .background(bgColor)
                     .border(
-                        width = if (selected) 0.dp else 0.8.dp,
-                        color = if (selected) Color.Transparent else Color.White.copy(alpha = 0.14f),
+                        width = when {
+                            isDragged -> 1.5.dp
+                            selected -> 0.dp
+                            else -> 0.8.dp
+                        },
+                        color = when {
+                            isDragged -> MaterialTheme.colorScheme.primary
+                            selected -> Color.Transparent
+                            else -> Color.White.copy(alpha = 0.14f)
+                        },
                         shape = shape,
                     )
                     .clickable { onCategorySelected(category) }

@@ -1627,8 +1627,8 @@ fun NowPlayingScreen(
     val horizontalPad = 16.dp
     val targetCoverWidth = (minOf(windowWidth, PLAYER_MAX_WIDTH) - horizontalPad * 2).coerceAtLeast(240.dp)
     val remainingForControls = windowHeight - targetCoverWidth
-    val idealControlsHeight = 400.dp
-    val uiScale = (remainingForControls / idealControlsHeight).coerceIn(0.68f, 1.0f)
+    val idealControlsHeight = 420.dp
+    val uiScale = (remainingForControls / idealControlsHeight).coerceIn(0.74f, 1.14f)
 
     // The row both layouts end on: playback modes, queue, sleep timer and the
     // track menu, with the output and party line just beneath them. Hidden
@@ -2918,7 +2918,7 @@ fun NowPlayingScreen(
                     // keeps the cover from growing and shrinking as the figures
                     // arrive at the start of each track.
                     val showNerdStats by PlayerSettings.showNerdStats.collectAsStateWithLifecycle()
-                    val statsTitleGap = (6.dp * uiScale).coerceIn(4.dp, 7.dp)
+                    val statsTitleGap = 6.dp
                     val statsSlot = if (showNerdStats) NERD_STATS_BADGE_HEIGHT + statsTitleGap else 0.dp
                     // Height the artwork block below turns out not to need, spent by the
                     // controls at the foot of the screen. Filled in from inside the box,
@@ -2980,8 +2980,7 @@ fun NowPlayingScreen(
                         val finalSquareSize = minOf(fullSquareSize, availableCoverHeight).coerceAtLeast(THUMB_SIZE)
                         val coverWidth = finalSquareSize
                         val coverHeight = finalSquareSize
-                        val coverToPillOrTitleGap = (maxHeight - coverHeight - HEADER_HEIGHT - statsSlot)
-                            .coerceAtLeast(minCoverToControlsGap)
+                        val coverToPillOrTitleGap = 10.dp
                         val fullArt = coverHeight
                         // What's left over once the sleeve, the gap and the credits have
                         // had theirs. A few dp on a phone; the better part of a

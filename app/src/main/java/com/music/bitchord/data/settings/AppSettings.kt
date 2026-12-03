@@ -255,6 +255,8 @@ object AppSettings {
      */
     val offlineModeEnabled = MutableStateFlow(false)
     val isOfflineMode: StateFlow<Boolean> get() = offlineModeEnabled
+    val isManualOfflineMode = MutableStateFlow(false)
+    val customHomeCategoryOrder = MutableStateFlow<List<String>>(emptyList())
 
     /**
      * Whether the app should keep off the network right now — asked for with
@@ -1133,6 +1135,11 @@ object AppSettings {
         audioCacheLimitBytes.value = clampCacheLimit(prefs.getLong(KEY_CACHE_LIMIT, DEFAULT_CACHE_LIMIT_BYTES))
         showCacheFolder.value = prefs.getBoolean(KEY_SHOW_CACHE_FOLDER, true)
         offlineModeEnabled.value = prefs.getBoolean(KEY_OFFLINE_MODE, false)
+        isManualOfflineMode.value = prefs.getBoolean(KEY_MANUAL_OFFLINE_MODE, false)
+        customHomeCategoryOrder.value = prefs.getString(KEY_CUSTOM_HOME_CATEGORY_ORDER, "")
+            ?.split(",")
+            ?.filter { it.isNotBlank() }
+            ?: emptyList()
         listenBrainzEnabled.value = prefs.getBoolean(KEY_LISTENBRAINZ_ENABLED, false)
         listenBrainzToken.value = prefs.getString(KEY_LISTENBRAINZ_TOKEN, "").orEmpty()
         listenBrainzPrimaryArtistOnly.value = prefs.getBoolean(KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY, false)
@@ -1287,9 +1294,7 @@ object AppSettings {
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 
             internetAvailable.value = available
-            if (!available) {
-                setOfflineModeEnabled(true)
-            }
+            applyAutoNetworkOfflineState(available)
 
             val isMetered = runCatching {
                 if (manager.activeNetwork == null) null else manager.isActiveNetworkMetered
@@ -1313,12 +1318,12 @@ object AppSettings {
                     override fun onAvailable(network: Network) = refresh(null)
                     override fun onLost(network: Network) {
                         internetAvailable.value = false
-                        setOfflineModeEnabled(true)
+                        applyAutoNetworkOfflineState(false)
                         refresh(null)
                     }
                     override fun onUnavailable() {
                         internetAvailable.value = false
-                        setOfflineModeEnabled(true)
+                        applyAutoNetworkOfflineState(false)
                         refresh(null)
                     }
                     override fun onCapabilitiesChanged(
@@ -2116,16 +2121,41 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_SHOW_CACHE_FOLDER, value).apply()
     }
 
-    fun setOfflineModeEnabled(value: Boolean) {
-        val changed = offlineModeEnabled.value != value
-        offlineModeEnabled.value = value
-        prefs.edit().putBoolean(KEY_OFFLINE_MODE, value).apply()
-        if (changed && !value) {
+    fun setManualOfflineMode(enabled: Boolean) {
+        isManualOfflineMode.value = enabled
+        prefs.edit().putBoolean(KEY_MANUAL_OFFLINE_MODE, enabled).apply()
+        val changed = offlineModeEnabled.value != enabled
+        offlineModeEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_OFFLINE_MODE, enabled).apply()
+        if (changed && !enabled) {
             com.music.bitchord.data.Http.evictIdleConnections()
         }
     }
 
-    fun setIsOfflineMode(value: Boolean) = setOfflineModeEnabled(value)
+    fun applyAutoNetworkOfflineState(hasInternet: Boolean) {
+        if (!hasInternet) {
+            if (!offlineModeEnabled.value) {
+                offlineModeEnabled.value = true
+                prefs.edit().putBoolean(KEY_OFFLINE_MODE, true).apply()
+            }
+        } else if (!isManualOfflineMode.value) {
+            val changed = offlineModeEnabled.value
+            if (changed) {
+                offlineModeEnabled.value = false
+                prefs.edit().putBoolean(KEY_OFFLINE_MODE, false).apply()
+                com.music.bitchord.data.Http.evictIdleConnections()
+            }
+        }
+    }
+
+    fun setOfflineModeEnabled(value: Boolean) = setManualOfflineMode(value)
+
+    fun setIsOfflineMode(value: Boolean) = setManualOfflineMode(value)
+
+    fun saveCustomHomeCategoryOrder(order: List<String>) {
+        customHomeCategoryOrder.value = order
+        prefs.edit().putString(KEY_CUSTOM_HOME_CATEGORY_ORDER, order.joinToString(",")).apply()
+    }
 
     fun setSpotifySpdcToken(value: String) {
         spotifySpdcToken.value = value
@@ -2861,6 +2891,8 @@ object AppSettings {
     private const val KEY_FILTER_NON_MUSIC_AUDIO = "filter_non_music_audio"
     private const val KEY_SHOW_CACHE_FOLDER = "show_cache_folder"
     private const val KEY_OFFLINE_MODE = "offline_mode_enabled"
+    private const val KEY_MANUAL_OFFLINE_MODE = "manual_offline_mode"
+    private const val KEY_CUSTOM_HOME_CATEGORY_ORDER = "custom_home_category_order"
     private const val KEY_LOCAL_MUSIC_SORT = "local_music_sort"
     private const val KEY_DOWNLOADED_MUSIC_SORT = "downloaded_music_sort"
     private const val KEY_LIBRARY_SORT = "library_sort"

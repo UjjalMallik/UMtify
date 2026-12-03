@@ -836,8 +836,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val library: StateFlow<UiState<LibraryPage>> = _library.asStateFlow()
 
     val rankedHomeCategories: StateFlow<List<com.music.bitchord.ui.screens.HomeMusicCategory>> =
-        combine(AppSettings.homeCategoryAffinity, _library, _history) { affinity, lib, hist ->
-            runCatching {
+        combine(
+            AppSettings.homeCategoryAffinity,
+            AppSettings.customHomeCategoryOrder,
+            _library,
+            _history,
+        ) { affinity, customOrder, lib, hist ->
+            val ranked = runCatching {
                 val likedTexts = (lib as? UiState.Success)?.data?.likedSongs.orEmpty()
                     .take(80)
                     .map { "${it.title} ${it.artist}" }
@@ -851,12 +856,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     currentHour = hour,
                 )
             }.getOrDefault(com.music.bitchord.ui.screens.HomeMusicCategory.entries)
+            if (customOrder.isEmpty()) {
+                ranked
+            } else {
+                val byName = com.music.bitchord.ui.screens.HomeMusicCategory.entries.associateBy { it.name }
+                val ordered = customOrder.mapNotNull { byName[it] }
+                    .filter { it != com.music.bitchord.ui.screens.HomeMusicCategory.ALL }
+                val remaining = ranked.filter {
+                    it != com.music.bitchord.ui.screens.HomeMusicCategory.ALL && it !in ordered
+                }
+                listOf(com.music.bitchord.ui.screens.HomeMusicCategory.ALL) + ordered + remaining
+            }
         }.flowOn(Dispatchers.Default)
             .stateIn(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(5_000),
                 com.music.bitchord.ui.screens.HomeMusicCategory.entries,
             )
+
+    fun saveCustomHomeCategoryOrder(order: List<String>) {
+        AppSettings.saveCustomHomeCategoryOrder(order)
+    }
 
     /** In-memory cache is partitioned by account and profile; it is never shared. */
     private data class ListenerSnapshot(

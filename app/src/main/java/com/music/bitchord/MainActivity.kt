@@ -733,6 +733,12 @@ private fun BitChordApp(
     var editingPartyServer by remember { mutableStateOf(false) }
     var editingSignatureApi by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
+    var focusErroredDownloads by remember { mutableStateOf(false) }
+    val activeDownloads by com.music.bitchord.download.Downloads.active.collectAsStateWithLifecycle()
+    val hasDownloadError = activeDownloads.values.any { it is com.music.bitchord.download.DownloadState.Failed }
+    val activeDownloadsCount = activeDownloads.values.count {
+        it is com.music.bitchord.download.DownloadState.Queued || it is com.music.bitchord.download.DownloadState.Running
+    }
     // A Library shelf's "Show all" — the shelf it was opened from, so its own
     // cards can be laid out again as a full-screen grid. See [LibraryGridPage].
     var libraryShowAll by remember { mutableStateOf<HomeShelf?>(null) }
@@ -2896,6 +2902,8 @@ private fun BitChordApp(
                             listState = historyListState,
                             currentSong = player.song,
                             isPlaying = player.isPlaying,
+                            activeDownloads = activeDownloads,
+                            focusErroredDownloads = focusErroredDownloads,
                             onSongClick = { songs, index ->
                                 playFrom(songs, index, QueueSource(historyLabel, PlaybackSourceType.HISTORY))
                             },
@@ -3394,11 +3402,21 @@ private fun BitChordApp(
                                     loadingMore = homeLoadingMore,
                                     recentlyPlayedLoading = homeRecentlyPlayedLoading,
                                     onSearchClick = { onTabSelected(TAB_SEARCH) },
+                                    onHistoryClick = {
+                                        focusErroredDownloads = hasDownloadError
+                                        showHistory = true
+                                        viewModel.loadHistory()
+                                    },
+                                    hasDownloadError = hasDownloadError,
+                                    activeDownloadsCount = activeDownloadsCount,
                                     onListenTogetherClick = {
                                         settingsSubScreen = "listen_together"
                                         showListenTogether = true
                                     },
                                     categories = viewModel.rankedHomeCategories.collectAsStateWithLifecycle().value,
+                                    onCategoryOrderChanged = { order ->
+                                        viewModel.saveCustomHomeCategoryOrder(order.map { it.name })
+                                    },
                                     selectedCategory = viewModel.selectedHomeCategory.collectAsStateWithLifecycle().value,
                                     onCategorySelected = viewModel::selectHomeCategory,
                                     categorySongs = viewModel.homeCategorySongs.collectAsStateWithLifecycle().value,
@@ -4066,25 +4084,6 @@ private fun BitChordApp(
                             }
                         }
                         if (!showSettings && !showAccountScrobbling) {
-                            // Left of the account photo, and only on Library itself:
-                            // a history is a record of what was played, which reads
-                            // as that tab's business rather than every tab's.
-                            if (!showHistory && !showReplay && !showDiscord && libraryShowAll == null &&
-                                detail == null && selectedTab == TAB_LIBRARY
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        showHistory = true
-                                        viewModel.loadHistory()
-                                    },
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.History,
-                                        contentDescription = stringResource(R.string.listening_history),
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                }
-                            }
                             // Left of the account photo, and only on a Library
                             // "Show all" grid — the same control the Downloads
                             // folder offers (see `LocalSearchField`), adapted to
