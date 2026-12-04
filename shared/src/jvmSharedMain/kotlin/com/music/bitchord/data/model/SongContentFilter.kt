@@ -114,4 +114,12 @@ object SongContentFilter {
             .lastOrNull { parseDurationSeconds(it) != null }
         return !isBlockedShortOrTeaser(item.title, rawDuration, null)
     }
+
+    fun isAllowed(item: BrowseItem): Boolean {
+        val rawDuration = item.subtitle
+            .split(" • ", " · ")
+            .map(String::trim)
+            .lastOrNull { parseDurationSeconds(it) != null }
+        return !isBlockedShortOrTeaser(item.title, rawDuration, null)
+    }
 }
