@@ -56,6 +56,7 @@ import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.model.SongMenu
 import com.music.bitchord.data.model.SubscriptionState
 import com.music.bitchord.data.model.UiState
@@ -139,7 +140,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val signedIn: StateFlow<Boolean> = _signedIn.asStateFlow()
 
     private val _home = MutableStateFlow<UiState<List<HomeShelf>>>(
-        HomeCache.load(app)?.takeIf { it.isNotEmpty() }?.let { UiState.Success(it) } ?: UiState.Loading
+        HomeCache.load(app)?.filterValidDurationShelves()?.takeIf { it.isNotEmpty() }?.let { UiState.Success(it) } ?: UiState.Loading
     )
     val home: StateFlow<UiState<List<HomeShelf>>> = _home.asStateFlow()
 
@@ -160,7 +161,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun readOfflineHome(): OfflineHome = withContext(Dispatchers.IO) {
         val context = getApplication<Application>()
         val rawDownloads = runCatching { Downloads.getDownloadedSongs(context) }.getOrDefault(emptyList())
-            .filter { it.videoId.isNotBlank() }
+            .filter { it.videoId.isNotBlank() && SongContentFilter.isAllowed(it) }
         val downloads = rawDownloads.distinctBy { song ->
             val tKey = (song.title.orEmpty().trim().lowercase() + "|" + song.artist.orEmpty().trim().lowercase()).takeIf { it != "|" }
             val fName = song.localUri?.substringAfterLast('/')?.substringAfterLast('%')?.lowercase()
@@ -168,12 +169,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             realId ?: (tKey ?: (fName ?: song.videoId))
         }
         val cached = runCatching { AudioCache.cachedSongs().map { it.song } }.getOrDefault(emptyList())
-            .filter { it.videoId.isNotBlank() }
+            .filter { it.videoId.isNotBlank() && SongContentFilter.isAllowed(it) }
         // Unpermitted is not the same as empty, but offline the page has no
         // way to ask for it politely; the folder still can when opened.
         val local = if (LocalMediaRepository.hasStoragePermission(context) || LocalMediaRepository.hasCustomFolders()) {
             runCatching { LocalMediaRepository.getLocalMusic(context) }.getOrDefault(emptyList())
-                .filter { it.videoId.isNotBlank() }
+                .filter { it.videoId.isNotBlank() && SongContentFilter.isAllowed(it) }
         } else {
             emptyList()
         }
@@ -2047,8 +2048,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     YtMusicRepository.moodGenreShelves(item.browseId, item.params).getOrNull()
                 }.getOrNull()
 
-                if (!primaryResult.isNullOrEmpty()) {
-                    _moodGenreShelves.value = UiState.Success(primaryResult)
+                val primaryFiltered = primaryResult?.filterValidDurationShelves()
+                if (!primaryFiltered.isNullOrEmpty()) {
+                    _moodGenreShelves.value = UiState.Success(primaryFiltered)
                     return@launch
                 }
             }
@@ -2247,8 +2249,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
 
-                if (fallbackShelves.isNotEmpty()) {
-                    _moodGenreShelves.value = UiState.Success(fallbackShelves)
+                val filteredFallback = fallbackShelves.filterValidDurationShelves()
+                if (filteredFallback.isNotEmpty()) {
+                    _moodGenreShelves.value = UiState.Success(filteredFallback)
                 } else {
                     _moodGenreShelves.value = UiState.Error(text(R.string.nothing_to_explore))
                 }
@@ -2412,6 +2415,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun isCurrentHomeLoad(identity: String?, generation: Long) =
         identity == listenerKey() && generation == homeLoadGeneration.get()
 
+    private fun List<Song>.filterValidDuration(): List<Song> =
+        filter { SongContentFilter.isAllowed(it) }
+
+    private fun List<HomeShelf>.filterValidDurationShelves(): List<HomeShelf> =
+        mapNotNull { shelf ->
+            val filtered = shelf.items.filter { SongContentFilter.isAllowed(it) }
+            if (filtered.isEmpty()) null else shelf.copy(items = filtered)
+        }
+
+    private fun List<SearchResult>.filterValidDurationResults(): List<SearchResult> =
+        filter { row ->
+            when (row) {
+                is SearchResult.TopTrack -> SongContentFilter.isAllowed(row.song)
+                is SearchResult.Track -> SongContentFilter.isAllowed(row.song)
+                is SearchResult.Browse -> SongContentFilter.isAllowed(row.item)
+            }
+        }
+
     private fun injectSmartShelves(shelves: List<HomeShelf>): List<HomeShelf> {
         val smartShelves = com.music.bitchord.playback.smart.RecommendationEngine.getSmartShelves(getApplication())
         val combined = shelves.toMutableList()
@@ -2421,7 +2442,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 combined.add(shelf)
             }
         }
-        return com.music.bitchord.ui.screens.orderHomeShelvesStrictly(combined)
+        return com.music.bitchord.ui.screens.orderHomeShelvesStrictly(combined.filterValidDurationShelves())
     }
 
     private fun publishHomeShelves(shelves: List<HomeShelf>, prepend: Boolean = false) {
@@ -2490,7 +2511,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             YtMusicRepository.moreHome(token).onSuccess { feed ->
                 if (identity == listenerKey()) {
                     val existing = (_home.value as? UiState.Success)?.data ?: emptyList()
-                    val added = feed.shelves.withoutRepeatsOf(existing)
+                    val added = feed.shelves.filterValidDurationShelves().withoutRepeatsOf(existing)
                         .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
                     // A page with nothing new signals the feed has looped back on
                     // itself rather than run dry with a token still attached —
@@ -2592,8 +2613,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val next = YtMusicRepository.history().fold(
                 onSuccess = { songs ->
-                    if (songs.isEmpty()) UiState.Error(text(R.string.history_empty))
-                    else UiState.Success(songs)
+                    val validSongs = songs.filterValidDuration()
+                    if (validSongs.isEmpty()) UiState.Error(text(R.string.history_empty))
+                    else UiState.Success(validSongs)
                 },
                 onFailure = { UiState.Error(it.friendly()) },
             )
@@ -2844,7 +2866,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val merged = buildList {
                 val longest = perSource.maxOfOrNull { it.size } ?: 0
                 for (i in 0 until longest) perSource.forEach { rows -> rows.getOrNull(i)?.let(::add) }
-            }
+            }.filterValidDuration()
             _addonResults.value = UiState.Success(merged)
         }
     }
@@ -3048,7 +3070,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (stillCurrent) {
                 next.onSuccess { page ->
                     val current = (_results.value as? UiState.Success)?.data.orEmpty()
-                    val merged = (current + page.rows).distinctBy(::searchResultKey)
+                    val merged = (current + page.rows.filterValidDurationResults()).distinctBy(::searchResultKey)
                     searchCache.put(session.key, SearchCacheEntry(merged, page.continuation))
                     searchSession = session.copy(continuation = page.continuation)
                     _results.value = UiState.Success(merged)
@@ -3133,6 +3155,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _typeaheadResults.value = runCatching { offlineGroups(input) }
                         .getOrDefault(emptyList())
                         .flatMap { it.songs }
+                        .filterValidDuration()
                         .distinctBy { it.videoId }
                         .take(TYPEAHEAD_MAX_RESULTS)
                         .map { SearchResult.Track(it) }
@@ -3145,7 +3168,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@collectLatest
                 }
                 // Cap results so the dropdown doesn't grow unbounded.
-                _typeaheadResults.value = result?.rows.orEmpty().take(TYPEAHEAD_MAX_RESULTS)
+                _typeaheadResults.value = result?.rows.orEmpty()
+                    .filterValidDurationResults()
+                    .take(TYPEAHEAD_MAX_RESULTS)
             }
     }
 
@@ -3155,7 +3180,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         key: String,
         requestId: Long,
     ): UiState<List<SearchResult>> {
-        val rows = page.rows
+        val rows = page.rows.filterValidDurationResults()
         if (rows.isEmpty()) return UiState.Error(text(R.string.no_results))
         searchCache.put(key, SearchCacheEntry(rows, page.continuation))
         searchSession = SearchSession(key, requestId, _filter.value, page.continuation)
@@ -3211,7 +3236,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val above = mutableListOf<SearchResult>()
         val below = mutableListOf<SearchResult>()
         answers.forEach { (source, job) ->
-            val rows = job.await().map { SearchResult.Track(it) }
+            val rows = job.await().filterValidDuration().map { SearchResult.Track(it) }
             val rank = active.indexOfFirst { it.configId == source.configId }
             if (rank in 0 until youtubeRank) above += rows else below += rows
         }
@@ -3492,10 +3517,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             if (!page.name.isNullOrBlank() && !page.thumbnailUrl.isNullOrBlank()) {
                                 com.music.bitchord.data.ArtistAvatarCache.put(page.name, page.thumbnailUrl, browseId)
                             }
-                            if (page.songs.isEmpty()) {
+                            val validSongs = page.songs.filterValidDuration()
+                            if (validSongs.isEmpty()) {
                                 UiState.Error(text(R.string.no_tracks_here))
                             } else {
-                                UiState.Success(page.songs.withArtwork(thumbnailUrl ?: artwork))
+                                UiState.Success(validSongs.withArtwork(thumbnailUrl ?: artwork))
                             }
                         },
                         onFailure = { UiState.Error(it.friendly()) },
@@ -3526,13 +3552,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 if (thumbnailUrl == null) artwork = header.thumbnailUrl
                             }
                             description = page.description
-                            if (page.songs.isEmpty()) {
+                            val validSongs = page.songs.filterValidDuration()
+                            if (validSongs.isEmpty()) {
                                 UiState.Error(text(R.string.no_tracks_here))
                             } else {
                                 more = page.continuation
-                                suggested = page.suggested.withArtwork(thumbnailUrl ?: artwork)
+                                suggested = page.suggested.filterValidDuration().withArtwork(thumbnailUrl ?: artwork)
                                 library = page.library
-                                UiState.Success(page.songs.withArtwork(thumbnailUrl ?: artwork))
+                                UiState.Success(validSongs.withArtwork(thumbnailUrl ?: artwork))
                             }
                         },
                         onFailure = { UiState.Error(it.friendly()) },
@@ -3661,12 +3688,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun openLocalGroup(group: LocalGroup) {
         if (_detailStack.value.lastOrNull()?.browseId == group.browseId) return
+        val validSongs = group.songs.filterValidDuration()
         _detailStack.value += DetailPage(
             browseId = group.browseId,
             title = group.title,
             subtitle = group.subtitle,
             thumbnailUrl = group.thumbnailUrl,
-            songs = if (group.songs.isEmpty()) UiState.Error(text(R.string.no_tracks_here)) else UiState.Success(group.songs),
+            songs = if (validSongs.isEmpty()) UiState.Error(text(R.string.no_tracks_here)) else UiState.Success(validSongs),
             type = group.type,
         )
     }
@@ -3697,7 +3725,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (songs.isEmpty()) UiState.Error(empty()) else UiState.Success(songs)
 
         com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(browseId)?.let { playlist ->
-            return nonEmpty(playlist.songs) { text(R.string.spotify_import_empty_playlist) }
+            return nonEmpty(playlist.songs.filterValidDuration()) { text(R.string.spotify_import_empty_playlist) }
         }
         remoteLibrary(browseId)?.let { return remoteSongsState(it) }
         LocalGroups.folderOf(browseId)?.let { folderId ->
@@ -3715,6 +3743,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 nonEmpty(downloadedPlaylist(browseId)) { text(R.string.downloaded_playlist_empty) }
             browseId == "local:downloads" -> {
                 val songs = runCatching { Downloads.getDownloadedSongs(context) }.getOrDefault(emptyList())
+                    .filterValidDuration()
                     .distinctBy { song ->
                         val tKey = (song.title.orEmpty().trim().lowercase() + "|" + song.artist.orEmpty().trim().lowercase()).takeIf { it != "|" }
                         val fName = song.localUri?.substringAfterLast('/')?.substringAfterLast('%')?.lowercase()
@@ -3731,6 +3760,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     UiState.Error(text(R.string.storage_required_read))
                 } else {
                     val songs = runCatching { LocalMediaRepository.getLocalMusic(context) }.getOrDefault(emptyList())
+                        .filterValidDuration()
                     nonEmpty(songs) { text(R.string.no_local_audio_found) }
                 }
             }
@@ -3822,6 +3852,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val existing = (current.songs as? UiState.Success)?.data ?: return@map current
                     val known = existing.mapTo(HashSet()) { it.contextEntryKey() }
                     val added = fetched.songs
+                        .filterValidDuration()
                         .filter { known.add(it.contextEntryKey()) }
                         .withArtwork(artworkFallback)
                     val knownVideoIds = (existing + added).mapTo(HashSet()) { it.videoId }
@@ -3831,6 +3862,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // rather than folded into [known].
                     val knownSuggested = current.suggestedSongs.mapTo(HashSet()) { it.videoId }
                     val addedSuggested = fetched.suggested
+                        .filterValidDuration()
                         .filter { it.videoId !in knownVideoIds && knownSuggested.add(it.videoId) }
                         .withArtwork(artworkFallback)
                     if (added.isEmpty() && addedSuggested.isEmpty()) return@map current

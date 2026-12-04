@@ -81,6 +81,7 @@ import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.playback.autoplaySectionStart
 import kotlin.math.abs
@@ -203,13 +204,18 @@ internal fun splitQueue(queue: List<Song>, currentIndex: Int, showHistory: Boole
     val context = ArrayList<QueueTrack>()
     val autoplay = ArrayList<QueueTrack>()
     for (index in currentIndex + 1 until queue.size) {
+        if (!SongContentFilter.isAllowed(queue[index])) continue
         when (queue[index].queueTier) {
             QueueTier.USER_QUEUE -> user += track(index, "user")
             QueueTier.CONTEXT -> context += track(index, "context")
             QueueTier.AUTOPLAY -> autoplay += track(index, "autoplay")
         }
     }
-    val history = if (showHistory) (0 until currentIndex).map { track(it, "history") } else emptyList()
+    val history = if (showHistory) {
+        (0 until currentIndex)
+            .filter { SongContentFilter.isAllowed(queue[it]) }
+            .map { track(it, "history") }
+    } else emptyList()
     return QueueTracks(track(currentIndex, "np"), user, context, autoplay, history)
 }
 

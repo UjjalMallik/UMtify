@@ -2,13 +2,27 @@ package com.music.bitchord.data.model
 
 import java.util.Locale
 
+const val MIN_VALID_SONG_DURATION_MS = 30_000L
+
+/**
+ * Strictly rejects any track shorter than 30 seconds when a positive duration is known,
+ * checking both millisecond values (`< 30_000L`) and accidental seconds-only values (`< 30`).
+ */
+fun isValidSongDuration(durationMs: Long?): Boolean {
+    if (durationMs != null && durationMs > 0L && durationMs < MIN_VALID_SONG_DURATION_MS) {
+        return false
+    }
+    return true
+}
+
 /**
  * Shared duration and teaser/trailer filter applied consistently across online catalogs
  * (Search, Home, Explore, Artist pages, Up Next/AutoPlay) and offline/cached libraries.
  */
 object SongContentFilter {
 
-    const val MIN_DURATION_MS = 30_000L
+    const val MIN_VALID_SONG_DURATION_MS = com.music.bitchord.data.model.MIN_VALID_SONG_DURATION_MS
+    const val MIN_DURATION_MS = MIN_VALID_SONG_DURATION_MS
     const val MIN_DURATION_SEC = 30
     const val TEASER_MAX_DURATION_SEC = 80
 
@@ -17,10 +31,16 @@ object SongContentFilter {
         RegexOption.IGNORE_CASE,
     )
 
+    private val COLON_WHITESPACE_REGEX = Regex("""\s*:\s*""")
     private val DURATION_MM_SS_REGEX = Regex("""^\d+:\d{2}(?::\d{2})?$""")
     private val MIN_PART_REGEX = Regex("""(\d+)\s*(?:hr|hours?|min|mins?|minutes?)\b""", RegexOption.IGNORE_CASE)
     private val SEC_PART_REGEX = Regex("""(\d+)\s*(?:sec|secs?|seconds?)\b""", RegexOption.IGNORE_CASE)
     private val HR_PART_REGEX = Regex("""(\d+)\s*(?:hr|hours?)\b""", RegexOption.IGNORE_CASE)
+
+    fun isValidSongDuration(durationMs: Long?): Boolean =
+        com.music.bitchord.data.model.isValidSongDuration(durationMs)
+
+    fun isValidSongDuration(song: Song): Boolean = isAllowed(song)
 
     /**
      * Parses duration text ("0:24", "1:15:00", "45 sec", "1 min 12 sec") into total seconds.
@@ -28,8 +48,9 @@ object SongContentFilter {
     fun parseDurationSeconds(durationText: String?): Int? {
         if (durationText.isNullOrBlank()) return null
         val trimmed = durationText.trim()
-        if (trimmed.matches(DURATION_MM_SS_REGEX)) {
-            val parts = trimmed.split(':')
+        val colonNormalized = trimmed.replace(COLON_WHITESPACE_REGEX, ":")
+        if (colonNormalized.matches(DURATION_MM_SS_REGEX)) {
+            val parts = colonNormalized.split(':')
             return when (parts.size) {
                 2 -> {
                     val m = parts[0].toIntOrNull() ?: return null
@@ -75,7 +96,7 @@ object SongContentFilter {
             ?: durationText?.let(::parseDurationSeconds)?.takeIf { it > 0 }?.times(1000L)
             ?: return false
 
-        if (ms < MIN_DURATION_MS) return true
+        if (!isValidSongDuration(ms)) return true
         if (ms < TEASER_MAX_DURATION_SEC * 1000L && hasTeaserKeyword(title)) return true
         return false
     }

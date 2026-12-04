@@ -3,6 +3,7 @@ package com.music.bitchord.playback
 import com.music.bitchord.data.model.PlaybackSourceType
 import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.SongContentFilter
 import java.util.UUID
 
 /**
@@ -61,7 +62,7 @@ object QueueTimeline {
     private fun upcomingUserQueue(timeline: List<Song>, currentIndex: Int): List<Song> =
         if (currentIndex in timeline.indices) {
             timeline.subList(currentIndex + 1, timeline.size)
-                .filter { it.queueTier == QueueTier.USER_QUEUE }
+                .filter { it.queueTier == QueueTier.USER_QUEUE && SongContentFilter.isAllowed(it) }
         } else {
             emptyList()
         }
@@ -88,10 +89,18 @@ object QueueTimeline {
     ): ContextQueueResult {
         if (newContextSongs.isEmpty()) return ContextQueueResult(emptyList(), 0)
 
-        val upcomingUserQueue = upcomingUserQueue(currentTimeline, currentIndex)
-        val contextEntries = newContextSongs.map { it.from(contextSource).asQueueEntry(QueueTier.CONTEXT) }
+        val selectedTarget = newContextSongs.getOrNull(selectedIndex)
+        val validContextSongs = newContextSongs.filter { SongContentFilter.isAllowed(it) }
+        if (validContextSongs.isEmpty()) return ContextQueueResult(emptyList(), 0)
 
-        val safeIndex = selectedIndex.coerceIn(contextEntries.indices)
+        val upcomingUserQueue = upcomingUserQueue(currentTimeline, currentIndex)
+        val contextEntries = validContextSongs.map { it.from(contextSource).asQueueEntry(QueueTier.CONTEXT) }
+
+        val mappedIndex = selectedTarget?.let { target ->
+            validContextSongs.indexOfFirst { it === target || (it.videoId == target.videoId && it.setVideoId == target.setVideoId) }
+                .takeIf { it >= 0 }
+        } ?: selectedIndex
+        val safeIndex = mappedIndex.coerceIn(contextEntries.indices)
         val precedingContext = contextEntries.subList(0, safeIndex)
         val selected = contextEntries[safeIndex]
         val followingContext = contextEntries.subList(safeIndex + 1, contextEntries.size)
@@ -131,7 +140,7 @@ object QueueTimeline {
     ): List<Song> =
         listOf(tappedSong.from(source).asQueueEntry(QueueTier.CONTEXT)) +
             upcomingPartySongs
-                .filterNot { it.fromAutoplay }
+                .filterNot { it.fromAutoplay || !SongContentFilter.isAllowed(it) }
                 .map { it.asQueueEntry(QueueTier.USER_QUEUE) }
 
     /**

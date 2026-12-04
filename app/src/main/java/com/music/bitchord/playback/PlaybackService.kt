@@ -138,6 +138,7 @@ import com.music.bitchord.data.innertube.PlayerClient
 import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.data.model.isUnresolvedSpotify
 import com.music.bitchord.data.scrobbling.ListenBrainzManager
@@ -1273,6 +1274,13 @@ class PlaybackService : MediaLibraryService() {
             // The player this fired on, which is by definition the one the
             // session is currently pointed at.
             val exoPlayer = player ?: return
+            if (mediaItem != null && !isValidQueueMediaItem(mediaItem)) {
+                val nextIdx = nextValidQueueIndex(exoPlayer, exoPlayer.currentMediaItemIndex + 1, forward = true)
+                if (nextIdx != null && nextIdx != exoPlayer.currentMediaItemIndex) {
+                    exoPlayer.seekTo(nextIdx, 0L)
+                    return
+                }
+            }
             // A quality swap replaces the playing item, which Media3
             // reports here as a playlist change — indistinguishable, from
             // this callback's point of view, from the queue moving on. It
@@ -9074,7 +9082,14 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
             val wasPlaying = intentToPlay()
-            super.seekToPrevious()
+            val prevIdx = if (wrappedPlayer.currentPosition <= wrappedPlayer.maxSeekToPreviousPosition) {
+                nextValidQueueIndex(wrappedPlayer, wrappedPlayer.currentMediaItemIndex - 1, forward = false)
+            } else null
+            if (prevIdx != null && prevIdx != wrappedPlayer.currentMediaItemIndex - 1) {
+                wrappedPlayer.seekTo(prevIdx, 0L)
+            } else {
+                super.seekToPrevious()
+            }
             settleAfterTrackChange(wasPlaying)
         }
 
@@ -9100,7 +9115,9 @@ class PlaybackService : MediaLibraryService() {
         override fun setMediaItems(mediaItems: List<MediaItem>, resetPosition: Boolean) {
             if (locked()) return
             onUserIntent()
-            super.setMediaItems(mediaItems, resetPosition)
+            val valid = mediaItems.filter(::isValidQueueMediaItem)
+            if (valid.isEmpty()) return
+            super.setMediaItems(valid, resetPosition)
         }
 
         override fun setMediaItems(
@@ -9110,7 +9127,13 @@ class PlaybackService : MediaLibraryService() {
         ) {
             if (locked()) return
             onUserIntent()
-            super.setMediaItems(mediaItems, startIndex, startPositionMs)
+            val target = mediaItems.getOrNull(startIndex)
+            val valid = mediaItems.filter(::isValidQueueMediaItem)
+            if (valid.isEmpty()) return
+            val mappedIndex = target?.let { t ->
+                valid.indexOfFirst { it.mediaId == t.mediaId }.takeIf { it >= 0 }
+            } ?: startIndex.coerceIn(valid.indices)
+            super.setMediaItems(valid, mappedIndex, startPositionMs)
         }
 
         // Every other way the running order can change from outside: Play next,
@@ -9123,13 +9146,17 @@ class PlaybackService : MediaLibraryService() {
         override fun addMediaItems(index: Int, mediaItems: List<MediaItem>) {
             if (locked()) return
             onUserIntent()
-            super.addMediaItems(index, mediaItems)
+            val valid = mediaItems.filter(::isValidQueueMediaItem)
+            if (valid.isEmpty()) return
+            super.addMediaItems(index, valid)
         }
 
         override fun addMediaItems(mediaItems: List<MediaItem>) {
             if (locked()) return
             onUserIntent()
-            super.addMediaItems(mediaItems)
+            val valid = mediaItems.filter(::isValidQueueMediaItem)
+            if (valid.isEmpty()) return
+            super.addMediaItems(valid)
         }
 
         override fun removeMediaItem(index: Int) {
@@ -9229,7 +9256,12 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
             val wasPlaying = intentToPlay()
-            wrappedPlayer.seekToPrevious()
+            val prevIdx = nextValidQueueIndex(wrappedPlayer, wrappedPlayer.currentMediaItemIndex - 1, forward = false)
+            if (prevIdx != null && prevIdx != wrappedPlayer.currentMediaItemIndex - 1) {
+                wrappedPlayer.seekTo(prevIdx, 0L)
+            } else {
+                wrappedPlayer.seekToPrevious()
+            }
             settleAfterTrackChange(wasPlaying)
         }
 
@@ -9239,7 +9271,12 @@ class PlaybackService : MediaLibraryService() {
             onCancelFades()
             crossfade.onSkipRequested()
             val wasPlaying = intentToPlay()
-            wrappedPlayer.seekToNextMediaItem()
+            val nextIdx = nextValidQueueIndex(wrappedPlayer, wrappedPlayer.currentMediaItemIndex + 1, forward = true)
+            if (nextIdx != null && nextIdx != wrappedPlayer.currentMediaItemIndex + 1) {
+                wrappedPlayer.seekTo(nextIdx, 0L)
+            } else {
+                wrappedPlayer.seekToNextMediaItem()
+            }
             settleAfterTrackChange(wasPlaying)
         }
 
@@ -9249,9 +9286,30 @@ class PlaybackService : MediaLibraryService() {
             onCancelFades()
             crossfade.onSkipRequested()
             val wasPlaying = intentToPlay()
-            wrappedPlayer.seekToNext()
+            val nextIdx = nextValidQueueIndex(wrappedPlayer, wrappedPlayer.currentMediaItemIndex + 1, forward = true)
+            if (nextIdx != null && nextIdx != wrappedPlayer.currentMediaItemIndex + 1) {
+                wrappedPlayer.seekTo(nextIdx, 0L)
+            } else {
+                wrappedPlayer.seekToNext()
+            }
             settleAfterTrackChange(wasPlaying)
         }
+    }
+
+    private fun isValidQueueMediaItem(item: MediaItem): Boolean {
+        val song = item.toSong() ?: return true
+        return SongContentFilter.isAllowed(song)
+    }
+
+    private fun nextValidQueueIndex(player: Player, startIndex: Int, forward: Boolean): Int? {
+        val count = player.mediaItemCount
+        if (count <= 0) return null
+        var idx = startIndex
+        while (idx in 0 until count) {
+            if (isValidQueueMediaItem(player.getMediaItemAt(idx))) return idx
+            idx += if (forward) 1 else -1
+        }
+        return null
     }
 
     /**

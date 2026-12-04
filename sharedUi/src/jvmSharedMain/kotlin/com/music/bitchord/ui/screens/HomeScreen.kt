@@ -110,6 +110,7 @@ import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.model.UiState
 import java.util.Locale
 import com.music.bitchord.data.model.artworkAt
@@ -162,7 +163,10 @@ fun orderHomeShelvesStrictly(
     // would grow by a section nobody asked for.
     val seen = HashSet<String>()
 
-    shelves.forEach { shelf ->
+    shelves.forEach { rawShelf ->
+        val filteredItems = rawShelf.items.filter { SongContentFilter.isAllowed(it) }
+        if (filteredItems.isEmpty()) return@forEach
+        val shelf = if (filteredItems.size == rawShelf.items.size) rawShelf else rawShelf.copy(items = filteredItems)
         val title = shelf.title.trim()
         val titleLower = title.lowercase(Locale.ROOT)
         if (titleLower.isEmpty() || !seen.add(titleLower)) return@forEach
@@ -330,24 +334,25 @@ fun HomeScreen(
                 }
             }
             if (selectedCategory != HomeMusicCategory.ALL) {
+                val validCategorySongs = categorySongs.filter { SongContentFilter.isAllowed(it) }
                 item(key = "home-category-header", contentType = "category-header") {
                     HomeCategoryFeedHeader(
                         category = selectedCategory,
-                        hasSongs = categorySongs.isNotEmpty(),
+                        hasSongs = validCategorySongs.isNotEmpty(),
                         onPlayAll = {
-                            if (categorySongs.isNotEmpty()) {
-                                onPlayCategorySongs?.invoke(categorySongs, 0, selectedCategory.label)
+                            if (validCategorySongs.isNotEmpty()) {
+                                onPlayCategorySongs?.invoke(validCategorySongs, 0, selectedCategory.label)
                             }
                         },
                         onShuffle = {
-                            if (categorySongs.isNotEmpty()) {
-                                val shuffled = categorySongs.shuffled()
+                            if (validCategorySongs.isNotEmpty()) {
+                                val shuffled = validCategorySongs.shuffled()
                                 onPlayCategorySongs?.invoke(shuffled, 0, selectedCategory.label)
                             }
                         },
                     )
                 }
-                if (categoryLoading && categorySongs.isEmpty()) {
+                if (categoryLoading && validCategorySongs.isEmpty()) {
                     item(key = "home-category-loading", contentType = "loading") {
                         Box(
                             modifier = Modifier
@@ -361,7 +366,7 @@ fun HomeScreen(
                             )
                         }
                     }
-                } else if (categorySongs.isEmpty()) {
+                } else if (validCategorySongs.isEmpty()) {
                     item(key = "home-category-empty", contentType = "empty") {
                         Text(
                             text = "No matching ${selectedCategory.label.lowercase()} tracks found yet.",
@@ -372,7 +377,7 @@ fun HomeScreen(
                     }
                 } else {
                     itemsIndexed(
-                        items = categorySongs,
+                        items = validCategorySongs,
                         key = { index, song -> "cat-${selectedCategory.id}-${song.videoId}-$index" },
                         contentType = { _, _ -> "category-song" },
                     ) { index, song ->
@@ -380,7 +385,7 @@ fun HomeScreen(
                             song = song,
                             isCurrent = currentSong?.videoId == song.videoId,
                             onClick = {
-                                onPlayCategorySongs?.invoke(categorySongs, index, selectedCategory.label)
+                                onPlayCategorySongs?.invoke(validCategorySongs, index, selectedCategory.label)
                             },
                         )
                     }

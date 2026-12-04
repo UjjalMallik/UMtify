@@ -80,6 +80,7 @@ import com.music.bitchord.data.model.OfflineSearchGroup
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.model.playingRowMatcher
 import com.music.bitchord.data.model.UiState
 import com.music.bitchord.data.model.SearchHistoryEntity
@@ -360,7 +361,14 @@ fun SearchScreen(
                 results is UiState.Loading -> songListSkeleton(circular = filter == SearchFilter.ARTISTS)
                 results is UiState.Error -> item { MessageState(results.message) }
                 results is UiState.Success -> {
-                    val tracks = results.data
+                    val validRows = results.data.filter { row ->
+                        when (row) {
+                            is SearchResult.TopTrack -> SongContentFilter.isAllowed(row.song)
+                            is SearchResult.Track -> SongContentFilter.isAllowed(row.song)
+                            is SearchResult.Browse -> SongContentFilter.isAllowed(row.item)
+                        }
+                    }
+                    val tracks = validRows
                         .mapNotNull { row -> when (row) {
                             is SearchResult.TopTrack -> row.song
                             is SearchResult.Track -> row.song
@@ -368,7 +376,7 @@ fun SearchScreen(
                             else -> null
                         } }
                     val isCurrentRow = playingRowMatcher(tracks, currentSong)
-                    val topResult = results.data.filterIsInstance<SearchResult.TopTrack>().firstOrNull()
+                    val topResult = validRows.filterIsInstance<SearchResult.TopTrack>().firstOrNull()
                     if (filter == SearchFilter.ALL && topResult != null) {
                         item(key = "search:top-result:${topResult.song.videoId}") {
                             TopResultCard(
@@ -379,7 +387,7 @@ fun SearchScreen(
                             )
                         }
                     }
-                    searchSections(results.data, filter).forEach { section ->
+                    searchSections(validRows, filter).forEach { section ->
                         section.title?.let { title ->
                             item(key = "search-section:$title") {
                                 Text(
@@ -508,7 +516,7 @@ private fun LazyListScope.librarySearchResults(
         UiState.Loading -> songListSkeleton(keyPrefix = "skeleton:search:library")
         is UiState.Error -> item(key = "library:error") { MessageState(results.message) }
         is UiState.Success -> {
-            val rawTracks = results.data
+            val rawTracks = results.data.filter { SongContentFilter.isAllowed(it) }
             val tracks = if (addons && selectedFilter != null) {
                 rawTracks.filter { song ->
                     when (selectedFilter) {
@@ -722,7 +730,8 @@ private fun LazyListScope.offlineSearchResults(
                 }
             }
             state.data.forEach { group ->
-                val tracks = group.songs
+                val tracks = group.songs.filter { SongContentFilter.isAllowed(it) }
+                if (tracks.isEmpty()) return@forEach
                 val isCurrentRow = playingRowMatcher(tracks, currentSong)
                 item(key = "offline-group:${group.label}") {
                     Text(
@@ -954,8 +963,16 @@ private fun LazyListScope.searchTypeaheadDropdown(
     currentSong: Song?,
     isPlaying: Boolean,
 ) {
+    val validTypeahead = typeaheadResults.filter { result ->
+        when (result) {
+            is SearchResult.Track -> SongContentFilter.isAllowed(result.song)
+            is SearchResult.TopTrack -> SongContentFilter.isAllowed(result.song)
+            is SearchResult.Browse -> SongContentFilter.isAllowed(result.item)
+        }
+    }
+    if (validTypeahead.isEmpty()) return
     val isCurrentRow = playingRowMatcher(
-        typeaheadResults.mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song },
+        validTypeahead.mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song },
         currentSong,
     )
     item(key = "typeahead:divider") {
@@ -966,7 +983,7 @@ private fun LazyListScope.searchTypeaheadDropdown(
         )
     }
     items(
-        items = typeaheadResults,
+        items = validTypeahead,
         key = { result ->
             when (result) {
                 is SearchResult.Track -> "ta:track:${result.song.videoId}"
