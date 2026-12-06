@@ -12,4 +12,5 @@
 <paths>
     <cache-path name="shared" path="shared/" />
     <cache-path name="shared_lyrics" path="shared_lyrics/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

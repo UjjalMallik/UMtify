@@ -9,6 +9,8 @@ import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.SystemUpdate
+import com.music.bitchord.updater.AppUpdater
 import androidx.compose.ui.platform.LocalUriHandler
 import com.music.bitchord.ui.components.UmifyWordmark
 
@@ -2214,6 +2216,17 @@ fun SettingsScreen(
                             },
                         )
                     }
+                    Spacer(Modifier.height(8.dp))
+                    SupportLinkButton(
+                        label = "Check for updates",
+                        icon = Icons.Rounded.SystemUpdate,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            backupScope.launch {
+                                AppUpdater.checkForUpdates(context, manual = true)
+                            }
+                        },
+                    )
                 }
             }
         }

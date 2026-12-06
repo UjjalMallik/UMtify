@@ -1,6 +1,8 @@
 package com.music.bitchord
 
 import androidx.compose.material3.surfaceColorAtElevation
+import com.music.bitchord.updater.AppUpdater
+import com.music.bitchord.updater.UpdateDialog
 
 import android.Manifest
 import android.content.Context
@@ -598,10 +600,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val appContext = applicationContext
+        AppUpdater.cleanupOldUpdatesIfInstalled(appContext)
+        lifecycleScope.launch(Dispatchers.IO) {
+            AppUpdater.checkForUpdates(appContext, manual = false)
+        }
         val now = System.currentTimeMillis()
         if (now - lastBackgroundSyncTime > 30_000L) {
             lastBackgroundSyncTime = now
-            val appContext = applicationContext
             lifecycleScope.launch(Dispatchers.IO) {
                 delay(1200L)
                 runCatching {
@@ -642,6 +648,11 @@ private fun BitChordApp(
     viewModel: MainViewModel = viewModel(),
 ) {
     val context = LocalContext.current
+    val updateState by AppUpdater.state.collectAsState()
+    UpdateDialog(
+        state = updateState,
+        onDismiss = { AppUpdater.dismiss() },
+    )
     val clipboard = LocalClipboardManager.current
     val hazeState = remember { HazeState() }
     // Recording the backdrop layer costs a draw pass, so it only runs when a
