@@ -3,6 +3,7 @@ package com.music.bitchord
 import androidx.compose.material3.surfaceColorAtElevation
 import com.music.bitchord.updater.AppUpdater
 import com.music.bitchord.updater.UpdateDialog
+import androidx.compose.runtime.collectAsState
 
 import android.Manifest
 import android.content.Context
