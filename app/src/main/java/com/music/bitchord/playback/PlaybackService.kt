@@ -9296,22 +9296,6 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun isValidQueueMediaItem(item: MediaItem): Boolean {
-        val song = item.toSong() ?: return true
-        return SongContentFilter.isAllowed(song)
-    }
-
-    private fun nextValidQueueIndex(player: Player, startIndex: Int, forward: Boolean): Int? {
-        val count = player.mediaItemCount
-        if (count <= 0) return null
-        var idx = startIndex
-        while (idx in 0 until count) {
-            if (isValidQueueMediaItem(player.getMediaItemAt(idx))) return idx
-            idx += if (forward) 1 else -1
-        }
-        return null
-    }
-
     /**
      * Handles browsing and content resolution for Android Auto and other MediaBrowser clients.
      */
@@ -10649,4 +10633,20 @@ class PlaybackService : MediaLibraryService() {
          */
         const val PARTY_QUEUE_ECHO_TIMEOUT_MS = 5_000L
     }
+}
+
+private fun isValidQueueMediaItem(item: MediaItem): Boolean {
+    val song = item.toSong() ?: return true
+    return com.music.bitchord.data.model.SongContentFilter.isAllowed(song)
+}
+
+private fun nextValidQueueIndex(player: Player, startIndex: Int, forward: Boolean): Int? {
+    val count = player.mediaItemCount
+    if (count <= 0) return null
+    var idx = startIndex
+    while (idx in 0 until count) {
+        if (isValidQueueMediaItem(player.getMediaItemAt(idx))) return idx
+        idx += if (forward) 1 else -1
+    }
+    return null
 }
