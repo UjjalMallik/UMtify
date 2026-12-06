@@ -421,6 +421,7 @@ object AppSettings {
 
     val playbackSpeed = MutableStateFlow(1.0f)
     val themeMode = MutableStateFlow(ThemeMode.DARK)
+    val amoledBlack = MutableStateFlow(false)
     val allowLightTheme = MutableStateFlow(false)
     val showTimeOfDayMixes = MutableStateFlow(true)
     val likedPlaylistIds = MutableStateFlow<Set<String>>(emptySet())
@@ -1093,6 +1094,7 @@ object AppSettings {
         } else {
             loadedTheme
         }
+        amoledBlack.value = prefs.getBoolean(KEY_AMOLED_BLACK, false)
         val savedDynamicVariant = prefs.getString(KEY_DYNAMIC_THEME_VARIANT, null)
         dynamicThemeVariant.value = if (savedDynamicVariant.isNullOrBlank() || savedDynamicVariant == "COVER_ART") {
             "EMERALD_GLASS"
@@ -1664,6 +1666,11 @@ object AppSettings {
         }
         themeMode.value = resolved
         prefs.edit().putString(KEY_THEME, resolved.name).apply()
+    }
+
+    fun setAmoledBlack(enabled: Boolean) {
+        amoledBlack.value = enabled
+        prefs.edit().putBoolean(KEY_AMOLED_BLACK, enabled).apply()
     }
 
     fun setAllowLightTheme(enabled: Boolean) {
@@ -2948,6 +2955,7 @@ object AppSettings {
     private const val KEY_EQ_BANDS = "equalizer_bands"
     private const val KEY_SPEED = "playback_speed"
     private const val KEY_THEME = "theme_mode"
+    private const val KEY_AMOLED_BLACK = "amoled_black"
     private const val KEY_ALLOW_LIGHT_THEME = "allow_light_theme"
     private const val KEY_SHOW_TIME_OF_DAY_MIXES = "show_time_of_day_mixes"
     private const val KEY_LIKED_PLAYLIST_IDS = "liked_playlist_ids"

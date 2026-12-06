@@ -2236,9 +2236,21 @@ fun NowPlayingScreen(
                         .then(dockHost),
                 ) {
                     if (playerInterfaceStyle != PlayerInterfaceStyle.UMTIFY_DEFAULT && !lyricsOpen && !queueOpen) {
-                        val resolvedColors = resolvePlayerColors(
+                        val isAmoled = MaterialTheme.colorScheme.background == Color.Black
+                        val baseColors = resolvePlayerColors(
                             variant = playerColorVariant,
                         )
+                        val resolvedColors = if (isAmoled) {
+                            baseColors.copy(
+                                bgTop = Color.Black,
+                                bgMid = Color.Black,
+                                bgBottom = Color.Black,
+                                cardSurface = Color(0xFF101014).copy(alpha = 0.68f),
+                                cardBorder = Color.White.copy(alpha = 0.14f),
+                            )
+                        } else {
+                            baseColors
+                        }
                         val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
                         val queueSubtitle = song.artist.takeIf { it.isNotBlank() }?.let { "Playing from $it" }
                             ?: "Playing from UMtify"

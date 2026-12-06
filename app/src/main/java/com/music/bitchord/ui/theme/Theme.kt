@@ -7,6 +7,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.Typography
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
@@ -34,6 +36,21 @@ private val DarkColors = darkColorScheme(
     onSurfaceVariant = Color(0xFF8E8E93),
     outline = Color(0xFF2C2C2E),
 )
+
+private val AmoledDarkColors = darkColorScheme(
+    primary = Color.White,
+    onPrimary = Color.Black,
+    background = Color(0xFF000000),
+    onBackground = Color.White,
+    surface = Color(0xFF000000),
+    onSurface = Color.White,
+    surfaceVariant = Color(0xFF101014),
+    onSurfaceVariant = Color(0xFF8E8E93),
+    outline = Color(0x24FFFFFF),
+    outlineVariant = Color(0x29FFFFFF),
+)
+
+val LocalAmoledBlack = compositionLocalOf { false }
 
 private val LightColors = lightColorScheme(
     primary = Color.Black,
@@ -113,17 +130,26 @@ private fun Typography.withFamily(family: FontFamily) = Typography(
 @Composable
 fun BitChordTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    amoledBlack: Boolean = false,
     /** The cover-derived scheme of the dynamic theme, or null for the fixed palettes. */
     colorScheme: ColorScheme? = null,
     /** [appTypography] with the listener's imported face, or the theme's own. */
     typography: Typography = BitChordTypography,
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(
-        colorScheme = colorScheme ?: if (darkTheme) DarkColors else LightColors,
-        typography = typography,
-        content = content,
-    )
+    val isAmoled = darkTheme && amoledBlack
+    val resolvedScheme = colorScheme ?: when {
+        isAmoled -> AmoledDarkColors
+        darkTheme -> DarkColors
+        else -> LightColors
+    }
+    CompositionLocalProvider(LocalAmoledBlack provides isAmoled) {
+        MaterialTheme(
+            colorScheme = resolvedScheme,
+            typography = typography,
+            content = content,
+        )
+    }
 }
 
 /**

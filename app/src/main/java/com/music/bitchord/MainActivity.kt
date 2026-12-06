@@ -477,8 +477,10 @@ class MainActivity : AppCompatActivity() {
                 val file = customFontName?.let { CustomFont.existing(applicationContext) }
                 appTypography(file?.let { customFontFamily(it) })
             }
+            val amoledBlack by AppSettings.amoledBlack.collectAsState()
             BitChordTheme(
                 darkTheme = darkTheme,
+                amoledBlack = amoledBlack,
                 colorScheme = dynamicScheme,
                 typography = typography,
             ) {
