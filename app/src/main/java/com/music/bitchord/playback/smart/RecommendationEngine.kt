@@ -504,16 +504,32 @@ object RecommendationEngine {
             }
         }
 
-        // Fallback gracefully if history in this window is still small (< 5 tracks)
-        if (mixSongs.size < 5) {
+        // Blend up to 20 tracks: slot history + radio/popular mood-matching tracks + recent/cached
+        if (mixSongs.size < 18 && !AppSettings.isOffline) {
+            val radioSeed = mixSongs.firstOrNull()?.videoId?.takeIf { !it.startsWith("local:") }
+            if (radioSeed != null) {
+                runCatching { YtMusicRepository.radio(radioSeed).getOrNull() }
+                    .getOrNull()
+                    ?.forEach { candidate ->
+                        if (mixSongs.size < 20 && SongContentFilter.isAllowed(candidate)) {
+                            tryAddSong(candidate)
+                        }
+                    }
+            }
+        }
+
+        if (mixSongs.size < 15) {
             val recentSongs = runCatching {
-                ListeningStats.summary(ReplayPeriod.THIS_MONTH)?.songs?.map { it.song }.orEmpty()
+                ListeningStats.summary(ReplayPeriod.THIS_MONTH)?.songs?.map { it.song }.orEmpty() +
+                    ListeningStats.summary(ReplayPeriod.ALL_TIME)?.songs?.map { it.song }.orEmpty()
             }.getOrDefault(emptyList())
 
-            val extraCandidates = recentSongs + AudioCache.cachedSongs().map { it.song }
+            val extraCandidates = (recentSongs + AudioCache.cachedSongs().map { it.song }).shuffled()
             for (candidate in extraCandidates) {
-                if (mixSongs.size >= 15) break
-                tryAddSong(candidate)
+                if (mixSongs.size >= 20) break
+                if (SongContentFilter.isAllowed(candidate)) {
+                    tryAddSong(candidate)
+                }
             }
         }
 
@@ -536,7 +552,7 @@ object RecommendationEngine {
             ?: leadTrack?.thumbnailUrl
         val moodDetail = slot.subtitle
 
-        val shelfItems = mixSongs.take(10).map { song ->
+        val shelfItems = mixSongs.take(20).map { song ->
             ShelfItem(
                 title = song.title,
                 subtitle = song.artist,

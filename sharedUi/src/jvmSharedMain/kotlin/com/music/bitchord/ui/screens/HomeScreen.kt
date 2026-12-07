@@ -1531,16 +1531,25 @@ private fun SlimTimeOfDayPill(
 
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val primary = MaterialTheme.colorScheme.primary
-    val pagerState = rememberPagerState(pageCount = { items.size })
+    val startPage = remember(items.size) {
+        val mid = Int.MAX_VALUE / 2
+        mid - (mid % items.size)
+    }
+    val pagerState = rememberPagerState(
+        initialPage = startPage,
+        pageCount = { if (items.isEmpty()) 0 else Int.MAX_VALUE },
+    )
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(items.size, pagerState.isScrollInProgress) {
-        if (items.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
+    LaunchedEffect(items.size) {
+        if (items.size <= 1) return@LaunchedEffect
         while (true) {
-            delay(3_200L)
+            delay(3_000L)
             if (!pagerState.isScrollInProgress) {
-                val next = (pagerState.currentPage + 1) % items.size
-                pagerState.animateScrollToPage(next)
+                pagerState.animateScrollToPage(
+                    page = pagerState.currentPage + 1,
+                    animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+                )
             }
         }
     }
@@ -1586,55 +1595,69 @@ private fun SlimTimeOfDayPill(
         Spacer(Modifier.height(6.dp))
 
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val cardWidth = 124.dp
+            val cardWidth = 110.dp
             val centeredPadding = ((maxWidth - cardWidth) / 2).coerceAtLeast(PAGE_GUTTER)
             HorizontalPager(
                 state = pagerState,
                 pageSize = PageSize.Fixed(cardWidth),
                 contentPadding = PaddingValues(horizontal = centeredPadding),
-                pageSpacing = 8.dp,
+                pageSpacing = 4.dp,
+                beyondViewportPageCount = 2,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(152.dp),
+                    .height(148.dp),
             ) { page ->
-                val item = items[page]
-                val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
-                    .absoluteValue
-                    .coerceIn(0f, 1f)
-                val scale = 1f - 0.16f * pageOffset
-                val cardAlpha = 1f - 0.38f * pageOffset
+                val item = items[page % items.size]
+                val signedOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                val absOffset = signedOffset.absoluteValue
+                val scale = when {
+                    absOffset <= 1f -> 1.04f - (0.16f * absOffset)
+                    else -> (0.88f - 0.12f * (absOffset - 1f).coerceAtMost(1f))
+                }
+                val cardAlpha = when {
+                    absOffset <= 1f -> 1.0f - (0.28f * absOffset)
+                    else -> (0.72f - 0.30f * (absOffset - 1f).coerceAtMost(1f))
+                }
                 val isFront = page == pagerState.currentPage
 
                 Column(
                     modifier = Modifier
                         .width(cardWidth)
-                        .zIndex(if (isFront) 1f else 0f)
+                        .zIndex(if (isFront) 2f else (1f - absOffset.coerceAtMost(1f)))
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale
                             alpha = cardAlpha
+                            rotationY = (-signedOffset * 14f).coerceIn(-18f, 18f)
+                            translationY = absOffset.coerceAtMost(2f) * 6.dp.toPx()
+                            cameraDistance = 12f * density
                         }
                         .liquidGlassCard(shape = cardShape, isLight = isLight)
                         .border(
                             width = if (isFront) 1.5.dp else 0.8.dp,
-                            color = if (isFront) primary.copy(alpha = 0.80f) else sideBorder,
+                            color = if (isFront) primary.copy(alpha = 0.82f) else sideBorder,
                             shape = cardShape,
                         )
                         .clickable {
                             if (isFront) {
                                 onItemClick(item)
                             } else {
-                                scope.launch { pagerState.animateScrollToPage(page) }
+                                scope.launch {
+                                    pagerState.animateScrollToPage(
+                                        page = page,
+                                        animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing),
+                                    )
+                                }
                             }
                         }
-                        .padding(8.dp),
+                        .padding(7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(100.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .border(0.8.dp, sideBorder, RoundedCornerShape(14.dp))
+                            .size(92.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(0.8.dp, sideBorder, RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                     ) {
                         val thumb = item.thumbnailUrl
