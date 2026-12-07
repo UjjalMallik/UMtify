@@ -3038,7 +3038,8 @@ fun NowPlayingScreen(
                         // the pair sits centred while the queue is closed — in whatever
                         // the controls couldn't take, which on all but the tallest
                         // screens is nothing.
-                        val groupTop = ((maxHeight - coverHeight - coverToPillOrTitleGap - HEADER_HEIGHT - statsSlot) / 2f)
+                        val titleAnchorTop = (maxHeight - HEADER_HEIGHT).coerceAtLeast(0.dp)
+                        val groupTop = ((titleAnchorTop - statsSlot - coverToPillOrTitleGap - coverHeight) / 2f)
                             .coerceAtLeast(0.dp)
                         // Functions of the collapse, called at placement and measure
                         // — see [p]. Composition never reads them.
@@ -3047,8 +3048,7 @@ fun NowPlayingScreen(
                         fun artSize(): Dp = artHeight()
                         fun artTop(): Dp = lerp(groupTop, 0.dp, p())
                         fun artStart(): Dp = lerp(((maxWidth - finalSquareSize) / 2f).coerceAtLeast(0.dp), 0.dp, p())
-                        fun regularTitleTop(): Dp =
-                            lerp(groupTop + coverHeight + coverToPillOrTitleGap + statsSlot, 0.dp, p())
+                        fun regularTitleTop(): Dp = lerp(titleAnchorTop, 0.dp, p())
                         // Once Spotify's control deck has left, keep the only remaining
                         // player chrome against the bottom edge instead of stranding it
                         // where the artwork's title normally sits near mid-screen.
