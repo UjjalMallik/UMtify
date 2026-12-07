@@ -506,12 +506,6 @@ fun SettingsScreen(
             .verticalScroll(scrollState)
             .padding(contentPadding),
     ) {
-        Text(
-            text = stringResource(R.string.settings),
-            style = MaterialTheme.typography.displayLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 0.dp, bottom = 8.dp),
-        )
         SearchField(
             query = searchQuery,
             onQueryChange = { searchQuery = it },
@@ -899,7 +893,6 @@ fun SettingsScreen(
         ) {
             val themeTitle = stringResource(R.string.theme)
             val allowLightTheme by AppSettings.allowLightTheme.collectAsStateWithLifecycle()
-            val amoledBlack by AppSettings.amoledBlack.collectAsStateWithLifecycle()
             val visibleThemeModes = listOf(ThemeMode.DARK, ThemeMode.DYNAMIC)
             row(themeTitle, "dark mode", "amoled", "pure black", "light mode", "dynamic theme", "cover art") {
                 SettingsRow(icon = Icons.Rounded.Brightness4, title = themeTitle)
@@ -909,18 +902,6 @@ fun SettingsScreen(
                     onSelect = { AppSettings.setThemeMode(visibleThemeModes[it]) },
                     modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
                 )
-                AnimatedVisibility(
-                    visible = theme == ThemeMode.DARK,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut(),
-                ) {
-                    SegmentedControl(
-                        options = listOf("Dark", "AMOLED"),
-                        selectedIndex = if (amoledBlack) 1 else 0,
-                        onSelect = { AppSettings.setAmoledBlack(it == 1) },
-                        modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
-                    )
-                }
                 AnimatedVisibility(
                     visible = theme == ThemeMode.DYNAMIC,
                     enter = expandVertically() + fadeIn(),

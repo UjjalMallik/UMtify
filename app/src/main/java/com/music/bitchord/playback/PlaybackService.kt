@@ -7954,14 +7954,10 @@ class PlaybackService : MediaLibraryService() {
             // Read on the player's own thread, judged off it: what survives is a
             // question about files on disk.
             val keepIds = withContext(Dispatchers.IO) {
-                val cached = runCatching {
-                    AudioCache.cachedSongs().mapTo(mutableSetOf()) { it.song.videoId }
-                }.getOrDefault(emptySet())
                 items.mapNotNull { item ->
-                    item.mediaId.takeIf { it in cached || isLocalPlayback(it, item) }
+                    item.mediaId.takeIf { isMediaItemAvailableOffline(item) }
                 }.toSet()
             }
-            if (keepIds.isEmpty()) return@launch
             // Back to front, so removing one never moves the index of the next.
             (exoPlayer.mediaItemCount - 1 downTo 0).forEach { index ->
                 if (exoPlayer.getMediaItemAt(index).mediaId !in keepIds) {
@@ -10640,12 +10636,21 @@ private fun isValidQueueMediaItem(item: MediaItem): Boolean {
     return com.music.bitchord.data.model.SongContentFilter.isAllowed(song)
 }
 
+private fun isMediaItemAvailableOffline(item: MediaItem): Boolean {
+    val mediaId = item.mediaId
+    if (isLocalPlayback(mediaId, item)) return true
+    if (Downloads.verifiedSavedUri(mediaId) != null) return true
+    return AudioCache.isSongFullyCached(mediaId)
+}
+
 private fun nextValidQueueIndex(player: Player, startIndex: Int, forward: Boolean): Int? {
     val count = player.mediaItemCount
     if (count <= 0) return null
+    val offline = AppSettings.isOffline
     var idx = startIndex
     while (idx in 0 until count) {
-        if (isValidQueueMediaItem(player.getMediaItemAt(idx))) return idx
+        val item = player.getMediaItemAt(idx)
+        if (isValidQueueMediaItem(item) && (!offline || isMediaItemAvailableOffline(item))) return idx
         idx += if (forward) 1 else -1
     }
     return null

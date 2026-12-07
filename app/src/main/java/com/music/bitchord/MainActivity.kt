@@ -480,7 +480,7 @@ class MainActivity : AppCompatActivity() {
             val amoledBlack by AppSettings.amoledBlack.collectAsState()
             BitChordTheme(
                 darkTheme = darkTheme,
-                amoledBlack = amoledBlack,
+                amoledBlack = theme == ThemeMode.DARK || amoledBlack,
                 colorScheme = dynamicScheme,
                 typography = typography,
             ) {

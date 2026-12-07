@@ -45,7 +45,7 @@ enum class PlayerColorVariant(
     val previewSecondary: Color,
 ) {
     DYNAMIC_COVER("Dynamic", Color(0xFF8FB8DE), Color(0xFF1A222E)),
-    OBSIDIAN_DARK("Obsidian", Color(0xFFF2F4F8), Color(0xFF0B0C10)),
+    OBSIDIAN_DARK("Dark", Color(0xFFF2F4F8), Color(0xFF000000)),
     OLIVE_MOSS("Olive", Color(0xFFDFC79A), Color(0xFF262F24)),
     TERRACOTTA_BRONZE("Terracotta", Color(0xFFF3CFA0), Color(0xFF7A462B)),
     OCEAN_SLATE("Ocean Slate", Color(0xFF8ADCE6), Color(0xFF25444D)),
@@ -145,14 +145,14 @@ fun resolvePlayerColors(
     )
 
     PlayerColorVariant.OBSIDIAN_DARK -> buildResolvedColors(
-        bgTop = Color(0xFF0B0C10),
-        bgMid = Color(0xFF14161D),
-        bgBottom = Color(0xFF090A0D),
-        cardSurface = Color(0xFF1B1E28),
-        cardBorder = Color.White.copy(alpha = 0.10f),
-        controlSurface = Color(0xFF242834),
-        dockSurface = Color(0xFF161820),
-        pillSurface = Color(0xFF1E212B),
+        bgTop = Color(0xFF000000),
+        bgMid = Color(0xFF000000),
+        bgBottom = Color(0xFF000000),
+        cardSurface = Color(0xFF101014).copy(alpha = 0.68f),
+        cardBorder = Color.White.copy(alpha = 0.14f),
+        controlSurface = Color(0xFF14141A).copy(alpha = 0.72f),
+        dockSurface = Color(0xFF0C0C10).copy(alpha = 0.78f),
+        pillSurface = Color(0xFF121218).copy(alpha = 0.72f),
         primaryAccent = Color(0xFFF2F4F8),
         secondaryAccent = Color(0xFFB8C0D0),
         isLightSurface = false,
