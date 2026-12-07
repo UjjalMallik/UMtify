@@ -198,53 +198,6 @@ fun AccountProfileSelector(
                             )
                         }
                     }
-                    item(key = "account_integrations", contentType = "action") {
-                        val activeAccount = accounts.firstOrNull { it.accountId == activeAccountId }
-                            ?: accounts.firstOrNull()
-                        val handleText = activeAccount?.email?.takeIf { it.isNotBlank() }
-                            ?: activeAccount?.name?.takeIf { it.isNotBlank() }
-                        val subtitleText = if (handleText != null) {
-                            "$handleText · Spotify & integrations"
-                        } else {
-                            "Spotify, Last.fm & integrations"
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onAccountIntegrations)
-                                .padding(horizontal = 20.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ManageAccounts,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.account_integrations),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    text = subtitleText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .height(0.5.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                        )
-                    }
                     accounts.forEach { account ->
                         item(key = "account_label_${account.accountId}", contentType = "account_label") {
                             Text(
@@ -264,7 +217,11 @@ fun AccountProfileSelector(
                                 profile,
                                 account.accountId == activeAccountId && profile.profileId == activeProfileId,
                                 managing,
-                                { onSelect(account, profile); onDismiss() },
+                                {
+                                    onSelect(account, profile)
+                                    onDismiss()
+                                    onAccountIntegrations()
+                                },
                                 { onRemoveAccount(account) },
                             )
                         }

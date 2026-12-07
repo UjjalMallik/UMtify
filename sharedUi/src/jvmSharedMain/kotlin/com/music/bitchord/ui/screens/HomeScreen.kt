@@ -298,7 +298,7 @@ fun HomeScreen(
     )
 
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val homeBg = if (isLight) MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp) else Color.Black
+    val homeBg = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)
     PullToRefresh(
         refreshing = refreshing,
         onRefresh = onRefresh,
@@ -564,8 +564,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                         onItemLongPress = onItemLongPress,
                         currentSong = currentSong,
                         isPlaying = isPlaying,
-                        onRefresh = if (isBecauseYouPlay) onRefreshBecauseYouPlay else null,
-                        isRefreshing = isBecauseYouPlay && becauseYouPlayRefreshing,
                     )
                 }
                 isSpotlightDiscoverShelf(shelf.title) && shelf.items.isNotEmpty() -> {
@@ -607,8 +605,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                         onItemLongPress = onItemLongPress,
                         currentSong = currentSong,
                         isPlaying = isPlaying,
-                        onRefresh = if (isBecauseYouPlay) onRefreshBecauseYouPlay else null,
-                        isRefreshing = isBecauseYouPlay && becauseYouPlayRefreshing,
                         cardStyle = cardStyle,
                     )
                 }
@@ -1513,8 +1509,10 @@ internal fun SectionHeader(
 }
 
 /**
- * Slim single-row Time-of-Day mood pill below the category chips
+ * Enriched Time-of-Day mood card below the category chips
  * (Morning Energy / Afternoon Flow / Evening Chill / Your Late Night Mix).
+ * Left: mood icon + title + "Tap to play mix".
+ * Right: 46.dp cover artwork + featured title & artist/subtitle.
  */
 @Composable
 private fun SlimTimeOfDayPill(
@@ -1523,50 +1521,114 @@ private fun SlimTimeOfDayPill(
 ) {
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val primary = MaterialTheme.colorScheme.primary
-    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
-    val pillShape = RoundedCornerShape(50)
+    val cardShape = RoundedCornerShape(18.dp)
+    val leadItem = shelf.items.firstOrNull()
+    val featuredTitle = leadItem?.title?.takeIf { !it.equals(shelf.title, ignoreCase = true) }
+        ?: shelf.subtitle.ifBlank { "Curated for now" }
+    val featuredSubtitle = leadItem?.subtitle?.takeIf { it.isNotBlank() }
+        ?: "Personalized mix"
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = PAGE_GUTTER, vertical = 4.dp)
-            .height(42.dp)
-            .liquidGlassCard(shape = pillShape, isLight = isLight)
-            .border(0.8.dp, primary.copy(alpha = if (isLight) 0.25f else 0.35f), pillShape)
+            .padding(horizontal = PAGE_GUTTER, vertical = 6.dp)
+            .height(68.dp)
+            .liquidGlassCard(shape = cardShape, isLight = isLight)
+            .border(1.dp, primary.copy(alpha = if (isLight) 0.25f else 0.35f), cardShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Shuffle,
-            contentDescription = null,
-            tint = primary,
-            modifier = Modifier.size(16.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = shelf.title,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(8.dp))
+        // Left: Mood icon + Title + "Tap to play mix"
         Box(
             modifier = Modifier
-                .size(26.dp)
+                .size(34.dp)
                 .clip(CircleShape)
-                .background(primaryContainer.copy(alpha = if (isLight) 0.75f else 0.55f))
-                .border(0.8.dp, primary.copy(alpha = 0.65f), CircleShape),
+                .background(primary.copy(alpha = if (isLight) 0.14f else 0.22f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = "Play ${shelf.title}",
-                tint = if (isLight) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
-                modifier = Modifier.size(16.dp),
+                imageVector = Icons.Rounded.Shuffle,
+                contentDescription = null,
+                tint = primary,
+                modifier = Modifier.size(18.dp),
             )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = shelf.title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Tap to play mix",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        // Right: 46.dp cover art + Song title + Artist
+        Row(
+            modifier = Modifier.weight(1.05f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(0.8.dp, Color.White.copy(alpha = if (isLight) 0.25f else 0.18f), RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                val thumb = leadItem?.thumbnailUrl
+                if (thumb.isNullOrBlank() || FailedArtworkCache.isFailed(thumb)) {
+                    DefaultCoverTile(
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    val context = LocalPlatformContext.current
+                    val req = remember(thumb) {
+                        ImageRequest.Builder(context)
+                            .data(thumb.artworkAt(ROW_ART_PX))
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = req,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        onState = { st ->
+                            if (st is AsyncImagePainter.State.Error) {
+                                FailedArtworkCache.markFailed(thumb)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = featuredTitle,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = featuredSubtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

@@ -4388,8 +4388,10 @@ private fun BitChordApp(
                         onBlockedControl = showHostOnlyNotice,
                         account = account,
                         onProfileClick = {
-                            settingsSubScreen = "account_scrobbling"
-                            showSettings = true
+                            if (signedIn) {
+                                viewModel.loadChannels()
+                                showAccountSelector = true
+                            } else showSettings = true
                         },
                         dock = activeDock,
                         pull = playerSheetMotion.takeIf { !reducePlayerMotion },
@@ -4440,8 +4442,10 @@ private fun BitChordApp(
                         hazeState = hazeState,
                         account = account,
                         onProfileClick = {
-                            settingsSubScreen = "account_scrobbling"
-                            showSettings = true
+                            if (signedIn) {
+                                viewModel.loadChannels()
+                                showAccountSelector = true
+                            } else showSettings = true
                         },
                         onTabSelected = onTabSelected,
                     )

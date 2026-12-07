@@ -2330,7 +2330,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                     }
                                 }
                                 viewModelScope.launch(Dispatchers.IO) {
-                                    com.music.bitchord.playback.smart.RecommendationEngine.refreshSmartShelvesAsync(getApplication()) {
+                                    com.music.bitchord.playback.smart.RecommendationEngine.refreshSmartShelvesAsync(
+                                        context = getApplication(),
+                                        forceRotateBridge = forceRefresh,
+                                    ) {
                                         val current = (_home.value as? UiState.Success)?.data.orEmpty()
                                         if (current.isNotEmpty()) {
                                             val withUpdated = injectSmartShelves(current)

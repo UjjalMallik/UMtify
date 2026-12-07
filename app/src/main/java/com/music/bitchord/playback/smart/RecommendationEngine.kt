@@ -419,22 +419,30 @@ object RecommendationEngine {
         return result
     }
 
-    suspend fun refreshSmartShelves(context: Context) = withContext(Dispatchers.IO) {
+    suspend fun refreshSmartShelves(
+        context: Context,
+        forceRotateBridge: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
         cachedTimeOfDayShelf = generateTimeOfDayShelf(context)
         cachedTopArtistsShelf = generateTopArtistsShelf(context)
-        val needsBridgeUpdate = cachedBridgeShelf == null ||
+        val needsBridgeUpdate = forceRotateBridge ||
+            cachedBridgeShelf == null ||
             (System.currentTimeMillis() - cachedBridgeTimestamp >= BRIDGE_CACHE_DURATION_MS)
         if (needsBridgeUpdate && !AppSettings.isOffline) {
-            cachedBridgeShelf = generateLocalToOnlineBridgeShelf(context)
+            cachedBridgeShelf = generateLocalToOnlineBridgeShelf(context, forceRotate = forceRotateBridge)
         }
     }
 
     /**
      * Background refresh for Smart Shelves (e.g. queries YouTube for Local-to-Online bridge if expired).
      */
-    fun refreshSmartShelvesAsync(context: Context, onNewShelves: (List<HomeShelf>) -> Unit) {
+    fun refreshSmartShelvesAsync(
+        context: Context,
+        forceRotateBridge: Boolean = false,
+        onNewShelves: (List<HomeShelf>) -> Unit,
+    ) {
         scope.launch {
-            refreshSmartShelves(context)
+            refreshSmartShelves(context, forceRotateBridge = forceRotateBridge)
             val smart = getSmartShelves(context)
             withContext(Dispatchers.Main) {
                 onNewShelves(smart)
