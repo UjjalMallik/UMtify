@@ -706,7 +706,7 @@ private fun WideFeatureShelf(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = PAGE_GUTTER),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
             shelf.items.forEachIndexed { _, item ->

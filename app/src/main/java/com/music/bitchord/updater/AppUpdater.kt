@@ -49,6 +49,11 @@ sealed interface UpdateState {
 object AppUpdater {
     private const val REPO_LATEST_RELEASE_URL =
         "https://api.github.com/repos/UjjalMallik/UMtify/releases/latest"
+    private const val REPO_WEB_LATEST_URL =
+        "https://github.com/UjjalMallik/UMtify/releases/latest"
+    private const val REPO_WEB_EXPANDED_ASSETS_URL =
+        "https://github.com/UjjalMallik/UMtify/releases/expanded_assets/"
+    private const val USER_AGENT = "UMtify-Android/${BuildConfig.VERSION_NAME}"
     private const val PREFS_NAME = "umtify_updater_prefs"
     private const val KEY_LAST_CHECK_MS = "last_check_ms"
     private const val KEY_PENDING_VERSION = "pending_update_version"
@@ -125,11 +130,15 @@ object AppUpdater {
                 val request = Request.Builder()
                     .url(REPO_LATEST_RELEASE_URL)
                     .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "UMtify/${BuildConfig.VERSION_NAME} (${currentFlavorLabel()})")
+                    .header("User-Agent", USER_AGENT)
                     .build()
 
                 val response = client.newCall(request).execute()
                 response.use { res ->
+                    if (res.code == 403 || res.code == 429) {
+                        checkViaWebFallback(prefs, manual)
+                        return@withContext
+                    }
                     if (!res.isSuccessful) {
                         if (manual) {
                             _state.value = UpdateState.Error("GitHub API returned HTTP ${res.code}")
@@ -196,6 +205,100 @@ object AppUpdater {
                 }
             }
         }
+    }
+
+    private fun checkViaWebFallback(
+        prefs: android.content.SharedPreferences,
+        manual: Boolean,
+    ) {
+        val latestReq = Request.Builder()
+            .url(REPO_WEB_LATEST_URL)
+            .header("User-Agent", USER_AGENT)
+            .build()
+        val tagName = client.newCall(latestReq).execute().use { res ->
+            if (!res.isSuccessful) {
+                if (manual) {
+                    _state.value = UpdateState.Error("GitHub Releases returned HTTP ${res.code}")
+                }
+                return
+            }
+            val finalUrl = res.request.url.toString()
+            if (!finalUrl.contains("/releases/tag/")) {
+                if (manual) {
+                    _state.value = UpdateState.Error("Could not resolve latest release tag")
+                }
+                return
+            }
+            finalUrl.substringAfterLast("/releases/tag/")
+                .substringBefore("?")
+                .substringBefore("#")
+                .trim()
+        }
+
+        prefs.edit().putLong(KEY_LAST_CHECK_MS, System.currentTimeMillis()).apply()
+
+        val remoteVersion = tagName.removePrefix("v").removePrefix("V")
+        if (remoteVersion.isBlank() || !isRemoteNewer(remoteVersion, BuildConfig.VERSION_NAME)) {
+            _state.value = if (manual) {
+                UpdateState.UpToDate(BuildConfig.VERSION_NAME)
+            } else {
+                UpdateState.Idle
+            }
+            return
+        }
+
+        val assetsReq = Request.Builder()
+            .url("$REPO_WEB_EXPANDED_ASSETS_URL$tagName")
+            .header("User-Agent", USER_AGENT)
+            .build()
+        val assetsHtml = client.newCall(assetsReq).execute().use { res ->
+            if (!res.isSuccessful) {
+                if (manual) {
+                    _state.value = UpdateState.Error("Failed to fetch release assets (HTTP ${res.code})")
+                }
+                return
+            }
+            res.body?.string().orEmpty()
+        }
+
+        val apkRegex = Regex("""/UjjalMallik/UMtify/releases/download/[^"'\s<>]+\.apk""")
+        val apkPaths = apkRegex.findAll(assetsHtml).map { it.value }.distinct().toList()
+        val wantOriginOs = isOriginOsFlavor()
+        val matchedPath = apkPaths.firstOrNull { path ->
+            val lower = path.lowercase()
+            val isOriginAsset = lower.contains("originos") || lower.contains("vivo") || lower.contains("iqoo")
+            if (wantOriginOs) isOriginAsset else !isOriginAsset
+        }
+
+        if (matchedPath == null) {
+            _state.value = if (manual) {
+                UpdateState.Error(
+                    "Update $remoteVersion is available, but no ${currentFlavorLabel()} APK is published yet."
+                )
+            } else {
+                UpdateState.Idle
+            }
+            return
+        }
+
+        val apkName = matchedPath.substringAfterLast("/")
+        val apkUrl = "https://github.com$matchedPath"
+        val shaMatch = Regex("""sha256:([0-9a-fA-F]{64})""").find(
+            assetsHtml.substringAfter(apkName, "")
+        )
+        val expectedSha256 = shaMatch?.groupValues?.getOrNull(1)?.lowercase()
+
+        _state.value = UpdateState.Available(
+            UpdateReleaseInfo(
+                versionName = remoteVersion,
+                tagName = tagName,
+                releaseNotes = "Update $remoteVersion is available.",
+                apkUrl = apkUrl,
+                apkName = apkName,
+                apkSizeBytes = 0L,
+                expectedSha256 = expectedSha256,
+            )
+        )
     }
 
     suspend fun downloadUpdate(context: Context, release: UpdateReleaseInfo) {
