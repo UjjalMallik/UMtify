@@ -10638,7 +10638,8 @@ private fun isValidQueueMediaItem(item: MediaItem): Boolean {
 
 private fun isMediaItemAvailableOffline(item: MediaItem): Boolean {
     val mediaId = item.mediaId
-    if (isLocalPlayback(mediaId, item)) return true
+    val scheme = item.localConfiguration?.uri?.scheme
+    if (mediaId.startsWith("local:") || scheme == "file" || scheme == "content") return true
     if (Downloads.verifiedSavedUri(mediaId) != null) return true
     return AudioCache.isSongFullyCached(mediaId)
 }
