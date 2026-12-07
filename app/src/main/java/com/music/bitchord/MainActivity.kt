@@ -2388,20 +2388,40 @@ private fun BitChordApp(
     // mini player still costs nothing.
     val playerShowing = showNowPlaying
     var links by remember { mutableStateOf<Song?>(null) }
-    LaunchedEffect(player.song?.videoId, playerShowing) {
+    LaunchedEffect(player.song?.videoId) {
         links = null
         linksLoading = false
-        if (!playerShowing) return@LaunchedEffect
         val current = player.song ?: return@LaunchedEffect
+        val primaryName = current.artists.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+            ?: current.artist.substringBefore(",").substringBefore("&").trim()
+        if (primaryName.isNotBlank()) {
+            com.music.bitchord.data.ArtistAvatarCache.resolveInBackground(primaryName)
+        }
         if (current.albumId != null && current.artistId != null) return@LaunchedEffect
         linksLoading = true
-        links = YtMusicRepository.trackLinks(current.videoId).getOrNull()
+        val resolved = YtMusicRepository.trackLinks(current.videoId).getOrNull()
+        links = resolved
+        val canonicalName = resolved?.artists?.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+            ?: resolved?.artist?.substringBefore(",")?.substringBefore("&")?.trim()
+        if (!canonicalName.isNullOrBlank()) {
+            com.music.bitchord.data.ArtistAvatarCache.resolveInBackground(canonicalName)
+        }
         linksLoading = false
     }
     val playerSong = player.song?.let { current ->
         val extra = links?.takeIf { it.videoId == current.videoId } ?: return@let current
+        val canonicalArtist = extra.artists.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+            ?: extra.artist.takeIf { it.isNotBlank() }
+        val canonicalArtistId = extra.artists.firstOrNull()?.browseId?.takeIf { it.isNotBlank() }
+            ?: extra.artistId
         current.copy(
-            artistId = current.artistId ?: extra.artistId,
+            artist = if (current.artist.isBlank() || (current.artistId == null && canonicalArtist != null)) {
+                canonicalArtist ?: current.artist
+            } else {
+                current.artist
+            },
+            artistId = current.artistId ?: canonicalArtistId,
+            artists = current.artists.ifEmpty { extra.artists },
             albumId = current.albumId ?: extra.albumId,
             albumName = current.albumName ?: extra.albumName,
         )
@@ -3410,7 +3430,8 @@ private fun BitChordApp(
                                         ) {
                                             val mix = com.music.bitchord.playback.smart.RecommendationEngine.getTimeOfDayTracks()
                                             if (mix.isNotEmpty()) {
-                                                playFrom(mix, 0, QueueSource(shelfTitle, PlaybackSourceType.HOME))
+                                                val startIndex = mix.indexOfFirst { it.videoId == item.videoId }.coerceAtLeast(0)
+                                                playFrom(mix, startIndex, QueueSource(shelfTitle, PlaybackSourceType.HOME))
                                                 return@HomeScreen
                                             }
                                         }

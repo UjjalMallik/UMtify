@@ -536,18 +536,20 @@ object RecommendationEngine {
             ?: leadTrack?.thumbnailUrl
         val moodDetail = slot.subtitle
 
+        val shelfItems = mixSongs.take(10).map { song ->
+            ShelfItem(
+                title = song.title,
+                subtitle = song.artist,
+                thumbnailUrl = song.thumbnailUrl ?: leadCover,
+                videoId = song.videoId,
+                browseId = null,
+            )
+        }
+
         HomeShelf(
             title = slot.title,
             subtitle = moodDetail,
-            items = listOf(
-                ShelfItem(
-                    title = slot.title,
-                    subtitle = "${mixSongs.size} songs • $moodDetail",
-                    thumbnailUrl = leadCover,
-                    videoId = mixSongs.firstOrNull()?.videoId,
-                    browseId = null,
-                ),
-            ),
+            items = shelfItems,
         )
     }
 

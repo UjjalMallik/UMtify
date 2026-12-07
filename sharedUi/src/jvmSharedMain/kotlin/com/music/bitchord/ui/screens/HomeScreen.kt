@@ -35,6 +35,8 @@ import com.music.bitchord.ui.components.ShelfRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,6 +74,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -118,6 +121,9 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.model.UiState
 import java.util.Locale
+import kotlin.math.absoluteValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.settings.LibraryViewType
 import com.music.bitchord.ui.components.HERO_CARD_RATIO
@@ -348,7 +354,7 @@ fun HomeScreen(
                     item(key = "home-time-of-day-pill", contentType = "time-of-day-pill") {
                         SlimTimeOfDayPill(
                             shelf = timeOfDayShelf,
-                            onClick = { onItemClick(timeOfDayShelf.items.first(), timeOfDayShelf.title) },
+                            onItemClick = { item -> onItemClick(item, timeOfDayShelf.title) },
                         )
                     }
                 }
@@ -1509,125 +1515,211 @@ internal fun SectionHeader(
 }
 
 /**
- * Enriched Time-of-Day mood card below the category chips
+ * Interactive auto-sliding 3D coverflow carousel for the active Time-of-Day Mix
  * (Morning Energy / Afternoon Flow / Evening Chill / Your Late Night Mix).
- * Left: mood icon + title + "Tap to play mix".
- * Right: 46.dp cover artwork + featured title & artist/subtitle.
+ * Compact 108.dp height with center-focused scaling, peeking side cards,
+ * 3.5s auto-advance, manual swipe, and front-card tap to play.
  */
 @Composable
 private fun SlimTimeOfDayPill(
     shelf: HomeShelf,
-    onClick: () -> Unit,
+    onItemClick: (ShelfItem) -> Unit,
 ) {
+    val items = shelf.items
+    if (items.isEmpty()) return
+
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val primary = MaterialTheme.colorScheme.primary
-    val cardShape = RoundedCornerShape(18.dp)
-    val leadItem = shelf.items.firstOrNull()
-    val featuredTitle = leadItem?.title?.takeIf { !it.equals(shelf.title, ignoreCase = true) }
-        ?: shelf.subtitle.ifBlank { "Curated for now" }
-    val featuredSubtitle = leadItem?.subtitle?.takeIf { it.isNotBlank() }
-        ?: "Personalized mix"
+    val pagerState = rememberPagerState(pageCount = { items.size })
+    val scope = rememberCoroutineScope()
 
-    Row(
+    LaunchedEffect(items.size, pagerState.isScrollInProgress) {
+        if (items.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
+        while (true) {
+            delay(3_500L)
+            if (!pagerState.isScrollInProgress) {
+                val next = (pagerState.currentPage + 1) % items.size
+                pagerState.animateScrollToPage(next)
+            }
+        }
+    }
+
+    val cardShape = RoundedCornerShape(20.dp)
+    val glassBorder = if (isLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.24f)
+
+    HorizontalPager(
+        state = pagerState,
+        contentPadding = PaddingValues(horizontal = 36.dp),
+        pageSpacing = (-8).dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = PAGE_GUTTER, vertical = 6.dp)
-            .height(68.dp)
-            .liquidGlassCard(shape = cardShape, isLight = isLight)
-            .border(1.dp, primary.copy(alpha = if (isLight) 0.25f else 0.35f), cardShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // Left: Mood icon + Title + "Tap to play mix"
+            .padding(vertical = 6.dp)
+            .height(108.dp),
+    ) { page ->
+        val item = items[page]
+        val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+            .absoluteValue
+            .coerceIn(0f, 1f)
+        val scale = 1f - 0.14f * pageOffset
+        val cardAlpha = 1f - 0.45f * pageOffset
+        val isFront = page == pagerState.currentPage
+
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(primary.copy(alpha = if (isLight) 0.14f else 0.22f)),
-            contentAlignment = Alignment.Center,
+                .fillMaxSize()
+                .zIndex(if (isFront) 1f else 0f)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = cardAlpha
+                }
+                .clip(cardShape)
+                .border(1.dp, if (isFront) primary.copy(alpha = 0.45f) else glassBorder, cardShape)
+                .background(if (isLight) Color(0xFFF2F4F8).copy(alpha = 0.94f) else Color(0xFF0A0D14).copy(alpha = 0.92f))
+                .clickable {
+                    if (isFront) {
+                        onItemClick(item)
+                    } else {
+                        scope.launch { pagerState.animateScrollToPage(page) }
+                    }
+                },
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Shuffle,
-                contentDescription = null,
-                tint = primary,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = shelf.title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "Tap to play mix",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        // Right: 46.dp cover art + Song title + Artist
-        Row(
-            modifier = Modifier.weight(1.05f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.End,
-        ) {
+            if (!item.thumbnailUrl.isNullOrBlank() && !FailedArtworkCache.isFailed(item.thumbnailUrl)) {
+                val context = LocalPlatformContext.current
+                val bgRequest = remember(item.thumbnailUrl) {
+                    ImageRequest.Builder(context)
+                        .data(item.thumbnailUrl.artworkAt(HEADER_ART_PX))
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = bgRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = if (isLight) 0.16f else 0.28f },
+                )
+            }
             Box(
                 modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .border(0.8.dp, Color.White.copy(alpha = if (isLight) 0.25f else 0.18f), RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            if (isLight) {
+                                listOf(
+                                    Color.White.copy(alpha = 0.88f),
+                                    primary.copy(alpha = 0.08f),
+                                    Color.White.copy(alpha = 0.92f),
+                                )
+                            } else {
+                                listOf(
+                                    Color(0xFF080A10).copy(alpha = 0.92f),
+                                    primary.copy(alpha = 0.16f),
+                                    Color(0xFF080A10).copy(alpha = 0.94f),
+                                )
+                            },
+                        ),
+                    ),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                val thumb = leadItem?.thumbnailUrl
-                if (thumb.isNullOrBlank() || FailedArtworkCache.isFailed(thumb)) {
-                    DefaultCoverTile(
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                    )
-                } else {
-                    val context = LocalPlatformContext.current
-                    val req = remember(thumb) {
-                        ImageRequest.Builder(context)
-                            .data(thumb.artworkAt(ROW_ART_PX))
-                            .crossfade(false)
-                            .build()
+                Box(
+                    modifier = Modifier
+                        .size(76.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(0.8.dp, glassBorder, RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val thumb = item.thumbnailUrl
+                    if (thumb.isNullOrBlank() || FailedArtworkCache.isFailed(thumb)) {
+                        DefaultCoverTile(
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    } else {
+                        val context = LocalPlatformContext.current
+                        val req = remember(thumb) {
+                            ImageRequest.Builder(context)
+                                .data(thumb.artworkAt(CARD_ART_PX))
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = req,
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Crop,
+                            onState = { st ->
+                                if (st is AsyncImagePainter.State.Error) {
+                                    FailedArtworkCache.markFailed(thumb)
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
-                    AsyncImage(
-                        model = req,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        onState = { st ->
-                            if (st is AsyncImagePainter.State.Error) {
-                                FailedArtworkCache.markFailed(thumb)
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(primary.copy(alpha = if (isLight) 0.14f else 0.24f))
+                            .border(0.6.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(50))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = shelf.title,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.3.sp,
+                            ),
+                            color = if (isLight) primary else Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = item.subtitle.ifBlank { shelf.subtitle },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = featuredTitle,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = featuredSubtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.18f))
+                        .border(1.dp, if (isLight) Color.Black.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.35f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play ${item.title}",
+                        tint = if (isLight) Color(0xFF1E1E1E) else Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
     }
