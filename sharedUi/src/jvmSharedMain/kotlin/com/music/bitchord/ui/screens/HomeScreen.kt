@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1515,10 +1516,10 @@ internal fun SectionHeader(
 }
 
 /**
- * Interactive auto-sliding 3D coverflow carousel for the active Time-of-Day Mix
+ * Compact, multi-card center-focused 3D Coverflow Carousel for the active Time-of-Day Mix
  * (Morning Energy / Afternoon Flow / Evening Chill / Your Late Night Mix).
- * Compact 108.dp height with center-focused scaling, peeking side cards,
- * 3.5s auto-advance, manual swipe, and front-card tap to play.
+ * Shows 3-4 compact cards simultaneously with the center card highlighted (1.0f scale,
+ * 1.5.dp primary glass border) and side cards smoothly scaled down (0.84f, 0.62f alpha).
  */
 @Composable
 private fun SlimTimeOfDayPill(
@@ -1536,7 +1537,7 @@ private fun SlimTimeOfDayPill(
     LaunchedEffect(items.size, pagerState.isScrollInProgress) {
         if (items.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
         while (true) {
-            delay(3_500L)
+            delay(3_200L)
             if (!pagerState.isScrollInProgress) {
                 val next = (pagerState.currentPage + 1) % items.size
                 pagerState.animateScrollToPage(next)
@@ -1544,180 +1545,160 @@ private fun SlimTimeOfDayPill(
         }
     }
 
-    val cardShape = RoundedCornerShape(20.dp)
-    val glassBorder = if (isLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.24f)
+    val cardShape = RoundedCornerShape(18.dp)
+    val sideBorder = if (isLight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.16f)
 
-    HorizontalPager(
-        state = pagerState,
-        contentPadding = PaddingValues(horizontal = 36.dp),
-        pageSpacing = (-8).dp,
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
-            .height(108.dp),
-    ) { page ->
-        val item = items[page]
-        val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
-            .absoluteValue
-            .coerceIn(0f, 1f)
-        val scale = 1f - 0.14f * pageOffset
-        val cardAlpha = 1f - 0.45f * pageOffset
-        val isFront = page == pagerState.currentPage
-
-        Box(
+            .padding(top = 6.dp, bottom = 12.dp),
+    ) {
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .zIndex(if (isFront) 1f else 0f)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    alpha = cardAlpha
-                }
-                .clip(cardShape)
-                .border(1.dp, if (isFront) primary.copy(alpha = 0.45f) else glassBorder, cardShape)
-                .background(if (isLight) Color(0xFFF2F4F8).copy(alpha = 0.94f) else Color(0xFF0A0D14).copy(alpha = 0.92f))
-                .clickable {
-                    if (isFront) {
-                        onItemClick(item)
-                    } else {
-                        scope.launch { pagerState.animateScrollToPage(page) }
-                    }
-                },
+                .fillMaxWidth()
+                .padding(horizontal = PAGE_GUTTER, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!item.thumbnailUrl.isNullOrBlank() && !FailedArtworkCache.isFailed(item.thumbnailUrl)) {
-                val context = LocalPlatformContext.current
-                val bgRequest = remember(item.thumbnailUrl) {
-                    ImageRequest.Builder(context)
-                        .data(item.thumbnailUrl.artworkAt(HEADER_ART_PX))
-                        .crossfade(false)
-                        .build()
-                }
-                AsyncImage(
-                    model = bgRequest,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = if (isLight) 0.16f else 0.28f },
-                )
-            }
+            Text(
+                text = shelf.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            if (isLight) {
-                                listOf(
-                                    Color.White.copy(alpha = 0.88f),
-                                    primary.copy(alpha = 0.08f),
-                                    Color.White.copy(alpha = 0.92f),
-                                )
-                            } else {
-                                listOf(
-                                    Color(0xFF080A10).copy(alpha = 0.92f),
-                                    primary.copy(alpha = 0.16f),
-                                    Color(0xFF080A10).copy(alpha = 0.94f),
-                                )
-                            },
-                        ),
-                    ),
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .clip(RoundedCornerShape(50))
+                    .background(primary.copy(alpha = if (isLight) 0.14f else 0.22f))
+                    .border(0.6.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .padding(horizontal = 9.dp, vertical = 2.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(76.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(0.8.dp, glassBorder, RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val thumb = item.thumbnailUrl
-                    if (thumb.isNullOrBlank() || FailedArtworkCache.isFailed(thumb)) {
-                        DefaultCoverTile(
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
-                        )
-                    } else {
-                        val context = LocalPlatformContext.current
-                        val req = remember(thumb) {
-                            ImageRequest.Builder(context)
-                                .data(thumb.artworkAt(CARD_ART_PX))
-                                .crossfade(false)
-                                .build()
-                        }
-                        AsyncImage(
-                            model = req,
-                            contentDescription = item.title,
-                            contentScale = ContentScale.Crop,
-                            onState = { st ->
-                                if (st is AsyncImagePainter.State.Error) {
-                                    FailedArtworkCache.markFailed(thumb)
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "Auto Mix",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (isLight) primary else Color.White,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val cardWidth = 124.dp
+            val centeredPadding = ((maxWidth - cardWidth) / 2).coerceAtLeast(PAGE_GUTTER)
+            HorizontalPager(
+                state = pagerState,
+                pageSize = PageSize.Fixed(cardWidth),
+                contentPadding = PaddingValues(horizontal = centeredPadding),
+                pageSpacing = 8.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(152.dp),
+            ) { page ->
+                val item = items[page]
+                val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                    .absoluteValue
+                    .coerceIn(0f, 1f)
+                val scale = 1f - 0.16f * pageOffset
+                val cardAlpha = 1f - 0.38f * pageOffset
+                val isFront = page == pagerState.currentPage
+
                 Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 6.dp),
-                    verticalArrangement = Arrangement.Center,
+                        .width(cardWidth)
+                        .zIndex(if (isFront) 1f else 0f)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            alpha = cardAlpha
+                        }
+                        .liquidGlassCard(shape = cardShape, isLight = isLight)
+                        .border(
+                            width = if (isFront) 1.5.dp else 0.8.dp,
+                            color = if (isFront) primary.copy(alpha = 0.80f) else sideBorder,
+                            shape = cardShape,
+                        )
+                        .clickable {
+                            if (isFront) {
+                                onItemClick(item)
+                            } else {
+                                scope.launch { pagerState.animateScrollToPage(page) }
+                            }
+                        }
+                        .padding(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(primary.copy(alpha = if (isLight) 0.14f else 0.24f))
-                            .border(0.6.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(50))
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                            .size(100.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(0.8.dp, sideBorder, RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
                     ) {
-                        Text(
-                            text = shelf.title,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.3.sp,
-                            ),
-                            color = if (isLight) primary else Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        val thumb = item.thumbnailUrl
+                        if (thumb.isNullOrBlank() || FailedArtworkCache.isFailed(thumb)) {
+                            DefaultCoverTile(
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                            )
+                        } else {
+                            val context = LocalPlatformContext.current
+                            val req = remember(thumb) {
+                                ImageRequest.Builder(context)
+                                    .data(thumb.artworkAt(CARD_ART_PX))
+                                    .crossfade(false)
+                                    .build()
+                            }
+                            AsyncImage(
+                                model = req,
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Crop,
+                                onState = { st ->
+                                    if (st is AsyncImagePainter.State.Error) {
+                                        FailedArtworkCache.markFailed(thumb)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        if (isFront) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(5.dp)
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.56f))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play ${item.title}",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(5.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         text = item.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (isFront) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = item.subtitle.ifBlank { shelf.subtitle },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.18f))
-                        .border(1.dp, if (isLight) Color.Black.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.35f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Play ${item.title}",
-                        tint = if (isLight) Color(0xFF1E1E1E) else Color.White,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
