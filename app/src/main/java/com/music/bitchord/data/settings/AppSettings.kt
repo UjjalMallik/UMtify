@@ -423,7 +423,7 @@ object AppSettings {
     val themeMode = MutableStateFlow(ThemeMode.DARK)
     val amoledBlack = MutableStateFlow(false)
     val allowLightTheme = MutableStateFlow(false)
-    val showTimeOfDayMixes = MutableStateFlow(true)
+    val showTimeOfDayMixes = MutableStateFlow(false)
     val likedPlaylistIds = MutableStateFlow<Set<String>>(emptySet())
     val savedPlaylists = MutableStateFlow<List<SavedPlaylistEntry>>(emptyList())
     val dynamicThemeVariant = MutableStateFlow("EMERALD_GLASS")
@@ -549,7 +549,7 @@ object AppSettings {
      * the text inside them. Android's own "Display size", but for this app only
      * and without the restart the system setting asks for.
      */
-    val displayScale = MutableStateFlow(1f)
+    val displayScale = MutableStateFlow(0.90f)
 
     /** Blurs unfocused lyric lines, keeping the active line sharp. */
     val lyricsBlur = MutableStateFlow(true)
@@ -1059,7 +1059,7 @@ object AppSettings {
         equalizerPreset.value = EqualizerPreset.matching(equalizerBands.value)
         playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
         allowLightTheme.value = prefs.getBoolean(KEY_ALLOW_LIGHT_THEME, false)
-        showTimeOfDayMixes.value = prefs.getBoolean(KEY_SHOW_TIME_OF_DAY_MIXES, true)
+        showTimeOfDayMixes.value = prefs.getBoolean(KEY_SHOW_TIME_OF_DAY_MIXES, false)
         likedPlaylistIds.value = prefs.getStringSet(KEY_LIKED_PLAYLIST_IDS, emptySet())?.toSet() ?: emptySet()
         savedPlaylists.value = runCatching {
             val raw = prefs.getString(KEY_SAVED_PLAYLISTS, null).orEmpty()
@@ -1133,7 +1133,7 @@ object AppSettings {
         reduceDynamicBlur.value = prefs.getBoolean(KEY_REDUCE_BLUR, false)
         liquidGlass.value = prefs.getBoolean(KEY_LIQUID_GLASS, true)
         fontScale.value = prefs.getFloat(KEY_FONT_SCALE, 1f).coerceIn(MIN_INTERFACE_SCALE, MAX_INTERFACE_SCALE)
-        displayScale.value = prefs.getFloat(KEY_DISPLAY_SCALE, 1f).coerceIn(MIN_INTERFACE_SCALE, MAX_INTERFACE_SCALE)
+        displayScale.value = prefs.getFloat(KEY_DISPLAY_SCALE, 0.90f).coerceIn(MIN_INTERFACE_SCALE, MAX_INTERFACE_SCALE)
         lyricsBlur.value = prefs.getBoolean(KEY_LYRICS_BLUR, true)
         colorSyncedFloatingLyrics.value = prefs.getBoolean(KEY_COLOR_SYNCED_FLOATING_LYRICS, true)
         lyricsOffsetMs.value = prefs.getInt(KEY_LYRICS_OFFSET_MS, 0)
@@ -1911,7 +1911,7 @@ object AppSettings {
     /** Both multipliers back to 1.0, which is "whatever the phone is set to". */
     fun resetInterfaceScale() {
         setFontScale(1f)
-        setDisplayScale(1f)
+        setDisplayScale(0.90f)
     }
 
     fun setHighPerformanceMode(value: Boolean) {
