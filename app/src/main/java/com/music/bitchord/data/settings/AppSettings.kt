@@ -423,7 +423,7 @@ object AppSettings {
     val themeMode = MutableStateFlow(ThemeMode.DARK)
     val amoledBlack = MutableStateFlow(false)
     val allowLightTheme = MutableStateFlow(false)
-    val showTimeOfDayMixes = MutableStateFlow(false)
+    val showTimeOfDayMixes = MutableStateFlow(true)
     val likedPlaylistIds = MutableStateFlow<Set<String>>(emptySet())
     val savedPlaylists = MutableStateFlow<List<SavedPlaylistEntry>>(emptyList())
     val dynamicThemeVariant = MutableStateFlow("EMERALD_GLASS")
@@ -1059,7 +1059,7 @@ object AppSettings {
         equalizerPreset.value = EqualizerPreset.matching(equalizerBands.value)
         playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
         allowLightTheme.value = prefs.getBoolean(KEY_ALLOW_LIGHT_THEME, false)
-        showTimeOfDayMixes.value = prefs.getBoolean(KEY_SHOW_TIME_OF_DAY_MIXES, false)
+        showTimeOfDayMixes.value = prefs.getBoolean(KEY_SHOW_TIME_OF_DAY_MIXES, true)
         likedPlaylistIds.value = prefs.getStringSet(KEY_LIKED_PLAYLIST_IDS, emptySet())?.toSet() ?: emptySet()
         savedPlaylists.value = runCatching {
             val raw = prefs.getString(KEY_SAVED_PLAYLISTS, null).orEmpty()

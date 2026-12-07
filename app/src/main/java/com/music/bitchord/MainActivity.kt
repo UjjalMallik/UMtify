@@ -3488,14 +3488,6 @@ private fun BitChordApp(
                                     onPlayCategorySongs = { songs, index, label ->
                                         playFrom(songs, index, QueueSource(label, PlaybackSourceType.HOME))
                                     },
-                                    onInstantMixClick = {
-                                        scope.launch {
-                                            val mixSongs = viewModel.getInstantMixQueue()
-                                            if (mixSongs.isNotEmpty()) {
-                                                playFrom(mixSongs, 0, QueueSource("Instant Mix", PlaybackSourceType.HOME))
-                                            }
-                                        }
-                                    },
                                     onRefreshBecauseYouPlay = viewModel::refreshBecauseYouPlayShelf,
                                     becauseYouPlayRefreshing = viewModel.becauseYouPlayRefreshing.collectAsStateWithLifecycle().value,
                                 )
@@ -4396,10 +4388,8 @@ private fun BitChordApp(
                         onBlockedControl = showHostOnlyNotice,
                         account = account,
                         onProfileClick = {
-                            if (signedIn) {
-                                viewModel.loadChannels()
-                                showAccountSelector = true
-                            } else showSettings = true
+                            settingsSubScreen = "account_scrobbling"
+                            showSettings = true
                         },
                         dock = activeDock,
                         pull = playerSheetMotion.takeIf { !reducePlayerMotion },
@@ -4450,10 +4440,8 @@ private fun BitChordApp(
                         hazeState = hazeState,
                         account = account,
                         onProfileClick = {
-                            if (signedIn) {
-                                viewModel.loadChannels()
-                                showAccountSelector = true
-                            } else showSettings = true
+                            settingsSubScreen = "account_scrobbling"
+                            showSettings = true
                         },
                         onTabSelected = onTabSelected,
                     )

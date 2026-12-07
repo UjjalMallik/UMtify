@@ -342,18 +342,15 @@ fun HomeScreen(
                     )
                 }
             }
-            if (selectedCategory == HomeMusicCategory.ALL && onInstantMixClick != null && !displayShelves.isNullOrEmpty()) {
-                item(key = "home-instant-mix-pill", contentType = "instant-mix-pill") {
-                    val topArtistNames = remember(displayShelves) {
-                        displayShelves.firstOrNull {
-                            it.title.equals("Your Top Artists", ignoreCase = true) ||
-                                it.title.equals("Top Artists", ignoreCase = true)
-                        }?.items?.map { it.title.trim() }?.filter { it.isNotBlank() }?.take(2).orEmpty()
+            if (selectedCategory == HomeMusicCategory.ALL && showTimeOfDayMixes && !displayShelves.isNullOrEmpty()) {
+                val timeOfDayShelf = displayShelves.firstOrNull { isTimeOfDayShelf(it.title) && it.items.isNotEmpty() }
+                if (timeOfDayShelf != null) {
+                    item(key = "home-time-of-day-pill", contentType = "time-of-day-pill") {
+                        SlimTimeOfDayPill(
+                            shelf = timeOfDayShelf,
+                            onClick = { onItemClick(timeOfDayShelf.items.first(), timeOfDayShelf.title) },
+                        )
                     }
-                    InstantMixGlassPill(
-                        topArtistNames = topArtistNames,
-                        onClick = onInstantMixClick,
-                    )
                 }
             }
             if (selectedCategory != HomeMusicCategory.ALL) {
@@ -529,6 +526,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
 ) {
     val orderedShelves = orderHomeShelvesStrictly(shelves, showTimeOfDayMixes = showTimeOfDayMixes)
     orderedShelves.forEach { shelf ->
+        // Time-of-day mix is rendered as a slim pill at the top of the feed.
+        if (isTimeOfDayShelf(shelf.title)) return@forEach
         // Keyed by title rather than by position: the order is now stable, so a
         // section arriving late must not take the identity of the one below it
         // and re-compose it. Titles are unique after the ordering pass.
@@ -537,8 +536,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
             val isBecauseYouPlay = shelf.title.contains("Because you play", ignoreCase = true)
             val isSparseSection = (shelf.items.size in 1..2 && !shelf.title.equals("Your Top Artists", ignoreCase = true) && !shelf.title.equals("Top Artists", ignoreCase = true)) ||
                 shelf.title.equals("Forgotten favorites", ignoreCase = true) ||
-                shelf.title.equals("Archive Mix", ignoreCase = true) ||
-                isTimeOfDayShelf(shelf.title)
+                shelf.title.equals("Archive Mix", ignoreCase = true)
 
             when {
                 shelf.title.equals(RECENTS_TITLE, ignoreCase = true) -> {
@@ -572,6 +570,15 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                 }
                 isSpotlightDiscoverShelf(shelf.title) && shelf.items.isNotEmpty() -> {
                     SpotlightDiscoverShelf(
+                        shelf = shelf,
+                        onItemClick = openItem,
+                        onItemLongPress = onItemLongPress,
+                        currentSong = currentSong,
+                        isPlaying = isPlaying,
+                    )
+                }
+                isRankedTrendingShelf(shelf.title) && shelf.items.isNotEmpty() -> {
+                    RankedTrendingShelf(
                         shelf = shelf,
                         onItemClick = openItem,
                         onItemLongPress = onItemLongPress,
@@ -626,7 +633,12 @@ private fun isSpotlightDiscoverShelf(title: String): Boolean {
 
 private fun isCompactTrackListShelf(title: String): Boolean {
     val t = title.trim().lowercase(Locale.ROOT)
-    return t == "listen again" || t.contains("trending songs")
+    return t == "listen again"
+}
+
+private fun isRankedTrendingShelf(title: String): Boolean {
+    val t = title.trim().lowercase(Locale.ROOT)
+    return t.contains("trending songs") || t == "trending"
 }
 
 private fun isAlbumVinylShelf(title: String): Boolean {
@@ -1501,62 +1513,123 @@ internal fun SectionHeader(
 }
 
 /**
- * Sleek single-row Liquid Crystal Glass pill below the category chips
- * for instant personalized radio playback.
+ * Slim single-row Time-of-Day mood pill below the category chips
+ * (Morning Energy / Afternoon Flow / Evening Chill / Your Late Night Mix).
  */
 @Composable
-private fun InstantMixGlassPill(
-    topArtistNames: List<String>,
+private fun SlimTimeOfDayPill(
+    shelf: HomeShelf,
     onClick: () -> Unit,
 ) {
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val primary = MaterialTheme.colorScheme.primary
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
     val pillShape = RoundedCornerShape(50)
-    val label = when {
-        topArtistNames.size >= 2 -> "Instant Mix · Based on ${topArtistNames[0]}, ${topArtistNames[1]} & more"
-        topArtistNames.size == 1 -> "Instant Mix · Based on ${topArtistNames[0]} & more"
-        else -> "Instant Mix · Personalized for your vibe"
-    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = PAGE_GUTTER, vertical = 6.dp)
+            .padding(horizontal = PAGE_GUTTER, vertical = 4.dp)
+            .height(42.dp)
             .liquidGlassCard(shape = pillShape, isLight = isLight)
+            .border(0.8.dp, primary.copy(alpha = if (isLight) 0.25f else 0.35f), pillShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = Icons.Rounded.Shuffle,
             contentDescription = null,
             tint = primary,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(16.dp),
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
-            text = label,
+            text = shelf.title,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Box(
             modifier = Modifier
-                .size(28.dp)
+                .size(26.dp)
                 .clip(CircleShape)
-                .background(primary.copy(alpha = 0.24f))
+                .background(primaryContainer.copy(alpha = if (isLight) 0.75f else 0.55f))
                 .border(0.8.dp, primary.copy(alpha = 0.65f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = "Play Instant Mix",
-                tint = if (isLight) primary else Color.White,
-                modifier = Modifier.size(17.dp),
+                contentDescription = "Play ${shelf.title}",
+                tint = if (isLight) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                modifier = Modifier.size(16.dp),
             )
+        }
+    }
+}
+
+/**
+ * Horizontal numbered/ranked carousel of cards (#1, #2, #3...) for "Trending songs for you"
+ * so it is visually distinct from "Listen again".
+ */
+@Composable
+private fun RankedTrendingShelf(
+    shelf: HomeShelf,
+    onItemClick: (ShelfItem) -> Unit,
+    onItemLongPress: ((ShelfItem) -> Unit)? = null,
+    currentSong: Song? = null,
+    isPlaying: Boolean = false,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    Column(Modifier.padding(bottom = 18.dp)) {
+        SectionHeader(shelf.title, shelf.subtitle)
+        val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        ShelfRow(
+            contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            itemsIndexed(
+                shelf.items,
+                key = { position, item -> "ranked-${shelfCardKey(position, item)}" },
+                contentType = { _, _ -> "ranked_trending_card" },
+            ) { index, item ->
+                Box {
+                    ShelfCard(
+                        item = item,
+                        onClick = { onItemClick(item) },
+                        onLongPress = onItemLongPress?.let { { it(item) } },
+                        isCurrent = isCurrentItem(item),
+                        isPlaying = isCurrentItem(item) && isPlaying,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(14.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (index < 3) {
+                                    primary.copy(alpha = 0.90f)
+                                } else if (isLight) {
+                                    Color.Black.copy(alpha = 0.72f)
+                                } else {
+                                    Color(0xFF141820).copy(alpha = 0.85f)
+                                },
+                            )
+                            .border(0.8.dp, Color.White.copy(alpha = 0.40f), RoundedCornerShape(50))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "#${index + 1}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -2698,9 +2771,9 @@ private fun HomeCategoryChipStrip(
             val bgColor = if (selected) {
                 MaterialTheme.colorScheme.primary
             } else if (isLight) {
-                Color.Black.copy(alpha = 0.07f)
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
             } else {
-                Color.White.copy(alpha = 0.10f)
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
             }
             val textColor = if (selected) {
                 MaterialTheme.colorScheme.onPrimary
