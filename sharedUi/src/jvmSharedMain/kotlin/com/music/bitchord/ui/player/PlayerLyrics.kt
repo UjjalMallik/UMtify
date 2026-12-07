@@ -358,7 +358,7 @@ private val GAP_ROW_SPACING = 16.dp
  * further out, which is most of the list.
  */
 private val LINE_FALLOFF_ALPHA = floatArrayOf(1f, 0.8f, 0.7f, 0.58f, 0.46f)
-private val LINE_FALLOFF_BLUR = arrayOf(0.dp, 1.dp, 1.dp, 1.7.dp, 2.4.dp)
+private val LINE_FALLOFF_BLUR = arrayOf(0.dp, 0.dp, 0.dp, 0.dp, 0.5.dp)
 
 /**
  * The shape of the page the lyrics are going to fill.

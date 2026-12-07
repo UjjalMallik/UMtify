@@ -3038,7 +3038,7 @@ fun NowPlayingScreen(
                         // the pair sits centred while the queue is closed — in whatever
                         // the controls couldn't take, which on all but the tallest
                         // screens is nothing.
-                        val groupTop = (maxHeight - coverHeight - coverToPillOrTitleGap - HEADER_HEIGHT - statsSlot)
+                        val groupTop = ((maxHeight - coverHeight - coverToPillOrTitleGap - HEADER_HEIGHT - statsSlot) / 2f)
                             .coerceAtLeast(0.dp)
                         // Functions of the collapse, called at placement and measure
                         // — see [p]. Composition never reads them.

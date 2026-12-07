@@ -371,7 +371,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     listOfNotNull(topArtist, "sad heartbreak emotional songs").joinToString(" ")
                 com.music.bitchord.ui.screens.HomeMusicCategory.ROMANCE ->
                     listOfNotNull(topArtist, "romantic love songs").joinToString(" ")
-                else -> "${category.label} music songs"
+                else -> listOfNotNull(topArtist, "${category.label} music songs").joinToString(" ")
             }
             val online: List<Song> = runCatching {
                 YtMusicRepository.searchPage(query, SearchFilter.SONGS)
@@ -387,8 +387,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
             }.getOrDefault(emptyList())
             val merged = (localMatches + online)
+                .filter {
+                    com.music.bitchord.data.model.SongContentFilter.isAllowed(it) &&
+                        it.durationMs !in 1 until 30_000L
+                }
                 .distinctBy { it.videoId }
-                .filter { com.music.bitchord.data.model.SongContentFilter.isAllowed(it) }
+                .distinctBy { it.title.trim().lowercase() }
             _homeCategorySongs.value = merged
             _homeCategoryLoading.value = false
         }
