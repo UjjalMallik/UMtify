@@ -47,16 +47,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.zIndex
@@ -92,6 +96,7 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storage
 import com.music.bitchord.ui.icons.BitChordIcons
@@ -272,6 +277,9 @@ fun HomeScreen(
     categorySongs: List<Song> = emptyList(),
     categoryLoading: Boolean = false,
     onPlayCategorySongs: ((List<Song>, Int, String) -> Unit)? = null,
+    onInstantMixClick: (() -> Unit)? = null,
+    onRefreshBecauseYouPlay: (() -> Unit)? = null,
+    becauseYouPlayRefreshing: Boolean = false,
 ) {
     val recentsViewType by AppUi.host.homeRecentsViewType.collectAsStateWithLifecycle()
     if (state is UiState.Success && state.data.isNotEmpty()) {
@@ -289,7 +297,8 @@ fun HomeScreen(
         label = "homeEntranceFade",
     )
 
-    val homeBg = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val homeBg = if (isLight) MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp) else Color.Black
     PullToRefresh(
         refreshing = refreshing,
         onRefresh = onRefresh,
@@ -330,6 +339,20 @@ fun HomeScreen(
                         selectedCategory = selectedCategory,
                         onCategorySelected = onCategorySelected,
                         onCategoryOrderChanged = onCategoryOrderChanged,
+                    )
+                }
+            }
+            if (selectedCategory == HomeMusicCategory.ALL && onInstantMixClick != null && !displayShelves.isNullOrEmpty()) {
+                item(key = "home-instant-mix-pill", contentType = "instant-mix-pill") {
+                    val topArtistNames = remember(displayShelves) {
+                        displayShelves.firstOrNull {
+                            it.title.equals("Your Top Artists", ignoreCase = true) ||
+                                it.title.equals("Top Artists", ignoreCase = true)
+                        }?.items?.map { it.title.trim() }?.filter { it.isNotBlank() }?.take(2).orEmpty()
+                    }
+                    InstantMixGlassPill(
+                        topArtistNames = topArtistNames,
+                        onClick = onInstantMixClick,
                     )
                 }
             }
@@ -414,6 +437,8 @@ fun HomeScreen(
                             )
                         },
                         showTimeOfDayMixes = showTimeOfDayMixes,
+                        onRefreshBecauseYouPlay = onRefreshBecauseYouPlay,
+                        becauseYouPlayRefreshing = becauseYouPlayRefreshing,
                     )
                     if (loadingMore) feedMoreSkeleton()
                 }
@@ -448,6 +473,8 @@ fun HomeScreen(
                             )
                         },
                         showTimeOfDayMixes = showTimeOfDayMixes,
+                        onRefreshBecauseYouPlay = onRefreshBecauseYouPlay,
+                        becauseYouPlayRefreshing = becauseYouPlayRefreshing,
                     )
                     if (loadingMore) feedMoreSkeleton()
                 }
@@ -497,6 +524,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     recentsViewType: LibraryViewType,
     onRecentsViewTypeToggle: () -> Unit,
     showTimeOfDayMixes: Boolean = true,
+    onRefreshBecauseYouPlay: (() -> Unit)? = null,
+    becauseYouPlayRefreshing: Boolean = false,
 ) {
     val orderedShelves = orderHomeShelvesStrictly(shelves, showTimeOfDayMixes = showTimeOfDayMixes)
     orderedShelves.forEach { shelf ->
@@ -505,6 +534,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
         // and re-compose it. Titles are unique after the ordering pass.
         item(key = "shelf-${shelf.title.lowercase(Locale.ROOT)}", contentType = "shelf") {
             val openItem: (ShelfItem) -> Unit = { item -> onItemClick(item, shelf.title) }
+            val isBecauseYouPlay = shelf.title.contains("Because you play", ignoreCase = true)
             val isSparseSection = (shelf.items.size in 1..2 && !shelf.title.equals("Your Top Artists", ignoreCase = true) && !shelf.title.equals("Top Artists", ignoreCase = true)) ||
                 shelf.title.equals("Forgotten favorites", ignoreCase = true) ||
                 shelf.title.equals("Archive Mix", ignoreCase = true) ||
@@ -536,15 +566,43 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                         onItemLongPress = onItemLongPress,
                         currentSong = currentSong,
                         isPlaying = isPlaying,
+                        onRefresh = if (isBecauseYouPlay) onRefreshBecauseYouPlay else null,
+                        isRefreshing = isBecauseYouPlay && becauseYouPlayRefreshing,
+                    )
+                }
+                isSpotlightDiscoverShelf(shelf.title) && shelf.items.isNotEmpty() -> {
+                    SpotlightDiscoverShelf(
+                        shelf = shelf,
+                        onItemClick = openItem,
+                        onItemLongPress = onItemLongPress,
+                        currentSong = currentSong,
+                        isPlaying = isPlaying,
+                    )
+                }
+                isCompactTrackListShelf(shelf.title) && shelf.items.size >= 3 -> {
+                    CompactTrackListShelf(
+                        shelf = shelf,
+                        onItemClick = openItem,
+                        onItemLongPress = onItemLongPress,
+                        currentSong = currentSong,
+                        isPlaying = isPlaying,
                     )
                 }
                 else -> {
+                    val cardStyle = when {
+                        isAlbumVinylShelf(shelf.title) -> ShelfCardStyle.VINYL_ALBUM
+                        isMoodMixShelf(shelf.title) -> ShelfCardStyle.MIX_RECAP
+                        else -> ShelfCardStyle.DEFAULT
+                    }
                     Shelf(
                         shelf = shelf,
                         onItemClick = openItem,
                         onItemLongPress = onItemLongPress,
                         currentSong = currentSong,
                         isPlaying = isPlaying,
+                        onRefresh = if (isBecauseYouPlay) onRefreshBecauseYouPlay else null,
+                        isRefreshing = isBecauseYouPlay && becauseYouPlayRefreshing,
+                        cardStyle = cardStyle,
                     )
                 }
             }
@@ -561,6 +619,38 @@ internal fun isTimeOfDayShelf(title: String): Boolean {
         t.contains("late night mix")
 }
 
+private fun isSpotlightDiscoverShelf(title: String): Boolean {
+    val t = title.trim().lowercase(Locale.ROOT)
+    return t.contains("daily discover") || t.contains("top recommendation")
+}
+
+private fun isCompactTrackListShelf(title: String): Boolean {
+    val t = title.trim().lowercase(Locale.ROOT)
+    return t == "listen again" || t.contains("trending songs")
+}
+
+private fun isAlbumVinylShelf(title: String): Boolean {
+    val t = title.trim().lowercase(Locale.ROOT)
+    return t.contains("new releases") ||
+        t.contains("albums for you") ||
+        t.contains("new albums") ||
+        t == "albums"
+}
+
+private fun isMoodMixShelf(title: String): Boolean {
+    val t = title.trim().lowercase(Locale.ROOT)
+    return t.contains("mixed for you") ||
+        t.contains("recap") ||
+        t.contains("replay") ||
+        t.contains("mood")
+}
+
+internal enum class ShelfCardStyle {
+    DEFAULT,
+    VINYL_ALBUM,
+    MIX_RECAP,
+}
+
 /**
  * Sleek circular avatar carousel for "Your Top Artists".
  * Built from the user's most-played artists across local and online listening history.
@@ -570,7 +660,7 @@ private fun CircularTopArtistsShelf(
     shelf: HomeShelf,
     onItemClick: (ShelfItem) -> Unit,
 ) {
-    Column(Modifier.padding(bottom = 26.dp)) {
+    Column(Modifier.padding(bottom = 18.dp)) {
         SectionHeader(shelf.title, shelf.subtitle)
         ShelfRow(
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
@@ -699,9 +789,16 @@ private fun WideFeatureShelf(
     onItemLongPress: ((ShelfItem) -> Unit)? = null,
     currentSong: Song? = null,
     isPlaying: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+    isRefreshing: Boolean = false,
 ) {
-    Column(Modifier.padding(bottom = 26.dp)) {
-        SectionHeader(shelf.title, shelf.subtitle)
+    Column(Modifier.padding(bottom = 18.dp)) {
+        SectionHeader(
+            title = shelf.title,
+            subtitle = shelf.subtitle,
+            onRefresh = onRefresh,
+            isRefreshing = isRefreshing,
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -953,7 +1050,7 @@ private fun RecentShelf(
     viewType: LibraryViewType,
     onViewTypeToggle: () -> Unit,
 ) {
-    Column(Modifier.padding(bottom = 26.dp)) {
+    Column(Modifier.padding(bottom = 18.dp)) {
         RecentSectionHeader(
             title = shelf.title,
             subtitle = shelf.subtitle,
@@ -1325,12 +1422,19 @@ private const val WORDMARK_ASPECT = 800f / 275f
  * Home and Explore never pass it, so their heading is unchanged.
  */
 @Composable
-internal fun SectionHeader(title: String, subtitle: String = "", onShowAll: (() -> Unit)? = null) {
+internal fun SectionHeader(
+    title: String,
+    subtitle: String = "",
+    onShowAll: (() -> Unit)? = null,
+    onRefresh: (() -> Unit)? = null,
+    isRefreshing: Boolean = false,
+) {
     val displayTitle = localizeShelfTitle(title)
     val displaySubtitle = localizeShelfSubtitle(subtitle)
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     Row(
         modifier = Modifier
-            .padding(horizontal = PAGE_GUTTER, vertical = 10.dp)
+            .padding(horizontal = PAGE_GUTTER, vertical = 8.dp)
             .fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1352,6 +1456,37 @@ internal fun SectionHeader(title: String, subtitle: String = "", onShowAll: (() 
                 )
             }
         }
+        if (onRefresh != null) {
+            val infiniteTransition = rememberInfiniteTransition(label = "refreshSpin")
+            val spinAngle by infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 850, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "refreshAngle",
+            )
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .liquidGlassCard(shape = CircleShape, isLight = isLight)
+                    .clickable(enabled = !isRefreshing, onClick = onRefresh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Refresh recommendations",
+                    tint = if (isLight) Color(0xFF1E1E1E) else Color.White,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer {
+                            rotationZ = if (isRefreshing) spinAngle else 0f
+                        },
+                )
+            }
+        }
         if (onShowAll != null) {
             Text(
                 text = stringResource(Res.string.show_all),
@@ -1361,6 +1496,333 @@ internal fun SectionHeader(title: String, subtitle: String = "", onShowAll: (() 
                     .clickable(onClick = onShowAll)
                     .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
             )
+        }
+    }
+}
+
+/**
+ * Sleek single-row Liquid Crystal Glass pill below the category chips
+ * for instant personalized radio playback.
+ */
+@Composable
+private fun InstantMixGlassPill(
+    topArtistNames: List<String>,
+    onClick: () -> Unit,
+) {
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val primary = MaterialTheme.colorScheme.primary
+    val pillShape = RoundedCornerShape(50)
+    val label = when {
+        topArtistNames.size >= 2 -> "Instant Mix · Based on ${topArtistNames[0]}, ${topArtistNames[1]} & more"
+        topArtistNames.size == 1 -> "Instant Mix · Based on ${topArtistNames[0]} & more"
+        else -> "Instant Mix · Personalized for your vibe"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PAGE_GUTTER, vertical = 6.dp)
+            .liquidGlassCard(shape = pillShape, isLight = isLight)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Shuffle,
+            contentDescription = null,
+            tint = primary,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(primary.copy(alpha = 0.24f))
+                .border(0.8.dp, primary.copy(alpha = 0.65f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = "Play Instant Mix",
+                tint = if (isLight) primary else Color.White,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Featured Glass Spotlight Hero Card for "Your daily discover" / Top Recommendation,
+ * followed by a compact horizontal row of remaining items.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SpotlightDiscoverShelf(
+    shelf: HomeShelf,
+    onItemClick: (ShelfItem) -> Unit,
+    onItemLongPress: ((ShelfItem) -> Unit)? = null,
+    currentSong: Song? = null,
+    isPlaying: Boolean = false,
+) {
+    val leadItem = shelf.items.firstOrNull() ?: return
+    val restItems = shelf.items.drop(1)
+    val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val primary = MaterialTheme.colorScheme.primary
+    val cardShape = RoundedCornerShape(20.dp)
+    val glassBorder = if (isLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.24f)
+    val leadCurrent = isCurrentItem(leadItem)
+    val leadPlaying = leadCurrent && isPlaying
+
+    Column(Modifier.padding(bottom = 18.dp)) {
+        SectionHeader(shelf.title, shelf.subtitle)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PAGE_GUTTER)
+                .height(122.dp)
+                .clip(cardShape)
+                .border(1.dp, glassBorder, cardShape)
+                .background(if (isLight) Color(0xFFF2F4F8).copy(alpha = 0.95f) else Color(0xFF0A0D14).copy(alpha = 0.92f))
+                .longPressMenuClickable(
+                    onClick = { onItemClick(leadItem) },
+                    onLongClick = onItemLongPress?.let { { it(leadItem) } },
+                )
+                .contextClick(onItemLongPress?.let { { it(leadItem) } }),
+        ) {
+            if (!leadItem.thumbnailUrl.isNullOrBlank() && !FailedArtworkCache.isFailed(leadItem.thumbnailUrl)) {
+                val context = LocalPlatformContext.current
+                val bgRequest = remember(leadItem.thumbnailUrl) {
+                    ImageRequest.Builder(context)
+                        .data(leadItem.thumbnailUrl.artworkAt(HEADER_ART_PX))
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = bgRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = if (isLight) 0.18f else 0.28f },
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            if (isLight) {
+                                listOf(
+                                    Color.White.copy(alpha = 0.88f),
+                                    primary.copy(alpha = 0.08f),
+                                    Color.White.copy(alpha = 0.92f),
+                                )
+                            } else {
+                                listOf(
+                                    Color(0xFF080A10).copy(alpha = 0.94f),
+                                    primary.copy(alpha = 0.16f),
+                                    Color(0xFF080A10).copy(alpha = 0.96f),
+                                )
+                            },
+                        ),
+                    ),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(92.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(0.8.dp, glassBorder, RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val isBrokenOrBlank = leadItem.thumbnailUrl.isNullOrBlank() || FailedArtworkCache.isFailed(leadItem.thumbnailUrl)
+                    if (isBrokenOrBlank) {
+                        DefaultCoverTile(
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    } else {
+                        val context = LocalPlatformContext.current
+                        val thumbRequest = remember(leadItem.thumbnailUrl) {
+                            ImageRequest.Builder(context)
+                                .data(leadItem.thumbnailUrl.artworkAt(CARD_ART_PX))
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = thumbRequest,
+                            contentDescription = leadItem.title,
+                            contentScale = ContentScale.Crop,
+                            onState = { st ->
+                                if (st is AsyncImagePainter.State.Error) {
+                                    FailedArtworkCache.markFailed(leadItem.thumbnailUrl)
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    if (leadCurrent) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.35f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (leadPlaying) {
+                                SearchPlayingBars()
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Pause,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(primary.copy(alpha = if (isLight) 0.14f else 0.24f))
+                            .border(0.6.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(50))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "Daily Spotlight",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.4.sp,
+                            ),
+                            color = if (isLight) primary else Color.White,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = leadItem.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (leadCurrent) PlayingAccent else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = localizeCardSubtitle(leadItem.subtitle).ifBlank { "Curated pick for today" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.18f))
+                        .border(1.dp, if (isLight) Color.Black.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.35f), CircleShape)
+                        .clickable { onItemClick(leadItem) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (leadPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = "Play",
+                        tint = if (isLight) Color(0xFF1E1E1E) else Color.White,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+        }
+        if (restItems.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            ShelfRow(
+                contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                itemsIndexed(
+                    restItems,
+                    key = { position, item -> shelfCardKey(position + 1, item) },
+                    contentType = { _, _ -> "shelf_card" },
+                ) { _, item ->
+                    ShelfCard(
+                        item = item,
+                        onClick = { onItemClick(item) },
+                        onLongPress = onItemLongPress?.let { { it(item) } },
+                        isCurrent = isCurrentItem(item),
+                        isPlaying = isCurrentItem(item) && isPlaying,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Horizontal pager of 3-row compact glassy track tiles for "Trending songs for you" / "Listen again".
+ */
+@Composable
+private fun CompactTrackListShelf(
+    shelf: HomeShelf,
+    onItemClick: (ShelfItem) -> Unit,
+    onItemLongPress: ((ShelfItem) -> Unit)? = null,
+    currentSong: Song? = null,
+    isPlaying: Boolean = false,
+) {
+    Column(Modifier.padding(bottom = 18.dp)) {
+        SectionHeader(shelf.title, shelf.subtitle)
+        val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        BoxWithConstraints {
+            val columnWidth = trackColumnWidth(maxWidth)
+            ShelfRow(
+                contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                itemsIndexed(
+                    shelf.items.chunked(3),
+                    key = { position, column -> "compact-col-$position-${column.firstOrNull()?.videoId ?: column.firstOrNull()?.title ?: position}" },
+                    contentType = { _, _ -> "compact_track_column" },
+                ) { _, column ->
+                    Column(
+                        modifier = Modifier.width(columnWidth),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        column.forEach { item ->
+                            CompactTrackRow(
+                                title = item.title,
+                                subtitle = localizeCardSubtitle(item.subtitle),
+                                thumbnailUrl = item.thumbnailUrl,
+                                onClick = { onItemClick(item) },
+                                onLongPress = onItemLongPress?.let { { it(item) } },
+                                isCurrent = isCurrentItem(item),
+                                isPlaying = isCurrentItem(item) && isPlaying,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1705,13 +2167,21 @@ internal fun Shelf(
     leadingCard: (@Composable () -> Unit)? = null,
     currentSong: Song? = null,
     isPlaying: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+    isRefreshing: Boolean = false,
+    cardStyle: ShelfCardStyle = ShelfCardStyle.DEFAULT,
 ) {
-    Column(Modifier.padding(bottom = 26.dp)) {
-        SectionHeader(shelf.title, shelf.subtitle)
+    Column(Modifier.padding(bottom = 18.dp)) {
+        SectionHeader(
+            title = shelf.title,
+            subtitle = shelf.subtitle,
+            onRefresh = onRefresh,
+            isRefreshing = isRefreshing,
+        )
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
         ShelfRow(
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             leadingCard?.let { card -> item(key = "leading", contentType = "leading_card") { card() } }
             itemsIndexed(
@@ -1725,6 +2195,7 @@ internal fun Shelf(
                     onLongPress = onItemLongPress?.let { { it(item) } },
                     isCurrent = isCurrentItem(item),
                     isPlaying = isCurrentItem(item) && isPlaying,
+                    cardStyle = cardStyle,
                 )
             }
         }
@@ -1845,14 +2316,33 @@ internal fun ShelfCard(
     isPinned: Boolean = false,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
+    cardStyle: ShelfCardStyle = ShelfCardStyle.DEFAULT,
 ) {
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
     val cardShape = RoundedCornerShape(18.dp)
     val coverBorder = if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.14f)
+    val mixBorderModifier = if (cardStyle == ShelfCardStyle.MIX_RECAP) {
+        Modifier.border(
+            width = 1.dp,
+            brush = Brush.linearGradient(
+                listOf(
+                    primary.copy(alpha = 0.58f),
+                    Color.White.copy(alpha = if (isLight) 0.45f else 0.32f),
+                    secondary.copy(alpha = 0.42f),
+                ),
+            ),
+            shape = cardShape,
+        )
+    } else {
+        Modifier
+    }
 
     Column(
         modifier = modifier
             .liquidGlassCard(shape = cardShape, isLight = isLight)
+            .then(mixBorderModifier)
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
             .contextClick(onLongPress)
             .padding(8.dp),
@@ -1964,90 +2454,178 @@ internal fun ShelfCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(0.8.dp, coverBorder, RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                        .aspectRatio(1f),
                 ) {
-                    val isBrokenOrBlank = item.thumbnailUrl.isNullOrBlank() || com.music.bitchord.ui.components.FailedArtworkCache.isFailed(item.thumbnailUrl)
-                    if (isBrokenOrBlank) {
-                        com.music.bitchord.ui.components.DefaultCoverTile(
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                        )
-                    } else {
-                        val context = coil3.compose.LocalPlatformContext.current
-                        val imageRequest = remember(item.thumbnailUrl) {
-                            coil3.request.ImageRequest.Builder(context)
-                                .data(item.thumbnailUrl.artworkAt(CARD_ART_PX))
-                                .crossfade(false)
-                                .build()
-                        }
-                        AsyncImage(
-                            model = imageRequest,
-                            contentDescription = null,
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            onState = { state ->
-                                if (state is coil3.compose.AsyncImagePainter.State.Error) {
-                                    com.music.bitchord.ui.components.FailedArtworkCache.markFailed(item.thumbnailUrl)
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                    if (isCurrent) {
+                    if (cardStyle == ShelfCardStyle.VINYL_ALBUM) {
+                        // Peeking circular vinyl disc rim behind the right edge of the sleeve
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.35f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (isPlaying) {
-                                SearchPlayingBars()
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.60f))
-                                        .border(0.8.dp, Color.White.copy(alpha = 0.30f), CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Pause,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-                    } else if (item.videoId != null) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(6.dp)
-                                .size(28.dp)
+                                .fillMaxSize(0.88f)
+                                .align(Alignment.CenterEnd)
                                 .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.48f))
-                                .border(
-                                    width = 0.8.dp,
-                                    brush = Brush.verticalGradient(
+                                .background(
+                                    Brush.radialGradient(
                                         listOf(
-                                            Color.White.copy(alpha = 0.65f),
-                                            Color.White.copy(alpha = 0.18f),
+                                            Color(0xFF28282C),
+                                            Color(0xFF0E0E10),
+                                            Color(0xFF1F1F24),
+                                            Color(0xFF09090B),
                                         ),
                                     ),
-                                    shape = CircleShape,
-                                ),
+                                )
+                                .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp),
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(primary.copy(alpha = 0.72f))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.45f), CircleShape),
                             )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .then(
+                                if (cardStyle == ShelfCardStyle.VINYL_ALBUM) {
+                                    Modifier
+                                        .fillMaxSize()
+                                        .padding(end = 12.dp)
+                                } else {
+                                    Modifier.fillMaxSize()
+                                },
+                            )
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(0.8.dp, coverBorder, RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                    ) {
+                        val isBrokenOrBlank = item.thumbnailUrl.isNullOrBlank() || com.music.bitchord.ui.components.FailedArtworkCache.isFailed(item.thumbnailUrl)
+                        if (isBrokenOrBlank) {
+                            com.music.bitchord.ui.components.DefaultCoverTile(
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            )
+                        } else {
+                            val context = coil3.compose.LocalPlatformContext.current
+                            val imageRequest = remember(item.thumbnailUrl) {
+                                coil3.request.ImageRequest.Builder(context)
+                                    .data(item.thumbnailUrl.artworkAt(CARD_ART_PX))
+                                    .crossfade(false)
+                                    .build()
+                            }
+                            AsyncImage(
+                                model = imageRequest,
+                                contentDescription = null,
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                onState = { state ->
+                                    if (state is coil3.compose.AsyncImagePainter.State.Error) {
+                                        com.music.bitchord.ui.components.FailedArtworkCache.markFailed(item.thumbnailUrl)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        if (cardStyle == ShelfCardStyle.VINYL_ALBUM) {
+                            val albumBadge = when {
+                                item.subtitle.contains("EP", ignoreCase = true) -> "EP"
+                                item.subtitle.contains("Single", ignoreCase = true) -> "Single"
+                                else -> "Album"
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.62f))
+                                    .border(0.6.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = albumBadge,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                )
+                            }
+                        } else if (cardStyle == ShelfCardStyle.MIX_RECAP) {
+                            val mixBadge = if (
+                                item.title.contains("recap", ignoreCase = true) ||
+                                item.title.contains("replay", ignoreCase = true)
+                            ) {
+                                "Recap"
+                            } else {
+                                "Mix"
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(primary.copy(alpha = 0.78f))
+                                    .border(0.6.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = mixBadge,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                        if (isCurrent) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.35f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isPlaying) {
+                                    SearchPlayingBars()
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.60f))
+                                            .border(0.8.dp, Color.White.copy(alpha = 0.30f), CircleShape),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Pause,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (item.videoId != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(6.dp)
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.48f))
+                                    .border(
+                                        width = 0.8.dp,
+                                        brush = Brush.verticalGradient(
+                                            listOf(
+                                                Color.White.copy(alpha = 0.65f),
+                                                Color.White.copy(alpha = 0.18f),
+                                            ),
+                                        ),
+                                        shape = CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                 }

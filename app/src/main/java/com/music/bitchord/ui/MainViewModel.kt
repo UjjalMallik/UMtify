@@ -2434,9 +2434,56 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
+    private val _becauseYouPlayRefreshing = MutableStateFlow(false)
+    val becauseYouPlayRefreshing: StateFlow<Boolean> = _becauseYouPlayRefreshing.asStateFlow()
+
+    fun refreshBecauseYouPlayShelf() {
+        if (AppSettings.isOffline || _becauseYouPlayRefreshing.value) return
+        _becauseYouPlayRefreshing.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val currentShelves = (_home.value as? UiState.Success)?.data.orEmpty()
+                val otherShelves = currentShelves.filterNot {
+                    it.title.contains("Because you play", ignoreCase = true)
+                }
+                val excludeIds = otherShelves.flatMap { shelf ->
+                    shelf.items.mapNotNull { it.videoId }
+                }.toSet()
+                val excludeSigs = otherShelves.flatMap { shelf ->
+                    shelf.items.map {
+                        "${it.title.lowercase(Locale.ROOT).trim()}|${it.subtitle.lowercase(Locale.ROOT).trim()}"
+                    }
+                }.toSet()
+
+                val freshShelf = com.music.bitchord.playback.smart.RecommendationEngine.refreshBridgeShelf(
+                    context = getApplication(),
+                    excludeVideoIds = excludeIds,
+                    excludeSignatures = excludeSigs,
+                )
+                if (freshShelf != null) {
+                    val updated = injectSmartShelves(otherShelves + freshShelf)
+                    _home.value = UiState.Success(updated)
+                    HomeCache.save(getApplication(), updated)
+                }
+            } finally {
+                _becauseYouPlayRefreshing.value = false
+            }
+        }
+    }
+
+    suspend fun getInstantMixQueue(): List<Song> {
+        return com.music.bitchord.playback.smart.RecommendationEngine.getInstantMixTracks(getApplication())
+            .filterValidDuration()
+    }
+
     private fun injectSmartShelves(shelves: List<HomeShelf>): List<HomeShelf> {
         val smartShelves = com.music.bitchord.playback.smart.RecommendationEngine.getSmartShelves(getApplication())
-        val combined = shelves.toMutableList()
+        val hasSmartBridge = smartShelves.any { it.title.contains("Because you play", ignoreCase = true) }
+        val combined = if (hasSmartBridge) {
+            shelves.filterNot { it.title.contains("Because you play", ignoreCase = true) }.toMutableList()
+        } else {
+            shelves.toMutableList()
+        }
         for (shelf in smartShelves) {
             val titleLower = shelf.title.lowercase(Locale.ROOT)
             if (combined.none { it.title.lowercase(Locale.ROOT) == titleLower }) {

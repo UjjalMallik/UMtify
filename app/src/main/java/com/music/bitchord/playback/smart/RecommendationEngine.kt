@@ -245,6 +245,7 @@ object RecommendationEngine {
         val timestamp: Long,
         val shelfTitle: String,
         val items: List<ShelfItem>,
+        val seedIndex: Int = 0,
     )
 
     enum class TimeSlot(
@@ -272,6 +273,7 @@ object RecommendationEngine {
 
     private var cachedBridgeShelf: HomeShelf? = null
     private var cachedBridgeTimestamp: Long = 0L
+    private var bridgeSeedIndex: Int = 0
     private const val BRIDGE_CACHE_DURATION_MS = 6 * 60 * 60 * 1000L // 6 hours
 
     @Volatile
@@ -310,6 +312,7 @@ object RecommendationEngine {
             val bridgeFile = File(dir, "bridge_cache.json")
             if (bridgeFile.exists()) {
                 val cache = json.decodeFromString<BridgeCacheData>(bridgeFile.readText())
+                bridgeSeedIndex = cache.seedIndex
                 if (System.currentTimeMillis() - cache.timestamp < BRIDGE_CACHE_DURATION_MS) {
                     cachedBridgeTimestamp = cache.timestamp
                     cachedBridgeShelf = HomeShelf(
@@ -621,69 +624,304 @@ object RecommendationEngine {
         )
     }
 
+    private data class BridgeSeedCandidate(
+        val id: String,
+        val title: String,
+        val artist: String,
+        val albumName: String? = null,
+        val youtubeVideoId: String? = null,
+        val score: Double = 0.0,
+    )
+
+    private val FROM_MOVIE_REGEX = Regex("""(?i)\bfrom\s+["']([^"']+)["']""")
+    private val ALBUM_NOISE_REGEX = Regex("""(?i)\s*[\[(](original motion picture soundtrack|soundtrack|ost|deluxe|edition|remastered|expanded).*?[\])]""")
+
+    private fun extractAlbumOrMovieKey(title: String, albumName: String?): String {
+        val fromTitle = FROM_MOVIE_REGEX.find(title)?.groupValues?.getOrNull(1)?.trim()
+        val fromAlbum = albumName?.let { FROM_MOVIE_REGEX.find(it)?.groupValues?.getOrNull(1)?.trim() }
+        val rawAlbum = fromAlbum ?: fromTitle ?: albumName.orEmpty()
+        return rawAlbum
+            .replace(ALBUM_NOISE_REGEX, "")
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun isSameAlbumOrSoundtrack(seedAlbumKey: String, candidate: Song): Boolean {
+        if (seedAlbumKey.length < 3) return false
+        val candidateAlbumKey = extractAlbumOrMovieKey(candidate.title, candidate.albumName)
+        if (candidateAlbumKey.length < 3) return false
+        return candidateAlbumKey == seedAlbumKey ||
+            (seedAlbumKey.length >= 5 && candidateAlbumKey.contains(seedAlbumKey)) ||
+            (candidateAlbumKey.length >= 5 && seedAlbumKey.contains(candidateAlbumKey))
+    }
+
+    private suspend fun buildBridgeSeedPool(context: Context): List<BridgeSeedCandidate> {
+        val raw = mutableListOf<BridgeSeedCandidate>()
+
+        localPlayMap.values
+            .sortedByDescending { it.plays * 10_000.0 + (it.lastPlayed / 1_000_000.0) }
+            .forEach { rec ->
+                if (rec.title.isNotBlank()) {
+                    raw.add(
+                        BridgeSeedCandidate(
+                            id = rec.id,
+                            title = rec.title,
+                            artist = rec.artist,
+                            youtubeVideoId = rec.id.takeIf { !it.startsWith("local:") && !it.startsWith("content:") && !it.contains("/") },
+                            score = rec.plays * 3.0 + 5.0,
+                        ),
+                    )
+                }
+            }
+
+        runCatching {
+            ListeningStats.summary(ReplayPeriod.THIS_MONTH)?.songs.orEmpty() +
+                ListeningStats.summary(ReplayPeriod.ALL_TIME)?.songs.orEmpty()
+        }.getOrDefault(emptyList()).forEach { entry ->
+            val s = entry.song
+            if (s.title.isNotBlank() && SongContentFilter.isAllowed(s)) {
+                raw.add(
+                    BridgeSeedCandidate(
+                        id = s.videoId,
+                        title = s.title,
+                        artist = s.artist,
+                        albumName = s.albumName,
+                        youtubeVideoId = s.videoId.takeIf { !it.startsWith("local:") },
+                        score = entry.plays * 2.0 + 4.0,
+                    ),
+                )
+            }
+        }
+
+        timeOfDayLogs.asReversed().take(24).forEach { log ->
+            if (log.title.isNotBlank()) {
+                raw.add(
+                    BridgeSeedCandidate(
+                        id = log.trackId,
+                        title = log.title,
+                        artist = log.artist,
+                        youtubeVideoId = log.trackId.takeIf { !it.startsWith("local:") },
+                        score = 3.0,
+                    ),
+                )
+            }
+        }
+
+        if (raw.size < 8) {
+            runCatching { Downloads.getDownloadedSongs(context) }.getOrDefault(emptyList()).forEach { s ->
+                if (s.title.isNotBlank() && SongContentFilter.isAllowed(s)) {
+                    raw.add(
+                        BridgeSeedCandidate(
+                            id = s.videoId,
+                            title = s.title,
+                            artist = s.artist,
+                            albumName = s.albumName,
+                            youtubeVideoId = s.videoId.takeIf { !it.startsWith("local:") },
+                            score = 2.0,
+                        ),
+                    )
+                }
+            }
+        }
+
+        if (raw.size < 8) {
+            runCatching { LocalMediaRepository.getLocalMusic(context) }.getOrDefault(emptyList()).forEach { s ->
+                if (s.title.isNotBlank() && SongContentFilter.isAllowed(s)) {
+                    raw.add(
+                        BridgeSeedCandidate(
+                            id = s.localUri ?: s.videoId,
+                            title = s.title,
+                            artist = s.artist,
+                            albumName = s.albumName,
+                            score = 1.0,
+                        ),
+                    )
+                }
+            }
+        }
+
+        val seenTrackKeys = HashSet<String>()
+        val seenArtists = HashSet<String>()
+        val seenAlbums = HashSet<String>()
+        val distinctPool = mutableListOf<BridgeSeedCandidate>()
+        val secondaryPool = mutableListOf<BridgeSeedCandidate>()
+
+        for (candidate in raw.sortedByDescending { it.score }) {
+            val cleanT = cleanSearchTerm(candidate.title).lowercase(Locale.ROOT)
+            val cleanA = cleanSearchTerm(candidate.artist).lowercase(Locale.ROOT)
+            if (cleanT.isBlank()) continue
+            val trackKey = "$cleanT|$cleanA"
+            if (!seenTrackKeys.add(trackKey)) continue
+
+            val albumKey = extractAlbumOrMovieKey(candidate.title, candidate.albumName)
+            val artistUnique = cleanA.isBlank() || seenArtists.add(cleanA)
+            val albumUnique = albumKey.isBlank() || seenAlbums.add(albumKey)
+            if (artistUnique && albumUnique) {
+                distinctPool.add(candidate)
+            } else {
+                secondaryPool.add(candidate)
+            }
+            if (distinctPool.size >= 8) break
+        }
+
+        if (distinctPool.size < 8) {
+            for (extra in secondaryPool) {
+                if (distinctPool.size >= 8) break
+                distinctPool.add(extra)
+            }
+        }
+        return distinctPool
+    }
+
     /**
-     * Local-to-Online Smart Bridge: "Because you play [Local Song] often"
+     * Cycles to the next seed in the top-8 pool and returns a fresh "Because you play..." shelf.
      */
-    suspend fun generateLocalToOnlineBridgeShelf(context: Context): HomeShelf? = withContext(Dispatchers.IO) {
+    suspend fun refreshBridgeShelf(
+        context: Context,
+        excludeVideoIds: Set<String> = emptySet(),
+        excludeSignatures: Set<String> = emptySet(),
+    ): HomeShelf? = generateLocalToOnlineBridgeShelf(
+        context = context,
+        forceRotate = true,
+        excludeVideoIds = excludeVideoIds,
+        excludeSignatures = excludeSignatures,
+    )
+
+    /**
+     * Returns a shuffled mix of valid tracks (>= 30s) for the Instant Mix quick-play pill.
+     */
+    suspend fun getInstantMixTracks(context: Context): List<Song> = withContext(Dispatchers.IO) {
+        val pool = mutableListOf<Song>()
+        pool.addAll(currentTimeOfDayTracks)
+        runCatching {
+            ListeningStats.summary(ReplayPeriod.THIS_MONTH)?.songs?.map { it.song }.orEmpty()
+        }.getOrDefault(emptyList()).let { pool.addAll(it) }
+        pool.addAll(AudioCache.cachedSongs().map { it.song })
+        if (pool.size < 10) {
+            runCatching { LocalMediaRepository.getLocalMusic(context).take(20) }.getOrDefault(emptyList()).let {
+                pool.addAll(it)
+            }
+        }
+        val seen = HashSet<String>()
+        pool.filter { song ->
+            song.videoId.isNotBlank() &&
+                SongContentFilter.isAllowed(song) &&
+                seen.add("${song.title.lowercase(Locale.ROOT).trim()}|${song.artist.lowercase(Locale.ROOT).trim()}")
+        }.shuffled().take(25)
+    }
+
+    /**
+     * Local-to-Online Smart Bridge: "Because you play [Song]" with dynamic seed rotation
+     * and anti-repetition / same-album filtering.
+     */
+    suspend fun generateLocalToOnlineBridgeShelf(
+        context: Context,
+        forceRotate: Boolean = false,
+        excludeVideoIds: Set<String> = emptySet(),
+        excludeSignatures: Set<String> = emptySet(),
+    ): HomeShelf? = withContext(Dispatchers.IO) {
         if (AppSettings.isOffline) return@withContext null
 
-        if (cachedBridgeShelf != null && System.currentTimeMillis() - cachedBridgeTimestamp < BRIDGE_CACHE_DURATION_MS) {
+        if (!forceRotate && cachedBridgeShelf != null && System.currentTimeMillis() - cachedBridgeTimestamp < BRIDGE_CACHE_DURATION_MS) {
             return@withContext cachedBridgeShelf
         }
 
-        // Find top played local track
-        val topLocal = localPlayMap.values.maxByOrNull { it.plays }
-            ?: runCatching {
-                val downloads = Downloads.getDownloadedSongs(context)
-                downloads.firstOrNull { it.title.isNotBlank() }?.let {
-                    LocalPlayRecord(
-                        id = it.videoId,
-                        title = it.title,
-                        artist = it.artist,
-                        artworkUrl = it.thumbnailUrl,
-                        localUri = it.localUri,
-                        plays = 3,
-                    )
-                }
-            }.getOrNull()
-            ?: runCatching {
-                val local = LocalMediaRepository.getLocalMusic(context)
-                local.firstOrNull { it.title.isNotBlank() }?.let {
-                    LocalPlayRecord(
-                        id = it.localUri ?: it.videoId,
-                        title = it.title,
-                        artist = it.artist,
-                        artworkUrl = it.thumbnailUrl,
-                        localUri = it.localUri,
-                        plays = 1,
-                    )
-                }
-            }.getOrNull()
+        val seedPool = buildBridgeSeedPool(context)
+        if (seedPool.isEmpty()) return@withContext null
 
-        if (topLocal == null) return@withContext null
+        val activeIndex = if (forceRotate || cachedBridgeShelf == null) {
+            val next = (bridgeSeedIndex + 1) % seedPool.size
+            bridgeSeedIndex = next
+            next
+        } else {
+            bridgeSeedIndex % seedPool.size
+        }
+        val seed = seedPool[activeIndex]
 
-        val cleanTitle = cleanSearchTerm(topLocal.title)
-        val cleanArtist = cleanSearchTerm(topLocal.artist)
+        val cleanTitle = cleanSearchTerm(seed.title)
+        val cleanArtist = cleanSearchTerm(seed.artist)
+        val seedSignature = "${cleanTitle.lowercase(Locale.ROOT)}|${cleanArtist.lowercase(Locale.ROOT)}"
+        val seedAlbumKey = extractAlbumOrMovieKey(seed.title, seed.albumName)
+
         val query = listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" ").trim()
         if (query.isBlank()) return@withContext null
 
-        val seenSignatures = HashSet<String>()
-        val candidates = runCatching {
+        val resolvedYoutubeId = seed.youtubeVideoId ?: runCatching {
             YtMusicRepository.searchPage(query, SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
-        }.getOrDefault(emptyList()).mapNotNull { sr ->
-            (sr as? SearchResult.Track)?.song ?: (sr as? SearchResult.TopTrack)?.song
-        }.filter { song ->
-            val sig = "${song.title.lowercase(Locale.ROOT).trim()}|${song.artist.lowercase(Locale.ROOT).trim()}"
+                .mapNotNull { sr -> (sr as? SearchResult.Track)?.song ?: (sr as? SearchResult.TopTrack)?.song }
+                .firstOrNull { SongContentFilter.isAllowed(it) }
+                ?.videoId
+        }.getOrNull()
+
+        val rawCandidates = mutableListOf<Song>()
+        if (!resolvedYoutubeId.isNullOrBlank()) {
+            runCatching { YtMusicRepository.radio(resolvedYoutubeId).getOrNull() }
+                .getOrNull()
+                ?.let { rawCandidates.addAll(it) }
+        }
+
+        if (rawCandidates.size < 12 && cleanArtist.isNotBlank()) {
+            runCatching {
+                YtMusicRepository.searchPage(cleanArtist, SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
+            }.getOrDefault(emptyList()).mapNotNull { sr ->
+                (sr as? SearchResult.Track)?.song ?: (sr as? SearchResult.TopTrack)?.song
+            }.let { rawCandidates.addAll(it) }
+        }
+
+        if (rawCandidates.size < 8) {
+            runCatching {
+                YtMusicRepository.searchPage(query, SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
+            }.getOrDefault(emptyList()).mapNotNull { sr ->
+                (sr as? SearchResult.Track)?.song ?: (sr as? SearchResult.TopTrack)?.song
+            }.let { rawCandidates.addAll(it) }
+        }
+
+        val seenSignatures = HashSet<String>()
+        val filtered = rawCandidates.filter { song ->
+            val normTitle = cleanSearchTerm(song.title).lowercase(Locale.ROOT)
+            val normArtist = cleanSearchTerm(song.artist).lowercase(Locale.ROOT)
+            val sig = "$normTitle|$normArtist"
             song.title.isNotBlank() &&
-                song.videoId != topLocal.id &&
-                com.music.bitchord.data.model.SongContentFilter.isAllowed(song) &&
+                song.videoId.isNotBlank() &&
+                song.videoId != seed.id &&
+                song.videoId != resolvedYoutubeId &&
+                song.videoId !in excludeVideoIds &&
+                sig != seedSignature &&
+                sig !in excludeSignatures &&
+                !isRecentlySkipped(song.videoId) &&
+                !isSameAlbumOrSoundtrack(seedAlbumKey, song) &&
+                SongContentFilter.isAllowed(song) &&
                 seenSignatures.add(sig)
         }
 
-        if (candidates.isEmpty()) return@withContext null
+        if (filtered.isEmpty()) return@withContext null
 
-        val bridgeSubtitle = "Local → Online"
-        val shelfItems = candidates.take(12).map { song ->
+        // Prioritize artist diversity: 1st pass max 1 track per primary artist, 2nd pass fill up to 12.
+        val artistCounts = HashMap<String, Int>()
+        val diversified = mutableListOf<Song>()
+        val overflow = mutableListOf<Song>()
+        for (song in filtered) {
+            val primaryArtist = song.artist.substringBefore(",").substringBefore("&").trim().lowercase(Locale.ROOT)
+            val count = artistCounts[primaryArtist] ?: 0
+            if (count == 0) {
+                artistCounts[primaryArtist] = 1
+                diversified.add(song)
+            } else {
+                overflow.add(song)
+            }
+            if (diversified.size >= 12) break
+        }
+        if (diversified.size < 12) {
+            for (song in overflow) {
+                if (diversified.size >= 12) break
+                diversified.add(song)
+            }
+        }
+
+        val bridgeSubtitle = "Fresh mix inspired by your plays"
+        val shelfItems = diversified.take(12).map { song ->
             ShelfItem(
                 title = song.title,
                 subtitle = song.artist,
@@ -711,6 +949,7 @@ object RecommendationEngine {
                             timestamp = cachedBridgeTimestamp,
                             shelfTitle = shelf.title,
                             items = shelfItems,
+                            seedIndex = bridgeSeedIndex,
                         ),
                     ),
                 )
