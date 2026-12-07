@@ -387,10 +387,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
             }.getOrDefault(emptyList())
             val merged = (localMatches + online)
-                .filter {
-                    com.music.bitchord.data.model.SongContentFilter.isAllowed(it) &&
-                        it.durationMs !in 1 until 30_000L
-                }
+                .filter { com.music.bitchord.data.model.SongContentFilter.isAllowed(it) }
                 .distinctBy { it.videoId }
                 .distinctBy { it.title.trim().lowercase() }
             _homeCategorySongs.value = merged
