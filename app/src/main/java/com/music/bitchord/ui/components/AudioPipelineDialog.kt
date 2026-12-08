@@ -387,6 +387,7 @@ fun AudioPipelineDialog(
             // that is the order the samples meet them in — see
             // [DspChain] on why the level correction goes first.
             val loudnessGainText = when {
+                bitPerfectMode -> "Bypassed (0.0 dB)"
                 !loudnessNormalization -> stringResource(R.string.off)
                 outputStatus.loudnessGainDb == null -> "—"
                 else -> stringResource(
@@ -411,8 +412,8 @@ fun AudioPipelineDialog(
                 PipelineRow(stringResource(R.string.pipeline_sample_rate), dspRateText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_gain), loudnessGainText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_measured), loudnessMeasuredText)
-                PipelineRow(stringResource(R.string.pipeline_eq_preset), eqPresetText)
-                PipelineRow(stringResource(R.string.pipeline_stereo_expand), stereoExpandText)
+                PipelineRow(stringResource(R.string.pipeline_eq_preset), if (bitPerfectMode) "Bypassed" else eqPresetText)
+                PipelineRow(stringResource(R.string.pipeline_stereo_expand), if (bitPerfectMode) "Bypassed" else stereoExpandText)
                 PipelineRow(stringResource(R.string.pipeline_buffers), buffersText)
                 PipelineRow(stringResource(R.string.pipeline_output_api), outputStatus.sink.ifBlank { "AAudio" })
                 // The verdict, rather than the settings. Names whichever
@@ -426,9 +427,9 @@ fun AudioPipelineDialog(
                         dsd = dsdRateHz != null,
                         outputExact = outputStatus.outputExact,
                         outputExactDetail = outputStatus.outputExactDetail,
-                        loudnessActive = loudnessNormalization && outputStatus.loudnessGainDb != null,
-                        eqActive = eqEnabled,
-                        spatialActive = spatialAudio,
+                        loudnessActive = !bitPerfectMode && loudnessNormalization && outputStatus.loudnessGainDb != null,
+                        eqActive = !bitPerfectMode && eqEnabled,
+                        spatialActive = !bitPerfectMode && spatialAudio,
                     ),
                 )
             }

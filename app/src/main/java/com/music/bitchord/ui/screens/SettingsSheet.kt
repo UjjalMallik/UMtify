@@ -732,7 +732,11 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Rounded.VolumeUp,
                     title = loudnessTitle,
-                    subtitle = stringResource(R.string.loudness_normalization_subtitle),
+                    subtitle = if (bitPerfectMode) {
+                        "Bypassed while Bit-Perfect Mode is active"
+                    } else {
+                        stringResource(R.string.loudness_normalization_subtitle)
+                    },
                     trailing = {
                         Switch(
                             checked = loudnessNormalization,

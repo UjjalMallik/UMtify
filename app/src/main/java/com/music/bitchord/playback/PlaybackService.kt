@@ -8108,9 +8108,14 @@ class PlaybackService : MediaLibraryService() {
             AppSettings.preferUsbDac.drop(1).collect { requestOutputReconfiguration() }
         }
         scope.launch {
-            AppSettings.bitPerfectMode.drop(1).collect {
-                if (it) {
+            AppSettings.bitPerfectMode.drop(1).collect { bitPerfect ->
+                if (bitPerfect) {
                     UsbDacManager.requestPermissionIfNeeded(this@PlaybackService)
+                    studioMasterClarity.setEnabled(false)
+                    eachPlayer { it.setPlaybackSpeed(1.0f) }
+                } else {
+                    studioMasterClarity.setEnabled(AppSettings.studioMasterClarity.value)
+                    eachPlayer { it.setPlaybackSpeed(AppSettings.playbackSpeed.value) }
                 }
                 requestOutputReconfiguration()
             }
@@ -8128,6 +8133,10 @@ class PlaybackService : MediaLibraryService() {
             // tempo halfway through a blend. The controller re-reads the setting
             // when it restores the rate, so the change still lands.
             AppSettings.playbackSpeed.collect { speed ->
+                if (AppSettings.bitPerfectMode.value) {
+                    eachPlayer { it.setPlaybackSpeed(1.0f) }
+                    return@collect
+                }
                 if (crossfade?.isTransitioning() == true) return@collect
                 crossfade?.applyPlaybackSpeed(speed) ?: eachPlayer { it.setPlaybackSpeed(speed) }
             }
@@ -8146,7 +8155,7 @@ class PlaybackService : MediaLibraryService() {
         }
         scope.launch {
             AppSettings.studioMasterClarity.collect { enabled ->
-                studioMasterClarity.setEnabled(enabled)
+                studioMasterClarity.setEnabled(enabled && !AppSettings.bitPerfectMode.value)
             }
         }
         scope.launch {

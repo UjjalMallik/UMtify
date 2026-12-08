@@ -2,6 +2,7 @@ package com.music.bitchord.playback.audio
 
 import android.util.Log
 import com.music.bitchord.BuildConfig
+import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.playback.EqualizerProcessor
 import com.music.bitchord.playback.LoudnessProcessor
 import com.music.bitchord.playback.SpatialAudioProcessor
@@ -56,6 +57,7 @@ class DspChain(
 
     override fun process(block: AudioBlock) {
         if (block.frameCount == 0) return
+        if (AppSettings.bitPerfectMode.value) return
 
         if (BuildConfig.DEBUG) {
             processCounter++
