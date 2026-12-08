@@ -287,16 +287,8 @@ class MornyeQuickJsRuntime(
                     "customSearch",
                     listOf(
                         JsonPrimitive(q),
-                        buildJsonObject {
-                            put("query", q)
-                            put("text", q)
-                            put("title", queryTitle)
-                            put("artist", queryArtist)
-                            put("filter", "track")
-                            put("type", "track")
-                            put("limit", 12)
-                            put("offset", 0)
-                        },
+                        JsonPrimitive("track"),
+                        JsonPrimitive(0),
                     ),
                     settingsJson,
                     timeoutMs = minOf(timeoutMs, 10_000L),
@@ -766,12 +758,15 @@ class MornyeQuickJsRuntime(
         val reqBuilder = Request.Builder().url(url)
         var hasUa = false
         var hasContentType = false
+        var hasAccept = false
         headers.forEach { (k, v) ->
             reqBuilder.header(k, v)
             if (k.equals("user-agent", ignoreCase = true)) hasUa = true
             if (k.equals("content-type", ignoreCase = true)) hasContentType = true
+            if (k.equals("accept", ignoreCase = true)) hasAccept = true
         }
         if (!hasUa) reqBuilder.header("User-Agent", DEFAULT_USER_AGENT)
+        if (!hasAccept) reqBuilder.header("Accept", "application/json, text/plain, */*")
         if (!asFetch && (body.isNotEmpty() || method == "POST") && !hasContentType) {
             reqBuilder.header("Content-Type", "application/json")
         }

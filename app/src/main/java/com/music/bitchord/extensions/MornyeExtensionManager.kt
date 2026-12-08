@@ -409,16 +409,8 @@ object MornyeExtensionManager {
         val (searchFn, searchArgs) = when {
             "customSearch" in rt.exportedMethods -> "customSearch" to listOf(
                 JsonPrimitive("Daft Punk Get Lucky"),
-                buildJsonObject {
-                    put("query", "Daft Punk Get Lucky")
-                    put("text", "Daft Punk Get Lucky")
-                    put("title", "Get Lucky")
-                    put("artist", "Daft Punk")
-                    put("filter", "track")
-                    put("type", "track")
-                    put("limit", 10)
-                    put("offset", 0)
-                },
+                JsonPrimitive("track"),
+                JsonPrimitive(0),
             )
             "matchTrack" in rt.exportedMethods -> "matchTrack" to listOf(
                 buildJsonObject {
@@ -454,15 +446,41 @@ object MornyeExtensionManager {
             }
             return@withContext Result.failure(IllegalStateException(diagnosed))
         }
-        val elapsedSec = (System.currentTimeMillis() - startedMs) / 1000.0
-        val count = when (res) {
-            is JsonArray -> res.size
-            is JsonObject -> (res["tracks"] as? JsonArray)?.size
-                ?: (res["items"] as? JsonArray)?.size
-                ?: (res["data"] as? JsonArray)?.size
-                ?: if (res.containsKey("id") || res.containsKey("name") || res.containsKey("title")) 1 else 0
+        fun countTracks(el: JsonElement?): Int = when (el) {
+            is JsonArray -> el.size
+            is JsonObject -> {
+                val tracksObj = el["tracks"] as? JsonObject
+                (el["tracks"] as? JsonArray)?.size
+                    ?: (tracksObj?.get("items") as? JsonArray)?.size
+                    ?: (el["items"] as? JsonArray)?.size
+                    ?: (el["results"] as? JsonArray)?.size
+                    ?: (el["data"] as? JsonArray)?.size
+                    ?: if (el["track"] is JsonObject) 1 else null
+                    ?: if (
+                        el.containsKey("id") || el.containsKey("asin") ||
+                        el.containsKey("trackId") || el.containsKey("name") || el.containsKey("title")
+                    ) 1 else 0
+            }
             else -> 0
         }
+        var count = countTracks(res)
+        if (count == 0 && searchFn == "customSearch" && "matchTrack" in rt.exportedMethods) {
+            val matchRes = rt.callFunction(
+                "matchTrack",
+                listOf(
+                    buildJsonObject {
+                        put("title", "Get Lucky")
+                        put("artist", "Daft Punk")
+                        put("album", "Random Access Memories")
+                        put("duration", 248_000)
+                    },
+                ),
+                settings,
+                timeoutMs = 15_000L,
+            ).getOrNull()
+            count = countTracks(matchRes)
+        }
+        val elapsedSec = (System.currentTimeMillis() - startedMs) / 1000.0
         if (count > 0) {
             Result.success("OK · Matched $count track(s) in ${"%.1f".format(elapsedSec)}s")
         } else {
