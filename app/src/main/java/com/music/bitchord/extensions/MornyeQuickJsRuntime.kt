@@ -287,7 +287,16 @@ class MornyeQuickJsRuntime(
                     "customSearch",
                     listOf(
                         JsonPrimitive(q),
-                        buildJsonObject { put("filter", "track"); put("limit", 12) },
+                        buildJsonObject {
+                            put("query", q)
+                            put("text", q)
+                            put("title", queryTitle)
+                            put("artist", queryArtist)
+                            put("filter", "track")
+                            put("type", "track")
+                            put("limit", 12)
+                            put("offset", 0)
+                        },
                     ),
                     settingsJson,
                     timeoutMs = minOf(timeoutMs, 10_000L),
@@ -1733,19 +1742,22 @@ class MornyeQuickJsRuntime(
     const r = call('http.request',[String(url),{method,body,headers:headers || {},asFetch:!!asFetch}]) || {};
     const statusNum = Number(r.status != null ? r.status : 0);
     r.status = Number.isFinite(statusNum) ? statusNum : 0;
-    r.ok = r.status >= 200 && r.status < 300;
+    r.statusCode = r.status;
+    r.ok = Boolean(r.status >= 200 && r.status < 300);
     r.statusText = String(r.statusText || (r.ok ? 'OK' : ''));
     r.url = String(r.url || url);
+    r.body = r.body != null ? String(r.body) : '';
+    r.data = r.body;
     const rawHeaders = (r.headers && typeof r.headers === 'object') ? r.headers : {};
     const lowerHeaders = {};
     for (const k of Object.keys(rawHeaders)) { lowerHeaders[k.toLowerCase()] = rawHeaders[k]; }
-    if (!asFetch) { r.headers = lowerHeaders; return r; }
     const hdrObj = Object.assign({}, lowerHeaders);
     Object.defineProperty(hdrObj, 'get', { value: k => { const lk = String(k).toLowerCase(); return lk in lowerHeaders ? lowerHeaders[lk] : null; }, enumerable: false });
     Object.defineProperty(hdrObj, 'has', { value: k => String(k).toLowerCase() in lowerHeaders, enumerable: false });
     r.headers = hdrObj;
-    r.text = () => r.body || '';
-    r.json = () => { try { return parse(r.body); } catch {} };
+    if (!asFetch) return r;
+    r.text = () => r.body;
+    r.json = () => { try { return parse(r.body); } catch { return null; } };
     r.arrayBuffer = () => call('decodeBase64Bytes',[r.binary || '']);
     return r;
   }

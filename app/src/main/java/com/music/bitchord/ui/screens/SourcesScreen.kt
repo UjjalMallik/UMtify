@@ -273,13 +273,10 @@ fun SourcesScreen(
             .verticalScroll(rememberScrollState())
             .padding(contentPadding),
     ) {
-        Text(
-            text = stringResource(R.string.source),
-            style = MaterialTheme.typography.displayLarge,
-            color = MaterialTheme.colorScheme.onBackground,
+        Spacer(
             modifier = Modifier
                 .statusBarsPadding()
-                .padding(start = 72.dp, end = 20.dp, top = 8.dp, bottom = 14.dp),
+                .height(48.dp),
         )
 
         // Group 1 — AUDIO STREAMING (TRIED IN THIS ORDER) (Draggable; only direct audio/FLAC streaming sources)

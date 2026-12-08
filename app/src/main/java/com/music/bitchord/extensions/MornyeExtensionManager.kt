@@ -317,7 +317,12 @@ object MornyeExtensionManager {
         if (::prefs.isInitialized) {
             val raw = prefs.getString("settings_$id", null)
             val savedObj = raw?.let { runCatching { MornyeJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
-            savedObj?.forEach { (k, v) -> defaults[k] = v }
+            savedObj?.forEach { (k, v) ->
+                val isBlankStr = (v as? JsonPrimitive)?.isString == true && v.content.isBlank()
+                if (!isBlankStr || !defaults.containsKey(k)) {
+                    defaults[k] = v
+                }
+            }
         }
         return JsonObject(defaults)
     }
@@ -405,8 +410,14 @@ object MornyeExtensionManager {
             "customSearch" in rt.exportedMethods -> "customSearch" to listOf(
                 JsonPrimitive("Daft Punk Get Lucky"),
                 buildJsonObject {
+                    put("query", "Daft Punk Get Lucky")
+                    put("text", "Daft Punk Get Lucky")
+                    put("title", "Get Lucky")
+                    put("artist", "Daft Punk")
                     put("filter", "track")
+                    put("type", "track")
                     put("limit", 10)
+                    put("offset", 0)
                 },
             )
             "matchTrack" in rt.exportedMethods -> "matchTrack" to listOf(
