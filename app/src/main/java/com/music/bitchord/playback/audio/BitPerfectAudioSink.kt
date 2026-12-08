@@ -22,7 +22,6 @@ import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.audio.usb.UsbDacManager
@@ -47,7 +46,7 @@ class BitPerfectAudioSink(
     private val context: Context,
     private val delegate: AudioSink,
     private val isAudible: () -> Boolean = { true },
-) : ForwardingAudioSink(delegate) {
+) : AudioSink by delegate {
 
     private var currentSampleRateHz: Int = 0
     private var currentChannelCount: Int = 2
@@ -85,15 +84,15 @@ class BitPerfectAudioSink(
             delegate.setVolume(1.0f)
         }
 
-        super.configure(inputFormat, specifiedBufferSize, outputChannels)
+        delegate.configure(inputFormat, specifiedBufferSize, outputChannels)
     }
 
     override fun setVolume(volume: Float) {
         if (AppSettings.bitPerfectMode.value && UsbDacManager.state.value.hardwareVolumeSupported) {
             // Unity gain in Bit-Perfect USB DAC mode
-            super.setVolume(1.0f)
+            delegate.setVolume(1.0f)
         } else {
-            super.setVolume(volume)
+            delegate.setVolume(volume)
         }
     }
 
@@ -102,7 +101,7 @@ class BitPerfectAudioSink(
         presentationTimeUs: Long,
         encodedAccessUnitCount: Int,
     ): Boolean {
-        return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+        return delegate.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
     }
 
     private fun resolveActiveDevice(audioManager: AudioManager?): AudioDeviceInfo? {
