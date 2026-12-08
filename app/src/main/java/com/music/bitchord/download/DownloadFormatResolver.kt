@@ -69,7 +69,7 @@ object DownloadFormatResolver {
 
         val addonSourcesEnabled = SourceRegistry.downloadableAddonSources().isNotEmpty()
         val jioSaavnEnabled = SourceRegistry.isDownloadProviderEnabled { it.kind == SourceKind.JIOSAAVN }
-        val youtubeEnabled = SourceRegistry.isDownloadProviderEnabled { it.kind == SourceKind.YOUTUBE }
+        val youtubeEnabled = song.videoId.isNotBlank()
         val extensionDownloadEnabled = ExtensionManager.activeDownloadExtensions().isNotEmpty()
         val extensionAudioEnabled = ExtensionManager.activeAudioExtensions().isNotEmpty()
         val mornyeDownloadEnabled = !AppSettings.offlineModeEnabled.value &&
@@ -265,13 +265,13 @@ object DownloadFormatResolver {
                 launch(Dispatchers.IO) {
                     val (opusHigh, m4a, opusMed) = coroutineScope {
                         val oH = async {
-                            runCatching { withTimeoutOrNull(3500L) { StreamResolver.resolveForDownload(song.videoId, maxKbps = 256, requireM4a = false) } }.getOrNull()
+                            runCatching { withTimeoutOrNull(6000L) { StreamResolver.resolveForDownload(song.videoId, maxKbps = 256, requireM4a = false) } }.getOrNull()
                         }
                         val m = async {
-                            runCatching { withTimeoutOrNull(3500L) { StreamResolver.resolveForDownload(song.videoId, maxKbps = 256, requireM4a = true) } }.getOrNull()
+                            runCatching { withTimeoutOrNull(6000L) { StreamResolver.resolveForDownload(song.videoId, maxKbps = 256, requireM4a = true) } }.getOrNull()
                         }
                         val oM = async {
-                            runCatching { withTimeoutOrNull(3000L) { StreamResolver.resolveForDownload(song.videoId, maxKbps = 96, requireM4a = false) } }.getOrNull()
+                            runCatching { withTimeoutOrNull(6000L) { StreamResolver.resolveForDownload(song.videoId, maxKbps = 96, requireM4a = false) } }.getOrNull()
                         }
                         Triple(oH.await(), m.await(), oM.await())
                     }

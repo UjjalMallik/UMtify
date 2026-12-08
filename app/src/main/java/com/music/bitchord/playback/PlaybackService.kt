@@ -5191,7 +5191,7 @@ class PlaybackService : MediaLibraryService() {
             // given up on instead of being left on screen indefinitely. See
             // [NerdStats.pruneExpiredLosslessRaces], which is the second half
             // of the same guarantee for badges lit before this job exists.
-            val budgetMs = SourceResolver.streamSearchTimeoutMs()
+            val budgetMs = 10_000L
             var timedOut = false
             try {
                 timedOut = withTimeoutOrNull(budgetMs) {
@@ -10523,7 +10523,7 @@ class PlaybackService : MediaLibraryService() {
          * stall. Beyond it the ordinary first-past-the-post rules apply, with
          * [QualityUpgrade]'s mid-track swap as the route back up.
          */
-        const val LOSSLESS_HEAD_START_MS = 2_500L
+        const val LOSSLESS_HEAD_START_MS = 0L
 
         /**
          * How much of a track has to be left for a mid-track quality swap to
