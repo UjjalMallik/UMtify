@@ -5191,7 +5191,7 @@ class PlaybackService : MediaLibraryService() {
             // given up on instead of being left on screen indefinitely. See
             // [NerdStats.pruneExpiredLosslessRaces], which is the second half
             // of the same guarantee for badges lit before this job exists.
-            val budgetMs = 10_000L
+            val budgetMs = 15_000L
             var timedOut = false
             try {
                 timedOut = withTimeoutOrNull(budgetMs) {
