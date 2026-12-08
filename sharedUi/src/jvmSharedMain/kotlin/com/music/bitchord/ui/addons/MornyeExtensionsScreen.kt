@@ -142,27 +142,27 @@ fun MornyeExtensionsScreen(
                             InstalledExtensionCardRow(
                                 item = item,
                                 onToggle = { enabled ->
-                                    haptics(if (enabled) Haptic.ToggleOn else Haptic.ToggleOff)
+                                    haptics.play(if (enabled) Haptic.ToggleOn else Haptic.ToggleOff)
                                     onToggleExtension(item.id, enabled)
                                 },
                                 onVerify = {
-                                    haptics(Haptic.Tap)
+                                    haptics.play(Haptic.Tap)
                                     onVerifyExtension(item.id)
                                 },
                                 onSignOut = {
-                                    haptics(Haptic.Tap)
+                                    haptics.play(Haptic.Tap)
                                     onSignOutExtension(item.id)
                                 },
                                 onOpenSettings = {
-                                    haptics(Haptic.Tap)
+                                    haptics.play(Haptic.Tap)
                                     settingsTarget = item
                                 },
                                 onUpdate = {
-                                    haptics(Haptic.Tap)
+                                    haptics.play(Haptic.Tap)
                                     onUpdateExtension(item.id)
                                 },
                                 onRemove = {
-                                    haptics(Haptic.Tap)
+                                    haptics.play(Haptic.Tap)
                                     removeConfirmTarget = item
                                 },
                             )
@@ -201,7 +201,7 @@ fun MornyeExtensionsScreen(
                             icon = Icons.Rounded.FolderOpen,
                             enabled = !state.isImportingFile,
                             onClick = {
-                                haptics(Haptic.Tap)
+                                haptics.play(Haptic.Tap)
                                 onImportFromFile()
                             },
                         )
@@ -210,7 +210,7 @@ fun MornyeExtensionsScreen(
                             icon = Icons.Rounded.Refresh,
                             enabled = !state.isRefreshing,
                             onClick = {
-                                haptics(Haptic.Tap)
+                                haptics.play(Haptic.Tap)
                                 onRefreshCatalog()
                             },
                         )
@@ -250,7 +250,7 @@ fun MornyeExtensionsScreen(
                             AvailableExtensionRow(
                                 item = entry,
                                 onInstall = {
-                                    haptics(Haptic.Tap)
+                                    haptics.play(Haptic.Tap)
                                     onInstallFromCatalogue(entry)
                                 },
                             )
@@ -273,7 +273,7 @@ fun MornyeExtensionsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                haptics(Haptic.Tap)
+                                haptics.play(Haptic.Tap)
                                 reposExpanded = !reposExpanded
                             }
                             .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -353,7 +353,7 @@ fun MornyeExtensionsScreen(
                                     if (!repo.isBuiltIn) {
                                         IconButton(
                                             onClick = {
-                                                haptics(Haptic.Tap)
+                                                haptics.play(Haptic.Tap)
                                                 onRemoveRepository(repo.url)
                                             },
                                         ) {
@@ -398,7 +398,7 @@ fun MornyeExtensionsScreen(
                                     icon = Icons.Rounded.Add,
                                     enabled = repoLinkInput.isNotBlank(),
                                     onClick = {
-                                        haptics(Haptic.Tap)
+                                        haptics.play(Haptic.Tap)
                                         val trimmed = repoLinkInput.trim()
                                         if (trimmed.isNotBlank()) {
                                             onAddRepository(trimmed)

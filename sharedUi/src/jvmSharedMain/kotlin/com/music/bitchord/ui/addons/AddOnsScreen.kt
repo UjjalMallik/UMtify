@@ -123,7 +123,7 @@ fun AddOnsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    haptics(Haptic.Tap)
+                                    haptics.play(Haptic.Tap)
                                     onOpenMornyeExtensions()
                                 }
                                 .padding(horizontal = 18.dp, vertical = 20.dp),
@@ -174,7 +174,7 @@ fun AddOnsScreen(
                                                     draggingId = item.id
                                                     currentDragIndex = idx
                                                     dragDeltaY = 0f
-                                                    haptics(Haptic.Tick)
+                                                    haptics.play(Haptic.Tick)
                                                 },
                                                 onDrag = { change, dragAmount ->
                                                     if (draggingId != item.id) return@detectDragGestures
@@ -186,12 +186,12 @@ fun AddOnsScreen(
                                                         onMoveExtension(idx, idx + 1)
                                                         currentDragIndex = idx + 1
                                                         dragDeltaY -= h
-                                                        haptics(Haptic.Tick)
+                                                        haptics.play(Haptic.Tick)
                                                     } else if (dragDeltaY < -h * 0.55f && idx > 0) {
                                                         onMoveExtension(idx, idx - 1)
                                                         currentDragIndex = idx - 1
                                                         dragDeltaY += h
-                                                        haptics(Haptic.Tick)
+                                                        haptics.play(Haptic.Tick)
                                                     }
                                                 },
                                                 onDragEnd = {
@@ -260,7 +260,7 @@ fun AddOnsScreen(
                                     IconButton(
                                         onClick = {
                                             if (index > 0) {
-                                                haptics(Haptic.Tick)
+                                                haptics.play(Haptic.Tick)
                                                 onMoveExtension(index, index - 1)
                                             }
                                         },
@@ -277,7 +277,7 @@ fun AddOnsScreen(
                                     IconButton(
                                         onClick = {
                                             if (index < state.extensions.lastIndex) {
-                                                haptics(Haptic.Tick)
+                                                haptics.play(Haptic.Tick)
                                                 onMoveExtension(index, index + 1)
                                             }
                                         },
@@ -296,7 +296,7 @@ fun AddOnsScreen(
                                 MornyeSwitch(
                                     checked = item.enabled,
                                     onCheckedChange = { enabled ->
-                                        haptics(if (enabled) Haptic.ToggleOn else Haptic.ToggleOff)
+                                        haptics.play(if (enabled) Haptic.ToggleOn else Haptic.ToggleOff)
                                         onToggleExtension(item.id, enabled)
                                     },
                                 )
@@ -327,7 +327,7 @@ fun AddOnsScreen(
                         title = "Add from a link",
                         subtitle = "Paste a Mornye repository URL or direct .sflx package link",
                         onClick = {
-                            haptics(Haptic.Tap)
+                            haptics.play(Haptic.Tap)
                             onClearLinkError()
                             showAddLinkDialog = true
                         },
@@ -338,7 +338,7 @@ fun AddOnsScreen(
                         title = "Mornye extensions",
                         subtitle = "Install, sign in to and set up extensions that run on this phone",
                         onClick = {
-                            haptics(Haptic.Tap)
+                            haptics.play(Haptic.Tap)
                             onOpenMornyeExtensions()
                         },
                     )
