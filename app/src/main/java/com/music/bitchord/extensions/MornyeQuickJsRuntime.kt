@@ -178,7 +178,14 @@ class MornyeQuickJsRuntime(
             }.getOrDefault(emptySet())
 
             if ("initialize" in methods) {
-                val initArg = JsonArray(listOf(settingsJson)).toString()
+                val initCtx = buildJsonObject {
+                    settingsJson.forEach { (k, v) -> put(k, v) }
+                    if (!settingsJson.containsKey("appVersion")) put("appVersion", "5.3.0")
+                    manifest.signedSession?.let { ss ->
+                        put("session", MornyeSessionManager.sessionStatus(extensionId, ss))
+                    }
+                }
+                val initArg = JsonArray(listOf(initCtx)).toString()
                 invokeOnEngine(engine, "initialize", initArg)
             }
 
@@ -282,6 +289,28 @@ class MornyeQuickJsRuntime(
                         JsonPrimitive(q),
                         buildJsonObject { put("filter", "track"); put("limit", 12) },
                     ),
+                    settingsJson,
+                    timeoutMs = minOf(timeoutMs, 10_000L),
+                )
+                "matchTrack" in methods -> callFunction(
+                    "matchTrack",
+                    listOf(
+                        buildJsonObject {
+                            put("title", queryTitle)
+                            put("artist", queryArtist)
+                            durationSec?.let {
+                                put("duration", it)
+                                put("duration_ms", it * 1000L)
+                            }
+                            isrc?.let { put("isrc", it) }
+                        },
+                    ),
+                    settingsJson,
+                    timeoutMs = minOf(timeoutMs, 10_000L),
+                )
+                "search" in methods -> callFunction(
+                    "search",
+                    listOf(JsonPrimitive(q), JsonPrimitive(12)),
                     settingsJson,
                     timeoutMs = minOf(timeoutMs, 10_000L),
                 )
@@ -717,6 +746,10 @@ class MornyeQuickJsRuntime(
             return buildJsonObject {
                 put("ok", false)
                 put("status", 0)
+                put("statusText", "Forbidden")
+                put("url", url)
+                put("headers", buildJsonObject {})
+                put("body", "")
                 put("error", "Host not permitted: $host")
             }
         }
@@ -754,7 +787,8 @@ class MornyeQuickJsRuntime(
                 buildJsonObject {
                     put("ok", resp.isSuccessful)
                     put("status", resp.code)
-                    put("statusText", resp.message)
+                    put("statusText", resp.message.ifBlank { if (resp.isSuccessful) "OK" else "HTTP ${resp.code}" })
+                    put("url", resp.request.url.toString())
                     put("headers", hdrsObj)
                     put("body", text)
                     if (asFetch) {
@@ -767,6 +801,10 @@ class MornyeQuickJsRuntime(
             buildJsonObject {
                 put("ok", false)
                 put("status", 0)
+                put("statusText", err.message ?: "Network error")
+                put("url", url)
+                put("headers", buildJsonObject {})
+                put("body", "")
                 put("error", err.message ?: "Network error")
             }
         }
@@ -1692,8 +1730,20 @@ class MornyeQuickJsRuntime(
   }
   function request(url,method,body,headers,asFetch) {
     body = body == null ? '' : typeof body === 'object' ? goJSON(body) : String(body);
-    const r = call('http.request',[String(url),{method,body,headers:headers || {},asFetch:!!asFetch}]);
-    if (!asFetch) return r;
+    const r = call('http.request',[String(url),{method,body,headers:headers || {},asFetch:!!asFetch}]) || {};
+    const statusNum = Number(r.status != null ? r.status : 0);
+    r.status = Number.isFinite(statusNum) ? statusNum : 0;
+    r.ok = r.status >= 200 && r.status < 300;
+    r.statusText = String(r.statusText || (r.ok ? 'OK' : ''));
+    r.url = String(r.url || url);
+    const rawHeaders = (r.headers && typeof r.headers === 'object') ? r.headers : {};
+    const lowerHeaders = {};
+    for (const k of Object.keys(rawHeaders)) { lowerHeaders[k.toLowerCase()] = rawHeaders[k]; }
+    if (!asFetch) { r.headers = lowerHeaders; return r; }
+    const hdrObj = Object.assign({}, lowerHeaders);
+    Object.defineProperty(hdrObj, 'get', { value: k => { const lk = String(k).toLowerCase(); return lk in lowerHeaders ? lowerHeaders[lk] : null; }, enumerable: false });
+    Object.defineProperty(hdrObj, 'has', { value: k => String(k).toLowerCase() in lowerHeaders, enumerable: false });
+    r.headers = hdrObj;
     r.text = () => r.body || '';
     r.json = () => { try { return parse(r.body); } catch {} };
     r.arrayBuffer = () => call('decodeBase64Bytes',[r.binary || '']);

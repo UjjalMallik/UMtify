@@ -399,16 +399,37 @@ object MornyeExtensionManager {
         rt.ensureLoaded(settings).getOrElse { err ->
             return@withContext Result.failure(IllegalStateException("JS load error: ${err.message ?: "unknown"}"))
         }
-        val searchFn = when {
-            "searchTracks" in rt.exportedMethods -> "searchTracks"
-            "search" in rt.exportedMethods -> "search"
+        val (searchFn, searchArgs) = when {
+            "customSearch" in rt.exportedMethods -> "customSearch" to listOf(
+                JsonPrimitive("Daft Punk Get Lucky"),
+                buildJsonObject {
+                    put("filter", "track")
+                    put("limit", 10)
+                },
+            )
+            "matchTrack" in rt.exportedMethods -> "matchTrack" to listOf(
+                buildJsonObject {
+                    put("title", "Get Lucky")
+                    put("artist", "Daft Punk")
+                    put("duration", 248)
+                    put("duration_ms", 248_000)
+                },
+            )
+            "searchTracks" in rt.exportedMethods -> "searchTracks" to listOf(
+                JsonPrimitive("Daft Punk Get Lucky"),
+                JsonPrimitive(10),
+            )
+            "search" in rt.exportedMethods -> "search" to listOf(
+                JsonPrimitive("Daft Punk Get Lucky"),
+                JsonPrimitive(10),
+            )
             else -> return@withContext Result.failure(
-                IllegalStateException("No search/searchTracks export found (${rt.exportedMethods.joinToString()})"),
+                IllegalStateException("No search/searchTracks/customSearch/matchTrack export found (${rt.exportedMethods.joinToString()})"),
             )
         }
         val res = rt.callFunction(
             searchFn,
-            listOf(JsonPrimitive("Daft Punk Get Lucky")),
+            searchArgs,
             settings,
             timeoutMs = 15_000L,
         ).getOrElse { err ->
@@ -423,7 +444,10 @@ object MornyeExtensionManager {
         val elapsedSec = (System.currentTimeMillis() - startedMs) / 1000.0
         val count = when (res) {
             is JsonArray -> res.size
-            is JsonObject -> (res["tracks"] as? JsonArray)?.size ?: (res["items"] as? JsonArray)?.size ?: 1
+            is JsonObject -> (res["tracks"] as? JsonArray)?.size
+                ?: (res["items"] as? JsonArray)?.size
+                ?: (res["data"] as? JsonArray)?.size
+                ?: if (res.containsKey("id") || res.containsKey("name") || res.containsKey("title")) 1 else 0
             else -> 0
         }
         if (count > 0) {
