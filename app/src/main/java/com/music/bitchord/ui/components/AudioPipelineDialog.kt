@@ -891,9 +891,11 @@ internal fun PipelineDoneAction(label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(ACTION_HEIGHT)
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .height(48.dp)
             .background(
-                if (pressed) Color.White.copy(alpha = 0.09f) else Color.Transparent,
+                color = if (pressed) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.09f),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
             )
             .clickable(
                 indication = null,
@@ -905,7 +907,7 @@ internal fun PipelineDoneAction(label: String, onClick: () -> Unit) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 17.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.W600,
             ),
             color = Color.White,
