@@ -1632,7 +1632,7 @@ class MornyeQuickJsRuntime(
         private const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 
-        private const val MORNYE_PRELUDE = """
+        private val MORNYE_PRELUDE = """
 (function(bridge, config) {
   'use strict';
   const stringify = JSON.stringify, parse = JSON.parse;
