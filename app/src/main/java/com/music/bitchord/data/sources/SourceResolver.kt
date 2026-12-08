@@ -402,7 +402,11 @@ object SourceResolver {
         // Give Lossless / UMtify a 2.5-second fast-fail budget for responsive stream opening
         // (next queue tracks are pre-fetched in background and cached for 15 minutes).
         val losslessBackupEnabled = wantsLossless && SourceRegistry.isAnyAddonEnabledForStreaming()
-        val timeoutMs = if (wantsLossless && (active.any { it.kind.canServeLossless || it is AddonSource } || hasActiveExtensions || hasMornyeExtensions)) 2_500L else 2_000L
+        val timeoutMs = when {
+            hasMornyeExtensions && wantsLossless -> 4_500L
+            wantsLossless && (active.any { it.kind.canServeLossless || it is AddonSource } || hasActiveExtensions) -> 2_500L
+            else -> 2_000L
+        }
         val resolved = withTimeoutOrNull(timeoutMs) {
             coroutineScope {
             val prioritizedSources = sourcesAheadOfYouTube(active)

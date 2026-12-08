@@ -293,38 +293,49 @@ class MornyeQuickJsRuntime(
                     settingsJson,
                     timeoutMs = minOf(timeoutMs, 10_000L),
                 )
-                "matchTrack" in methods -> callFunction(
-                    "matchTrack",
-                    listOf(
-                        buildJsonObject {
-                            put("title", queryTitle)
-                            put("artist", queryArtist)
-                            durationSec?.let {
-                                put("duration", it)
-                                put("duration_ms", it * 1000L)
-                            }
-                            isrc?.let { put("isrc", it) }
-                        },
-                    ),
-                    settingsJson,
-                    timeoutMs = minOf(timeoutMs, 10_000L),
-                )
                 "search" in methods -> callFunction(
                     "search",
                     listOf(JsonPrimitive(q), JsonPrimitive(12)),
                     settingsJson,
                     timeoutMs = minOf(timeoutMs, 10_000L),
                 )
-                else -> return Result.success(null)
+                else -> null
             }
-            if (rawSearch.isFailure) {
-                val msg = rawSearch.exceptionOrNull()?.message.orEmpty()
-                if ("VERIFY_REQUIRED" in msg) return Result.failure(rawSearch.exceptionOrNull()!!)
-                continue
+            if (rawSearch != null) {
+                if (rawSearch.isFailure) {
+                    val msg = rawSearch.exceptionOrNull()?.message.orEmpty()
+                    if ("VERIFY_REQUIRED" in msg) return Result.failure(rawSearch.exceptionOrNull()!!)
+                } else {
+                    val tracks = parseTracks(rawSearch.getOrThrow())
+                    matchedTrack = pickBestTrack(tracks, queryTitle, queryArtist, isrc, durationSec)
+                    if (matchedTrack != null) break
+                }
             }
-            val tracks = parseTracks(rawSearch.getOrThrow())
-            matchedTrack = pickBestTrack(tracks, queryTitle, queryArtist, isrc, durationSec)
-            if (matchedTrack != null) break
+        }
+        if (matchedTrack == null && "matchTrack" in methods) {
+            val matchRes = callFunction(
+                "matchTrack",
+                listOf(
+                    buildJsonObject {
+                        put("title", queryTitle)
+                        put("artist", queryArtist)
+                        durationSec?.let {
+                            put("duration", it)
+                            put("duration_ms", it * 1000L)
+                        }
+                        isrc?.let { put("isrc", it) }
+                    },
+                ),
+                settingsJson,
+                timeoutMs = minOf(timeoutMs, 10_000L),
+            )
+            if (matchRes.isFailure) {
+                val msg = matchRes.exceptionOrNull()?.message.orEmpty()
+                if ("VERIFY_REQUIRED" in msg) return Result.failure(matchRes.exceptionOrNull()!!)
+            } else {
+                val tracks = parseTracks(matchRes.getOrThrow())
+                matchedTrack = pickBestTrack(tracks, queryTitle, queryArtist, isrc, durationSec) ?: tracks.firstOrNull()
+            }
         }
 
         val track = matchedTrack ?: return Result.success(null)
@@ -383,37 +394,78 @@ class MornyeQuickJsRuntime(
 
         val chosenQuality = chooseQuality(wantsLossless, wantsAtmos, settingsJson)
 
-        // Fast path if extension implements getDownloadUrl directly
-        if ("getDownloadUrl" in methods) {
-            val directRes = callFunction(
-                "getDownloadUrl",
-                listOf(JsonPrimitive(effectiveTrackId), JsonPrimitive(chosenQuality)),
+        if ("validateTrackForDownload" in methods) {
+            val validRes = callFunction(
+                "validateTrackForDownload",
+                listOf(effectiveTrackObj),
                 settingsJson,
-                timeoutMs = minOf(timeoutMs, 10_000L),
+                timeoutMs = minOf(timeoutMs, 8_000L),
             ).getOrNull()
-            val directUrl = when (directRes) {
-                is JsonPrimitive -> directRes.contentOrNull?.takeIf { it.startsWith("http", ignoreCase = true) }
-                is JsonObject -> directRes.str("url")?.takeIf { it.startsWith("http", ignoreCase = true) }
-                else -> null
+            val isValid = when (validRes) {
+                is JsonPrimitive -> validRes.booleanOrNull ?: true
+                is JsonObject -> validRes.bool("valid") || (validRes["valid"] == null && validRes["canDownload"] != JsonPrimitive(false))
+                else -> true
             }
-            if (!directUrl.isNullOrBlank() && streamOnly) {
-                val hdrs = (directRes as? JsonObject)?.get("headers")?.let(::extractStringMap).orEmpty()
-                return Result.success(
-                    MornyeResolvedStream(
-                        extensionId = extensionId,
-                        extensionName = manifest.displayName,
-                        trackId = effectiveTrackId,
-                        url = directUrl,
-                        headers = hdrs,
-                        codec = (directRes as? JsonObject)?.str("codec") ?: track.codec,
-                        bitDepth = track.bitDepth,
-                        sampleRateHz = track.sampleRateHz,
-                        durationSec = track.durationMs?.let { (it / 1000L).toInt() } ?: durationSec,
-                        isAtmos = wantsAtmos && track.isAtmos,
-                        isLossless = chosenQuality.contains("LOSSLESS", true) || chosenQuality.contains("HI_RES", true) || manifest.isLosslessCapable,
-                        qualityId = chosenQuality,
-                    )
+            if (!isValid) return Result.success(null)
+        }
+
+        // Fast path if extension implements getDownloadUrl directly (for both playback & download format discovery)
+        if ("getDownloadUrl" in methods) {
+            val qualityCandidates = listOf(chosenQuality, "HI_RES_LOSSLESS", "LOSSLESS", "FLAC").distinct()
+            for (qCandidate in qualityCandidates) {
+                val argVariants = listOf(
+                    listOf(effectiveTrackObj, JsonPrimitive(qCandidate)),
+                    listOf(JsonPrimitive(effectiveTrackId), JsonPrimitive(qCandidate)),
                 )
+                for (argsVariant in argVariants) {
+                    val directRes = callFunction(
+                        "getDownloadUrl",
+                        argsVariant,
+                        settingsJson,
+                        timeoutMs = minOf(timeoutMs, 10_000L),
+                    ).getOrNull() ?: continue
+                    val directObj = directRes as? JsonObject
+                    val firstLinkObj = (directObj?.get("links") as? JsonArray)?.firstOrNull() as? JsonObject
+                    val firstLinkStr = (directObj?.get("links") as? JsonArray)?.firstOrNull() as? JsonPrimitive
+                    val directUrl = when (directRes) {
+                        is JsonPrimitive -> directRes.contentOrNull
+                        is JsonObject -> directRes.str("url")
+                            ?: directRes.str("downloadUrl")
+                            ?: directRes.str("streamUrl")
+                            ?: firstLinkObj?.str("url")
+                            ?: firstLinkStr?.contentOrNull
+                        else -> null
+                    }?.takeIf { it.startsWith("http", ignoreCase = true) }
+                    if (!directUrl.isNullOrBlank()) {
+                        val hdrs = directObj?.get("headers")?.let(::extractStringMap).orEmpty()
+                        val srRaw = directObj?.intVal("sampleRate") ?: directObj?.intVal("sample_rate")
+                        val srHz = if (srRaw != null && srRaw in 1..384) srRaw * 1000 else srRaw
+                        val bd = directObj?.intVal("bitDepth") ?: directObj?.intVal("bit_depth")
+                        val br = directObj?.intVal("bitrate") ?: directObj?.intVal("bitrateKbps")
+                        val codecStr = normalizeCodec(directObj?.str("format") ?: directObj?.str("codec")) ?: track.codec
+                        return Result.success(
+                            MornyeResolvedStream(
+                                extensionId = extensionId,
+                                extensionName = manifest.displayName,
+                                trackId = effectiveTrackId,
+                                url = directUrl,
+                                headers = hdrs,
+                                codec = codecStr,
+                                bitDepth = bd ?: track.bitDepth,
+                                sampleRateHz = srHz ?: track.sampleRateHz,
+                                bitrateKbps = br,
+                                durationSec = track.durationMs?.let { (it / 1000L).toInt() } ?: durationSec,
+                                isAtmos = wantsAtmos && track.isAtmos,
+                                isLossless = qCandidate.contains("LOSSLESS", true) ||
+                                    qCandidate.contains("HI_RES", true) ||
+                                    qCandidate.equals("FLAC", true) ||
+                                    codecStr.equals("flac", true) ||
+                                    manifest.isLosslessCapable,
+                                qualityId = qCandidate,
+                            ),
+                        )
+                    }
+                }
             }
         }
 
@@ -1444,10 +1496,21 @@ class MornyeQuickJsRuntime(
         val arr = when (el) {
             is JsonArray -> el
             is JsonObject -> {
+                val tracksObj = el["tracks"] as? JsonObject
+                val dataObj = el["data"] as? JsonObject
                 (el["tracks"] as? JsonArray)
+                    ?: (tracksObj?.get("items") as? JsonArray)
+                    ?: (el["items"] as? JsonArray)
+                    ?: (el["results"] as? JsonArray)
+                    ?: (el["data"] as? JsonArray)
+                    ?: (dataObj?.get("items") as? JsonArray)
+                    ?: (dataObj?.get("tracks") as? JsonArray)
                     ?: ((el["album"] as? JsonObject)?.get("tracks") as? JsonArray)
                     ?: ((el["artist"] as? JsonObject)?.get("top_tracks") as? JsonArray)
                     ?: (el["track"] as? JsonObject)?.let { JsonArray(listOf(it)) }
+                    ?: if (
+                        el.containsKey("id") || el.containsKey("asin") || el.containsKey("trackId")
+                    ) JsonArray(listOf(el)) else null
             }
             else -> null
         } ?: return emptyList()
@@ -1456,7 +1519,7 @@ class MornyeQuickJsRuntime(
             val obj = item as? JsonObject ?: return@mapNotNull null
             val itemType = obj.str("item_type")
             if (itemType != null && itemType != "track") return@mapNotNull null
-            val id = obj.str("id") ?: return@mapNotNull null
+            val id = obj.str("id") ?: obj.str("asin") ?: obj.str("trackId") ?: obj.str("url") ?: return@mapNotNull null
             val name = obj.str("name") ?: obj.str("title") ?: return@mapNotNull null
             val artists = extractArtistsText(obj)
             val durMs = obj.longVal("duration_ms") ?: obj.longVal("durationMs") ?: obj.longVal("duration")?.let { it * 1000L }

@@ -319,10 +319,13 @@ object MornyeExtensionManager {
             val savedObj = raw?.let { runCatching { MornyeJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
             savedObj?.forEach { (k, v) ->
                 val isBlankStr = (v as? JsonPrimitive)?.isString == true && v.content.isBlank()
-                if (!isBlankStr || !defaults.containsKey(k)) {
+                if (!isBlankStr) {
                     defaults[k] = v
                 }
             }
+        }
+        if (manifest.providerKey.contains("tidal", ignoreCase = true) && !defaults.containsKey("countryCode")) {
+            defaults["countryCode"] = JsonPrimitive("US")
         }
         return JsonObject(defaults)
     }
@@ -480,9 +483,34 @@ object MornyeExtensionManager {
             ).getOrNull()
             count = countTracks(matchRes)
         }
-        val elapsedSec = (System.currentTimeMillis() - startedMs) / 1000.0
         if (count > 0) {
-            Result.success("OK · Matched $count track(s) in ${"%.1f".format(elapsedSec)}s")
+            val streamRes = runCatching {
+                rt.resolveStream(
+                    queryTitle = "Get Lucky",
+                    queryArtist = "Daft Punk",
+                    isrc = null,
+                    durationSec = 248,
+                    settingsJson = settings,
+                    wantsLossless = true,
+                    wantsAtmos = false,
+                    streamOnly = true,
+                    timeoutMs = 15_000L,
+                )
+            }.getOrElse { Result.failure(it) }
+            val totalElapsedSec = (System.currentTimeMillis() - startedMs) / 1000.0
+            val stream = streamRes.getOrNull()
+            if (stream != null && (stream.url.isNotBlank() || !stream.localFilePath.isNullOrBlank())) {
+                val fmtLabel = buildString {
+                    append((stream.codec ?: if (stream.isLossless) "FLAC" else "STREAM").uppercase(Locale.ROOT))
+                    stream.bitDepth?.let { append(" ${it}bit") }
+                    stream.sampleRateHz?.let { append(" ${it / 1000}kHz") }
+                }
+                Result.success("OK · Matched $count track(s) · Stream ready ($fmtLabel) in ${"%.1f".format(totalElapsedSec)}s")
+            } else {
+                val step2Err = streamRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                    ?: "no stream URL returned"
+                Result.failure(IllegalStateException("Matched $count track(s), but stream failed: $step2Err"))
+            }
         } else {
             Result.failure(IllegalStateException("No search results returned"))
         }
