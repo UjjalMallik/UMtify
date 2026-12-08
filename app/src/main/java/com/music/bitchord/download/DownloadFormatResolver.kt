@@ -19,6 +19,7 @@ import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamRequest
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.extensions.ExtensionManager
+import com.music.bitchord.extensions.MornyeExtensionManager
 import com.music.bitchord.extensions.TrackInfo
 import com.music.bitchord.playback.QualityUpgrade
 import com.music.bitchord.playback.StreamChoice
@@ -70,9 +71,12 @@ object DownloadFormatResolver {
         val jioSaavnEnabled = SourceRegistry.isDownloadProviderEnabled { it.kind == SourceKind.JIOSAAVN }
         val youtubeEnabled = SourceRegistry.isDownloadProviderEnabled { it.kind == SourceKind.YOUTUBE }
         val extensionDownloadEnabled = ExtensionManager.activeDownloadExtensions().isNotEmpty()
+        val mornyeDownloadEnabled = !AppSettings.offlineModeEnabled.value &&
+            MornyeExtensionManager.readyPlayableExtensions().isNotEmpty()
         val losslessFallbackEnabled = addonSourcesEnabled
 
         val pendingNames = linkedSetOf<String>()
+        if (mornyeDownloadEnabled) pendingNames.add("Mornye")
         if (addonSourcesEnabled) pendingNames.add("UMtify")
         if (jioSaavnEnabled) pendingNames.add("JioSaavn")
         if (youtubeEnabled) pendingNames.add("YouTube Music")
@@ -419,6 +423,27 @@ object DownloadFormatResolver {
                 }
             }
 
+            // 7. Mornye Extensions (Play Order)
+            if (mornyeDownloadEnabled) {
+                launch(Dispatchers.IO) {
+                    val stream = runCatching {
+                        withTimeoutOrNull(10_000L) {
+                            SourceResolver.resolveMornyeAudioStream(
+                                target = target,
+                                wantsLossless = true,
+                                wantsAtmos = allowAtmos,
+                                forDownload = true,
+                                timeoutPerExtensionMs = 9_000L,
+                            )
+                        }
+                    }.getOrNull()
+                    val drafts = stream?.let {
+                        listOfNotNull(draftFromStream("mornye", it, it.sourceName ?: "Mornye"))
+                    }.orEmpty()
+                    finalizeDraftsAndEmit("Mornye", drafts)
+                }
+            }
+
             // If zero providers were enabled at all, emit empty completed state immediately
             if (pendingNames.isEmpty() && activeStream == null) {
                 send(DownloadFormatProgress(emptyList(), emptyList(), isComplete = true))
@@ -442,8 +467,9 @@ object DownloadFormatResolver {
         stream: SourceStream,
         fallbackSourceName: String,
     ): OptionDraft? {
-        val safeUrl = LosslessAudioProvider.forceHttps(stream.url)
-        if (!safeUrl.startsWith("https://")) return null
+        val isLocalFile = stream.url.startsWith("file://") || stream.url.startsWith("/")
+        val safeUrl = if (isLocalFile) stream.url else LosslessAudioProvider.forceHttps(stream.url)
+        if (!isLocalFile && !safeUrl.startsWith("https://")) return null
         val srcName = stream.sourceName?.takeIf { it.isNotBlank() }
             ?: stream.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
             ?: fallbackSourceName
@@ -538,10 +564,18 @@ object DownloadFormatResolver {
             })
             ?.takeIf { stream ->
                 val cfgId = stream.sourceConfigId
-                if (cfgId != null) {
-                    SourceRegistry.isSourceEnabledForDownload(cfgId)
-                } else {
-                    SourceRegistry.isAnyAddonEnabledForDownload()
+                when {
+                    cfgId != null && cfgId.startsWith("mornye:") -> {
+                        val extId = cfgId.removePrefix("mornye:")
+                        !AppSettings.offlineModeEnabled.value &&
+                            MornyeExtensionManager.readyPlayableExtensions().any { it.id == extId }
+                    }
+                    cfgId != null && cfgId.startsWith("ext:") -> {
+                        val extId = cfgId.removePrefix("ext:")
+                        ExtensionManager.activeDownloadExtensions().any { it.id == extId }
+                    }
+                    cfgId != null -> SourceRegistry.isSourceEnabledForDownload(cfgId)
+                    else -> SourceRegistry.isAnyAddonEnabledForDownload()
                 }
             }
             ?: return null
@@ -649,6 +683,12 @@ object DownloadFormatResolver {
         url: String,
         headers: Map<String, String> = emptyMap(),
     ): Long? {
+        if (url.startsWith("file://") || url.startsWith("/")) {
+            return runCatching {
+                val f = if (url.startsWith("file://")) java.io.File(java.net.URI(url)) else java.io.File(url)
+                f.takeIf { it.isFile && it.length() > 0L }?.length()
+            }.getOrNull()
+        }
         val safeUrl = LosslessAudioProvider.forceHttps(url)
         if (!safeUrl.startsWith("https://")) return null
         return runCatching {

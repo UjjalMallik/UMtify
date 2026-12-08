@@ -1,0 +1,542 @@
+package com.music.bitchord.extensions
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.Uri
+import com.music.bitchord.auth.EncryptedPrefs
+import com.music.bitchord.data.DebugLog as Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Central manager for Mornye `.sflx` extensions in UMtify:
+ * - Unpacks packages into `filesDir/mornye_extensions/<id>/`
+ * - Persists enabled toggles, Play Order priority, verification state, and per-extension settings
+ * - Manages [MornyeQuickJsRuntime] instances and resolves streams/lyrics strictly in Play Order
+ */
+object MornyeExtensionManager {
+
+    private const val TAG = "MornyeExtMgr"
+    private const val PREFS_ENC = "mornye_extensions_enc"
+    private const val PREFS_PLAIN = "mornye_extensions_plain"
+    private const val KEY_INSTALLED = "installed_v1"
+    private const val KEY_PLAY_ORDER = "play_order_v1"
+
+    private lateinit var appContext: Context
+    private lateinit var prefs: SharedPreferences
+    private lateinit var rootDir: File
+    private lateinit var workDir: File
+
+    private val runtimes = ConcurrentHashMap<String, MornyeQuickJsRuntime>()
+    private val runtimeLock = Any()
+
+    private val _installed = MutableStateFlow<List<MornyeInstalledExtension>>(emptyList())
+    val installed: StateFlow<List<MornyeInstalledExtension>> = _installed.asStateFlow()
+
+    private val _playOrder = MutableStateFlow<List<String>>(emptyList())
+    val playOrder: StateFlow<List<String>> = _playOrder.asStateFlow()
+
+    sealed interface VerifyStart {
+        data object Ready : VerifyStart
+        data class Page(val url: String) : VerifyStart
+        data object Refused : VerifyStart
+        data class Failed(val reason: String) : VerifyStart
+    }
+
+    fun init(context: Context) {
+        if (::appContext.isInitialized) return
+        appContext = context.applicationContext
+        rootDir = File(appContext.filesDir, "mornye_extensions").apply { mkdirs() }
+        workDir = File(appContext.cacheDir, "mornye_work").apply { mkdirs() }
+        prefs = EncryptedPrefs.open(appContext, PREFS_ENC, PREFS_PLAIN)
+        MornyeSessionManager.init(appContext)
+        MornyeRepositoryManager.init(appContext)
+
+        val stored = decodeInstalled()
+        val storedOrder = decodeOrder()
+        val loaded = stored.mapNotNull { record ->
+            val dir = extensionDir(record.id)
+            val mFile = File(dir, "manifest.json")
+            val jsFile = File(dir, "index.js")
+            if (!mFile.isFile || !jsFile.isFile) return@mapNotNull null
+            val manifest = runCatching { MornyeParsedManifest.parse(mFile.readText()) }.getOrNull() ?: return@mapNotNull null
+            val settings = loadRawSettings(record.id, manifest)
+            val access = MornyeSessionManager.accessState(record.id, manifest, settings)
+            MornyeInstalledExtension(
+                record = record,
+                manifest = manifest,
+                access = access,
+                exportedMethods = runtimes[record.id]?.exportedMethods.orEmpty(),
+            )
+        }
+        val orderedIds = reconcileOrder(storedOrder, loaded.map { it.id })
+        _playOrder.value = orderedIds
+        _installed.value = sortByOrder(loaded, orderedIds)
+    }
+
+    private fun extensionDir(id: String): File =
+        File(rootDir, id.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
+
+    private fun decodeInstalled(): List<MornyeInstalledRecord> {
+        if (!::prefs.isInitialized) return emptyList()
+        val raw = prefs.getString(KEY_INSTALLED, null) ?: return emptyList()
+        return runCatching {
+            MornyeJson.decodeFromString(ListSerializer(MornyeInstalledRecord.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun decodeOrder(): List<String> {
+        if (!::prefs.isInitialized) return emptyList()
+        val raw = prefs.getString(KEY_PLAY_ORDER, null) ?: return emptyList()
+        return runCatching {
+            MornyeJson.decodeFromString(ListSerializer(String.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun reconcileOrder(saved: List<String>, installedIds: List<String>): List<String> {
+        val valid = installedIds.toSet()
+        val existing = saved.filter { it in valid }.distinct()
+        val missing = installedIds.filterNot { it in existing.toSet() }
+        return existing + missing
+    }
+
+    private fun sortByOrder(list: List<MornyeInstalledExtension>, order: List<String>): List<MornyeInstalledExtension> {
+        val idx = order.withIndex().associate { it.value to it.index }
+        return list.sortedWith(compareBy<MornyeInstalledExtension> { idx[it.id] ?: Int.MAX_VALUE }.thenBy { it.displayName })
+    }
+
+    private fun persistState(list: List<MornyeInstalledExtension>, order: List<String> = _playOrder.value) {
+        val reconciledOrder = reconcileOrder(order, list.map { it.id })
+        val sorted = sortByOrder(list, reconciledOrder).mapIndexed { i, ext ->
+            ext.copy(record = ext.record.copy(playOrder = i))
+        }
+        _playOrder.value = reconciledOrder
+        _installed.value = sorted
+        if (::prefs.isInitialized) {
+            prefs.edit()
+                .putString(KEY_INSTALLED, MornyeJson.encodeToString(ListSerializer(MornyeInstalledRecord.serializer()), sorted.map { it.record }))
+                .putString(KEY_PLAY_ORDER, MornyeJson.encodeToString(ListSerializer(String.serializer()), reconciledOrder))
+                .apply()
+        }
+    }
+
+    fun refreshAccessStates() {
+        val updated = _installed.value.map { ext ->
+            val settings = loadRawSettings(ext.id, ext.manifest)
+            ext.copy(
+                access = MornyeSessionManager.accessState(ext.id, ext.manifest, settings),
+                exportedMethods = runtimes[ext.id]?.exportedMethods ?: ext.exportedMethods,
+            )
+        }
+        _installed.value = updated
+    }
+
+    suspend fun installFromCatalogue(repositoryId: String, extensionId: String): Result<MornyeInstalledExtension> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val entry = MornyeRepositoryManager.findEntry(repositoryId, extensionId)
+                    ?: throw IllegalArgumentException("Extension not found in repository")
+                val bytes = MornyeRepositoryManager.downloadPackage(entry.downloadUrl, entry.sha256).getOrThrow()
+                val unpacked = MornyePackageParser.read(bytes)
+                installUnpacked(unpacked, repositoryId = repositoryId, iconUrl = entry.iconUrl)
+            }
+        }
+
+    suspend fun installFromUrl(url: String): Result<MornyeInstalledExtension> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = MornyeRepositoryManager.downloadPackage(url, expectedSha256 = null).getOrThrow()
+            val unpacked = MornyePackageParser.read(bytes)
+            installUnpacked(unpacked, repositoryId = null, iconUrl = null)
+        }
+    }
+
+    suspend fun installFromUri(uri: Uri): Result<MornyeInstalledExtension> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > MornyePackageParser.MAX_PACKAGE_BYTES) {
+                        throw IllegalArgumentException("Package exceeds 32 MB")
+                    }
+                }
+                out.toByteArray()
+            } ?: throw IllegalStateException("Could not open selected package file")
+            val unpacked = MornyePackageParser.read(bytes)
+            installUnpacked(unpacked, repositoryId = null, iconUrl = null)
+        }
+    }
+
+    private suspend fun installUnpacked(
+        pkg: MornyeUnpackedPackage,
+        repositoryId: String?,
+        iconUrl: String?,
+    ): MornyeInstalledExtension {
+        val id = pkg.manifest.name
+        closeRuntime(id)
+        val dir = extensionDir(id)
+        if (dir.exists()) {
+            // Preserve data/files subfolder if updating
+            File(dir, "manifest.json").delete()
+            File(dir, "index.js").delete()
+        }
+        dir.mkdirs()
+        File(dir, "manifest.json").writeText(pkg.manifestJson)
+        File(dir, "index.js").writeText(pkg.script)
+        pkg.extraFiles.forEach { (rel, bytes) ->
+            val target = File(dir, rel)
+            target.parentFile?.mkdirs()
+            target.writeBytes(bytes)
+        }
+
+        val existing = _installed.value.firstOrNull { it.id == id }
+        val record = MornyeInstalledRecord(
+            id = id,
+            name = pkg.manifest.name,
+            displayName = pkg.manifest.displayName,
+            version = pkg.manifest.version,
+            description = pkg.manifest.description,
+            enabled = existing?.enabled ?: true,
+            playOrder = existing?.record?.playOrder ?: _installed.value.size,
+            sha256 = pkg.sha256,
+            repositoryId = repositoryId ?: existing?.record?.repositoryId,
+            iconUrl = iconUrl ?: existing?.record?.iconUrl,
+            installedAtMs = System.currentTimeMillis(),
+        )
+
+        val settings = loadRawSettings(id, pkg.manifest)
+        // Warm runtime to extract exported method list
+        val rt = getOrCreateRuntime(id, pkg.manifest, pkg.script)
+        val methods = rt?.ensureLoaded(settings)?.getOrDefault(emptySet()).orEmpty()
+
+        // Proactively try signed-session bootstrap once if silent bootstrap succeeds
+        pkg.manifest.signedSession?.let { ss ->
+            runCatching { MornyeSessionManager.bootstrapSignedSession(id, ss) }
+        }
+
+        val access = MornyeSessionManager.accessState(id, pkg.manifest, settings)
+        val installedExt = MornyeInstalledExtension(
+            record = record,
+            manifest = pkg.manifest,
+            access = access,
+            exportedMethods = methods,
+        )
+
+        val nextList = _installed.value.filterNot { it.id == id } + installedExt
+        val nextOrder = if (id in _playOrder.value) _playOrder.value else (_playOrder.value + id)
+        persistState(nextList, nextOrder)
+        return installedExt
+    }
+
+    fun setEnabled(id: String, enabled: Boolean) {
+        if (!enabled) closeRuntime(id)
+        val updated = _installed.value.map { ext ->
+            if (ext.id == id) ext.copy(record = ext.record.copy(enabled = enabled)) else ext
+        }
+        persistState(updated)
+    }
+
+    fun setPlayOrder(orderedIds: List<String>) {
+        val updated = reconcileOrder(orderedIds, _installed.value.map { it.id })
+        persistState(_installed.value, updated)
+    }
+
+    fun movePlayOrder(id: String, toIndex: Int) {
+        val current = _playOrder.value.toMutableList()
+        val from = current.indexOf(id)
+        if (from < 0) return
+        val clamped = toIndex.coerceIn(0, current.lastIndex)
+        if (from == clamped) return
+        val moved = current.removeAt(from)
+        current.add(clamped, moved)
+        setPlayOrder(current)
+    }
+
+    fun nudgePlayOrder(id: String, up: Boolean) {
+        val current = _playOrder.value
+        val idx = current.indexOf(id)
+        if (idx < 0) return
+        val target = if (up) idx - 1 else idx + 1
+        if (target !in current.indices) return
+        movePlayOrder(id, target)
+    }
+
+    fun remove(id: String) {
+        closeRuntime(id)
+        _installed.value.firstOrNull { it.id == id }?.let { ext ->
+            MornyeSessionManager.clearSession(id, ext.manifest)
+        }
+        runCatching { extensionDir(id).deleteRecursively() }
+        if (::prefs.isInitialized) {
+            prefs.edit().remove("settings_$id").apply()
+        }
+        val remaining = _installed.value.filterNot { it.id == id }
+        val nextOrder = _playOrder.value.filterNot { it == id }
+        persistState(remaining, nextOrder)
+    }
+
+    // ---- Per-extension settings & actions ----
+
+    fun loadRawSettings(id: String, manifest: MornyeParsedManifest): JsonObject {
+        val defaults = LinkedHashMap<String, JsonElement>()
+        for (field in manifest.settings) {
+            if (field.type == MornyeSettingField.FieldType.BUTTON) continue
+            field.defaultValue?.let { defaults[field.key] = it }
+        }
+        if (::prefs.isInitialized) {
+            val raw = prefs.getString("settings_$id", null)
+            val savedObj = raw?.let { runCatching { MornyeJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+            savedObj?.forEach { (k, v) -> defaults[k] = v }
+        }
+        return JsonObject(defaults)
+    }
+
+    fun getSettingValues(id: String): Map<String, String> {
+        val ext = _installed.value.firstOrNull { it.id == id } ?: return emptyMap()
+        val obj = loadRawSettings(id, ext.manifest)
+        val out = LinkedHashMap<String, String>()
+        for (field in ext.manifest.settings) {
+            val el = obj[field.key]
+            out[field.key] = when {
+                el == null || el is JsonNull -> ""
+                el is JsonPrimitive -> el.content
+                else -> el.toString()
+            }
+        }
+        obj.str("downloadQuality")?.let { out["downloadQuality"] = it }
+        return out
+    }
+
+    fun saveSettings(id: String, updates: Map<String, String>) {
+        val ext = _installed.value.firstOrNull { it.id == id } ?: return
+        val merged = loadRawSettings(id, ext.manifest).toMutableMap()
+        val fieldsByKey = ext.manifest.settings.associateBy { it.key }
+        updates.forEach { (k, rawVal) ->
+            val field = fieldsByKey[k]
+            if (field?.secret == true && rawVal.isEmpty()) {
+                // Keep saved secret if left untouched
+                return@forEach
+            }
+            merged[k] = when (field?.type) {
+                MornyeSettingField.FieldType.CHECKBOX -> JsonPrimitive(rawVal.equals("true", true))
+                MornyeSettingField.FieldType.NUMBER -> {
+                    val d = rawVal.trim().toDoubleOrNull()
+                    if (d != null) {
+                        if (d % 1.0 == 0.0) JsonPrimitive(d.toLong()) else JsonPrimitive(d)
+                    } else JsonPrimitive(rawVal)
+                }
+                else -> JsonPrimitive(rawVal)
+            }
+        }
+        if (::prefs.isInitialized) {
+            prefs.edit().putString("settings_$id", JsonObject(merged).toString()).apply()
+        }
+        closeRuntime(id)
+        refreshAccessStates()
+    }
+
+    suspend fun runAction(id: String, actionName: String): Result<String?> = withContext(Dispatchers.IO) {
+        val ext = _installed.value.firstOrNull { it.id == id }
+            ?: return@withContext Result.failure(IllegalStateException("Extension not found"))
+        val settings = loadRawSettings(id, ext.manifest)
+        val rt = getOrCreateRuntime(id, ext.manifest)
+            ?: return@withContext Result.failure(IllegalStateException("Extension files missing"))
+        rt.ensureLoaded(settings).getOrElse { return@withContext Result.failure(it) }
+        val res = rt.callFunction(actionName, emptyList(), settings, timeoutMs = 20_000L)
+            .getOrElse { return@withContext Result.failure(it) }
+        refreshAccessStates()
+        val obj = res as? JsonObject
+        val openAuth = obj?.str("open_auth_url")
+        if (!openAuth.isNullOrBlank()) {
+            Result.success("OPEN_AUTH:$openAuth")
+        } else {
+            val ok = obj?.get("success")?.let { (it as? JsonPrimitive)?.booleanOrNull } != false
+            val msg = if (ok) obj?.str("message") else (obj?.str("error") ?: obj?.str("message"))
+            if (ok) Result.success(msg) else Result.failure(IllegalStateException(msg ?: "Action failed"))
+        }
+    }
+
+    // ---- Verification flow ----
+
+    suspend fun beginVerification(id: String): VerifyStart = withContext(Dispatchers.IO) {
+        val ext = _installed.value.firstOrNull { it.id == id }
+            ?: return@withContext VerifyStart.Failed("Extension not found")
+        val urlRes = MornyeSessionManager.getVerifyUrl(id, ext.manifest)
+        val url = urlRes.getOrElse { err ->
+            return@withContext VerifyStart.Failed(err.message ?: "Verification could not start")
+        }
+        if (url == null) {
+            refreshAccessStates()
+            return@withContext VerifyStart.Ready
+        }
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            return@withContext VerifyStart.Refused
+        }
+        VerifyStart.Page(url)
+    }
+
+    fun isVerifyCallback(id: String, url: String): Boolean =
+        MornyeSessionManager.isCallbackUrl(id, url)
+
+    suspend fun completeVerification(
+        id: String,
+        callbackUrl: String?,
+        capturedCookies: Map<String, String> = emptyMap(),
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        val ext = _installed.value.firstOrNull { it.id == id }
+            ?: return@withContext Result.failure(IllegalStateException("Extension not found"))
+        capturedCookies.forEach { (pageUrl, cookieHeader) ->
+            MornyeSessionManager.saveWebViewCookies(id, pageUrl, cookieHeader)
+        }
+        val res = if (!callbackUrl.isNullOrBlank()) {
+            MornyeSessionManager.handleCallbackUrl(id, ext.manifest, callbackUrl)
+        } else {
+            // Even when closed without callback redirect, re-check if session became valid
+            Result.success(MornyeSessionManager.isVerified(id, ext.manifest))
+        }
+        refreshAccessStates()
+        res
+    }
+
+    fun signOut(id: String) {
+        val ext = _installed.value.firstOrNull { it.id == id } ?: return
+        MornyeSessionManager.clearSession(id, ext.manifest)
+        closeRuntime(id)
+        refreshAccessStates()
+    }
+
+    // ---- Playback & Download resolution in Play Order ----
+
+    fun readyPlayableExtensions(): List<MornyeInstalledExtension> =
+        _installed.value.filter { it.enabled && it.access.ready && it.isPlayable }
+
+    fun readyLyricsExtensions(): List<MornyeInstalledExtension> =
+        _installed.value.filter { it.enabled && it.access.ready && it.manifest.isLyricsProvider }
+
+    /**
+     * Queries enabled and Ready Mornye extensions strictly in Play Order (top to bottom).
+     * Stops at the first extension that returns a playable stream; seamlessly skips unverified,
+     * disabled, or failing extensions.
+     */
+    suspend fun resolveStreamInPlayOrder(
+        title: String,
+        artist: String,
+        isrc: String?,
+        durationSec: Int?,
+        wantsLossless: Boolean,
+        wantsAtmos: Boolean,
+        forDownload: Boolean,
+        timeoutPerExtensionMs: Long = 12_000L,
+    ): MornyeResolvedStream? = withContext(Dispatchers.IO) {
+        val candidates = readyPlayableExtensions()
+        if (candidates.isEmpty() || title.isBlank()) return@withContext null
+
+        for (ext in candidates) {
+            val stream = try {
+                val settings = loadRawSettings(ext.id, ext.manifest)
+                val rt = getOrCreateRuntime(ext.id, ext.manifest) ?: continue
+                val res = rt.resolveStream(
+                    queryTitle = title,
+                    queryArtist = artist,
+                    isrc = isrc,
+                    durationSec = durationSec,
+                    settingsJson = settings,
+                    wantsLossless = wantsLossless,
+                    wantsAtmos = wantsAtmos,
+                    streamOnly = !forDownload,
+                    timeoutMs = timeoutPerExtensionMs,
+                )
+                if (res.isFailure) {
+                    val err = res.exceptionOrNull()?.message.orEmpty()
+                    if ("VERIFY_REQUIRED" in err) {
+                        refreshAccessStates()
+                    }
+                    Log.w(TAG, "Extension ${ext.id} failed for '$title': $err")
+                    null
+                } else {
+                    res.getOrNull()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "Extension ${ext.id} threw for '$title': ${e.message}")
+                null
+            }
+            if (stream != null && stream.url.isNotBlank()) {
+                return@withContext stream
+            }
+        }
+        null
+    }
+
+    suspend fun resolveLyricsInPlayOrder(
+        title: String,
+        artist: String,
+        album: String?,
+        durationMs: Long?,
+        isrc: String?,
+        timeoutMs: Long = 7_000L,
+    ): MornyeLyricsResult? = withContext(Dispatchers.IO) {
+        val candidates = readyLyricsExtensions()
+        if (candidates.isEmpty() || title.isBlank()) return@withContext null
+        for (ext in candidates) {
+            val res = runCatching {
+                val settings = loadRawSettings(ext.id, ext.manifest)
+                val rt = getOrCreateRuntime(ext.id, ext.manifest) ?: return@runCatching null
+                rt.getLyrics(title, artist, album, durationMs, isrc, settings, timeoutMs).getOrNull()
+            }.getOrNull()
+            if (res != null) return@withContext res
+        }
+        null
+    }
+
+    // ---- Runtime lifecycle ----
+
+    private fun getOrCreateRuntime(
+        id: String,
+        manifest: MornyeParsedManifest,
+        scriptOverride: String? = null,
+    ): MornyeQuickJsRuntime? {
+        runtimes[id]?.let { return it }
+        synchronized(runtimeLock) {
+            runtimes[id]?.let { return it }
+            val script = scriptOverride ?: runCatching {
+                File(extensionDir(id), "index.js").takeIf { it.isFile }?.readText()
+            }.getOrNull() ?: return null
+            val rt = MornyeQuickJsRuntime(
+                context = appContext,
+                extensionId = id,
+                manifest = manifest,
+                script = script,
+                filesRoot = File(extensionDir(id), "files"),
+                cacheWorkRoot = File(workDir, id),
+            )
+            runtimes[id] = rt
+            return rt
+        }
+    }
+
+    fun closeRuntime(id: String) {
+        runtimes.remove(id)?.let { runCatching { it.close() } }
+    }
+}

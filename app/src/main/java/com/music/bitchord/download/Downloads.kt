@@ -1646,6 +1646,19 @@ object Downloads {
         val sourceAnswer = fromSources(track, quality)
         if (sourceAnswer != null && (sourceAnswer.first.format.isDolbyAtmos || sourceAnswer.first.format.isLossless == true)) {
             val (stream, storable) = sourceAnswer
+            if (stream.url.startsWith("file://") || stream.url.startsWith("/")) {
+                val localFile = resolveLocalFileUri(stream.url)
+                return Route(
+                    extension = storable.extension,
+                    mimeType = storable.mimeType,
+                    describe = stream.format.summary,
+                    downloadFormat = stream.format.downloadBadge(),
+                    taggable = true,
+                    write = { sink, onProgress ->
+                        copyLocalFile(localFile, sink, onProgress)
+                    },
+                )
+            }
             val dash = OfflineDash.handles(stream.url)
             val hls = stream.url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
             val packaged = hls || dash
@@ -1801,6 +1814,19 @@ object Downloads {
             }
         }
         sourceAnswer?.let { (stream, storable) ->
+            if (stream.url.startsWith("file://") || stream.url.startsWith("/")) {
+                val localFile = resolveLocalFileUri(stream.url)
+                return Route(
+                    extension = storable.extension,
+                    mimeType = storable.mimeType,
+                    describe = stream.format.summary,
+                    downloadFormat = stream.format.downloadBadge(),
+                    taggable = true,
+                    write = { sink, onProgress ->
+                        copyLocalFile(localFile, sink, onProgress)
+                    },
+                )
+            }
             // A manifest is an index, not audio. Whichever kind it is, fetching
             // it as a file writes the index into something named `.flac` —
             // which is exactly what a `.mpd` did until [OfflineDash] existed:
@@ -1865,6 +1891,27 @@ object Downloads {
                 Downloader.fetch(track.videoId, stream, quality.maxKbps, requireM4a, sink, onProgress)
             },
         )
+    }
+
+    private fun resolveLocalFileUri(rawUrl: String): File =
+        if (rawUrl.startsWith("file://")) File(java.net.URI(rawUrl)) else File(rawUrl)
+
+    private fun copyLocalFile(file: File, sink: OutputStream, onProgress: (Long, Long) -> Unit) {
+        if (!file.isFile || file.length() <= 0L) {
+            throw IllegalStateException("Extension stream file not found")
+        }
+        val total = file.length()
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            var written = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                sink.write(buf, 0, n)
+                written += n
+                onProgress(written, total)
+            }
+        }
     }
 
     /**
@@ -1980,6 +2027,19 @@ object Downloads {
             }
             streamUrl.contains("googlevideo.com") -> StreamResolver.mediaHeadersFor(streamUrl)
             else -> mapOf("User-Agent" to com.music.bitchord.data.LosslessAudioProvider.BROWSER_USER_AGENT)
+        }
+        if (streamUrl.startsWith("file://") || streamUrl.startsWith("/")) {
+            val localFile = resolveLocalFileUri(streamUrl)
+            return Route(
+                extension = ext,
+                mimeType = mime,
+                describe = option.label,
+                downloadFormat = badge,
+                taggable = true,
+                write = { sink, onProgress ->
+                    copyLocalFile(localFile, sink, onProgress)
+                },
+            )
         }
         // Extension dash-flac: assemble FLAC segments with DashFlacRemux into standard unencrypted .flac
         if (streamUrl.startsWith("data:application/dash+xml;base64,") || (streamUrl.contains("<MPD") && ext == "flac")) {

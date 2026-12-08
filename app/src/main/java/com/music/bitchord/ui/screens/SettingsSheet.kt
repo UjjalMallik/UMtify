@@ -247,6 +247,7 @@ fun SettingsScreen(
     onLyricsSources: () -> Unit,
     onTranslationLanguage: () -> Unit,
     onSources: () -> Unit,
+    onAddOns: () -> Unit,
     onListenTogether: () -> Unit,
     onWearOs: () -> Unit,
     onSpotifyCanvasAuth: () -> Unit,
@@ -549,6 +550,16 @@ fun SettingsScreen(
                     title = sourceTitle,
                     subtitle = sourceSubtitle,
                     onClick = onSources,
+                )
+            }
+            val addOnsTitle = "Add-ons"
+            val addOnsSubtitle = "Mornye extensions, play order & .sflx add-ons"
+            row(addOnsTitle, addOnsSubtitle, "mornye", "extensions", "play order") {
+                SettingsRow(
+                    icon = Icons.Rounded.Extension,
+                    title = addOnsTitle,
+                    subtitle = addOnsSubtitle,
+                    onClick = onAddOns,
                 )
             }
             val onWifiTitle = stringResource(R.string.on_wifi)

@@ -46,8 +46,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.music.bitchord.extensions.MornyeExtensionManager
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -1925,6 +1927,23 @@ class PlaybackService : MediaLibraryService() {
                     }
 
                     val stage2TimeoutMs = SourceResolver.streamSearchTimeoutMs()
+                    val mornyeEnabled = !AppSettings.offlineModeEnabled.value &&
+                        MornyeExtensionManager.readyPlayableExtensions().isNotEmpty()
+                    val mornyeInFlight: Deferred<SourceStream?>? = if (mornyeEnabled) {
+                        scope.async(Dispatchers.IO + TrackLog.about(videoId)) {
+                            runCatching {
+                                SourceResolver.resolveMornyeAudioStream(
+                                    target = target,
+                                    wantsLossless = wantsLossless,
+                                    wantsAtmos = wantsDolbyAtmos,
+                                    forDownload = false,
+                                    timeoutPerExtensionMs = stage2TimeoutMs.coerceAtLeast(8_000L),
+                                )
+                            }.getOrNull()
+                        }
+                    } else {
+                        null
+                    }
                     val losslessInFlight: Deferred<SourceStream?>? = if (wantsDolbyAtmos || wantsLossless) {
                         scope.async(Dispatchers.IO + TrackLog.about(videoId)) {
                             runCatching {
@@ -1958,43 +1977,75 @@ class PlaybackService : MediaLibraryService() {
                             null
                         }
 
+                    fun completedMornye(): SourceStream? = mornyeInFlight
+                        ?.takeIf { it.isCompleted && !it.isCancelled }
+                        ?.let { runCatching { it.getCompleted() }.getOrNull()?.takeIf { s -> s.url.isNotBlank() } }
+
+                    fun completedIdeal(): SourceStream? = losslessInFlight
+                        ?.takeIf { it.isCompleted && !it.isCancelled }
+                        ?.let { runCatching { it.getCompleted() }.getOrNull()?.takeIf { s -> s.url.isNotBlank() } }
+
                     val (stage1Ideal, fallbackStream) = runBlocking(about) {
                         val deadlineMs = SystemClock.elapsedRealtime() + 2_500L
-                        val fastIdeal = losslessInFlight?.let { lookup ->
+                        val mornyeFast = mornyeInFlight?.let { lookup ->
                             withTimeoutOrNull(2_500L) { lookup.await() }
-                        }
-                        val resolvedIdeal = fastIdeal?.takeIf { it.url.isNotBlank() } ?: losslessInFlight
-                            ?.takeIf { it.isCompleted && !it.isCancelled }
-                            ?.let { runCatching { it.getCompleted() }.getOrNull()?.takeIf { s -> s.url.isNotBlank() } }
-
-                        if (resolvedIdeal != null) {
+                        }?.takeIf { it.url.isNotBlank() }
+                        if (mornyeFast != null) {
+                            losslessInFlight?.cancel()
                             fallbackInFlight.cancel()
-                            resolvedIdeal to null
+                            mornyeFast to null
                         } else {
-                            val remainingMs = (deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(150L)
-                            val fallback = withTimeoutOrNull(remainingMs) { fallbackInFlight.await() }
-                                ?.takeIf { it.url.isNotBlank() }
-                            val lateIdealIfReady = losslessInFlight
-                                ?.takeIf { it.isCompleted && !it.isCancelled }
-                                ?.let { runCatching { it.getCompleted() }.getOrNull()?.takeIf { s -> s.url.isNotBlank() } }
-                            lateIdealIfReady to fallback
+                            val remAfterMornye = (deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(150L)
+                            val fastIdeal = losslessInFlight?.let { lookup ->
+                                withTimeoutOrNull(remAfterMornye) { lookup.await() }
+                            }
+                            val resolvedIdeal = completedMornye()
+                                ?: fastIdeal?.takeIf { it.url.isNotBlank() }
+                                ?: completedIdeal()
+
+                            if (resolvedIdeal != null) {
+                                fallbackInFlight.cancel()
+                                resolvedIdeal to null
+                            } else {
+                                val remainingMs = (deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(150L)
+                                val fallback = withTimeoutOrNull(remainingMs) { fallbackInFlight.await() }
+                                    ?.takeIf { it.url.isNotBlank() }
+                                val lateIdealIfReady = completedMornye() ?: completedIdeal()
+                                lateIdealIfReady to fallback
+                            }
                         }
                     }
 
                     if (stage1Ideal != null) {
+                        losslessInFlight?.cancel()
                         fallbackInFlight.cancel()
                         youtubeInFlight?.cancel()
                         return@Resolver serveSubstituted(stage1Ideal, "serving")
                     }
 
+                    fun pendingHigherTier(): Deferred<SourceStream?>? {
+                        val mornyePending = mornyeInFlight?.takeIf { !it.isCompleted }
+                        val losslessPending = losslessInFlight?.takeIf { !it.isCompleted }
+                        return when {
+                            mornyePending != null && losslessPending != null ->
+                                scope.async(Dispatchers.IO + TrackLog.about(videoId)) {
+                                    runCatching { mornyePending.await() }.getOrNull()?.takeIf { it.url.isNotBlank() }
+                                        ?: runCatching { losslessPending.await() }.getOrNull()?.takeIf { it.url.isNotBlank() }
+                                }
+                            mornyePending != null -> mornyePending
+                            losslessPending != null -> losslessPending
+                            else -> null
+                        }
+                    }
+
                     if (fallbackStream != null) {
                         youtubeInFlight?.cancel()
-                        val stillSearchingLossless = losslessInFlight?.takeIf { !it.isCompleted }
-                        if (wantsDolbyAtmos || wantsLossless) {
+                        val stillSearchingHigher = pendingHigherTier()
+                        if (wantsDolbyAtmos || wantsLossless || stillSearchingHigher != null) {
                             val pending = QualityUpgrade.settledForLess(
                                 mediaId = videoId,
                                 target = target,
-                                inFlight = stillSearchingLossless,
+                                inFlight = stillSearchingHigher,
                                 playing = fallbackStream.format,
                                 servedBy = fallbackStream.sourceConfigId,
                             )
@@ -2008,9 +2059,7 @@ class PlaybackService : MediaLibraryService() {
                     // Priority 3: YouTube Music (absolute last resort — only if no higher-priority source matched in Stage 1).
                     if (youtubeInFlight != null) {
                         val ytResult = runBlocking(about) { youtubeInFlight.await() }
-                        val lateIdeal = losslessInFlight
-                            ?.takeIf { it.isCompleted && !it.isCancelled }
-                            ?.let { runCatching { it.getCompleted() }.getOrNull()?.takeIf { s -> s.url.isNotBlank() } }
+                        val lateIdeal = completedMornye() ?: completedIdeal()
                         if (lateIdeal != null) {
                             fallbackInFlight.cancel()
                             return@Resolver serveSubstituted(lateIdeal, "serving")
@@ -2019,11 +2068,12 @@ class PlaybackService : MediaLibraryService() {
                             .takeIf { it.isCompleted && !it.isCancelled }
                             ?.let { runCatching { it.getCompleted() }.getOrNull()?.takeIf { s -> s.url.isNotBlank() } }
                         if (lateFallback != null) {
-                            val pending = if (wantsDolbyAtmos || wantsLossless) {
+                            val stillSearchingHigher = pendingHigherTier()
+                            val pending = if (wantsDolbyAtmos || wantsLossless || stillSearchingHigher != null) {
                                 QualityUpgrade.settledForLess(
                                     mediaId = videoId,
                                     target = target,
-                                    inFlight = losslessInFlight?.takeIf { !it.isCompleted },
+                                    inFlight = stillSearchingHigher,
                                     playing = lateFallback.format,
                                     servedBy = lateFallback.sourceConfigId,
                                 )
@@ -2039,14 +2089,15 @@ class PlaybackService : MediaLibraryService() {
                             NerdStats.clearDeclared(videoId)
                             NerdStats.recordSource(videoId, "YouTube")
                             StreamChoice.remember(videoId, SourceStream(streamUrl, headers = headers), substituted = false)
+                            val higherInFlight = pendingHigherTier()
                             val stage2UpgradeInFlight: Deferred<SourceStream?>? =
-                                if (losslessInFlight?.isCompleted == false || !fallbackInFlight.isCompleted) {
+                                if (higherInFlight != null || !fallbackInFlight.isCompleted) {
                                     scope.async(Dispatchers.IO + TrackLog.about(videoId)) {
-                                        if (losslessInFlight == null) {
+                                        if (higherInFlight == null) {
                                             runCatching { fallbackInFlight.await() }.getOrNull()?.takeIf { it.url.isNotBlank() }
                                         } else {
                                             select<SourceStream?> {
-                                                losslessInFlight.onAwait { ideal ->
+                                                higherInFlight.onAwait { ideal ->
                                                     if (ideal != null && ideal.url.isNotBlank()) {
                                                         fallbackInFlight.cancel()
                                                         ideal
@@ -2057,10 +2108,10 @@ class PlaybackService : MediaLibraryService() {
                                                 fallbackInFlight.onAwait { fb ->
                                                     if (fb != null && fb.url.isNotBlank()) {
                                                         withTimeoutOrNull(100L) {
-                                                            runCatching { losslessInFlight.await() }.getOrNull()?.takeIf { it.url.isNotBlank() }
+                                                            runCatching { higherInFlight.await() }.getOrNull()?.takeIf { it.url.isNotBlank() }
                                                         } ?: fb
                                                     } else {
-                                                        runCatching { losslessInFlight.await() }.getOrNull()?.takeIf { it.url.isNotBlank() }
+                                                        runCatching { higherInFlight.await() }.getOrNull()?.takeIf { it.url.isNotBlank() }
                                                     }
                                                 }
                                             }
@@ -2081,6 +2132,7 @@ class PlaybackService : MediaLibraryService() {
                                 .setHttpRequestHeaders(headers)
                                 .build()
                         }
+                        mornyeInFlight?.cancel()
                         losslessInFlight?.cancel()
                         fallbackInFlight.cancel()
                         ytResult.exceptionOrNull()?.let { err ->
@@ -2090,6 +2142,7 @@ class PlaybackService : MediaLibraryService() {
                         }
                         NerdStats.clearDeclared(videoId)
                     } else {
+                        mornyeInFlight?.cancel()
                         losslessInFlight?.cancel()
                         fallbackInFlight.cancel()
                         NerdStats.clearDeclared(videoId)
@@ -2205,11 +2258,48 @@ class PlaybackService : MediaLibraryService() {
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .build()
+        val okHttpChunkedFactory = ChunkedDataSource.Factory(
+            OkHttpDataSource.Factory(playbackHttpClient),
+            STREAM_CHUNK_BYTES,
+        )
+        val fileUpstreamFactory = FileDataSource.Factory()
+        val resolvedUpstreamFactory = DataSource.Factory {
+            val httpSource by lazy(LazyThreadSafetyMode.NONE) { okHttpChunkedFactory.createDataSource() }
+            val fileSource by lazy(LazyThreadSafetyMode.NONE) { fileUpstreamFactory.createDataSource() }
+            var currentSource: DataSource? = null
+            object : DataSource {
+                override fun addTransferListener(transferListener: TransferListener) {
+                    httpSource.addTransferListener(transferListener)
+                    fileSource.addTransferListener(transferListener)
+                }
+
+                override fun open(dataSpec: DataSpec): Long {
+                    val isLocal = dataSpec.uri.scheme == "file" || dataSpec.uri.toString().startsWith("/")
+                    val delegate = if (isLocal) fileSource else httpSource
+                    currentSource = delegate
+                    return delegate.open(dataSpec)
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    currentSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+                override fun getUri(): Uri? = currentSource?.uri
+
+                override fun getResponseHeaders(): Map<String, List<String>> =
+                    currentSource?.responseHeaders ?: emptyMap()
+
+                override fun close() {
+                    currentSource?.close()
+                    currentSource = null
+                }
+            }
+        }
         val resolvingFactory = ResolvingDataSource.Factory(
-            // Innermost, so it chunks the real googlevideo URL the resolver
+            // Innermost, so it chunks the real googlevideo/HTTP URL the resolver
             // above has already substituted in — see [ChunkedDataSource] for
-            // why an open-ended read of one is worth avoiding.
-            ChunkedDataSource.Factory(OkHttpDataSource.Factory(playbackHttpClient), STREAM_CHUNK_BYTES),
+            // why an open-ended read of one is worth avoiding, while local `file://`
+            // Mornye decrypted streams read directly via [FileDataSource].
+            resolvedUpstreamFactory,
         ) { dataSpec ->
             // Offline Mode is a promise about data, and this is the one seam
             // where a queued track becomes a URL. A track already on the device
@@ -7360,7 +7450,25 @@ class PlaybackService : MediaLibraryService() {
                 val target = TrackMatcher.targetOf(nextItem)
                 var prefetched = false
 
-                if (wantsAtmos || wantsLossless) {
+                if (!AppSettings.offlineModeEnabled.value &&
+                    MornyeExtensionManager.readyPlayableExtensions().isNotEmpty()
+                ) {
+                    val mornyePrefetch = runCatching {
+                        SourceResolver.resolveMornyeAudioStream(
+                            target = target,
+                            wantsLossless = wantsLossless,
+                            wantsAtmos = wantsAtmos,
+                            forDownload = false,
+                            timeoutPerExtensionMs = 7_000L,
+                        )
+                    }.getOrNull()
+                    if (mornyePrefetch != null) {
+                        StreamChoice.remember(nextItem.videoId, mornyePrefetch, substituted = true)
+                        prefetched = true
+                    }
+                }
+
+                if (!prefetched && (wantsAtmos || wantsLossless)) {
                     val cached = SourceResolver.getCachedUMtifyStreams(target, allowAtmos = wantsAtmos).firstOrNull {
                         !it.belowRequest && ((wantsAtmos && it.format.isDolbyAtmos) || (wantsLossless && it.format.isLossless == true))
                     }
