@@ -155,6 +155,36 @@ object MornyeSessionManager {
         prefs.edit().putString("session_$ns", MornyeJson.encodeToString(StoredSession.serializer(), session)).apply()
     }
 
+    /**
+     * Persists captured session tokens and cookies directly into the extension's JS `storage`
+     * namespace so `.sflx` scripts see valid credentials immediately on the next call.
+     */
+    fun bindSessionToExtensionStorage(
+        context: Context,
+        extensionId: String,
+        sessionToken: String? = null,
+        cookieHeader: String? = null,
+    ) {
+        val sanitized = extensionId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val storagePrefs = EncryptedPrefs.open(
+            context.applicationContext,
+            "mornye_storage_$sanitized",
+            "mornye_storage_plain_$sanitized",
+        )
+        val editor = storagePrefs.edit()
+        if (!sessionToken.isNullOrBlank()) {
+            editor.putString("session_token", sessionToken)
+            editor.putString("jwt", sessionToken)
+            editor.putString("token", sessionToken)
+        }
+        if (!cookieHeader.isNullOrBlank()) {
+            editor.putString("cookie", cookieHeader)
+            editor.putString("cookies", cookieHeader)
+        }
+        editor.putString("verified", "true")
+        editor.apply()
+    }
+
     fun cookieJarFor(extensionId: String): PersistentCookieJar =
         cookieStores.getOrPut(extensionId) { PersistentCookieJar(extensionId) }
 

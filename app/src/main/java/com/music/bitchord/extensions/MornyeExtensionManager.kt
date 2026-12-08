@@ -384,6 +384,54 @@ object MornyeExtensionManager {
         }
     }
 
+    /**
+     * Runs a fast live diagnostic probe against [id] using a reference query
+     * and returns a human-readable status message or exact failure root cause.
+     */
+    suspend fun testExtension(id: String): Result<String> = withContext(Dispatchers.IO) {
+        val ext = _installed.value.firstOrNull { it.id == id }
+            ?: return@withContext Result.failure(IllegalStateException("Extension not found"))
+        val settings = loadRawSettings(id, ext.manifest)
+        val rt = getOrCreateRuntime(id, ext.manifest)
+            ?: return@withContext Result.failure(IllegalStateException("Extension files missing"))
+        val startedMs = System.currentTimeMillis()
+        rt.ensureLoaded(settings).getOrElse { err ->
+            return@withContext Result.failure(IllegalStateException("JS load error: ${err.message ?: "unknown"}"))
+        }
+        val searchFn = when {
+            "searchTracks" in rt.exportedMethods -> "searchTracks"
+            "search" in rt.exportedMethods -> "search"
+            else -> return@withContext Result.failure(
+                IllegalStateException("No search/searchTracks export found (${rt.exportedMethods.joinToString()})"),
+            )
+        }
+        val res = rt.callFunction(
+            searchFn,
+            listOf(JsonPrimitive("Daft Punk Get Lucky")),
+            settings,
+            timeoutMs = 15_000L,
+        ).getOrElse { err ->
+            val msg = err.message.orEmpty()
+            val diagnosed = when {
+                msg.contains("401") || msg.contains("403") -> "Auth error (401/403) — tap Verify"
+                msg.contains("timeout", ignoreCase = true) -> "Network timeout"
+                else -> "JS error: ${msg.ifBlank { "unknown" }}"
+            }
+            return@withContext Result.failure(IllegalStateException(diagnosed))
+        }
+        val elapsedSec = (System.currentTimeMillis() - startedMs) / 1000.0
+        val count = when (res) {
+            is JsonArray -> res.size
+            is JsonObject -> (res["tracks"] as? JsonArray)?.size ?: (res["items"] as? JsonArray)?.size ?: 1
+            else -> 0
+        }
+        if (count > 0) {
+            Result.success("OK · Matched $count track(s) in ${"%.1f".format(elapsedSec)}s")
+        } else {
+            Result.failure(IllegalStateException("No search results returned"))
+        }
+    }
+
     // ---- Verification flow ----
 
     suspend fun beginVerification(id: String): VerifyStart = withContext(Dispatchers.IO) {
