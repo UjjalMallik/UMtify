@@ -1937,7 +1937,7 @@ class PlaybackService : MediaLibraryService() {
                                     wantsLossless = wantsLossless || AppSettings.effectiveAudioQuality == AudioQuality.HIGH,
                                     wantsAtmos = wantsDolbyAtmos,
                                     forDownload = false,
-                                    timeoutPerExtensionMs = stage2TimeoutMs.coerceAtLeast(8_000L),
+                                    timeoutPerExtensionMs = 4_500L,
                                 )
                             }.getOrNull()
                         }

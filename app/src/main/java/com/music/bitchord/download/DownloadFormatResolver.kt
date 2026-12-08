@@ -423,30 +423,42 @@ object DownloadFormatResolver {
                 }
             }
 
-            // 7. Mornye Extensions (all enabled & Ready providers in Sources order)
+            // 7. Mornye Extensions (0ms LRU cache hit + parallel incremental discovery)
             if (mornyeDownloadEnabled) {
+                val cachedMornye = SourceResolver.getCachedMornyeFormats(target)
+                if (cachedMornye.isNotEmpty()) {
+                    val cachedDrafts = cachedMornye.mapNotNull {
+                        draftFromStream("mornye_cached", it, it.sourceName ?: "Mornye")
+                    }
+                    if (cachedDrafts.isNotEmpty()) {
+                        finalizeDraftsAndEmit("Mornye", cachedDrafts, markDone = false)
+                    }
+                }
                 launch(Dispatchers.IO) {
                     val readyExts = MornyeExtensionManager.readyPlayableExtensions()
-                    val drafts = coroutineScope {
+                    coroutineScope {
                         readyExts.map { ext ->
                             async(Dispatchers.IO) {
                                 val stream = runCatching {
-                                    withTimeoutOrNull(10_000L) {
+                                    withTimeoutOrNull(8_000L) {
                                         SourceResolver.resolveMornyeAudioStream(
                                             target = target,
                                             wantsLossless = true,
                                             wantsAtmos = allowAtmos,
                                             forDownload = true,
-                                            timeoutPerExtensionMs = 9_000L,
+                                            timeoutPerExtensionMs = 7_500L,
                                             extension = ext,
                                         )
                                     }
                                 }.getOrNull()
-                                stream?.let { draftFromStream("mornye_${ext.id}", it, ext.displayName) }
+                                val draft = stream?.let { draftFromStream("mornye_${ext.id}", it, ext.displayName) }
+                                if (draft != null) {
+                                    finalizeDraftsAndEmit("Mornye", listOf(draft), markDone = false)
+                                }
                             }
-                        }.awaitAll().filterNotNull()
+                        }.awaitAll()
                     }
-                    finalizeDraftsAndEmit("Mornye", drafts)
+                    finalizeDraftsAndEmit("Mornye", emptyList(), markDone = true)
                 }
             }
 

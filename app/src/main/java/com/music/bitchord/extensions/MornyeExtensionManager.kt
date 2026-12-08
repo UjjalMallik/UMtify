@@ -7,10 +7,16 @@ import com.music.bitchord.auth.EncryptedPrefs
 import com.music.bitchord.data.DebugLog as Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -46,6 +52,8 @@ object MornyeExtensionManager {
 
     private val runtimes = ConcurrentHashMap<String, MornyeQuickJsRuntime>()
     private val runtimeLock = Any()
+    @Volatile private var lastStartupRefreshMs: Long = 0L
+    @Volatile var onSilentReverifyNeeded: ((String) -> Unit)? = null
 
     private val _installed = MutableStateFlow<List<MornyeInstalledExtension>>(emptyList())
     val installed: StateFlow<List<MornyeInstalledExtension>> = _installed.asStateFlow()
@@ -439,6 +447,104 @@ object MornyeExtensionManager {
         _installed.value.filter { it.enabled && it.access.ready && it.manifest.isLyricsProvider }
 
     /**
+     * Races all enabled and Ready Mornye extensions concurrently in parallel, returning
+     * as soon as the fastest provider produces a valid stream (cancelling slower ones).
+     * Falls back sequentially only if needed; skips unverified/disabled extensions.
+     */
+    suspend fun resolveFastestStreamInParallel(
+        title: String,
+        artist: String,
+        isrc: String?,
+        durationSec: Int?,
+        wantsLossless: Boolean,
+        wantsAtmos: Boolean,
+        forDownload: Boolean,
+        timeoutPerExtensionMs: Long = 4_500L,
+    ): MornyeResolvedStream? = withContext(Dispatchers.IO) {
+        val candidates = readyPlayableExtensions()
+        if (candidates.isEmpty() || title.isBlank()) return@withContext null
+        if (candidates.size == 1) {
+            return@withContext resolveStreamForExtension(
+                ext = candidates.first(),
+                title = title,
+                artist = artist,
+                isrc = isrc,
+                durationSec = durationSec,
+                wantsLossless = wantsLossless,
+                wantsAtmos = wantsAtmos,
+                forDownload = forDownload,
+                timeoutMs = timeoutPerExtensionMs,
+            )
+        }
+
+        withTimeoutOrNull(timeoutPerExtensionMs) {
+            coroutineScope {
+                val results = Channel<Pair<Int, MornyeResolvedStream?>>(candidates.size)
+                candidates.forEachIndexed { idx, ext ->
+                    launch(Dispatchers.IO) {
+                        val stream = resolveStreamForExtension(
+                            ext = ext,
+                            title = title,
+                            artist = artist,
+                            isrc = isrc,
+                            durationSec = durationSec,
+                            wantsLossless = wantsLossless,
+                            wantsAtmos = wantsAtmos,
+                            forDownload = forDownload,
+                            timeoutMs = timeoutPerExtensionMs,
+                        )
+                        results.trySend(idx to stream)
+                    }
+                }
+                var bestFallback: MornyeResolvedStream? = null
+                repeat(candidates.size) {
+                    val (_, stream) = results.receive()
+                    if (stream != null && stream.url.isNotBlank()) {
+                        val isIdeal = !wantsLossless || stream.isLossless || stream.isAtmos
+                        if (isIdeal) {
+                            coroutineContext.cancelChildren()
+                            return@coroutineScope stream
+                        }
+                        if (bestFallback == null) bestFallback = stream
+                    }
+                }
+                bestFallback
+            }
+        }
+    }
+
+    /**
+     * Runs once per foreground session (debounced to 90s): refreshes Mornye repositories
+     * and silently re-verifies any enabled extension whose session expired or needs Turnstile.
+     */
+    suspend fun runStartupRefreshAndReverify(
+        onRequestSilentWebView: suspend (extId: String, pageUrl: String) -> Boolean,
+    ) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (now - lastStartupRefreshMs < 90_000L) return@withContext
+        lastStartupRefreshMs = now
+
+        runCatching { MornyeRepositoryManager.refreshAll() }
+
+        val enabledExts = _installed.value.filter { it.enabled }
+        for (ext in enabledExts) {
+            val ss = ext.manifest.signedSession
+            if (ss != null && (!ext.access.ready || !MornyeSessionManager.isVerified(ext.id, ext.manifest))) {
+                val bootOk = runCatching {
+                    MornyeSessionManager.bootstrapSignedSession(ext.id, ss).getOrDefault(false)
+                }.getOrDefault(false)
+                if (!bootOk) {
+                    when (val start = beginVerification(ext.id)) {
+                        is VerifyStart.Page -> runCatching { onRequestSilentWebView(ext.id, start.url) }
+                        else -> Unit
+                    }
+                }
+            }
+        }
+        refreshAccessStates()
+    }
+
+    /**
      * Queries enabled and Ready Mornye extensions strictly in Play Order (top to bottom).
      * Stops at the first extension that returns a playable stream; seamlessly skips unverified,
      * disabled, or failing extensions.
@@ -503,8 +609,9 @@ object MornyeExtensionManager {
             )
             if (res.isFailure) {
                 val err = res.exceptionOrNull()?.message.orEmpty()
-                if ("VERIFY_REQUIRED" in err) {
+                if ("VERIFY_REQUIRED" in err || "401" in err || "403" in err) {
                     refreshAccessStates()
+                    onSilentReverifyNeeded?.invoke(ext.id)
                 }
                 Log.w(TAG, "Extension ${ext.id} failed for '$title': $err")
                 null

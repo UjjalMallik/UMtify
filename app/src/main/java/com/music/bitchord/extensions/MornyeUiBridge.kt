@@ -15,6 +15,7 @@ import com.music.bitchord.ui.addons.MornyeRepositoryUiItem
 import com.music.bitchord.ui.addons.MornyeSettingFieldUi
 import com.music.bitchord.ui.addons.MornyeSettingOptionUi
 import com.music.bitchord.ui.addons.PlayOrderExtensionItem
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -49,8 +50,63 @@ object MornyeUiBridge {
     private val _repoInputError = MutableStateFlow<String?>(null)
     private val _bannerMessage = MutableStateFlow<String?>(null)
     private val _verifyTarget = MutableStateFlow<Pair<String, String>?>(null)
+    private val _silentVerifyTarget = MutableStateFlow<Pair<String, String>?>(null)
+    private var silentVerifySignal: CompletableDeferred<Boolean>? = null
 
     val verifyTarget: StateFlow<Pair<String, String>?> = _verifyTarget.asStateFlow()
+    val silentVerifyTarget: StateFlow<Pair<String, String>?> = _silentVerifyTarget.asStateFlow()
+
+    init {
+        MornyeExtensionManager.onSilentReverifyNeeded = { extId ->
+            scope.launch(Dispatchers.IO) {
+                when (val start = MornyeExtensionManager.beginVerification(extId)) {
+                    is MornyeExtensionManager.VerifyStart.Page -> runSilentWebView(extId, start.url)
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun onAppForeground() {
+        scope.launch(Dispatchers.IO) {
+            MornyeExtensionManager.runStartupRefreshAndReverify { extId, url ->
+                runSilentWebView(extId, url)
+            }
+        }
+    }
+
+    private suspend fun runSilentWebView(extId: String, pageUrl: String): Boolean {
+        if (_silentVerifyTarget.value != null || _verifyTarget.value != null) return false
+        val signal = CompletableDeferred<Boolean>()
+        silentVerifySignal = signal
+        _silentVerifyTarget.value = extId to pageUrl
+        return try {
+            signal.await()
+        } finally {
+            if (silentVerifySignal === signal) {
+                silentVerifySignal = null
+                _silentVerifyTarget.value = null
+            }
+        }
+    }
+
+    fun completeSilentVerification(
+        id: String,
+        callbackUrl: String?,
+        capturedCookies: Map<String, String>,
+    ) {
+        _silentVerifyTarget.value = null
+        scope.launch {
+            val ok = MornyeExtensionManager.completeVerification(id, callbackUrl, capturedCookies)
+                .getOrDefault(false)
+            silentVerifySignal?.complete(ok)
+        }
+    }
+
+    fun dismissSilentVerification() {
+        _silentVerifyTarget.value = null
+        silentVerifySignal?.complete(false)
+    }
 
     private data class TransientState(
         val installingIds: Set<String> = emptySet(),

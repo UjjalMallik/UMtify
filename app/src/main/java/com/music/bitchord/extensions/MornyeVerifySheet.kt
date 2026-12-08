@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +41,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -313,4 +315,108 @@ private fun isAllowedPage(url: String): Boolean {
     if (url.isBlank() || url != url.trim() || url.any { it.isISOControl() }) return false
     val uri = runCatching { URI(url) }.getOrNull() ?: return false
     return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+}
+
+/**
+ * Off-screen 1dp headless WebView host that silently completes non-interactive
+ * Turnstile / cookie checks on app launch or token expiry without interrupting playback.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun MornyeSilentVerifyHost(
+    extensionId: String,
+    pageUrl: String,
+    onIsCallback: (String) -> Boolean,
+    onVerified: (callbackUrl: String?, capturedCookies: Map<String, String>) -> Unit,
+    onTimeoutOrFailed: () -> Unit,
+) {
+    var completed by remember(extensionId, pageUrl) { mutableStateOf(false) }
+    val collectedCookies = remember(extensionId, pageUrl) { LinkedHashMap<String, String>() }
+    val latestIsCallback by rememberUpdatedState(onIsCallback)
+    val latestOnVerified by rememberUpdatedState(onVerified)
+    val latestOnTimeout by rememberUpdatedState(onTimeoutOrFailed)
+
+    LaunchedEffect(extensionId, pageUrl) {
+        kotlinx.coroutines.delay(8_000L)
+        if (!completed) {
+            completed = true
+            latestOnTimeout()
+        }
+    }
+
+    if (!isAllowedPage(pageUrl)) {
+        LaunchedEffect(pageUrl) {
+            if (!completed) {
+                completed = true
+                latestOnTimeout()
+            }
+        }
+        return
+    }
+
+    Box(modifier = Modifier.size(1.dp).alpha(0f)) {
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    val cookieManager = CookieManager.getInstance()
+                    cookieManager.setAcceptCookie(true)
+                    cookieManager.setAcceptThirdPartyCookies(this, true)
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        cacheMode = WebSettings.LOAD_NO_CACHE
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    }
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun onCallbackUrl(url: String?) {
+                                if (!completed && !url.isNullOrBlank() && latestIsCallback(url)) {
+                                    completed = true
+                                    runCatching { CookieManager.getInstance().flush() }
+                                    post { latestOnVerified(url, collectedCookies.toMap()) }
+                                }
+                            }
+                        },
+                        "__umtifyVerify",
+                    )
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val url = request?.url?.toString() ?: return true
+                            if (completed || isDangerousScheme(url)) return true
+                            runCatching { CookieManager.getInstance().getCookie(url) }
+                                ?.let { if (it.isNotBlank()) collectedCookies[url] = it }
+                            if (latestIsCallback(url)) {
+                                completed = true
+                                runCatching { CookieManager.getInstance().flush() }
+                                latestOnVerified(url, collectedCookies.toMap())
+                                return true
+                            }
+                            return !isAllowedPage(url)
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (completed || url == null) return
+                            runCatching { CookieManager.getInstance().getCookie(url) }
+                                ?.let { if (it.isNotBlank()) collectedCookies[url] = it }
+                            view?.evaluateJavascript(
+                                "(function(){try{if(window.__umtifyVerify&&window.location&&window.location.href){window.__umtifyVerify.onCallbackUrl(window.location.href);}}catch(e){}})();",
+                                null,
+                            )
+                        }
+                    }
+                    loadUrl(pageUrl)
+                }
+            },
+            onRelease = { view ->
+                runCatching {
+                    view.stopLoading()
+                    view.removeJavascriptInterface("__umtifyVerify")
+                    view.destroy()
+                }
+            },
+        )
+    }
 }

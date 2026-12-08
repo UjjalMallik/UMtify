@@ -876,7 +876,8 @@ object SourceResolver {
     ): SourceStream? {
         if (AppSettings.offlineModeEnabled.value || target.title.isBlank() || target.isVideo) return null
         if (extension == null && MornyeExtensionManager.readyPlayableExtensions().isEmpty()) return null
-        val cleanTitle = LosslessAudioProvider.cleanTrackTitle(target.title).ifBlank { target.title }
+        val cleanTitle = normalizeMornyeSearchTitle(LosslessAudioProvider.cleanTrackTitle(target.title))
+            .ifBlank { target.title }
         val cleanArtist = LosslessAudioProvider.primaryArtistName(
             LosslessAudioProvider.cleanTrackTitle(target.artist),
         ).ifBlank { target.artist }
@@ -893,7 +894,7 @@ object SourceResolver {
                 timeoutMs = timeoutPerExtensionMs,
             )
         } else {
-            MornyeExtensionManager.resolveStreamInPlayOrder(
+            MornyeExtensionManager.resolveFastestStreamInParallel(
                 title = cleanTitle,
                 artist = cleanArtist,
                 isrc = target.isrc,
@@ -946,8 +947,37 @@ object SourceResolver {
         if (stream.format.isLossless == true || stream.format.isDolbyAtmos) {
             rememberUMtifyStream(target.title, target.artist, stream)
         }
+        rememberMornyeFormat(target, stream)
         return stream
     }
+
+    private val mornyeFormatCache = android.util.LruCache<String, List<SourceStream>>(128)
+
+    private fun mornyeCacheKey(target: TrackMatcher.Target): String {
+        val t = normalizeMornyeSearchTitle(target.title).lowercase(java.util.Locale.ROOT).trim()
+        val a = LosslessAudioProvider.primaryArtistName(target.artist).lowercase(java.util.Locale.ROOT).trim()
+        return "$t|$a"
+    }
+
+    fun getCachedMornyeFormats(target: TrackMatcher.Target): List<SourceStream> {
+        val key = mornyeCacheKey(target)
+        return synchronized(mornyeFormatCache) { mornyeFormatCache.get(key).orEmpty() }
+    }
+
+    private fun rememberMornyeFormat(target: TrackMatcher.Target, stream: SourceStream) {
+        val key = mornyeCacheKey(target)
+        synchronized(mornyeFormatCache) {
+            val prev = mornyeFormatCache.get(key).orEmpty()
+            val updated = (listOf(stream) + prev.filterNot { it.sourceConfigId == stream.sourceConfigId && it.url == stream.url })
+            mornyeFormatCache.put(key, updated)
+        }
+    }
+
+    private fun normalizeMornyeSearchTitle(raw: String): String =
+        raw.replace(Regex("\\s*[(\\[]\\s*(?:from|original motion picture soundtrack|ost|feat\\.?|ft\\.?)[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+-\\s+From\\s+\".*?\"$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
 
     /**
      * The copy of a track about to be downloaded that is worth keeping over

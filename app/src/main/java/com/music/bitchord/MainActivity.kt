@@ -196,6 +196,7 @@ import com.music.bitchord.ui.screens.OfflineHomeScreen
 import com.music.bitchord.ui.screens.SourceEditorAlert
 import com.music.bitchord.ui.screens.SourcesScreen
 import com.music.bitchord.extensions.MornyeUiBridge
+import com.music.bitchord.extensions.MornyeSilentVerifyHost
 import com.music.bitchord.extensions.MornyeVerifySheet
 import com.music.bitchord.ui.addons.MornyeExtensionsScreen
 import com.music.bitchord.ui.screens.SpotifyCanvasAuthScreen
@@ -758,6 +759,10 @@ private fun BitChordApp(
     var showEqualizer by rememberSaveable { mutableStateOf(false) }
     var showSpotifyCanvasAuth by remember { mutableStateOf(false) }
     val mornyeVerifyTarget by MornyeUiBridge.verifyTarget.collectAsStateWithLifecycle()
+    val mornyeSilentVerifyTarget by MornyeUiBridge.silentVerifyTarget.collectAsStateWithLifecycle()
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_START) {
+        MornyeUiBridge.onAppForeground()
+    }
     val mornyeFilePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -5762,6 +5767,19 @@ private fun BitChordApp(
                 onKeepBoth = { answer(com.music.bitchord.data.webdav.WebDavUploads.Choice.KEEP_BOTH) },
                 onSkip = { answer(com.music.bitchord.data.webdav.WebDavUploads.Choice.SKIP) },
                 onDismiss = { answer(com.music.bitchord.data.webdav.WebDavUploads.Choice.SKIP) },
+            )
+        }
+
+        // ---- Mornye silent background verification (off-screen WebView) ----
+        mornyeSilentVerifyTarget?.let { (extId, pageUrl) ->
+            MornyeSilentVerifyHost(
+                extensionId = extId,
+                pageUrl = pageUrl,
+                onIsCallback = { url -> MornyeUiBridge.isVerifyCallback(extId, url) },
+                onVerified = { cbUrl, cookies ->
+                    MornyeUiBridge.completeSilentVerification(extId, cbUrl, cookies)
+                },
+                onTimeoutOrFailed = { MornyeUiBridge.dismissSilentVerification() },
             )
         }
 
