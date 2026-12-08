@@ -196,7 +196,6 @@ object SourceRegistry {
         // 4. Jamendo (Default: OFF)
         // 5. Internet Archive (Default: OFF)
         val defaultOrder = listOf(
-            SourceConfig(kind = SourceKind.SOUNDCLOUD, enabled = true),
             SourceConfig(kind = SourceKind.JIOSAAVN, enabled = false),
             SourceConfig(kind = SourceKind.YOUTUBE, enabled = true),
             SourceConfig(kind = SourceKind.JAMENDO, enabled = false),
@@ -207,10 +206,11 @@ object SourceRegistry {
             return defaultOrder
         }
 
-        // Purge legacy built-in UMtify HQ addon, modules, and empty jellyfin entries
+        // Purge legacy built-in UMtify HQ addon, SoundCloud, modules, and empty jellyfin entries
         var list = stored.filterNot {
             it.id == "prebundled_addon_umtifyhq" ||
                 it.baseUrl.contains("umtifyhq", ignoreCase = true) ||
+                it.kind == SourceKind.SOUNDCLOUD ||
                 it.kind == SourceKind.MODULE ||
                 it.kind == SourceKind.EXTENSION ||
                 (it.id.contains("jellyfin", ignoreCase = true) && it.baseUrl.isBlank()) ||
@@ -239,8 +239,6 @@ object SourceRegistry {
 
         if (applyDefaultSourcesV4) {
             val userAddons = listWithLabels.filter { it.kind.isUserAdded }
-            val sc = listWithLabels.firstOrNull { it.kind == SourceKind.SOUNDCLOUD }?.copy(enabled = true)
-                ?: SourceConfig(kind = SourceKind.SOUNDCLOUD, enabled = true)
             val js = listWithLabels.firstOrNull { it.kind == SourceKind.JIOSAAVN }?.copy(enabled = false)
                 ?: SourceConfig(kind = SourceKind.JIOSAAVN, enabled = false)
             val yt = listWithLabels.firstOrNull { it.kind == SourceKind.YOUTUBE }?.copy(enabled = true)
@@ -250,7 +248,7 @@ object SourceRegistry {
             val ia = listWithLabels.firstOrNull { it.kind == SourceKind.INTERNET_ARCHIVE }?.copy(enabled = false)
                 ?: SourceConfig(kind = SourceKind.INTERNET_ARCHIVE, enabled = false)
 
-            return userAddons + listOf(sc, js, ja, ia, yt)
+            return userAddons + listOf(js, ja, ia, yt)
         }
 
         return listWithLabels.map { config ->
@@ -575,7 +573,14 @@ object SourceRegistry {
                 .putString(KEY_UNIFIED_ORDER, json.encodeToString(ListSerializer(String.serializer()), merged))
                 .apply()
         }
-        val configIds = merged.filterNot { it.startsWith(EXT_KEY_PREFIX) }
+        val configIds = merged.filterNot {
+            it.startsWith(EXT_KEY_PREFIX) || it.startsWith(MORNYE_KEY_PREFIX)
+        }
+        val mornyeIds = merged.filter { it.startsWith(MORNYE_KEY_PREFIX) }
+            .map { it.removePrefix(MORNYE_KEY_PREFIX) }
+        if (mornyeIds.isNotEmpty()) {
+            com.music.bitchord.extensions.MornyeExtensionManager.setPlayOrder(mornyeIds)
+        }
         if (configIds.isNotEmpty()) {
             reorder(configIds)
         }
@@ -794,7 +799,6 @@ object SourceRegistry {
             .toString()
 
     val BUILT_IN_KINDS = listOf(
-        SourceKind.SOUNDCLOUD,
         SourceKind.JIOSAAVN,
         SourceKind.YOUTUBE,
         SourceKind.JAMENDO,
@@ -804,6 +808,7 @@ object SourceRegistry {
     private const val KEY_SOURCES = "sources"
     private const val KEY_UNIFIED_ORDER = "unified_source_order_v1"
     const val EXT_KEY_PREFIX = "ext:"
+    const val MORNYE_KEY_PREFIX = "mornye:"
     /** One-shot migration: existing users must explicitly opt in again. */
     private const val KEY_JIOSAAVN_OPT_IN_V1 = "jiosaavn_opt_in_v1"
     private const val KEY_DEFAULT_SOURCES_V2 = "default_sources_v2"

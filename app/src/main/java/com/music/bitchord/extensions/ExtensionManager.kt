@@ -87,7 +87,8 @@ object ExtensionManager {
         prefs = EncryptedPrefs.open(appContext, PREFS_NAME, PREFS_PLAIN)
         uninstalledBundledIds.clear()
         prefs.getStringSet(KEY_UNINSTALLED_BUNDLED, null)?.let { uninstalledBundledIds.addAll(it) }
-        val stored = prefs.getString(KEY_INSTALLED, null)?.let(::decodeStored) ?: emptyList()
+        val stored = (prefs.getString(KEY_INSTALLED, null)?.let(::decodeStored) ?: emptyList())
+            .filterNot { isLegacyRemovedExtension(it.id, it.manifest.name) }
         val valid = stored.filter { ext ->
             val dir = extensionDir(ext.id)
             File(dir, ext.manifest.main).isFile
@@ -217,6 +218,7 @@ object ExtensionManager {
                 val bytes = appContext.assets.open("extensions/$fileName").use { it.readBytes() }
                 val pkg = ExtensionPackage.read(bytes)
                 val id = pkg.manifest.id
+                if (isLegacyRemovedExtension(id, pkg.manifest.name)) return@runCatching
                 if (id in uninstalledBundledIds) return@runCatching
                 val existing = _installed.value.firstOrNull { it.id == id }
                 val shouldInstall = when {
@@ -251,6 +253,17 @@ object ExtensionManager {
                 Log.w(TAG, "Failed to seed bundled extension $fileName: ${err.message}")
             }
         }
+    }
+
+    private fun isLegacyRemovedExtension(id: String, name: String): Boolean {
+        val lowId = id.lowercase(java.util.Locale.ROOT)
+        val lowName = name.lowercase(java.util.Locale.ROOT)
+        return "flacbridge" in lowId ||
+            "scadify" in lowId ||
+            "melzo" in lowId ||
+            "flac bridge" in lowName ||
+            "soundcloud for scadify" in lowName ||
+            "melzo" in lowName
     }
 
     private fun compareVersions(a: String, b: String): Int {

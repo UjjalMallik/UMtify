@@ -197,7 +197,6 @@ import com.music.bitchord.ui.screens.SourceEditorAlert
 import com.music.bitchord.ui.screens.SourcesScreen
 import com.music.bitchord.extensions.MornyeUiBridge
 import com.music.bitchord.extensions.MornyeVerifySheet
-import com.music.bitchord.ui.addons.AddOnsScreen
 import com.music.bitchord.ui.addons.MornyeExtensionsScreen
 import com.music.bitchord.ui.screens.SpotifyCanvasAuthScreen
 import com.music.bitchord.ui.screens.SpotifyLibraryScreen
@@ -753,7 +752,6 @@ private fun BitChordApp(
     var settingsSubScreen by rememberSaveable { mutableStateOf<String?>(null) }
     var showAccountScrobbling by rememberSaveable { mutableStateOf(false) }
     var showSources by rememberSaveable { mutableStateOf(false) }
-    var showAddOns by rememberSaveable { mutableStateOf(false) }
     var showMornyeExtensions by rememberSaveable { mutableStateOf(false) }
     var showListenTogether by rememberSaveable { mutableStateOf(false) }
     var showWearOs by rememberSaveable { mutableStateOf(false) }
@@ -767,8 +765,8 @@ private fun BitChordApp(
             MornyeUiBridge.importFromUri(uri, context)
         }
     }
-    LaunchedEffect(showAddOns, showMornyeExtensions) {
-        if (showAddOns || showMornyeExtensions) {
+    LaunchedEffect(showMornyeExtensions) {
+        if (showMornyeExtensions) {
             MornyeUiBridge.refreshCatalogIfEmpty()
         }
     }
@@ -2780,7 +2778,7 @@ private fun BitChordApp(
             }
         }
         BackHandler(
-            enabled = detail != null && !showSettings && !showAccountScrobbling && !showSources && !showAddOns && !showMornyeExtensions && !showListenTogether && !showWearOs &&
+            enabled = detail != null && !showSettings && !showAccountScrobbling && !showSources && !showMornyeExtensions && !showListenTogether && !showWearOs &&
                 !showEqualizer && !showReplay,
         ) { viewModel.closeDetail() }
         BackHandler(enabled = selectedMoodGenre != null && detail == null && !showSettings && !showReplay) {
@@ -2796,17 +2794,13 @@ private fun BitChordApp(
             showAccountScrobbling = false
             if (settingsSubScreen == "account_scrobbling") settingsSubScreen = null
         }
-        BackHandler(enabled = showSources) {
+        BackHandler(enabled = showSources && !showMornyeExtensions && mornyeVerifyTarget == null) {
             showSources = false
             if (settingsSubScreen == "sources") settingsSubScreen = null
         }
         BackHandler(enabled = showMornyeExtensions && mornyeVerifyTarget == null) {
             showMornyeExtensions = false
-            settingsSubScreen = if (showAddOns) "add_ons" else null
-        }
-        BackHandler(enabled = showAddOns && !showMornyeExtensions && mornyeVerifyTarget == null) {
-            showAddOns = false
-            if (settingsSubScreen == "add_ons") settingsSubScreen = null
+            settingsSubScreen = if (showSources) "sources" else null
         }
         BackHandler(enabled = showListenTogether) {
             showListenTogether = false
@@ -2823,7 +2817,7 @@ private fun BitChordApp(
         // One back step out of Settings, or out of any tab but Home, lands on
         // Home rather than exiting — only Home itself hands back to the system,
         // which is what actually closes/minimizes the app.
-        BackHandler(enabled = showSettings && !showSpotify && !showAccountScrobbling && !showSources && !showAddOns && !showMornyeExtensions && !showListenTogether && !showWearOs && !showEqualizer && !showReplay) {
+        BackHandler(enabled = showSettings && !showSpotify && !showAccountScrobbling && !showSources && !showMornyeExtensions && !showListenTogether && !showWearOs && !showEqualizer && !showReplay) {
             showSettings = false
             // Only when Settings was the whole of what was on screen. Opened
             // over Replay or over a release page, closing it reveals that again
@@ -2832,7 +2826,7 @@ private fun BitChordApp(
         }
         BackHandler(
             enabled = detail == null && !showSettings && !showAccountScrobbling && !showSpotify &&
-                !showSources && !showAddOns && !showMornyeExtensions && !showListenTogether && !showWearOs && !showEqualizer && !showReplay && selectedMoodGenre == null &&
+                !showSources && !showMornyeExtensions && !showListenTogether && !showWearOs && !showEqualizer && !showReplay && selectedMoodGenre == null &&
                 selectedTab != TAB_HOME,
         ) {
             selectedTab = TAB_HOME
@@ -2874,7 +2868,6 @@ private fun BitChordApp(
                         settingsSubScreen != null -> "settings"
                         showAccountScrobbling -> "account_scrobbling"
                         showMornyeExtensions -> "mornye_extensions"
-                        showAddOns -> "add_ons"
                         showSources -> "sources"
                         showListenTogether -> "listen_together"
                         showWearOs -> "wear_os"
@@ -3142,10 +3135,6 @@ private fun BitChordApp(
                             onSources = {
                                 settingsSubScreen = "sources"
                                 showSources = true
-                            },
-                            onAddOns = {
-                                settingsSubScreen = "add_ons"
-                                showAddOns = true
                             },
                             onListenTogether = {
                                 settingsSubScreen = "listen_together"
@@ -3907,27 +3896,10 @@ private fun BitChordApp(
                                 onEditWebDav = { showWebDavEditor = true },
                                 onEditSmb = { showSmbEditor = true },
                                 onConfirmJioSaavn = { confirmJioSaavn = true },
-                            )
-                        }
-                    }
-                    "add_ons" -> {
-                        val addOnsState by MornyeUiBridge.addOnsUiState.collectAsStateWithLifecycle()
-                        Surface(
-                            modifier = Modifier.fillMaxSize(),
-                            color = Color.Black,
-                        ) {
-                            AddOnsScreen(
-                                state = addOnsState,
-                                onToggleExtension = MornyeUiBridge::toggleExtension,
-                                onMoveExtension = MornyeUiBridge::movePlayOrder,
-                                onAddFromLink = { link -> MornyeUiBridge.addFromLink(link, context) },
-                                onClearLinkError = MornyeUiBridge::clearLinkError,
                                 onOpenMornyeExtensions = {
                                     showMornyeExtensions = true
                                     settingsSubScreen = "mornye_extensions"
                                 },
-                                topPadding = listPadding.calculateTopPadding(),
-                                bottomPadding = listPadding.calculateBottomPadding(),
                             )
                         }
                     }
@@ -4042,7 +4014,7 @@ private fun BitChordApp(
                         detail.type == BrowseType.PLAYLIST ||
                         detail.type == BrowseType.ARTIST) &&
                     !isLocalDetail && !showDiscord && !showHistory && !showSettings &&
-                    !showAccountScrobbling && !showSources && !showAddOns && !showMornyeExtensions && !showListenTogether && !showWearOs && !showEqualizer && !showReplay
+                    !showAccountScrobbling && !showSources && !showMornyeExtensions && !showListenTogether && !showWearOs && !showEqualizer && !showReplay
                 val chromePageColor = if (isDetailVisible) {
                     detailPalette.background
                 } else {
@@ -4086,7 +4058,6 @@ private fun BitChordApp(
                         libraryShowAll != null && detail == null -> libraryShowAll?.title.orEmpty()
                         showAccountScrobbling -> stringResource(R.string.account_scrobbling)
                         showMornyeExtensions -> "Mornye extensions"
-                        showAddOns -> "Add-ons"
                         showSources -> stringResource(R.string.sources)
                         showListenTogether -> stringResource(R.string.listen_together)
                         showWearOs -> stringResource(R.string.wear_os_page_title)
@@ -4109,7 +4080,7 @@ private fun BitChordApp(
                     // Search has no large in-list header to hand the title back to —
                     // the field takes that space — so its bar title is always up.
                     scrolled = when {
-                        showSettings || showAccountScrobbling || showSources || showAddOns || showMornyeExtensions || showListenTogether || showWearOs ||
+                        showSettings || showAccountScrobbling || showSources || showMornyeExtensions || showListenTogether || showWearOs ||
                             showEqualizer ||
                             showDiscord || showHistory ||
                             (libraryShowAll != null && detail == null) ||
@@ -4132,17 +4103,13 @@ private fun BitChordApp(
                             showAccountScrobbling = false
                             if (settingsSubScreen == "account_scrobbling") settingsSubScreen = null
                         })
+                        showMornyeExtensions -> ({
+                            showMornyeExtensions = false
+                            settingsSubScreen = if (showSources) "sources" else null
+                        })
                         showSources -> ({
                             showSources = false
                             if (settingsSubScreen == "sources") settingsSubScreen = null
-                        })
-                        showMornyeExtensions -> ({
-                            showMornyeExtensions = false
-                            settingsSubScreen = if (showAddOns) "add_ons" else null
-                        })
-                        showAddOns -> ({
-                            showAddOns = false
-                            if (settingsSubScreen == "add_ons") settingsSubScreen = null
                         })
                         showListenTogether -> ({
                             showListenTogether = false
@@ -4169,7 +4136,7 @@ private fun BitChordApp(
                     accessory = if (
                         selectedTab == TAB_SEARCH && detail == null && selectedMoodGenre == null &&
                         libraryShowAll == null && !showSettings && !showAccountScrobbling &&
-                        !showSources && !showAddOns && !showMornyeExtensions && !showListenTogether && !showWearOs && !showEqualizer && !showDiscord &&
+                        !showSources && !showMornyeExtensions && !showListenTogether && !showWearOs && !showEqualizer && !showDiscord &&
                         !showHistory && !showReplay
                     ) {
                         {

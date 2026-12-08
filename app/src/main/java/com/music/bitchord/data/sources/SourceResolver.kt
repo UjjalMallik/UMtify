@@ -418,7 +418,7 @@ object SourceResolver {
                     async(Dispatchers.IO) {
                         resolveMornyeAudioStream(
                             target = target,
-                            wantsLossless = wantsLossless,
+                            wantsLossless = wantsLossless || AppSettings.effectiveAudioQuality == AudioQuality.HIGH,
                             wantsAtmos = AppSettings.dolbyAtmos.value,
                             forDownload = false,
                             timeoutPerExtensionMs = timeoutMs,
@@ -702,7 +702,7 @@ object SourceResolver {
                 async(Dispatchers.IO) {
                     resolveMornyeAudioStream(
                         target = target,
-                        wantsLossless = request is StreamRequest.Lossless,
+                        wantsLossless = request is StreamRequest.Lossless || AppSettings.effectiveAudioQuality == AudioQuality.HIGH,
                         wantsAtmos = AppSettings.dolbyAtmos.value,
                         forDownload = false,
                         timeoutPerExtensionMs = searchTimeoutMs.coerceAtLeast(8_000L),
@@ -872,23 +872,38 @@ object SourceResolver {
         wantsAtmos: Boolean,
         forDownload: Boolean,
         timeoutPerExtensionMs: Long = 8_000L,
+        extension: com.music.bitchord.extensions.MornyeInstalledExtension? = null,
     ): SourceStream? {
         if (AppSettings.offlineModeEnabled.value || target.title.isBlank() || target.isVideo) return null
-        if (MornyeExtensionManager.readyPlayableExtensions().isEmpty()) return null
+        if (extension == null && MornyeExtensionManager.readyPlayableExtensions().isEmpty()) return null
         val cleanTitle = LosslessAudioProvider.cleanTrackTitle(target.title).ifBlank { target.title }
         val cleanArtist = LosslessAudioProvider.primaryArtistName(
             LosslessAudioProvider.cleanTrackTitle(target.artist),
         ).ifBlank { target.artist }
-        val resolved = MornyeExtensionManager.resolveStreamInPlayOrder(
-            title = cleanTitle,
-            artist = cleanArtist,
-            isrc = target.isrc,
-            durationSec = target.durationSec,
-            wantsLossless = wantsLossless,
-            wantsAtmos = wantsAtmos,
-            forDownload = forDownload,
-            timeoutPerExtensionMs = timeoutPerExtensionMs,
-        ) ?: return null
+        val resolved = if (extension != null) {
+            MornyeExtensionManager.resolveStreamForExtension(
+                ext = extension,
+                title = cleanTitle,
+                artist = cleanArtist,
+                isrc = target.isrc,
+                durationSec = target.durationSec,
+                wantsLossless = wantsLossless,
+                wantsAtmos = wantsAtmos,
+                forDownload = forDownload,
+                timeoutMs = timeoutPerExtensionMs,
+            )
+        } else {
+            MornyeExtensionManager.resolveStreamInPlayOrder(
+                title = cleanTitle,
+                artist = cleanArtist,
+                isrc = target.isrc,
+                durationSec = target.durationSec,
+                wantsLossless = wantsLossless,
+                wantsAtmos = wantsAtmos,
+                forDownload = forDownload,
+                timeoutPerExtensionMs = timeoutPerExtensionMs,
+            )
+        } ?: return null
 
         val targetDur = target.durationSec
         val streamDur = resolved.durationSec

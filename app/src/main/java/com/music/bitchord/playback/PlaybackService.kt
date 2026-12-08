@@ -1934,7 +1934,7 @@ class PlaybackService : MediaLibraryService() {
                             runCatching {
                                 SourceResolver.resolveMornyeAudioStream(
                                     target = target,
-                                    wantsLossless = wantsLossless,
+                                    wantsLossless = wantsLossless || AppSettings.effectiveAudioQuality == AudioQuality.HIGH,
                                     wantsAtmos = wantsDolbyAtmos,
                                     forDownload = false,
                                     timeoutPerExtensionMs = stage2TimeoutMs.coerceAtLeast(8_000L),
@@ -7456,7 +7456,7 @@ class PlaybackService : MediaLibraryService() {
                     val mornyePrefetch = runCatching {
                         SourceResolver.resolveMornyeAudioStream(
                             target = target,
-                            wantsLossless = wantsLossless,
+                            wantsLossless = wantsLossless || AppSettings.effectiveAudioQuality == AudioQuality.HIGH,
                             wantsAtmos = wantsAtmos,
                             forDownload = false,
                             timeoutPerExtensionMs = 7_000L,

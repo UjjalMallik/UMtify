@@ -423,23 +423,29 @@ object DownloadFormatResolver {
                 }
             }
 
-            // 7. Mornye Extensions (Play Order)
+            // 7. Mornye Extensions (all enabled & Ready providers in Sources order)
             if (mornyeDownloadEnabled) {
                 launch(Dispatchers.IO) {
-                    val stream = runCatching {
-                        withTimeoutOrNull(10_000L) {
-                            SourceResolver.resolveMornyeAudioStream(
-                                target = target,
-                                wantsLossless = true,
-                                wantsAtmos = allowAtmos,
-                                forDownload = true,
-                                timeoutPerExtensionMs = 9_000L,
-                            )
-                        }
-                    }.getOrNull()
-                    val drafts = stream?.let {
-                        listOfNotNull(draftFromStream("mornye", it, it.sourceName ?: "Mornye"))
-                    }.orEmpty()
+                    val readyExts = MornyeExtensionManager.readyPlayableExtensions()
+                    val drafts = coroutineScope {
+                        readyExts.map { ext ->
+                            async(Dispatchers.IO) {
+                                val stream = runCatching {
+                                    withTimeoutOrNull(10_000L) {
+                                        SourceResolver.resolveMornyeAudioStream(
+                                            target = target,
+                                            wantsLossless = true,
+                                            wantsAtmos = allowAtmos,
+                                            forDownload = true,
+                                            timeoutPerExtensionMs = 9_000L,
+                                            extension = ext,
+                                        )
+                                    }
+                                }.getOrNull()
+                                stream?.let { draftFromStream("mornye_${ext.id}", it, ext.displayName) }
+                            }
+                        }.awaitAll().filterNotNull()
+                    }
                     finalizeDraftsAndEmit("Mornye", drafts)
                 }
             }

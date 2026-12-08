@@ -427,8 +427,13 @@ object MornyeExtensionManager {
 
     // ---- Playback & Download resolution in Play Order ----
 
-    fun readyPlayableExtensions(): List<MornyeInstalledExtension> =
-        _installed.value.filter { it.enabled && it.access.ready && it.isPlayable }
+    fun readyPlayableExtensions(): List<MornyeInstalledExtension> {
+        val ready = _installed.value.filter { it.enabled && it.access.ready && it.isPlayable }
+        val unified = com.music.bitchord.data.sources.SourceRegistry.unifiedOrder.value
+        if (unified.isEmpty()) return ready
+        val idx = unified.withIndex().associate { it.value to it.index }
+        return ready.sortedBy { idx["${com.music.bitchord.data.sources.SourceRegistry.MORNYE_KEY_PREFIX}${it.id}"] ?: Int.MIN_VALUE }
+    }
 
     fun readyLyricsExtensions(): List<MornyeInstalledExtension> =
         _installed.value.filter { it.enabled && it.access.ready && it.manifest.isLyricsProvider }
@@ -452,41 +457,66 @@ object MornyeExtensionManager {
         if (candidates.isEmpty() || title.isBlank()) return@withContext null
 
         for (ext in candidates) {
-            val stream = try {
-                val settings = loadRawSettings(ext.id, ext.manifest)
-                val rt = getOrCreateRuntime(ext.id, ext.manifest) ?: continue
-                val res = rt.resolveStream(
-                    queryTitle = title,
-                    queryArtist = artist,
-                    isrc = isrc,
-                    durationSec = durationSec,
-                    settingsJson = settings,
-                    wantsLossless = wantsLossless,
-                    wantsAtmos = wantsAtmos,
-                    streamOnly = !forDownload,
-                    timeoutMs = timeoutPerExtensionMs,
-                )
-                if (res.isFailure) {
-                    val err = res.exceptionOrNull()?.message.orEmpty()
-                    if ("VERIFY_REQUIRED" in err) {
-                        refreshAccessStates()
-                    }
-                    Log.w(TAG, "Extension ${ext.id} failed for '$title': $err")
-                    null
-                } else {
-                    res.getOrNull()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                Log.w(TAG, "Extension ${ext.id} threw for '$title': ${e.message}")
-                null
-            }
+            val stream = resolveStreamForExtension(
+                ext = ext,
+                title = title,
+                artist = artist,
+                isrc = isrc,
+                durationSec = durationSec,
+                wantsLossless = wantsLossless,
+                wantsAtmos = wantsAtmos,
+                forDownload = forDownload,
+                timeoutMs = timeoutPerExtensionMs,
+            )
             if (stream != null && stream.url.isNotBlank()) {
                 return@withContext stream
             }
         }
         null
+    }
+
+    suspend fun resolveStreamForExtension(
+        ext: MornyeInstalledExtension,
+        title: String,
+        artist: String,
+        isrc: String?,
+        durationSec: Int?,
+        wantsLossless: Boolean,
+        wantsAtmos: Boolean,
+        forDownload: Boolean,
+        timeoutMs: Long = 12_000L,
+    ): MornyeResolvedStream? = withContext(Dispatchers.IO) {
+        if (!ext.enabled || !ext.access.ready || !ext.isPlayable || title.isBlank()) return@withContext null
+        try {
+            val settings = loadRawSettings(ext.id, ext.manifest)
+            val rt = getOrCreateRuntime(ext.id, ext.manifest) ?: return@withContext null
+            val res = rt.resolveStream(
+                queryTitle = title,
+                queryArtist = artist,
+                isrc = isrc,
+                durationSec = durationSec,
+                settingsJson = settings,
+                wantsLossless = wantsLossless,
+                wantsAtmos = wantsAtmos,
+                streamOnly = !forDownload,
+                timeoutMs = timeoutMs,
+            )
+            if (res.isFailure) {
+                val err = res.exceptionOrNull()?.message.orEmpty()
+                if ("VERIFY_REQUIRED" in err) {
+                    refreshAccessStates()
+                }
+                Log.w(TAG, "Extension ${ext.id} failed for '$title': $err")
+                null
+            } else {
+                res.getOrNull()?.takeIf { it.url.isNotBlank() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "Extension ${ext.id} threw for '$title': ${e.message}")
+            null
+        }
     }
 
     suspend fun resolveLyricsInPlayOrder(

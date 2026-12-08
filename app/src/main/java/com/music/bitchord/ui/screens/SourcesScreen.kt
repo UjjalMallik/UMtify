@@ -11,6 +11,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import com.music.bitchord.playback.audio.LosslessOutput
+import com.music.bitchord.extensions.MornyeAccessKind
+import com.music.bitchord.extensions.MornyeExtensionManager
+import com.music.bitchord.extensions.MornyeInstalledExtension
+import com.music.bitchord.extensions.MornyeUiBridge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -143,6 +147,8 @@ fun SourcesScreen(
     onEditSmb: () -> Unit,
     /** Opens the full-window warning before JioSaavn is opted into. */
     onConfirmJioSaavn: () -> Unit,
+    /** Opens the Mornye extensions manager screen. */
+    onOpenMornyeExtensions: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -163,6 +169,7 @@ fun SourcesScreen(
     val runtimeStates by SourceHealthTracker.states.collectAsStateWithLifecycle()
 
     val installedExtensions by ExtensionManager.installed.collectAsStateWithLifecycle()
+    val mornyeInstalled by MornyeExtensionManager.installed.collectAsStateWithLifecycle()
     val unifiedOrder by SourceRegistry.unifiedOrder.collectAsStateWithLifecycle()
     var showInstallDialog by remember { mutableStateOf(false) }
     var installUrl by remember { mutableStateOf("") }
@@ -242,25 +249,23 @@ fun SourcesScreen(
     val cappedByQuality = ceiling != AudioQuality.LOSSLESS
     val streamingSources = remember(configs) { SourceRegistry.streamingGroupConfigs(configs) }
     val audioExtensions = remember(installedExtensions) { installedExtensions.filter { it.hasAudioSource } }
-    val unifiedStreamingItems = remember(streamingSources, audioExtensions, unifiedOrder, configs, installedExtensions) {
-        val orderMap = SourceRegistry.orderedKeysFor(configs, installedExtensions)
-            .withIndex()
-            .associate { it.value to it.index }
+    val unifiedStreamingItems = remember(streamingSources, audioExtensions, mornyeInstalled, unifiedOrder, configs, installedExtensions) {
+        val baseKeys = SourceRegistry.orderedKeysFor(configs, installedExtensions)
+        val orderMap = unifiedOrder.withIndex().associate { it.value to it.index }
+        val baseMap = baseKeys.withIndex().associate { it.value to it.index }
+        val mornyeIdx = mornyeInstalled.withIndex().associate { "${SourceRegistry.MORNYE_KEY_PREFIX}${it.value.id}" to it.index }
         val builtIns = streamingSources.map { UnifiedSourceItem.BuiltIn(it) }
         val exts = audioExtensions.map { UnifiedSourceItem.Extension(it) }
-        (builtIns + exts).sortedBy { orderMap[it.key] ?: Int.MAX_VALUE }
+        val mornyes = mornyeInstalled.map { UnifiedSourceItem.Mornye(it) }
+        (builtIns + exts + mornyes).sortedBy { item ->
+            orderMap[item.key]
+                ?: mornyeIdx[item.key]?.let { -1000 + it }
+                ?: baseMap[item.key]
+                ?: Int.MAX_VALUE
+        }
     }
-    val downloadSources = remember(configs) { SourceRegistry.downloadGroupConfigs(configs) }
-    val downloadExtensions = remember(installedExtensions) { installedExtensions.filter { it.hasDownloadSource } }
-    val unifiedDownloadItems = remember(downloadSources, downloadExtensions, unifiedOrder, configs, installedExtensions) {
-        val orderMap = SourceRegistry.orderedKeysFor(configs, installedExtensions)
-            .withIndex()
-            .associate { it.value to it.index }
-        val builtIns = downloadSources.map { UnifiedSourceItem.BuiltIn(it) }
-        val exts = downloadExtensions.map { UnifiedSourceItem.Extension(it) }
-        (builtIns + exts).sortedBy { orderMap[it.key] ?: Int.MAX_VALUE }
-    }
-    val anyLosslessSource = streamingSources.any { it.enabled && it.isComplete && it.kind.canServeLossless }
+    val anyLosslessSource = streamingSources.any { it.enabled && it.isComplete && it.kind.canServeLossless } ||
+        mornyeInstalled.any { it.enabled && it.access.ready && it.manifest.isLosslessCapable }
 
     Column(
         modifier = modifier
@@ -319,6 +324,15 @@ fun SourcesScreen(
                             onUninstall = { uninstallConfirmExt = item.ext },
                             handle = handle,
                         )
+                        is UnifiedSourceItem.Mornye -> MornyeSourceRow(
+                            position = position,
+                            extension = item.ext,
+                            onToggle = { enabled -> MornyeUiBridge.toggleExtension(item.ext.id, enabled) },
+                            onVerify = { MornyeUiBridge.startVerification(item.ext.id, context) },
+                            onOpenSettings = onOpenMornyeExtensions,
+                            onRemove = { MornyeUiBridge.removeExtension(item.ext.id, context) },
+                            handle = handle,
+                        )
                     }
                 },
             )
@@ -340,57 +354,8 @@ fun SourcesScreen(
                     showInstallDialog = true
                 },
             )
-        }
-
-        // Group 2 — DOWNLOAD PROVIDERS
-        if (unifiedDownloadItems.isNotEmpty()) {
-            SettingsGroup(
-                header = "DOWNLOAD PROVIDERS",
-                footer = "Select Audio Format & Size queries enabled providers in this list.",
-            ) {
-                ReorderableSources(
-                    items = unifiedDownloadItems,
-                    keyOf = { "dl_${it.key}" },
-                    onReorder = { SourceRegistry.reorderUnified(it.map(UnifiedSourceItem::key)) },
-                    row = { position, item, handle ->
-                        when (item) {
-                            is UnifiedSourceItem.BuiltIn -> ManagedSourceRow(
-                                position = position,
-                                config = item.config,
-                                health = health[item.config.id],
-                                runtimeStatus = runtimeStates[item.config.id],
-                                losslessOutput = losslessOutput,
-                                metered = metered == true,
-                                ceiling = ceiling,
-                                onEditSource = onEditSource,
-                                onConfirmJioSaavn = onConfirmJioSaavn,
-                                handle = handle,
-                                checkedOverride = item.config.isDownloadEnabled,
-                                applyPlaybackQualityGate = false,
-                                allowYoutubeToggle = true,
-                                showStatusPill = true,
-                                isDownloadRow = true,
-                                onToggleOverride = { enabled ->
-                                    if (item.config.kind == SourceKind.JIOSAAVN && enabled && !item.config.enabled) {
-                                        onConfirmJioSaavn()
-                                    } else {
-                                        SourceRegistry.setDownloadEnabled(item.config.id, enabled)
-                                    }
-                                },
-                            )
-                            is UnifiedSourceItem.Extension -> ExtensionRow(
-                                position = position,
-                                extension = item.ext,
-                                isDownloadRow = true,
-                                isChecked = item.ext.downloadEnabled,
-                                onToggle = { enabled -> ExtensionManager.setDownloadEnabled(item.ext.id, enabled) },
-                                onUninstall = { uninstallConfirmExt = item.ext },
-                                handle = handle,
-                            )
-                        }
-                    },
-                )
-            }
+            RowDivider()
+            MornyeExtensionsNavRow(onClick = onOpenMornyeExtensions)
         }
 
         // A personal library rather than a catalogue in the order above: it
@@ -832,6 +797,151 @@ private sealed interface UnifiedSourceItem {
     }
     data class Extension(val ext: InstalledExtension) : UnifiedSourceItem {
         override val key: String get() = "${SourceRegistry.EXT_KEY_PREFIX}${ext.id}"
+    }
+    data class Mornye(val ext: MornyeInstalledExtension) : UnifiedSourceItem {
+        override val key: String get() = "${SourceRegistry.MORNYE_KEY_PREFIX}${ext.id}"
+    }
+}
+
+@Composable
+private fun MornyeExtensionsNavRow(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Extension,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "Mornye extensions",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = "Browse, install, verify, or import .sflx extensions",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MornyeSourceRow(
+    position: Int,
+    extension: MornyeInstalledExtension,
+    onToggle: (Boolean) -> Unit,
+    onVerify: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onRemove: () -> Unit,
+    handle: (@Composable () -> Unit)? = null,
+) {
+    val dimmed = !extension.enabled
+    val statusText = when {
+        !extension.enabled -> "Disabled"
+        extension.access.ready -> "Ready"
+        extension.access.kind == MornyeAccessKind.LOGIN -> "Needs sign in"
+        extension.access.kind == MornyeAccessKind.SETTINGS -> "Setup needed"
+        else -> "Needs verifying"
+    }
+    val dotColor = when {
+        !extension.enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+        extension.access.ready -> Color(0xFF4CAF50)
+        else -> Color(0xFFFBBF24)
+    }
+    val needsVerify = !extension.access.ready &&
+        (extension.access.kind == MornyeAccessKind.VERIFICATION || extension.access.kind == MornyeAccessKind.LOGIN)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "${position + 1}.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(24.dp),
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .alpha(if (dimmed) 0.4f else 1f),
+        ) {
+            Text(
+                text = extension.displayName,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Mornye · v${extension.version}" +
+                    if (extension.manifest.isLosslessCapable) " · FLAC" else "",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatusBadgePill(
+                    text = statusText,
+                    dotColor = dotColor,
+                    containerColor = dotColor.copy(alpha = 0.14f),
+                    textColor = dotColor,
+                )
+                if (needsVerify) {
+                    Text(
+                        text = if (extension.access.kind == MornyeAccessKind.LOGIN) "Sign in" else "Verify",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFFBBF24),
+                        modifier = Modifier.clickable(onClick = onVerify),
+                    )
+                }
+                if (extension.manifest.settings.isNotEmpty() || extension.manifest.globalActions.isNotEmpty()) {
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable(onClick = onOpenSettings),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        IconButton(
+            onClick = onRemove,
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Delete,
+                contentDescription = "Remove extension",
+                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Switch(
+            checked = extension.enabled,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                checkedBorderColor = MaterialTheme.colorScheme.primary,
+            ),
+        )
+        handle?.invoke()
     }
 }
 
