@@ -1504,8 +1504,10 @@ object AppSettings {
                 .putBoolean(KEY_LOUDNESS_NORMALIZATION, false)
                 .putBoolean(KEY_SKIP_SILENCE, false)
                 .putBoolean(KEY_EQ_ENABLED, false)
+                .putBoolean(KEY_BIT_PERFECT_MODE, false)
                 .putBoolean(KEY_STUDIO_MASTER_CLARITY, true)
                 .apply()
+            bitPerfectMode.value = false
             dolbyAtmos.value = false
             spatialAudio.value = false
             loudnessNormalization.value = false
@@ -2307,6 +2309,11 @@ object AppSettings {
     }
 
     fun setBitPerfectMode(value: Boolean) {
+        if (value && studioMasterClarity.value) {
+            com.music.bitchord.playback.StudioMasterClarityController.enabled = false
+            studioMasterClarity.value = false
+            prefs.edit().putBoolean(KEY_STUDIO_MASTER_CLARITY, false).apply()
+        }
         bitPerfectMode.value = value
         prefs.edit().putBoolean(KEY_BIT_PERFECT_MODE, value).apply()
     }

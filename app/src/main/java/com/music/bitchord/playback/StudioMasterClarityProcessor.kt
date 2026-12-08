@@ -381,11 +381,11 @@ class StudioMasterClarityProcessor(
     private fun rebuildFilters() {
         val sr = sampleRateHz.toDouble().coerceAtLeast(8_000.0)
         hpf = Array(channelCount) { Biquad().apply { setHighPass(sr, 26.0, 0.707) } }
-        antiBoom = Array(channelCount) { Biquad().apply { setPeaking(sr, 60.0, 1.1, 0.8) } }
+        antiBoom = Array(channelCount) { Biquad().apply { setPeaking(sr, 210.0, 1.1, -1.8) } }
         deBox = Array(channelCount) { Biquad().apply { setPeaking(sr, 235.0, 1.2, -2.2) } }
-        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, 3_000.0, 0.85, 2.0) } }
+        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, 3_200.0, 1.0, 2.2) } }
         detail = Array(channelCount) { Biquad().apply { setPeaking(sr, 6_500.0, 1.0, 1.9) } }
-        airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, 12_000.0, 0.7, 2.6) } }
+        airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, 9_500.0, 0.7, 2.0) } }
 
         attackCoeff = 1.0 - exp(-1.0 / (sr * 0.00025)) // 0.25 ms attack
         releaseCoeff = 1.0 - exp(-1.0 / (sr * 0.085))  // 85 ms release

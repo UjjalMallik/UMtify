@@ -149,6 +149,7 @@ fun AudioPipelineDialog(
     val spatialAudio by AppSettings.spatialAudio.collectAsStateWithLifecycle()
     val loudnessNormalization by AppSettings.loudnessNormalization.collectAsStateWithLifecycle()
     val bitPerfectMode by AppSettings.bitPerfectMode.collectAsStateWithLifecycle()
+    val studioMasterClarity by AppSettings.studioMasterClarity.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -412,7 +413,7 @@ fun AudioPipelineDialog(
                 PipelineRow(stringResource(R.string.pipeline_sample_rate), dspRateText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_gain), loudnessGainText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_measured), loudnessMeasuredText)
-                PipelineRow(stringResource(R.string.pipeline_eq_preset), if (bitPerfectMode) "Bypassed" else eqPresetText)
+                PipelineRow(stringResource(R.string.pipeline_eq_preset), if (bitPerfectMode) "Bypassed" else if (studioMasterClarity) "Studio Master Clarity (Active)" else eqPresetText)
                 PipelineRow(stringResource(R.string.pipeline_stereo_expand), if (bitPerfectMode) "Bypassed" else stereoExpandText)
                 PipelineRow(stringResource(R.string.pipeline_buffers), buffersText)
                 PipelineRow(stringResource(R.string.pipeline_output_api), outputStatus.sink.ifBlank { "AAudio" })

@@ -844,7 +844,11 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Rounded.AutoAwesome,
                     title = studioClarityTitle,
-                    subtitle = "Crystal-clear open sound · airy detail & natural separation",
+                    subtitle = if (bitPerfectMode) {
+                        "Bypassed while Bit-Perfect Mode is active"
+                    } else {
+                        "Crystal-clear open sound · airy detail & natural separation"
+                    },
                     trailing = {
                         Switch(
                             checked = studioMasterClarity,
