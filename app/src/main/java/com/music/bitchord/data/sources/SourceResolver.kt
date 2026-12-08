@@ -464,27 +464,33 @@ object SourceResolver {
                     null
                 }
 
-                val winner = if (candidateSources.isNotEmpty()) {
-                    bestAcross(candidateSources, target, request)?.let { (source, stream) ->
-                        stream.copy(sourceName = stream.sourceName ?: source.displayName)
+                val winnerDeferred = if (candidateSources.isNotEmpty()) {
+                    async(Dispatchers.IO) {
+                        bestAcross(candidateSources, target, request)?.let { (source, stream) ->
+                            stream.copy(sourceName = stream.sourceName ?: source.displayName)
+                        }
                     }
                 } else {
                     null
                 }
 
-                val mornyeStream = mornyeDeferred?.await()
-                val bestStream = if (mornyeStream != null) {
-                    backupDeferred?.cancel()
-                    extensionDeferred?.cancel()
-                    mornyeStream
-                } else if (winner != null && (winner.format.isLossless == true || winner.format.isDolbyAtmos)) {
-                    backupDeferred?.cancel()
-                    extensionDeferred?.cancel()
-                    winner
-                } else {
-                    val backup = backupDeferred?.await()
-                    val extStream = extensionDeferred?.await()
-                    listOfNotNull(winner, backup, extStream).maxWithOrNull { a, b ->
+                val (winner, mornyeStream, extStream, backup) = listOf(
+                    winnerDeferred,
+                    mornyeDeferred,
+                    extensionDeferred,
+                    backupDeferred,
+                ).map { d ->
+                    async(Dispatchers.IO) {
+                        runCatching { d?.await() }.getOrNull()
+                    }
+                }.awaitAll().let { list ->
+                    listOf(list[0], list[1], list[2], list[3])
+                }
+
+                val bestStream = when {
+                    mornyeStream != null -> mornyeStream
+                    winner != null && (winner.format.isLossless == true || winner.format.isDolbyAtmos) -> winner
+                    else -> listOfNotNull(extStream, backup, winner).maxWithOrNull { a, b ->
                         when {
                             isBetter(a.format, b.format) -> 1
                             isBetter(b.format, a.format) -> -1
@@ -746,50 +752,63 @@ object SourceResolver {
                 null
             }
 
-            val sourceWinner = bestAcross(
-                upgradeSources,
-                target,
-                request,
-                waitForAll = true,
-                strictLength = true,
-                requireSharedArtist = true,
-            ) { candidate, stream ->
-                worthSwapping(stream.format, playing).also { worth ->
-                    // Named rather than skipped silently. This is the one refusal
-                    // in the upgrade path that discards a stream already found,
-                    // matched and length-checked, and a silent skip reads in the log
-                    // exactly like a source having nothing — which is how a null
-                    // [playing] came to quietly turn the whole cached-track path
-                    // lossless-only for a while without leaving a trace.
-                    if (!worth) {
-                        TrackLog.d(
-                            TAG,
-                            "${candidate.displayName}'s ${stream.format.summary} isn't worth swapping " +
-                                "'${target.title}' off ${playing?.summary ?: "an unmeasured stream"}",
-                        )
+            val sourceWinnerDeferred = if (upgradeSources.isNotEmpty()) {
+                async(Dispatchers.IO) {
+                    bestAcross(
+                        upgradeSources,
+                        target,
+                        request,
+                        waitForAll = true,
+                        strictLength = true,
+                        requireSharedArtist = true,
+                    ) { candidate, stream ->
+                        worthSwapping(stream.format, playing).also { worth ->
+                            // Named rather than skipped silently. This is the one refusal
+                            // in the upgrade path that discards a stream already found,
+                            // matched and length-checked, and a silent skip reads in the log
+                            // exactly like a source having nothing — which is how a null
+                            // [playing] came to quietly turn the whole cached-track path
+                            // lossless-only for a while without leaving a trace.
+                            if (!worth) {
+                                TrackLog.d(
+                                    TAG,
+                                    "${candidate.displayName}'s ${stream.format.summary} isn't worth swapping " +
+                                        "'${target.title}' off ${playing?.summary ?: "an unmeasured stream"}",
+                                )
+                            }
+                        }
+                    }?.let { (source, stream) ->
+                        stream.copy(sourceName = stream.sourceName ?: source.displayName)
                     }
                 }
-            }?.let { (source, stream) ->
-                stream.copy(sourceName = stream.sourceName ?: source.displayName)
+            } else {
+                null
             }
 
-            val mornyeUpgrade = mornyeDeferred?.await()?.takeIf { worthSwapping(it.format, playing) }
-            val best = if (mornyeUpgrade != null) {
-                backupDeferred?.cancel()
-                extensionDeferred?.cancel()
-                mornyeUpgrade
-            } else if (sourceWinner != null && (sourceWinner.format.isLossless == true || sourceWinner.format.isDolbyAtmos)) {
-                backupDeferred?.cancel()
-                extensionDeferred?.cancel()
-                sourceWinner
-            } else {
-                val backup = backupDeferred?.await()?.takeIf { worthSwapping(it.format, playing) }
-                val extStream = extensionDeferred?.await()?.takeIf { worthSwapping(it.format, playing) }
-                listOfNotNull(sourceWinner, backup, extStream).maxWithOrNull { a, b ->
-                    when {
-                        isBetter(a.format, b.format) -> 1
-                        isBetter(b.format, a.format) -> -1
-                        else -> 0
+            val (sourceWinner, mornyeRaw, backupRaw, extRaw) = listOf(
+                sourceWinnerDeferred,
+                mornyeDeferred,
+                backupDeferred,
+                extensionDeferred,
+            ).map { d ->
+                async(Dispatchers.IO) {
+                    runCatching { d?.await() }.getOrNull()
+                }
+            }.awaitAll()
+
+            val mornyeUpgrade = mornyeRaw?.takeIf { worthSwapping(it.format, playing) }
+            val best = when {
+                mornyeUpgrade != null -> mornyeUpgrade
+                sourceWinner != null && (sourceWinner.format.isLossless == true || sourceWinner.format.isDolbyAtmos) -> sourceWinner
+                else -> {
+                    val backup = backupRaw?.takeIf { worthSwapping(it.format, playing) }
+                    val extStream = extRaw?.takeIf { worthSwapping(it.format, playing) }
+                    listOfNotNull(extStream, backup, sourceWinner).maxWithOrNull { a, b ->
+                        when {
+                            isBetter(a.format, b.format) -> 1
+                            isBetter(b.format, a.format) -> -1
+                            else -> 0
+                        }
                     }
                 }
             }

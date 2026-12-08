@@ -71,6 +71,7 @@ object DownloadFormatResolver {
         val jioSaavnEnabled = SourceRegistry.isDownloadProviderEnabled { it.kind == SourceKind.JIOSAAVN }
         val youtubeEnabled = SourceRegistry.isDownloadProviderEnabled { it.kind == SourceKind.YOUTUBE }
         val extensionDownloadEnabled = ExtensionManager.activeDownloadExtensions().isNotEmpty()
+        val extensionAudioEnabled = ExtensionManager.activeAudioExtensions().isNotEmpty()
         val mornyeDownloadEnabled = !AppSettings.offlineModeEnabled.value &&
             MornyeExtensionManager.readyPlayableExtensions().isNotEmpty()
         val losslessFallbackEnabled = addonSourcesEnabled
@@ -80,7 +81,7 @@ object DownloadFormatResolver {
         if (addonSourcesEnabled) pendingNames.add("UMtify")
         if (jioSaavnEnabled) pendingNames.add("JioSaavn")
         if (youtubeEnabled) pendingNames.add("YouTube Music")
-        if (extensionDownloadEnabled) pendingNames.add("Extensions")
+        if (extensionDownloadEnabled || extensionAudioEnabled) pendingNames.add("Extensions")
 
         val stateMutex = Mutex()
         val collected = mutableListOf<DownloadFormatOption>()
@@ -327,8 +328,8 @@ object DownloadFormatResolver {
                 }
             }
 
-            // 6. Orpheon-compatible download.source extensions
-            if (extensionDownloadEnabled) {
+            // 6. Orpheon-compatible download.source & audio.source extensions
+            if (extensionDownloadEnabled || extensionAudioEnabled) {
                 launch(Dispatchers.IO) {
                     val trackInfo = TrackInfo(
                         id = song.isrc ?: song.videoId,
@@ -340,11 +341,48 @@ object DownloadFormatResolver {
                         durationMs = song.durationMillis(),
                         isrc = song.isrc,
                     )
-                    val results = runCatching {
-                        withTimeoutOrNull(8000L) {
-                            ExtensionManager.queryDownloadSources(trackInfo, quality = "hi-res", timeoutMs = 7500L)
+                    val (results, audioResults) = coroutineScope {
+                        val dlDeferred = if (extensionDownloadEnabled) {
+                            async(Dispatchers.IO) {
+                                runCatching {
+                                    withTimeoutOrNull(8000L) {
+                                        ExtensionManager.queryDownloadSources(trackInfo, quality = "hi-res", timeoutMs = 7500L)
+                                    }
+                                }.getOrNull().orEmpty()
+                            }
+                        } else null
+                        val audioDeferred = if (extensionAudioEnabled) {
+                            async(Dispatchers.IO) {
+                                runCatching {
+                                    withTimeoutOrNull(8000L) {
+                                        ExtensionManager.queryAudioSources(trackInfo, timeoutMs = 7500L)
+                                    }
+                                }.getOrNull().orEmpty()
+                            }
+                        } else null
+                        (dlDeferred?.await().orEmpty()) to (audioDeferred?.await().orEmpty())
+                    }
+
+                    val audioDrafts = audioResults.mapIndexedNotNull { idx, (ext, stream) ->
+                        val url = stream.url.ifBlank {
+                            stream.manifest?.let { "data:application/dash+xml;base64,$it" }.orEmpty()
                         }
-                    }.getOrNull().orEmpty()
+                        if (url.isBlank()) return@mapIndexedNotNull null
+                        val codec = stream.codec ?: if (stream.manifest != null || url.contains(".flac", ignoreCase = true)) "flac" else "aac"
+                        val srcStream = SourceStream(
+                            url = url,
+                            format = com.music.bitchord.data.sources.StreamFormat(
+                                codec = codec,
+                                bitDepth = stream.bitDepth,
+                                sampleRateHz = stream.sampleRate,
+                            ),
+                            headers = stream.headers,
+                            durationSec = stream.durationMs?.let { (it / 1000L).toInt() } ?: durationSec,
+                            sourceConfigId = "ext:${ext.id}",
+                            sourceName = ext.manifest.name,
+                        )
+                        draftFromStream("ext_audio_$idx", srcStream, ext.manifest.name)
+                    }
 
                     val drafts = results.flatMap { (ext, files) ->
                         files.mapIndexedNotNull { idx, file ->
@@ -419,7 +457,7 @@ object DownloadFormatResolver {
                             }
                         }
                     }
-                    finalizeDraftsAndEmit("Extensions", drafts)
+                    finalizeDraftsAndEmit("Extensions", drafts + audioDrafts)
                 }
             }
 
