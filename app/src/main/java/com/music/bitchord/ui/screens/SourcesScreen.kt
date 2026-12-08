@@ -892,6 +892,8 @@ private fun MornyeSourceRow(
                 maxLines = 1,
             )
             Spacer(Modifier.height(4.dp))
+            val testScope = rememberCoroutineScope()
+            var testResult by remember(extension.id) { mutableStateOf<Pair<Boolean?, String>?>(null) }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -918,6 +920,34 @@ private fun MornyeSourceRow(
                         modifier = Modifier.clickable(onClick = onOpenSettings),
                     )
                 }
+                Text(
+                    text = "Test",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.clickable {
+                        testResult = null to "Testing..."
+                        testScope.launch {
+                            val res = MornyeExtensionManager.testExtension(extension.id)
+                            testResult = res.fold(
+                                onSuccess = { true to it },
+                                onFailure = { false to (it.message ?: "Test failed") },
+                            )
+                        }
+                    },
+                )
+            }
+            val currentTestResult = testResult
+            if (currentTestResult != null) {
+                val (ok, msg) = currentTestResult
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when (ok) {
+                        true -> Color(0xFF4ADE80)
+                        false -> Color(0xFFFBBF24)
+                        null -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
             }
         }
         Spacer(Modifier.width(8.dp))
