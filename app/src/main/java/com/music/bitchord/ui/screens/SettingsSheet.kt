@@ -305,6 +305,7 @@ fun SettingsScreen(
     val sessionId by AppSettings.audioSessionId.collectAsStateWithLifecycle()
     val outputPcmMode by AppSettings.outputPcmMode.collectAsStateWithLifecycle()
     val preferUsbDac by AppSettings.preferUsbDac.collectAsStateWithLifecycle()
+    val bitPerfectMode by AppSettings.bitPerfectMode.collectAsStateWithLifecycle()
     val loudnessNormalization by AppSettings.loudnessNormalization.collectAsStateWithLifecycle()
     val loudnessOffOnSpeaker by AppSettings.loudnessOffOnSpeaker.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
@@ -716,6 +717,14 @@ fun SettingsScreen(
                     checked = preferUsbDac,
                     onCheckedChange = AppSettings::setPreferUsbDac,
                     badge = stringResource(R.string.connected).takeIf { outputStatus.isUsb },
+                )
+            }
+            row("Bit-Perfect Mode", "bit", "perfect", "direct", "usb", "dac", "lossless", "dsp") {
+                SettingsSubRow(
+                    title = "Bit-Perfect Mode",
+                    checked = bitPerfectMode,
+                    onCheckedChange = AppSettings::setBitPerfectMode,
+                    badge = "Zero-DSP".takeIf { bitPerfectMode },
                 )
             }
             val loudnessTitle = stringResource(R.string.loudness_normalization)

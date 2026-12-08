@@ -25,6 +25,8 @@ import android.os.SystemClock
 import com.music.bitchord.data.TelemetryProvenance
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import com.music.bitchord.playback.audio.BitPerfectAudioSink
+import com.music.bitchord.playback.audio.usb.UsbDacManager
 import com.music.bitchord.playback.audio.usb.UsbDirectManager
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -7679,7 +7681,7 @@ class PlaybackService : MediaLibraryService() {
             // the whole session, while the transition filter belongs to
             // one handoff and has to have the last word on it.
             val dspChain = DspChain(spatial, equalizer, transition, loudness)
-            return PrecisionAudioSink(
+            val precisionSink = PrecisionAudioSink(
                 delegate = defaultSink,
                 dspChain = dspChain,
                 enableFloatOutput = enableFloatOutput,
@@ -7689,6 +7691,11 @@ class PlaybackService : MediaLibraryService() {
                 // and [spareFilter] trade places at every handoff. Only the
                 // audible one writes telemetry, so the idle player's reset
                 // cannot publish "not exact" over the playing track's verdict.
+                isAudible = { transition === activeFilter },
+            )
+            return BitPerfectAudioSink(
+                context = this@PlaybackService,
+                delegate = precisionSink,
                 isAudible = { transition === activeFilter },
             )
         }
@@ -8099,6 +8106,14 @@ class PlaybackService : MediaLibraryService() {
         }
         scope.launch {
             AppSettings.preferUsbDac.drop(1).collect { requestOutputReconfiguration() }
+        }
+        scope.launch {
+            AppSettings.bitPerfectMode.drop(1).collect {
+                if (it) {
+                    UsbDacManager.requestPermissionIfNeeded(this@PlaybackService)
+                }
+                requestOutputReconfiguration()
+            }
         }
         scope.launch {
             AudioRouting.selectedId.drop(1).collect { requestOutputReconfiguration() }
