@@ -387,7 +387,9 @@ fun MornyeSilentVerifyHost(
                             val url = request?.url?.toString() ?: return true
                             if (completed || isDangerousScheme(url)) return true
                             runCatching { CookieManager.getInstance().getCookie(url) }
-                                ?.let { if (it.isNotBlank()) collectedCookies[url] = it }
+                                .getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { collectedCookies[url] = it }
                             if (latestIsCallback(url)) {
                                 completed = true
                                 runCatching { CookieManager.getInstance().flush() }
@@ -400,7 +402,9 @@ fun MornyeSilentVerifyHost(
                         override fun onPageFinished(view: WebView?, url: String?) {
                             if (completed || url == null) return
                             runCatching { CookieManager.getInstance().getCookie(url) }
-                                ?.let { if (it.isNotBlank()) collectedCookies[url] = it }
+                                .getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { collectedCookies[url] = it }
                             view?.evaluateJavascript(
                                 "(function(){try{if(window.__umtifyVerify&&window.location&&window.location.href){window.__umtifyVerify.onCallbackUrl(window.location.href);}}catch(e){}})();",
                                 null,
