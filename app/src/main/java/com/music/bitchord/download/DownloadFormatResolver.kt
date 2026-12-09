@@ -478,13 +478,13 @@ object DownloadFormatResolver {
                         readyExts.map { ext ->
                             async(Dispatchers.IO) {
                                 val stream = runCatching {
-                                    withTimeoutOrNull(8_000L) {
+                                    withTimeoutOrNull(12_000L) {
                                         SourceResolver.resolveMornyeAudioStream(
                                             target = target,
                                             wantsLossless = true,
                                             wantsAtmos = allowAtmos,
                                             forDownload = true,
-                                            timeoutPerExtensionMs = 7_500L,
+                                            timeoutPerExtensionMs = 11_000L,
                                             extension = ext,
                                         )
                                     }
@@ -588,8 +588,42 @@ object DownloadFormatResolver {
                     sourceName = srcName,
                 )
             }
-            (stream.format.kbps ?: 0) >= 256 -> {
+            codecLower.contains("opus") && (idSuffix.startsWith("mornye_") || (stream.format.kbps ?: 0) >= 128) -> {
+                val kbps = stream.format.kbps ?: 160
+                OptionDraft(
+                    id = "${pSlug}_opus_${kbps}_$idSuffix",
+                    label = "Opus • $kbps kbps ($srcName)",
+                    codec = "opus",
+                    bitrateKbps = kbps,
+                    sampleRateHz = stream.format.sampleRateHz ?: 48000,
+                    bitDepth = 16,
+                    streamUrl = safeUrl,
+                    fileExtension = "opus",
+                    isLossless = false,
+                    isDolbyAtmos = false,
+                    headers = headers,
+                    sourceName = srcName,
+                )
+            }
+            codecLower.contains("mp3") && (idSuffix.startsWith("mornye_") || (stream.format.kbps ?: 0) >= 256) -> {
                 val kbps = stream.format.kbps ?: 320
+                OptionDraft(
+                    id = "${pSlug}_mp3_${kbps}_$idSuffix",
+                    label = "MP3 • $kbps kbps ($srcName)",
+                    codec = "mp3",
+                    bitrateKbps = kbps,
+                    sampleRateHz = stream.format.sampleRateHz ?: 44100,
+                    bitDepth = 16,
+                    streamUrl = safeUrl,
+                    fileExtension = "mp3",
+                    isLossless = false,
+                    isDolbyAtmos = false,
+                    headers = headers,
+                    sourceName = srcName,
+                )
+            }
+            idSuffix.startsWith("mornye_") || (stream.format.kbps ?: 0) >= 256 -> {
+                val kbps = stream.format.kbps ?: 256
                 OptionDraft(
                     id = "${pSlug}_aac_${kbps}_$idSuffix",
                     label = "M4A / AAC • $kbps kbps ($srcName)",

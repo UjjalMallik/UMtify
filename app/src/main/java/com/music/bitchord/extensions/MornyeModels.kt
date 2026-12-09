@@ -336,6 +336,7 @@ data class MornyeTrack(
     val artworkUrl: String? = null,
     val isAtmos: Boolean = false,
     val raw: JsonObject = JsonObject(emptyMap()),
+    val nativeIndex: Int = -1,
 )
 
 data class MornyeResolvedStream(

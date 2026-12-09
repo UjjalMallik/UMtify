@@ -412,13 +412,12 @@ object MornyeExtensionManager {
         val (searchFn, searchArgs) = when {
             "customSearch" in rt.exportedMethods -> "customSearch" to listOf(
                 JsonPrimitive("Daft Punk Get Lucky"),
-                JsonPrimitive("track"),
-                JsonPrimitive(0),
             )
             "matchTrack" in rt.exportedMethods -> "matchTrack" to listOf(
                 buildJsonObject {
                     put("title", "Get Lucky")
                     put("artist", "Daft Punk")
+                    put("album", "Random Access Memories")
                     put("duration", 248)
                     put("duration_ms", 248_000)
                 },
@@ -429,7 +428,6 @@ object MornyeExtensionManager {
             )
             "search" in rt.exportedMethods -> "search" to listOf(
                 JsonPrimitive("Daft Punk Get Lucky"),
-                JsonPrimitive(10),
             )
             else -> return@withContext Result.failure(
                 IllegalStateException("No search/searchTracks/customSearch/matchTrack export found (${rt.exportedMethods.joinToString()})"),
@@ -467,7 +465,7 @@ object MornyeExtensionManager {
             else -> 0
         }
         var count = countTracks(res)
-        if (count == 0 && searchFn == "customSearch" && "matchTrack" in rt.exportedMethods) {
+        if (count == 0 && searchFn != "matchTrack" && "matchTrack" in rt.exportedMethods) {
             val matchRes = rt.callFunction(
                 "matchTrack",
                 listOf(
@@ -475,13 +473,23 @@ object MornyeExtensionManager {
                         put("title", "Get Lucky")
                         put("artist", "Daft Punk")
                         put("album", "Random Access Memories")
-                        put("duration", 248_000)
+                        put("duration", 248)
+                        put("duration_ms", 248_000)
                     },
                 ),
                 settings,
                 timeoutMs = 15_000L,
             ).getOrNull()
             count = countTracks(matchRes)
+        }
+        if (count == 0 && searchFn != "search" && "search" in rt.exportedMethods) {
+            val sRes = rt.callFunction(
+                "search",
+                listOf(JsonPrimitive("Daft Punk Get Lucky")),
+                settings,
+                timeoutMs = 15_000L,
+            ).getOrNull()
+            count = countTracks(sRes)
         }
         if (count > 0) {
             val streamRes = runCatching {

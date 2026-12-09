@@ -491,15 +491,11 @@ object SourceResolver {
                     listOf(list[0], list[1], list[2], list[3])
                 }
 
-                val bestStream = when {
-                    mornyeStream != null -> mornyeStream
-                    winner != null && (winner.format.isLossless == true || winner.format.isDolbyAtmos) -> winner
-                    else -> listOfNotNull(extStream, backup, winner).maxWithOrNull { a, b ->
-                        when {
-                            isBetter(a.format, b.format) -> 1
-                            isBetter(b.format, a.format) -> -1
-                            else -> 0
-                        }
+                val bestStream = listOfNotNull(mornyeStream, winner, extStream, backup).maxWithOrNull { a, b ->
+                    when {
+                        isBetter(a.format, b.format) -> 1
+                        isBetter(b.format, a.format) -> -1
+                        else -> 0
                     }
                 }
 
@@ -801,19 +797,13 @@ object SourceResolver {
             }.awaitAll()
 
             val mornyeUpgrade = mornyeRaw?.takeIf { worthSwapping(it.format, playing) }
-            val best = when {
-                mornyeUpgrade != null -> mornyeUpgrade
-                sourceWinner != null && (sourceWinner.format.isLossless == true || sourceWinner.format.isDolbyAtmos) -> sourceWinner
-                else -> {
-                    val backup = backupRaw?.takeIf { worthSwapping(it.format, playing) }
-                    val extStream = extRaw?.takeIf { worthSwapping(it.format, playing) }
-                    listOfNotNull(extStream, backup, sourceWinner).maxWithOrNull { a, b ->
-                        when {
-                            isBetter(a.format, b.format) -> 1
-                            isBetter(b.format, a.format) -> -1
-                            else -> 0
-                        }
-                    }
+            val backup = backupRaw?.takeIf { worthSwapping(it.format, playing) }
+            val extStream = extRaw?.takeIf { worthSwapping(it.format, playing) }
+            val best = listOfNotNull(mornyeUpgrade, sourceWinner, extStream, backup).maxWithOrNull { a, b ->
+                when {
+                    isBetter(a.format, b.format) -> 1
+                    isBetter(b.format, a.format) -> -1
+                    else -> 0
                 }
             }
 
