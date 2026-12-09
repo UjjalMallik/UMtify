@@ -324,8 +324,22 @@ object MornyeExtensionManager {
                 }
             }
         }
-        if (manifest.providerKey.contains("tidal", ignoreCase = true) && !defaults.containsKey("countryCode")) {
-            defaults["countryCode"] = JsonPrimitive("US")
+        if (manifest.providerKey.contains("tidal", ignoreCase = true)) {
+            if (!defaults.containsKey("countryCode")) {
+                defaults["countryCode"] = JsonPrimitive("US")
+            }
+            val defaultHifiApi = "https://triton.squid.wtf"
+            for (field in manifest.settings) {
+                if (field.secret || field.type == MornyeSettingField.FieldType.CHECKBOX || field.type == MornyeSettingField.FieldType.NUMBER || field.type == MornyeSettingField.FieldType.BUTTON) continue
+                val keyLower = field.key.lowercase(Locale.ROOT)
+                if ("endpoint" in keyLower || "api" in keyLower || "url" in keyLower || "instance" in keyLower || "host" in keyLower) {
+                    val cur = (defaults[field.key] as? JsonPrimitive)?.content?.trim().orEmpty()
+                    if (cur.isBlank()) {
+                        val fallbackVal = field.options.firstOrNull { it.value.isNotBlank() }?.value ?: defaultHifiApi
+                        defaults[field.key] = JsonPrimitive(fallbackVal)
+                    }
+                }
+            }
         }
         return JsonObject(defaults)
     }
@@ -587,6 +601,57 @@ object MornyeExtensionManager {
         _installed.value.filter { it.enabled && it.access.ready && it.manifest.isLyricsProvider }
 
     /**
+     * Unified stream resolver used by `Test`, [SourceResolver] (live playback & upgrade),
+     * and [DownloadFormatResolver] (`Select Audio Format & Size` sheet).
+     * Runs all enabled & Ready Mornye extensions (or [extension] if specified) in parallel
+     * through the exact same Step-1 + Step-2 pipeline and invokes [onStreamResolved] as each finishes.
+     */
+    suspend fun resolveStreamsForSong(
+        title: String,
+        artist: String,
+        album: String? = null,
+        durationSec: Int? = null,
+        isrc: String? = null,
+        wantsLossless: Boolean = true,
+        wantsAtmos: Boolean = false,
+        forDownload: Boolean = true,
+        timeoutPerExtensionMs: Long = 11_000L,
+        extension: MornyeInstalledExtension? = null,
+        onStreamResolved: (suspend (MornyeResolvedStream) -> Unit)? = null,
+    ): List<MornyeResolvedStream> = withContext(Dispatchers.IO) {
+        if (title.isBlank()) return@withContext emptyList()
+        val candidates = if (extension != null) listOf(extension) else readyPlayableExtensions()
+        if (candidates.isEmpty()) return@withContext emptyList()
+
+        coroutineScope {
+            candidates.map { ext ->
+                async(Dispatchers.IO) {
+                    val stream = withTimeoutOrNull(timeoutPerExtensionMs + 500L) {
+                        resolveStreamForExtension(
+                            ext = ext,
+                            title = title,
+                            artist = artist,
+                            album = album,
+                            isrc = isrc,
+                            durationSec = durationSec,
+                            wantsLossless = wantsLossless,
+                            wantsAtmos = wantsAtmos,
+                            forDownload = forDownload,
+                            timeoutMs = timeoutPerExtensionMs,
+                        )
+                    }
+                    if (stream != null && stream.url.isNotBlank()) {
+                        onStreamResolved?.invoke(stream)
+                        stream
+                    } else {
+                        null
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+    }
+
+    /**
      * Races all enabled and Ready Mornye extensions concurrently in parallel, returning
      * as soon as the fastest provider produces a valid stream (cancelling slower ones).
      * Falls back sequentially only if needed; skips unverified/disabled extensions.
@@ -731,6 +796,7 @@ object MornyeExtensionManager {
         wantsAtmos: Boolean,
         forDownload: Boolean,
         timeoutMs: Long = 12_000L,
+        album: String? = null,
     ): MornyeResolvedStream? = withContext(Dispatchers.IO) {
         if (!ext.enabled || !ext.access.ready || !ext.isPlayable || title.isBlank()) return@withContext null
         try {
@@ -746,6 +812,7 @@ object MornyeExtensionManager {
                 wantsAtmos = wantsAtmos,
                 streamOnly = !forDownload,
                 timeoutMs = timeoutMs,
+                album = album,
             )
             if (res.isFailure) {
                 val err = res.exceptionOrNull()?.message.orEmpty()

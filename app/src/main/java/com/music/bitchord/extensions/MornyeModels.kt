@@ -242,24 +242,51 @@ data class MornyeParsedManifest(
                 )
             }
 
-            val qualityOptions = (root["qualityOptions"] as? JsonArray).orEmpty().mapNotNull { el ->
-                val obj = el as? JsonObject ?: return@mapNotNull null
-                val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                MornyeQualityOption(
-                    id = id,
-                    label = obj.str("label") ?: obj.str("name") ?: id,
-                    description = obj.str("description").orEmpty(),
-                    kind = obj.str("kind") ?: "lossy",
-                )
+            val capabilities = (root["capabilities"] as? JsonObject) ?: JsonObject(emptyMap())
+
+            fun parseQualityArray(arr: JsonArray?): List<MornyeQualityOption> = arr.orEmpty().mapNotNull { el ->
+                when (el) {
+                    is JsonPrimitive -> el.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let { id ->
+                        MornyeQualityOption(id = id, label = id)
+                    }
+                    is JsonObject -> {
+                        val id = (el.str("id") ?: el.str("value") ?: el.str("key") ?: el.str("name"))
+                            ?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        MornyeQualityOption(
+                            id = id,
+                            label = el.str("label") ?: el.str("name") ?: id,
+                            description = el.str("description").orEmpty(),
+                            kind = el.str("kind") ?: "lossy",
+                        )
+                    }
+                    else -> null
+                }
             }
+
+            val settingsQualityOptions = settings
+                .filter { it.key.contains("quality", ignoreCase = true) || it.key.equals("format", ignoreCase = true) }
+                .flatMap { field ->
+                    field.options.mapNotNull { opt ->
+                        opt.value.trim().takeIf { it.isNotBlank() }?.let { id ->
+                            MornyeQualityOption(id = id, label = opt.label.ifBlank { id })
+                        }
+                    }
+                }
+
+            val qualityOptions = (
+                parseQualityArray(root["qualityOptions"] as? JsonArray) +
+                    parseQualityArray(root["qualities"] as? JsonArray) +
+                    parseQualityArray(root["audioQualities"] as? JsonArray) +
+                    parseQualityArray(capabilities["qualityOptions"] as? JsonArray) +
+                    parseQualityArray(capabilities["qualities"] as? JsonArray) +
+                    settingsQualityOptions
+                ).distinctBy { it.id }
 
             val globalActions = (root["globalActions"] as? JsonArray).orEmpty().mapNotNull { el ->
                 val obj = el as? JsonObject ?: return@mapNotNull null
                 val action = obj.str("action")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 MornyeActionDef(action = action, label = obj.str("label") ?: action)
             }
-
-            val capabilities = (root["capabilities"] as? JsonObject) ?: JsonObject(emptyMap())
 
             return MornyeParsedManifest(
                 raw = root,

@@ -473,28 +473,27 @@ object DownloadFormatResolver {
                     }
                 }
                 launch(Dispatchers.IO) {
-                    val readyExts = MornyeExtensionManager.readyPlayableExtensions()
-                    coroutineScope {
-                        readyExts.map { ext ->
-                            async(Dispatchers.IO) {
-                                val stream = runCatching {
-                                    withTimeoutOrNull(12_000L) {
-                                        SourceResolver.resolveMornyeAudioStream(
-                                            target = target,
-                                            wantsLossless = true,
-                                            wantsAtmos = allowAtmos,
-                                            forDownload = true,
-                                            timeoutPerExtensionMs = 11_000L,
-                                            extension = ext,
-                                        )
-                                    }
-                                }.getOrNull()
-                                val draft = stream?.let { draftFromStream("mornye_${ext.id}", it, ext.displayName) }
+                    runCatching {
+                        MornyeExtensionManager.resolveStreamsForSong(
+                            title = cleanTitle,
+                            artist = primaryArtist,
+                            album = song.albumName,
+                            durationSec = durationSec,
+                            isrc = target.isrc,
+                            wantsLossless = true,
+                            wantsAtmos = allowAtmos,
+                            forDownload = true,
+                            timeoutPerExtensionMs = 11_000L,
+                            onStreamResolved = { resolved ->
+                                val srcStream = SourceResolver.mapMornyeResolvedStream(target, resolved)
+                                val draft = srcStream?.let {
+                                    draftFromStream("mornye_${resolved.extensionId}", it, resolved.extensionName)
+                                }
                                 if (draft != null) {
                                     finalizeDraftsAndEmit("Mornye", listOf(draft), markDone = false)
                                 }
-                            }
-                        }.awaitAll()
+                            },
+                        )
                     }
                     finalizeDraftsAndEmit("Mornye", emptyList(), markDone = true)
                 }
@@ -573,15 +572,19 @@ object DownloadFormatResolver {
                 val khz = String.format(Locale.US, "%.1f", sr / 1000.0)
                 val isHiRes = bd > 16 || sr > 48000
                 val estKbps = stream.format.kbps ?: if (isHiRes) 2304 else 1411
+                val isAlac = codecLower.contains("alac")
+                val fmtBadge = if (isAlac) "ALAC" else "FLAC"
+                val fmtCodec = if (isAlac) "alac" else "flac"
+                val fmtExt = if (isAlac) "m4a" else "flac"
                 OptionDraft(
-                    id = "${pSlug}_flac_${bd}_$idSuffix",
-                    label = "FLAC • $bd-bit • $khz kHz • $estKbps kbps ($srcName)",
-                    codec = "flac",
+                    id = "${pSlug}_${fmtCodec}_${bd}_$idSuffix",
+                    label = "$fmtBadge • $bd-bit • $khz kHz • $estKbps kbps ($srcName)",
+                    codec = fmtCodec,
                     bitrateKbps = estKbps,
                     sampleRateHz = sr,
                     bitDepth = bd,
                     streamUrl = safeUrl,
-                    fileExtension = "flac",
+                    fileExtension = fmtExt,
                     isLossless = true,
                     isDolbyAtmos = false,
                     headers = headers,

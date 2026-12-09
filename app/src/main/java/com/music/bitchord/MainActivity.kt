@@ -111,6 +111,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -914,8 +915,32 @@ private fun BitChordApp(
     // signal to focus the input field.
     var searchFocusRequested by remember { mutableStateOf(false) }
     val searchFieldFocus = remember { FocusRequester() }
+    var lastSearchTabTapMs by remember { mutableLongStateOf(0L) }
     // One tab handler across the whole app.
     val onTabSelected: (Int) -> Unit = { index ->
+        val wasOnExplore = index == TAB_EXPLORE &&
+            selectedTab == TAB_EXPLORE &&
+            !showSettings &&
+            !showAccountScrobbling &&
+            !showSources &&
+            !showListenTogether &&
+            !showWearOs &&
+            !showEqualizer &&
+            !showReplay &&
+            settingsSubScreen == null &&
+            !showHistory &&
+            libraryShowAll == null &&
+            viewModel.selectedMoodGenre.value == null &&
+            viewModel.detailStack.value.isEmpty()
+        val nowMs = System.currentTimeMillis()
+        val isSearchDoubleTap = index == TAB_EXPLORE && (nowMs - lastSearchTabTapMs) <= 300L
+        lastSearchTabTapMs = if (index == TAB_EXPLORE) nowMs else 0L
+        val targetTab = if (index == TAB_EXPLORE && (wasOnExplore || isSearchDoubleTap)) {
+            TAB_SEARCH
+        } else {
+            index
+        }
+
         viewModel.clearDetail()
         viewModel.closeMoodGenre()
         showSettings = false
@@ -928,11 +953,11 @@ private fun BitChordApp(
         settingsSubScreen = null
         showHistory = false
         libraryShowAll = null
-        selectedTab = index
+        selectedTab = targetTab
 
-        // Every search tab tap resets the field, focuses it, and opens
-        // the keyboard through SearchScreen's focus request.
-        if (index == TAB_SEARCH) {
+        // Re-tap on Explore or double-tap on Search from anywhere opens the active
+        // search screen, resets/focuses the field, and opens the soft keyboard.
+        if (targetTab == TAB_SEARCH) {
             viewModel.onQueryChange("")
             searchFocusRequested = true
         }

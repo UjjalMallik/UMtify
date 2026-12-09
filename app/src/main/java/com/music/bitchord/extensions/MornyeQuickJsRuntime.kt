@@ -371,22 +371,54 @@ class MornyeQuickJsRuntime(
         var preparedContext = JsonObject(emptyMap())
         var lastStep2Diagnostic: String? = null
 
+        val providerKeyLower = manifest.providerKey.lowercase(Locale.ROOT)
+        val isQobuzProvider = "qobuz" in providerKeyLower
+        val isAmazonProvider = providerKeyLower.startsWith("amazon")
+
+        fun cleanProviderTrackId(rawId: String, obj: JsonObject): String {
+            return when {
+                isQobuzProvider -> {
+                    val candidate = obj.str("qobuz_id")
+                        ?: obj.str("track_id")
+                        ?: obj.str("trackId")
+                        ?: rawId
+                    val stripped = candidate.substringAfterLast(':')
+                    Regex("""\d+""").find(stripped)?.value ?: stripped
+                }
+                isAmazonProvider -> {
+                    obj.str("asin")?.takeIf { it.isNotBlank() }
+                        ?: rawId.substringAfterLast(':').takeIf { it.isNotBlank() }
+                        ?: rawId
+                }
+                else -> rawId
+            }
+        }
+
+        effectiveTrackId = cleanProviderTrackId(effectiveTrackId, effectiveTrackObj)
+
         // Hydrate via getTrack if exported and matched item lacks full stream metadata
         if ("getTrack" in methods && !hasStreamMetadata(effectiveTrackObj)) {
-            val getTrackRes = if (effectiveTrackId.isNotBlank()) {
-                callFunction("getTrack", listOf(JsonPrimitive(effectiveTrackId)), settingsJson, timeoutMs = minOf(timeoutMs, 8_000L))
-            } else {
-                Result.success(JsonNull)
-            }.let { firstRes ->
-                val firstObj = firstRes.getOrNull() as? JsonObject
-                if (firstObj != null && firstObj.isNotEmpty()) firstRes
-                else callFunction("getTrack", listOf(nativeTrackArg), settingsJson, timeoutMs = minOf(timeoutMs, 8_000L))
+            val getTrackArgsCandidates = buildList {
+                if (isQobuzProvider) {
+                    effectiveTrackId.toLongOrNull()?.let { add(listOf(JsonPrimitive(it))) }
+                }
+                if (effectiveTrackId.isNotBlank()) add(listOf(JsonPrimitive(effectiveTrackId)))
+                add(listOf(nativeTrackArg))
             }
-            val hydratedRaw = getTrackRes.getOrNull() as? JsonObject
+            var hydratedRaw: JsonObject? = null
+            for (gtArgs in getTrackArgsCandidates) {
+                val res = callFunction("getTrack", gtArgs, settingsJson, timeoutMs = minOf(timeoutMs, 8_000L)).getOrNull() as? JsonObject
+                if (res != null && res.isNotEmpty()) {
+                    hydratedRaw = res
+                    break
+                }
+            }
             val hydratedObj = (hydratedRaw?.get("track") as? JsonObject) ?: hydratedRaw
             if (hydratedObj != null && hydratedObj.isNotEmpty()) {
                 effectiveTrackObj = mergeTrack(effectiveTrackObj, hydratedObj)
-                (hydratedObj.str("id") ?: hydratedObj.str("trackId"))?.takeIf { it.isNotBlank() }?.let { effectiveTrackId = it }
+                (hydratedObj.str("id") ?: hydratedObj.str("trackId") ?: hydratedObj.str("asin"))
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { effectiveTrackId = cleanProviderTrackId(it, hydratedObj) }
                 nativeTrackArg = buildJsonObject { put("__mornyeHydratedTrack", true) }
             }
         }
@@ -459,19 +491,30 @@ class MornyeQuickJsRuntime(
             }
         }
 
-        val qualityCandidates = listOf(chosenQuality, "HI_RES_LOSSLESS", "LOSSLESS", "FLAC", "flac", "lossless", "HIGH").distinct()
+        val qualityCandidates = buildQualityCandidates(chosenQuality, wantsLossless, settingsJson)
         val step2DeadlineMs = System.currentTimeMillis() + timeoutMs
+        val idPrimitives: List<JsonPrimitive> = buildList {
+            if (isQobuzProvider) {
+                effectiveTrackId.toLongOrNull()?.let { add(JsonPrimitive(it)) }
+            }
+            add(JsonPrimitive(effectiveTrackId))
+            if (track.id.isNotBlank() && track.id != effectiveTrackId) {
+                add(JsonPrimitive(track.id))
+            }
+        }.distinct()
 
         // Step 2a: getDownloadUrl across Mornye 5.3.0 signatures and quality identifiers
         if ("getDownloadUrl" in methods) {
             for (qCandidate in qualityCandidates) {
                 val remaining = step2DeadlineMs - System.currentTimeMillis()
                 if (remaining < 400L) break
-                val argVariants = listOf(
-                    listOf(nativeTrackArg, JsonPrimitive(qCandidate)),
-                    listOf(nativeTrackArg, buildJsonObject { put("quality", qCandidate) }),
-                    listOf(JsonPrimitive(effectiveTrackId), JsonPrimitive(qCandidate)),
-                )
+                val argVariants = buildList {
+                    add(listOf(nativeTrackArg, JsonPrimitive(qCandidate)))
+                    add(listOf(nativeTrackArg, buildJsonObject { put("quality", qCandidate) }))
+                    for (idPrim in idPrimitives) {
+                        add(listOf(idPrim, JsonPrimitive(qCandidate)))
+                    }
+                }
                 for (argsVariant in argVariants) {
                     val rem = step2DeadlineMs - System.currentTimeMillis()
                     if (rem < 400L) break
@@ -684,11 +727,13 @@ class MornyeQuickJsRuntime(
         for (qCandidate in qualityCandidates) {
             val remaining = step2DeadlineMs - System.currentTimeMillis()
             if (remaining < 400L) break
-            val argVariants = listOf(
-                listOf(nativeTrackArg, JsonPrimitive(qCandidate)),
-                listOf(nativeTrackArg, buildJsonObject { put("quality", qCandidate) }),
-                listOf(JsonPrimitive(effectiveTrackId), JsonPrimitive(qCandidate)),
-            )
+            val argVariants = buildList {
+                add(listOf(nativeTrackArg, JsonPrimitive(qCandidate)))
+                add(listOf(nativeTrackArg, buildJsonObject { put("quality", qCandidate) }))
+                for (idPrim in idPrimitives) {
+                    add(listOf(idPrim, JsonPrimitive(qCandidate)))
+                }
+            }
             for (argsVariant in argVariants) {
                 val rem = step2DeadlineMs - System.currentTimeMillis()
                 if (rem < 400L) break
@@ -1911,6 +1956,30 @@ class MornyeQuickJsRuntime(
             stereo.firstOrNull { !it.isLossless }?.let { return it.id }
         }
         return stereo.firstOrNull()?.id ?: options.first().id
+    }
+
+    private fun buildQualityCandidates(chosenQuality: String, wantsLossless: Boolean, settings: JsonObject): List<String> {
+        val provider = manifest.providerKey.lowercase(Locale.ROOT)
+        val manifestIds = manifest.qualityOptions
+            .filterNot { it.isSpatial }
+            .let { opts -> if (wantsLossless) opts.sortedByDescending { it.isLossless } else opts }
+            .map { it.id }
+        val configuredIds = listOfNotNull(
+            settings.str("downloadQuality"),
+            settings.str("quality"),
+            settings.str("audioQuality"),
+            settings.str("streamQuality"),
+        ).filter { it.isNotBlank() }
+        val providerFallbacks = when {
+            "apple" in provider -> listOf("alac", "aac", "HI_RES", "LOSSLESS", "STANDARD", "HI_RES_LOSSLESS", "HIGH")
+            "qobuz" in provider -> listOf("27", "7", "6", "5", "HI_RES_LOSSLESS", "LOSSLESS", "FLAC", "MP3")
+            "soundcloud" in provider -> listOf("HIGH", "STANDARD", "MP3", "OPUS", "AAC", "320", "128", "LOSSLESS")
+            provider.startsWith("amazon") -> listOf("ULTRA_HD", "HD", "LOSSLESS", "FLAC", "STANDARD", "HI_RES_LOSSLESS", "HIGH")
+            else -> listOf("HI_RES_LOSSLESS", "LOSSLESS", "FLAC", "flac", "lossless", "HIGH")
+        }
+        return (listOf(chosenQuality) + configuredIds + manifestIds + providerFallbacks)
+            .filter { it.isNotBlank() }
+            .distinct()
     }
 
     private fun extractArtistsText(obj: JsonObject): String {

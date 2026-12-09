@@ -894,31 +894,32 @@ object SourceResolver {
         val cleanArtist = LosslessAudioProvider.primaryArtistName(
             LosslessAudioProvider.cleanTrackTitle(target.artist),
         ).ifBlank { target.artist }
-        val resolved = if (extension != null) {
-            MornyeExtensionManager.resolveStreamForExtension(
-                ext = extension,
-                title = cleanTitle,
-                artist = cleanArtist,
-                isrc = target.isrc,
-                durationSec = target.durationSec,
-                wantsLossless = wantsLossless,
-                wantsAtmos = wantsAtmos,
-                forDownload = forDownload,
-                timeoutMs = timeoutPerExtensionMs,
-            )
-        } else {
-            MornyeExtensionManager.resolveFastestStreamInParallel(
-                title = cleanTitle,
-                artist = cleanArtist,
-                isrc = target.isrc,
-                durationSec = target.durationSec,
-                wantsLossless = wantsLossless,
-                wantsAtmos = wantsAtmos,
-                forDownload = forDownload,
-                timeoutPerExtensionMs = timeoutPerExtensionMs,
-            )
-        } ?: return null
+        val resolvedList = MornyeExtensionManager.resolveStreamsForSong(
+            title = cleanTitle,
+            artist = cleanArtist,
+            album = null,
+            durationSec = target.durationSec,
+            isrc = target.isrc,
+            wantsLossless = wantsLossless,
+            wantsAtmos = wantsAtmos,
+            forDownload = forDownload,
+            timeoutPerExtensionMs = timeoutPerExtensionMs,
+            extension = extension,
+        )
+        val mapped = resolvedList.mapNotNull { mapMornyeResolvedStream(target, it) }
+        return mapped.maxWithOrNull { a, b ->
+            when {
+                isBetter(a.format, b.format) -> 1
+                isBetter(b.format, a.format) -> -1
+                else -> 0
+            }
+        }
+    }
 
+    fun mapMornyeResolvedStream(
+        target: TrackMatcher.Target,
+        resolved: com.music.bitchord.extensions.MornyeResolvedStream,
+    ): SourceStream? {
         val targetDur = target.durationSec
         val streamDur = resolved.durationSec
         if (targetDur != null && streamDur != null && kotlin.math.abs(targetDur - streamDur) > lengthToleranceSec()) {
@@ -950,7 +951,7 @@ object SourceResolver {
                 codec = codec,
                 kbps = resolved.bitrateKbps,
                 sampleRateHz = resolved.sampleRateHz,
-                bitDepth = resolved.bitDepth ?: if (resolved.isLossless && codec == "flac") 16 else null,
+                bitDepth = resolved.bitDepth ?: if (resolved.isLossless && codec in setOf("flac", "alac")) 16 else null,
             ),
             headers = resolved.headers,
             durationSec = streamDur ?: targetDur,
