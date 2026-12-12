@@ -196,10 +196,6 @@ import com.music.bitchord.ui.screens.SettingsScreen
 import com.music.bitchord.ui.screens.OfflineHomeScreen
 import com.music.bitchord.ui.screens.SourceEditorAlert
 import com.music.bitchord.ui.screens.SourcesScreen
-import com.music.bitchord.extensions.MornyeUiBridge
-import com.music.bitchord.extensions.MornyeSilentVerifyHost
-import com.music.bitchord.extensions.MornyeVerifySheet
-import com.music.bitchord.ui.addons.MornyeExtensionsScreen
 import com.music.bitchord.ui.screens.SpotifyCanvasAuthScreen
 import com.music.bitchord.ui.screens.SpotifyLibraryScreen
 import com.music.bitchord.data.spotify.SPOTIFY_PAGE_PREFIX
@@ -754,28 +750,10 @@ private fun BitChordApp(
     var settingsSubScreen by rememberSaveable { mutableStateOf<String?>(null) }
     var showAccountScrobbling by rememberSaveable { mutableStateOf(false) }
     var showSources by rememberSaveable { mutableStateOf(false) }
-    var showMornyeExtensions by rememberSaveable { mutableStateOf(false) }
     var showListenTogether by rememberSaveable { mutableStateOf(false) }
     var showWearOs by rememberSaveable { mutableStateOf(false) }
     var showEqualizer by rememberSaveable { mutableStateOf(false) }
     var showSpotifyCanvasAuth by remember { mutableStateOf(false) }
-    val mornyeVerifyTarget by MornyeUiBridge.verifyTarget.collectAsStateWithLifecycle()
-    val mornyeSilentVerifyTarget by MornyeUiBridge.silentVerifyTarget.collectAsStateWithLifecycle()
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_START) {
-        MornyeUiBridge.onAppForeground()
-    }
-    val mornyeFilePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            MornyeUiBridge.importFromUri(uri, context)
-        }
-    }
-    LaunchedEffect(showMornyeExtensions) {
-        if (showMornyeExtensions) {
-            MornyeUiBridge.refreshCatalogIfEmpty()
-        }
-    }
 
     // Hosted here rather than inside SourcesScreen so its frosted card has
     // something to blur: that screen is drawn inside the `hazeSource` subtree,
@@ -2808,7 +2786,7 @@ private fun BitChordApp(
             }
         }
         BackHandler(
-            enabled = detail != null && !showSettings && !showAccountScrobbling && !showSources && !showMornyeExtensions && !showListenTogether && !showWearOs &&
+            enabled = detail != null && !showSettings && !showAccountScrobbling && !showSources && !showListenTogether && !showWearOs &&
                 !showEqualizer && !showReplay,
         ) { viewModel.closeDetail() }
         BackHandler(enabled = selectedMoodGenre != null && detail == null && !showSettings && !showReplay) {
@@ -2824,13 +2802,9 @@ private fun BitChordApp(
             showAccountScrobbling = false
             if (settingsSubScreen == "account_scrobbling") settingsSubScreen = null
         }
-        BackHandler(enabled = showSources && !showMornyeExtensions && mornyeVerifyTarget == null) {
+        BackHandler(enabled = showSources) {
             showSources = false
             if (settingsSubScreen == "sources") settingsSubScreen = null
-        }
-        BackHandler(enabled = showMornyeExtensions && mornyeVerifyTarget == null) {
-            showMornyeExtensions = false
-            settingsSubScreen = if (showSources) "sources" else null
         }
         BackHandler(enabled = showListenTogether) {
             showListenTogether = false
@@ -2847,7 +2821,7 @@ private fun BitChordApp(
         // One back step out of Settings, or out of any tab but Home, lands on
         // Home rather than exiting — only Home itself hands back to the system,
         // which is what actually closes/minimizes the app.
-        BackHandler(enabled = showSettings && !showSpotify && !showAccountScrobbling && !showSources && !showMornyeExtensions && !showListenTogether && !showWearOs && !showEqualizer && !showReplay) {
+        BackHandler(enabled = showSettings && !showSpotify && !showAccountScrobbling && !showSources && !showListenTogether && !showWearOs && !showEqualizer && !showReplay) {
             showSettings = false
             // Only when Settings was the whole of what was on screen. Opened
             // over Replay or over a release page, closing it reveals that again
@@ -2856,7 +2830,7 @@ private fun BitChordApp(
         }
         BackHandler(
             enabled = detail == null && !showSettings && !showAccountScrobbling && !showSpotify &&
-                !showSources && !showMornyeExtensions && !showListenTogether && !showWearOs && !showEqualizer && !showReplay && selectedMoodGenre == null &&
+                !showSources && !showListenTogether && !showWearOs && !showEqualizer && !showReplay && selectedMoodGenre == null &&
                 selectedTab != TAB_HOME,
         ) {
             selectedTab = TAB_HOME
@@ -2897,7 +2871,6 @@ private fun BitChordApp(
                         // rendered below the AnimatedContent block.
                         settingsSubScreen != null -> "settings"
                         showAccountScrobbling -> "account_scrobbling"
-                        showMornyeExtensions -> "mornye_extensions"
                         showSources -> "sources"
                         showListenTogether -> "listen_together"
                         showWearOs -> "wear_os"
@@ -3926,37 +3899,6 @@ private fun BitChordApp(
                                 onEditWebDav = { showWebDavEditor = true },
                                 onEditSmb = { showSmbEditor = true },
                                 onConfirmJioSaavn = { confirmJioSaavn = true },
-                                onOpenMornyeExtensions = {
-                                    showMornyeExtensions = true
-                                    settingsSubScreen = "mornye_extensions"
-                                },
-                            )
-                        }
-                    }
-                    "mornye_extensions" -> {
-                        val mornyeState by MornyeUiBridge.mornyeUiState.collectAsStateWithLifecycle()
-                        Surface(
-                            modifier = Modifier.fillMaxSize(),
-                            color = Color.Black,
-                        ) {
-                            MornyeExtensionsScreen(
-                                state = mornyeState,
-                                onToggleExtension = MornyeUiBridge::toggleExtension,
-                                onVerifyExtension = { id -> MornyeUiBridge.startVerification(id, context) },
-                                onSignOutExtension = { id -> MornyeUiBridge.signOut(id, context) },
-                                onSaveSettings = { id, vals -> MornyeUiBridge.saveSettings(id, vals, context) },
-                                onRunAction = { id, act -> MornyeUiBridge.runAction(id, act, context) },
-                                onUpdateExtension = { id -> MornyeUiBridge.updateExtension(id, context) },
-                                onRemoveExtension = { id -> MornyeUiBridge.removeExtension(id, context) },
-                                onInstallFromCatalogue = { entry -> MornyeUiBridge.installFromCatalogue(entry, context) },
-                                onImportFromFile = {
-                                    mornyeFilePicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-                                },
-                                onRefreshCatalog = MornyeUiBridge::refreshCatalog,
-                                onAddRepository = { url -> MornyeUiBridge.addRepository(url, context) },
-                                onRemoveRepository = MornyeUiBridge::removeRepository,
-                                topPadding = listPadding.calculateTopPadding(),
-                                bottomPadding = listPadding.calculateBottomPadding(),
                             )
                         }
                     }
@@ -4044,7 +3986,7 @@ private fun BitChordApp(
                         detail.type == BrowseType.PLAYLIST ||
                         detail.type == BrowseType.ARTIST) &&
                     !isLocalDetail && !showDiscord && !showHistory && !showSettings &&
-                    !showAccountScrobbling && !showSources && !showMornyeExtensions && !showListenTogether && !showWearOs && !showEqualizer && !showReplay
+                    !showAccountScrobbling && !showSources && !showListenTogether && !showWearOs && !showEqualizer && !showReplay
                 val chromePageColor = if (isDetailVisible) {
                     detailPalette.background
                 } else {
@@ -4087,7 +4029,6 @@ private fun BitChordApp(
                         showHistory -> stringResource(R.string.history)
                         libraryShowAll != null && detail == null -> libraryShowAll?.title.orEmpty()
                         showAccountScrobbling -> stringResource(R.string.account_scrobbling)
-                        showMornyeExtensions -> "Mornye extensions"
                         showSources -> stringResource(R.string.sources)
                         showListenTogether -> stringResource(R.string.listen_together)
                         showWearOs -> stringResource(R.string.wear_os_page_title)
@@ -4110,7 +4051,7 @@ private fun BitChordApp(
                     // Search has no large in-list header to hand the title back to —
                     // the field takes that space — so its bar title is always up.
                     scrolled = when {
-                        showSettings || showAccountScrobbling || showSources || showMornyeExtensions || showListenTogether || showWearOs ||
+                        showSettings || showAccountScrobbling || showSources || showListenTogether || showWearOs ||
                             showEqualizer ||
                             showDiscord || showHistory ||
                             (libraryShowAll != null && detail == null) ||
@@ -4132,10 +4073,6 @@ private fun BitChordApp(
                         showAccountScrobbling -> ({
                             showAccountScrobbling = false
                             if (settingsSubScreen == "account_scrobbling") settingsSubScreen = null
-                        })
-                        showMornyeExtensions -> ({
-                            showMornyeExtensions = false
-                            settingsSubScreen = if (showSources) "sources" else null
                         })
                         showSources -> ({
                             showSources = false
@@ -4166,7 +4103,7 @@ private fun BitChordApp(
                     accessory = if (
                         selectedTab == TAB_SEARCH && detail == null && selectedMoodGenre == null &&
                         libraryShowAll == null && !showSettings && !showAccountScrobbling &&
-                        !showSources && !showMornyeExtensions && !showListenTogether && !showWearOs && !showEqualizer && !showDiscord &&
+                        !showSources && !showListenTogether && !showWearOs && !showEqualizer && !showDiscord &&
                         !showHistory && !showReplay
                     ) {
                         {
@@ -5800,32 +5737,6 @@ private fun BitChordApp(
                 onKeepBoth = { answer(com.music.bitchord.data.webdav.WebDavUploads.Choice.KEEP_BOTH) },
                 onSkip = { answer(com.music.bitchord.data.webdav.WebDavUploads.Choice.SKIP) },
                 onDismiss = { answer(com.music.bitchord.data.webdav.WebDavUploads.Choice.SKIP) },
-            )
-        }
-
-        // ---- Mornye silent background verification (off-screen WebView) ----
-        mornyeSilentVerifyTarget?.let { (extId, pageUrl) ->
-            MornyeSilentVerifyHost(
-                extensionId = extId,
-                pageUrl = pageUrl,
-                onIsCallback = { url -> MornyeUiBridge.isVerifyCallback(extId, url) },
-                onVerified = { cbUrl, cookies ->
-                    MornyeUiBridge.completeSilentVerification(extId, cbUrl, cookies)
-                },
-                onTimeoutOrFailed = { MornyeUiBridge.dismissSilentVerification() },
-            )
-        }
-
-        // ---- Mornye verification / Turnstile / OAuth (full screen WebView) ----
-        mornyeVerifyTarget?.let { (extId, pageUrl) ->
-            MornyeVerifySheet(
-                extensionId = extId,
-                pageUrl = pageUrl,
-                onIsCallback = { url -> MornyeUiBridge.isVerifyCallback(extId, url) },
-                onVerified = { cbUrl, cookies ->
-                    MornyeUiBridge.completeVerification(extId, cbUrl, cookies, context)
-                },
-                onDismiss = { MornyeUiBridge.dismissVerification() },
             )
         }
 

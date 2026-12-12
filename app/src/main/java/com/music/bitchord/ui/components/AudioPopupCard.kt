@@ -1,11 +1,15 @@
 package com.music.bitchord.ui.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -17,12 +21,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -62,9 +67,22 @@ internal fun AudioPopupCard(
     doneLabel: String,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    fullHeight: Boolean = false,
+    badgeText: String? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val expansionState = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        expansionState.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessLow,
+            ),
+        )
+    }
+    val expansion = expansionState.value
 
     Box(
         modifier = modifier
@@ -80,8 +98,19 @@ internal fun AudioPopupCard(
     ) {
         Column(
             modifier = Modifier
-                .width(POPUP_WIDTH)
+                .then(
+                    if (fullHeight) {
+                        Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.94f)
+                    } else {
+                        Modifier.width(POPUP_WIDTH)
+                    },
+                )
                 .clip(POPUP_CARD_SHAPE)
+                .graphicsLayer {
+                    scaleX = 0.94f + 0.06f * expansion
+                    scaleY = 0.94f + 0.06f * expansion
+                    alpha = expansion
+                }
                 .then(
                     if (reduceDynamicBlur) {
                         Modifier.background(Color(0xFF121212))
@@ -117,6 +146,23 @@ internal fun AudioPopupCard(
                     color = Color.White,
                     textAlign = TextAlign.Center,
                 )
+                badgeText?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        text = it,
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .background(
+                                Color.White.copy(alpha = 0.10f),
+                                shape = RoundedCornerShape(50),
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.W700,
+                            letterSpacing = 0.7.sp,
+                        ),
+                        color = Color.White,
+                    )
+                }
                 Text(
                     text = subtitle,
                     modifier = Modifier.padding(top = 4.dp),
@@ -131,7 +177,13 @@ internal fun AudioPopupCard(
 
             Box(
                 modifier = Modifier
-                    .heightIn(max = POPUP_CONTENT_MAX_HEIGHT)
+                    .then(
+                        if (fullHeight) {
+                            Modifier.weight(1f).fillMaxWidth()
+                        } else {
+                            Modifier.heightIn(max = POPUP_CONTENT_MAX_HEIGHT)
+                        },
+                    )
                     .verticalScroll(rememberScrollState()),
                 content = content,
             )

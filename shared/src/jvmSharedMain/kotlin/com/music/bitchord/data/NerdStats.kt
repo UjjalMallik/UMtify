@@ -73,6 +73,10 @@ object NerdStats {
         val bitrateProvenance: TelemetryProvenance = TelemetryProvenance.UNKNOWN,
         /** True PCM throughput (sampleRate * bitDepth * channels / 1000). Never conflated with encoded bitrate. */
         val pcmDataRateKbps: Int? = null,
+        val trackTitle: String? = null,
+        val trackArtist: String? = null,
+        val locationUri: String? = null,
+        val fileSizeBytes: Long? = null,
     ) {
         /**
          * Whether what arrived is measurably worse than what was promised.

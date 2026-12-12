@@ -19,7 +19,6 @@ import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamRequest
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.extensions.ExtensionManager
-import com.music.bitchord.extensions.MornyeExtensionManager
 import com.music.bitchord.extensions.TrackInfo
 import com.music.bitchord.playback.QualityUpgrade
 import com.music.bitchord.playback.StreamChoice
@@ -72,12 +71,9 @@ object DownloadFormatResolver {
         val youtubeEnabled = song.videoId.isNotBlank()
         val extensionDownloadEnabled = ExtensionManager.activeDownloadExtensions().isNotEmpty()
         val extensionAudioEnabled = ExtensionManager.activeAudioExtensions().isNotEmpty()
-        val mornyeDownloadEnabled = !AppSettings.offlineModeEnabled.value &&
-            MornyeExtensionManager.readyPlayableExtensions().isNotEmpty()
         val losslessFallbackEnabled = addonSourcesEnabled
 
         val pendingNames = linkedSetOf<String>()
-        if (mornyeDownloadEnabled) pendingNames.add("Mornye")
         if (addonSourcesEnabled) pendingNames.add("UMtify")
         if (jioSaavnEnabled) pendingNames.add("JioSaavn")
         if (youtubeEnabled) pendingNames.add("YouTube Music")
@@ -461,44 +457,6 @@ object DownloadFormatResolver {
                 }
             }
 
-            // 7. Mornye Extensions (0ms LRU cache hit + parallel incremental discovery)
-            if (mornyeDownloadEnabled) {
-                val cachedMornye = SourceResolver.getCachedMornyeFormats(target)
-                if (cachedMornye.isNotEmpty()) {
-                    val cachedDrafts = cachedMornye.mapNotNull {
-                        draftFromStream("mornye_cached", it, it.sourceName ?: "Mornye")
-                    }
-                    if (cachedDrafts.isNotEmpty()) {
-                        finalizeDraftsAndEmit("Mornye", cachedDrafts, markDone = false)
-                    }
-                }
-                launch(Dispatchers.IO) {
-                    runCatching {
-                        MornyeExtensionManager.resolveStreamsForSong(
-                            title = cleanTitle,
-                            artist = primaryArtist,
-                            album = song.albumName,
-                            durationSec = durationSec,
-                            isrc = target.isrc,
-                            wantsLossless = true,
-                            wantsAtmos = allowAtmos,
-                            forDownload = true,
-                            timeoutPerExtensionMs = 11_000L,
-                            onStreamResolved = { resolved ->
-                                val srcStream = SourceResolver.mapMornyeResolvedStream(target, resolved)
-                                val draft = srcStream?.let {
-                                    draftFromStream("mornye_${resolved.extensionId}", it, resolved.extensionName)
-                                }
-                                if (draft != null) {
-                                    finalizeDraftsAndEmit("Mornye", listOf(draft), markDone = false)
-                                }
-                            },
-                        )
-                    }
-                    finalizeDraftsAndEmit("Mornye", emptyList(), markDone = true)
-                }
-            }
-
             // If zero providers were enabled at all, emit empty completed state immediately
             if (pendingNames.isEmpty() && activeStream == null) {
                 send(DownloadFormatProgress(emptyList(), emptyList(), isComplete = true))
@@ -591,7 +549,7 @@ object DownloadFormatResolver {
                     sourceName = srcName,
                 )
             }
-            codecLower.contains("opus") && (idSuffix.startsWith("mornye_") || (stream.format.kbps ?: 0) >= 128) -> {
+            codecLower.contains("opus") && (stream.format.kbps ?: 0) >= 128 -> {
                 val kbps = stream.format.kbps ?: 160
                 OptionDraft(
                     id = "${pSlug}_opus_${kbps}_$idSuffix",
@@ -608,7 +566,7 @@ object DownloadFormatResolver {
                     sourceName = srcName,
                 )
             }
-            codecLower.contains("mp3") && (idSuffix.startsWith("mornye_") || (stream.format.kbps ?: 0) >= 256) -> {
+            codecLower.contains("mp3") && (stream.format.kbps ?: 0) >= 256 -> {
                 val kbps = stream.format.kbps ?: 320
                 OptionDraft(
                     id = "${pSlug}_mp3_${kbps}_$idSuffix",
@@ -625,7 +583,7 @@ object DownloadFormatResolver {
                     sourceName = srcName,
                 )
             }
-            idSuffix.startsWith("mornye_") || (stream.format.kbps ?: 0) >= 256 -> {
+            (stream.format.kbps ?: 0) >= 256 -> {
                 val kbps = stream.format.kbps ?: 256
                 OptionDraft(
                     id = "${pSlug}_aac_${kbps}_$idSuffix",
@@ -658,11 +616,6 @@ object DownloadFormatResolver {
             ?.takeIf { stream ->
                 val cfgId = stream.sourceConfigId
                 when {
-                    cfgId != null && cfgId.startsWith("mornye:") -> {
-                        val extId = cfgId.removePrefix("mornye:")
-                        !AppSettings.offlineModeEnabled.value &&
-                            MornyeExtensionManager.readyPlayableExtensions().any { it.id == extId }
-                    }
                     cfgId != null && cfgId.startsWith("ext:") -> {
                         val extId = cfgId.removePrefix("ext:")
                         ExtensionManager.activeDownloadExtensions().any { it.id == extId }

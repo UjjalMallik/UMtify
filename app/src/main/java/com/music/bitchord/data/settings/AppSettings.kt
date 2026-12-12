@@ -40,12 +40,8 @@ import kotlinx.coroutines.launch
  */
 fun AudioQuality.permits(kind: SourceKind): Boolean = when (this) {
     AudioQuality.LOSSLESS -> true
-    // No lossless answer is wanted here, and a source that can serve one is
-    // the slow half of the list: an addon fronting several catalogues walks
-    // all of them before it answers, which is seconds spent to land on a
-    // transcode JioSaavn already has at 320.
-    AudioQuality.HIGH -> !kind.canServeLossless
-    AudioQuality.MEDIUM, AudioQuality.LOW -> kind == SourceKind.YOUTUBE
+    AudioQuality.HIGH, AudioQuality.MEDIUM, AudioQuality.LOW ->
+        kind == SourceKind.JIOSAAVN || kind == SourceKind.YOUTUBE
 }
 
 /**

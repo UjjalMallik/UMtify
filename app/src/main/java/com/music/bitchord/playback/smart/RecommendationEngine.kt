@@ -223,9 +223,6 @@ object RecommendationEngine {
                     "LOSSLESS" -> score += 12.0
                     "HIGH" -> score += 6.0
                 }
-                if (com.music.bitchord.extensions.MornyeExtensionManager.readyPlayableExtensions().isNotEmpty()) {
-                    score += 8.0
-                }
 
                 // Skip penalty: heavily downrank tracks skipped within the last 24h (-60)
                 if (isRecentlySkipped(song.videoId)) {

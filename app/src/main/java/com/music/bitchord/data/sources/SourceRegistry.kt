@@ -573,14 +573,7 @@ object SourceRegistry {
                 .putString(KEY_UNIFIED_ORDER, json.encodeToString(ListSerializer(String.serializer()), merged))
                 .apply()
         }
-        val configIds = merged.filterNot {
-            it.startsWith(EXT_KEY_PREFIX) || it.startsWith(MORNYE_KEY_PREFIX)
-        }
-        val mornyeIds = merged.filter { it.startsWith(MORNYE_KEY_PREFIX) }
-            .map { it.removePrefix(MORNYE_KEY_PREFIX) }
-        if (mornyeIds.isNotEmpty()) {
-            com.music.bitchord.extensions.MornyeExtensionManager.setPlayOrder(mornyeIds)
-        }
+        val configIds = merged.filterNot { it.startsWith(EXT_KEY_PREFIX) }
         if (configIds.isNotEmpty()) {
             reorder(configIds)
         }
@@ -808,7 +801,6 @@ object SourceRegistry {
     private const val KEY_SOURCES = "sources"
     private const val KEY_UNIFIED_ORDER = "unified_source_order_v1"
     const val EXT_KEY_PREFIX = "ext:"
-    const val MORNYE_KEY_PREFIX = "mornye:"
     /** One-shot migration: existing users must explicitly opt in again. */
     private const val KEY_JIOSAAVN_OPT_IN_V1 = "jiosaavn_opt_in_v1"
     private const val KEY_DEFAULT_SOURCES_V2 = "default_sources_v2"

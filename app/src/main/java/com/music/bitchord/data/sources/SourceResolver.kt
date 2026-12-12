@@ -12,9 +12,7 @@ import com.music.bitchord.data.sources.builtin.InternetArchiveProvider
 import com.music.bitchord.data.sources.builtin.JamendoProvider
 import com.music.bitchord.data.sources.builtin.SoundCloudProvider
 import com.music.bitchord.extensions.ExtensionManager
-import com.music.bitchord.extensions.MornyeExtensionManager
 import com.music.bitchord.extensions.TrackInfo
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -142,11 +140,7 @@ object SourceResolver {
         }
         return entry.streams.filter { stream ->
             val cfgId = stream.sourceConfigId
-            val sourceAllowed = if (cfgId != null && cfgId.startsWith("mornye:")) {
-                val extId = cfgId.removePrefix("mornye:")
-                !AppSettings.offlineModeEnabled.value &&
-                    MornyeExtensionManager.readyPlayableExtensions().any { it.id == extId }
-            } else if (cfgId != null && cfgId.startsWith("ext:")) {
+            val sourceAllowed = if (cfgId != null && cfgId.startsWith("ext:")) {
                 val extId = cfgId.removePrefix("ext:")
                 if (forDownload) {
                     ExtensionManager.activeDownloadExtensions().any { it.id == extId }
@@ -385,10 +379,9 @@ object SourceResolver {
         val wantsLossless = request is StreamRequest.Lossless || AppSettings.effectiveAudioQuality == AudioQuality.LOSSLESS
 
         // Instant hit from the shared 15-minute UMtify lossless/Atmos cache when enabled.
-        val hasActiveExtensions = ExtensionManager.activeAudioExtensions().isNotEmpty()
-        val hasMornyeExtensions = !AppSettings.offlineModeEnabled.value &&
-            MornyeExtensionManager.readyPlayableExtensions().isNotEmpty()
-        if (wantsLossless && (active.any { it is AddonSource } || hasActiveExtensions || hasMornyeExtensions)) {
+        val hasActiveExtensions = wantsLossless &&
+            ExtensionManager.activeAudioExtensions().isNotEmpty()
+        if (wantsLossless && (active.any { it is AddonSource } || hasActiveExtensions)) {
             val allowAtmos = AppSettings.dolbyAtmos.value
             val cached = getCachedUMtifyStreams(target, allowAtmos = allowAtmos).firstOrNull {
                 !it.belowRequest && (it.format.isLossless == true || (allowAtmos && it.format.isDolbyAtmos))
@@ -399,12 +392,11 @@ object SourceResolver {
             }
         }
 
-        // Give Lossless / UMtify a 2.5-second fast-fail budget for responsive stream opening
+        // Give Lossless / UMtify a 4.5-second fast-fail budget for responsive stream opening
         // (next queue tracks are pre-fetched in background and cached for 15 minutes).
         val losslessBackupEnabled = wantsLossless && SourceRegistry.isAnyAddonEnabledForStreaming()
         val timeoutMs = when {
-            hasMornyeExtensions && wantsLossless -> 4_500L
-            wantsLossless && (active.any { it.kind.canServeLossless || it is AddonSource } || hasActiveExtensions) -> 2_500L
+            wantsLossless && (active.any { it.kind.canServeLossless || it is AddonSource } || hasActiveExtensions) -> 4_500L
             else -> 2_000L
         }
         val resolved = withTimeoutOrNull(timeoutMs) {
@@ -416,21 +408,7 @@ object SourceResolver {
             } else {
                 prioritizedSources
             }
-                if (candidateSources.isEmpty() && !losslessBackupEnabled && !hasActiveExtensions && !hasMornyeExtensions) return@coroutineScope null
-
-                val mornyeDeferred = if (hasMornyeExtensions) {
-                    async(Dispatchers.IO) {
-                        resolveMornyeAudioStream(
-                            target = target,
-                            wantsLossless = wantsLossless || AppSettings.effectiveAudioQuality == AudioQuality.HIGH,
-                            wantsAtmos = AppSettings.dolbyAtmos.value,
-                            forDownload = false,
-                            timeoutPerExtensionMs = timeoutMs,
-                        )
-                    }
-                } else {
-                    null
-                }
+                if (candidateSources.isEmpty() && !losslessBackupEnabled && !hasActiveExtensions) return@coroutineScope null
 
                 val extensionDeferred = if (hasActiveExtensions) {
                     async(Dispatchers.IO) {
@@ -447,7 +425,7 @@ object SourceResolver {
                                 title = target.title,
                                 artist = target.artist,
                                 durationSec = target.durationSec,
-                                timeoutMs = 2_500L,
+                                timeoutMs = 4_500L,
                                 isrc = target.isrc,
                             )
                         }.getOrNull()?.takeIf { it.streamUrl.isNotBlank() }?.let {
@@ -478,9 +456,8 @@ object SourceResolver {
                     null
                 }
 
-                val (winner, mornyeStream, extStream, backup) = listOf(
+                val (winner, extStream, backup) = listOf(
                     winnerDeferred,
-                    mornyeDeferred,
                     extensionDeferred,
                     backupDeferred,
                 ).map { d ->
@@ -488,10 +465,10 @@ object SourceResolver {
                         runCatching { d?.await() }.getOrNull()
                     }
                 }.awaitAll().let { list ->
-                    listOf(list[0], list[1], list[2], list[3])
+                    listOf(list[0], list[1], list[2])
                 }
 
-                val bestStream = listOfNotNull(mornyeStream, winner, extStream, backup).maxWithOrNull { a, b ->
+                val bestStream = listOfNotNull(winner, extStream, backup).maxWithOrNull { a, b ->
                     when {
                         isBetter(a.format, b.format) -> 1
                         isBetter(b.format, a.format) -> -1
@@ -697,26 +674,11 @@ object SourceResolver {
         val backupEnabled = request is StreamRequest.Lossless &&
             playing?.isLossless != true &&
             SourceRegistry.isAnyAddonEnabledForStreaming()
-        val hasActiveExtensions = ExtensionManager.activeAudioExtensions().isNotEmpty()
-        val hasMornyeExtensions = !AppSettings.offlineModeEnabled.value &&
-            servedBy?.startsWith("mornye:") != true &&
-            MornyeExtensionManager.readyPlayableExtensions().isNotEmpty()
-        if (upgradeSources.isEmpty() && !backupEnabled && !hasActiveExtensions && !hasMornyeExtensions) return null
+        val hasActiveExtensions = request is StreamRequest.Lossless &&
+            ExtensionManager.activeAudioExtensions().isNotEmpty()
+        if (upgradeSources.isEmpty() && !backupEnabled && !hasActiveExtensions) return null
         return coroutineScope {
             val searchTimeoutMs = streamSearchTimeoutMs()
-            val mornyeDeferred = if (hasMornyeExtensions) {
-                async(Dispatchers.IO) {
-                    resolveMornyeAudioStream(
-                        target = target,
-                        wantsLossless = request is StreamRequest.Lossless || AppSettings.effectiveAudioQuality == AudioQuality.HIGH,
-                        wantsAtmos = AppSettings.dolbyAtmos.value,
-                        forDownload = false,
-                        timeoutPerExtensionMs = searchTimeoutMs.coerceAtLeast(8_000L),
-                    )
-                }
-            } else {
-                null
-            }
             val extensionDeferred = if (hasActiveExtensions) {
                 async(Dispatchers.IO) {
                     resolveExtensionAudioStream(target, timeoutMs = searchTimeoutMs)
@@ -785,9 +747,8 @@ object SourceResolver {
                 null
             }
 
-            val (sourceWinner, mornyeRaw, backupRaw, extRaw) = listOf(
+            val (sourceWinner, backupRaw, extRaw) = listOf(
                 sourceWinnerDeferred,
-                mornyeDeferred,
                 backupDeferred,
                 extensionDeferred,
             ).map { d ->
@@ -796,10 +757,9 @@ object SourceResolver {
                 }
             }.awaitAll()
 
-            val mornyeUpgrade = mornyeRaw?.takeIf { worthSwapping(it.format, playing) }
             val backup = backupRaw?.takeIf { worthSwapping(it.format, playing) }
             val extStream = extRaw?.takeIf { worthSwapping(it.format, playing) }
-            val best = listOfNotNull(mornyeUpgrade, sourceWinner, extStream, backup).maxWithOrNull { a, b ->
+            val best = listOfNotNull(sourceWinner, extStream, backup).maxWithOrNull { a, b ->
                 when {
                     isBetter(a.format, b.format) -> 1
                     isBetter(b.format, a.format) -> -1
@@ -873,125 +833,6 @@ object SourceResolver {
             }
         }
     }
-
-    /**
-     * Queries enabled and Ready Mornye extensions strictly in the user's configured Play Order
-     * (top to bottom) when Offline Mode is disabled. Returns the first matching stream mapped
-     * to [SourceStream], or null if all Mornye extensions miss, fail, or are unverified.
-     */
-    suspend fun resolveMornyeAudioStream(
-        target: TrackMatcher.Target,
-        wantsLossless: Boolean,
-        wantsAtmos: Boolean,
-        forDownload: Boolean,
-        timeoutPerExtensionMs: Long = 8_000L,
-        extension: com.music.bitchord.extensions.MornyeInstalledExtension? = null,
-    ): SourceStream? {
-        if (AppSettings.offlineModeEnabled.value || target.title.isBlank() || target.isVideo) return null
-        if (extension == null && MornyeExtensionManager.readyPlayableExtensions().isEmpty()) return null
-        val cleanTitle = normalizeMornyeSearchTitle(LosslessAudioProvider.cleanTrackTitle(target.title))
-            .ifBlank { target.title }
-        val cleanArtist = LosslessAudioProvider.primaryArtistName(
-            LosslessAudioProvider.cleanTrackTitle(target.artist),
-        ).ifBlank { target.artist }
-        val resolvedList = MornyeExtensionManager.resolveStreamsForSong(
-            title = cleanTitle,
-            artist = cleanArtist,
-            album = null,
-            durationSec = target.durationSec,
-            isrc = target.isrc,
-            wantsLossless = wantsLossless,
-            wantsAtmos = wantsAtmos,
-            forDownload = forDownload,
-            timeoutPerExtensionMs = timeoutPerExtensionMs,
-            extension = extension,
-        )
-        val mapped = resolvedList.mapNotNull { mapMornyeResolvedStream(target, it) }
-        return mapped.maxWithOrNull { a, b ->
-            when {
-                isBetter(a.format, b.format) -> 1
-                isBetter(b.format, a.format) -> -1
-                else -> 0
-            }
-        }
-    }
-
-    fun mapMornyeResolvedStream(
-        target: TrackMatcher.Target,
-        resolved: com.music.bitchord.extensions.MornyeResolvedStream,
-    ): SourceStream? {
-        val targetDur = target.durationSec
-        val streamDur = resolved.durationSec
-        if (targetDur != null && streamDur != null && kotlin.math.abs(targetDur - streamDur) > lengthToleranceSec()) {
-            TrackLog.d(
-                TAG,
-                "Mornye ${resolved.extensionName} duration mismatch (${streamDur}s vs ${targetDur}s); falling through",
-            )
-            return null
-        }
-
-        val playbackUrl = resolved.localFilePath
-            ?.takeIf { File(it).isFile }
-            ?.let { File(it).toURI().toString() }
-            ?: resolved.url
-        if (playbackUrl.isBlank()) return null
-
-        val rawCodec = resolved.codec?.lowercase(java.util.Locale.ROOT).orEmpty()
-        val codec = when {
-            resolved.isAtmos -> "dolby-atmos"
-            resolved.isLossless -> rawCodec.takeIf {
-                it in setOf("flac", "alac", "wav", "aiff", "ape", "wv", "dsf", "dff")
-            } ?: "flac"
-            rawCodec.isNotBlank() -> rawCodec
-            else -> "aac"
-        }
-        val stream = SourceStream(
-            url = playbackUrl,
-            format = StreamFormat(
-                codec = codec,
-                kbps = resolved.bitrateKbps,
-                sampleRateHz = resolved.sampleRateHz,
-                bitDepth = resolved.bitDepth ?: if (resolved.isLossless && codec in setOf("flac", "alac")) 16 else null,
-            ),
-            headers = resolved.headers,
-            durationSec = streamDur ?: targetDur,
-            sourceConfigId = "mornye:${resolved.extensionId}",
-            sourceName = resolved.extensionName,
-        )
-        if (stream.format.isLossless == true || stream.format.isDolbyAtmos) {
-            rememberUMtifyStream(target.title, target.artist, stream)
-        }
-        rememberMornyeFormat(target, stream)
-        return stream
-    }
-
-    private val mornyeFormatCache = android.util.LruCache<String, List<SourceStream>>(128)
-
-    private fun mornyeCacheKey(target: TrackMatcher.Target): String {
-        val t = normalizeMornyeSearchTitle(target.title).lowercase(java.util.Locale.ROOT).trim()
-        val a = LosslessAudioProvider.primaryArtistName(target.artist).lowercase(java.util.Locale.ROOT).trim()
-        return "$t|$a"
-    }
-
-    fun getCachedMornyeFormats(target: TrackMatcher.Target): List<SourceStream> {
-        val key = mornyeCacheKey(target)
-        return synchronized(mornyeFormatCache) { mornyeFormatCache.get(key).orEmpty() }
-    }
-
-    private fun rememberMornyeFormat(target: TrackMatcher.Target, stream: SourceStream) {
-        val key = mornyeCacheKey(target)
-        synchronized(mornyeFormatCache) {
-            val prev = mornyeFormatCache.get(key).orEmpty()
-            val updated = (listOf(stream) + prev.filterNot { it.sourceConfigId == stream.sourceConfigId && it.url == stream.url })
-            mornyeFormatCache.put(key, updated)
-        }
-    }
-
-    private fun normalizeMornyeSearchTitle(raw: String): String =
-        raw.replace(Regex("\\s*[(\\[]\\s*(?:from|original motion picture soundtrack|ost|feat\\.?|ft\\.?)[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\s+-\\s+From\\s+\".*?\"$", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\s{2,}"), " ")
-            .trim()
 
     /**
      * The copy of a track about to be downloaded that is worth keeping over
@@ -1085,22 +926,6 @@ object SourceResolver {
             // has. JioSaavn's 320 is not a better answer to it, it is the wrong
             // answer to it. YouTube's ladder is the only one that can be capped.
             is StreamRequest.Capped -> return@coroutineScope null
-        }
-        if (!AppSettings.offlineModeEnabled.value && MornyeExtensionManager.readyPlayableExtensions().isNotEmpty()) {
-            val mornyeStream = resolveMornyeAudioStream(
-                target = target,
-                wantsLossless = wantsLossless,
-                wantsAtmos = AppSettings.dolbyAtmos.value,
-                forDownload = true,
-                timeoutPerExtensionMs = 10_000L,
-            )
-            if (mornyeStream != null) {
-                TrackLog.d(
-                    TAG,
-                    "download: '${target.title}' from ${mornyeStream.sourceName ?: "Mornye"} at ${mornyeStream.format.summary}",
-                )
-                return@coroutineScope mornyeStream
-            }
         }
         // [SourceRegistry.active] rather than the playback list: a download is
         // not budgeted by the connection's streaming ceiling. What it keeps is
@@ -1290,8 +1115,7 @@ object SourceResolver {
      * playback source (UMtify, JioSaavn, SoundCloud, custom addon) is active.
      */
     fun canSubstituteForYouTube(): Boolean =
-        (!AppSettings.offlineModeEnabled.value && MornyeExtensionManager.readyPlayableExtensions().isNotEmpty()) ||
-            AppSettings.hasAnyBuiltInLossless() ||
+        AppSettings.hasAnyBuiltInLossless() ||
             SoundCloudProvider.isEnabled ||
             SourceRegistry.activeForPlayback().any { it.kind != SourceKind.YOUTUBE }
 

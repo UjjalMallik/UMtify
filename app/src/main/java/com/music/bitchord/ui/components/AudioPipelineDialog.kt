@@ -1,12 +1,17 @@
 package com.music.bitchord.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.media.AudioFormat
 import android.provider.Settings
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,8 +31,12 @@ import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,6 +78,7 @@ import com.music.bitchord.playback.dsd.DsdFilter
 import com.music.bitchord.playback.dsd.DsdFormat
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -109,6 +119,8 @@ private fun bitExactVerdict(
     loudnessActive: Boolean,
     eqActive: Boolean,
     spatialActive: Boolean,
+    gainActive: Boolean,
+    resamplerPassthrough: Boolean,
 ): String = when {
     // Not a fault to fix: there is no DSD output path (native DSD or DoP)
     // here, so the PCM conversion is a deviation every DSD track carries,
@@ -117,7 +129,9 @@ private fun bitExactVerdict(
     loudnessActive -> "No — loudness normalization"
     eqActive -> "No — equalizer"
     spatialActive -> "No — spatial audio"
-    outputExact -> "Yes${outputExactDetail?.let { " ($it)" }.orEmpty()}"
+    gainActive -> "No — gain active"
+    !resamplerPassthrough -> "No — resampled"
+    outputExact -> "Yes (Float32 → Float32)"
     else -> "No — ${outputExactDetail ?: "converted downstream"}"
 }
 
@@ -147,6 +161,7 @@ fun AudioPipelineDialog(
     val eqEnabled by AppSettings.equalizerEnabled.collectAsStateWithLifecycle()
     val eqPreset by AppSettings.equalizerPreset.collectAsStateWithLifecycle()
     val spatialAudio by AppSettings.spatialAudio.collectAsStateWithLifecycle()
+    val surround3d by AppSettings.surround3d.collectAsStateWithLifecycle()
     val loudnessNormalization by AppSettings.loudnessNormalization.collectAsStateWithLifecycle()
     val bitPerfectMode by AppSettings.bitPerfectMode.collectAsStateWithLifecycle()
     val studioMasterClarity by AppSettings.studioMasterClarity.collectAsStateWithLifecycle()
@@ -220,6 +235,16 @@ fun AudioPipelineDialog(
         doneLabel = stringResource(R.string.done),
         onDismiss = onDismiss,
         modifier = modifier,
+        fullHeight = true,
+        badgeText = when {
+            !bitPerfectMode && (
+                loudnessNormalization || eqEnabled || spatialAudio ||
+                    surround3d || studioMasterClarity
+            ) -> "DSP ACTIVE"
+            nerdStats?.isHiRes == true -> "HI-RES"
+            nerdStats?.isLossless == true -> "LOSSLESS"
+            else -> null
+        },
     ) {
         // The signal flow redraws every frame while playing. On its own
         // layer, each frame re-records just these lines rather than every
@@ -238,6 +263,11 @@ fun AudioPipelineDialog(
                 .onGloballyPositioned { columnCoordinates = it },
         ) {
             // 1. Track Info Stage
+            val trackTitle = nerdStats?.trackTitle?.takeIf { it.isNotBlank() }
+            val trackArtist = nerdStats?.trackArtist?.takeIf { it.isNotBlank() }
+            if (trackTitle != null || trackArtist != null) {
+                PipelineTrackCard(trackTitle.orEmpty(), trackArtist.orEmpty())
+            }
             val sourceName = nerdStats?.sourceName ?: "—"
             // DSD is the one source whose own rate is not the rate the
             // rest of the pipeline runs at: DsdExtractor hands the
@@ -284,6 +314,27 @@ fun AudioPipelineDialog(
                 PipelineRow(stringResource(R.string.pipeline_bitrate), bitrate)
                 PipelineRow(stringResource(R.string.pipeline_pcm_data_rate), pcmDataRate)
                 PipelineRow(stringResource(R.string.pipeline_channels), channels)
+                nerdStats?.fileSizeBytes?.takeIf { it > 0L }?.let {
+                    PipelineRow("File Size", formatFileSize(it))
+                }
+                nerdStats?.locationUri?.takeIf { it.isNotBlank() }?.let { uri ->
+                    PipelineRow("Location", uri)
+                    IconButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("Audio location", uri))
+                            android.widget.Toast.makeText(context, "Location copied", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy location",
+                            tint = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
             }
 
             // 2. Decoder Stage
@@ -429,8 +480,11 @@ fun AudioPipelineDialog(
                         outputExact = outputStatus.outputExact,
                         outputExactDetail = outputStatus.outputExactDetail,
                         loudnessActive = !bitPerfectMode && loudnessNormalization && outputStatus.loudnessGainDb != null,
-                        eqActive = !bitPerfectMode && eqEnabled,
-                        spatialActive = !bitPerfectMode && spatialAudio,
+                        eqActive = !bitPerfectMode && (eqEnabled || studioMasterClarity),
+                        spatialActive = !bitPerfectMode && (spatialAudio || surround3d),
+                        gainActive = !bitPerfectMode && loudnessNormalization &&
+                            outputStatus.loudnessGainDb != null,
+                        resamplerPassthrough = isPassthrough,
                     ),
                 )
             }
@@ -465,6 +519,18 @@ fun AudioPipelineDialog(
                 PipelineRow(stringResource(R.string.pipeline_device_name), deviceName)
                 PipelineRow("Route", outputStatus.routeKind.name)
                 PipelineRow("Transport", outputStatus.transportType.label)
+                val hiFiModeText = when {
+                    outputStatus.directPlaybackActual &&
+                        outputStatus.directSupport?.isOffloadSupported == true ->
+                        "Hardware Offload"
+                    outputStatus.directPlaybackActual ->
+                        "Supported on Device · Direct"
+                    outputStatus.directPlaybackSupported ->
+                        "Supported on Device · Framework Mixed"
+                    else ->
+                        "Framework Mixed"
+                }
+                PipelineRow("Hi-Fi Mode", hiFiModeText)
 
                 val directStatusText = when {
                     outputStatus.transportType == com.music.bitchord.playback.audio.TransportType.DIRECT_USB ->
@@ -766,6 +832,58 @@ private fun calculateStageActivation(
     return (raw * absorption * flowAlpha).coerceIn(0f, 1f)
 }
 
+@Composable
+private fun PipelineTrackCard(title: String, artist: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .background(
+                Color.White.copy(alpha = 0.07f),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.MusicNote,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.82f),
+            modifier = Modifier.size(28.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title.ifBlank { "Now Playing" },
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.W600),
+                color = Color.White,
+                maxLines = 1,
+            )
+            if (artist.isNotBlank()) {
+                Text(
+                    text = artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.68f),
+                    maxLines = 1,
+                )
+            }
+        }
+        Icon(
+            imageVector = Icons.Rounded.Waves,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.48f),
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+private fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return "—"
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1.0) "%.1f MB".format(Locale.ROOT, mb)
+    else "%.0f KB".format(Locale.ROOT, bytes / 1024.0)
+}
+
 /** One pipeline stage: an icon, its title, and the label/value rows under it. */
 @Composable
 private fun PipelineSection(
@@ -778,6 +896,17 @@ private fun PipelineSection(
     content: @Composable () -> Unit,
 ) {
     var iconCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val entrance = remember { Animatable(0f) }
+    LaunchedEffect(stageIndex) {
+        delay(stageIndex * 70L)
+        entrance.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessLow,
+            ),
+        )
+    }
 
     fun reportCenter(child: LayoutCoordinates?, parent: LayoutCoordinates?) {
         if (child == null || parent == null || !child.isAttached || !parent.isAttached) return
@@ -796,7 +925,11 @@ private fun PipelineSection(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 14.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+            .padding(start = 14.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
+            .graphicsLayer {
+                alpha = entrance.value
+                translationY = (1f - entrance.value) * 18.dp.toPx()
+            },
     ) {
         // Left Column: Dedicated Icon / Signal Node lane (icon size strictly preserved at 15dp)
         Box(
