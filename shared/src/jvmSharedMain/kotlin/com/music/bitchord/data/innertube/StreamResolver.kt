@@ -520,7 +520,7 @@ object StreamResolver {
                         "(${found.kbps}kbps); trying a lower-rung client",
                 )
                 skip += found.profileId
-                continue
+                return@repeat
             }
             val verdict = timed("$videoId InnerTubeX ${found.profileId} probe") { probe(found.url) }
             if (verdict == Probe.OK) {
