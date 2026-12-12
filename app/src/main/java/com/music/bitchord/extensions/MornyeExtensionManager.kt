@@ -191,14 +191,11 @@ object MornyeExtensionManager {
                     out.write(buf, 0, n)
                     if (out.size() > MornyePackageParser.MAX_PACKAGE_BYTES) {
                         throw IllegalArgumentException("Package exceeds 32 MB")
-
-import kotlinx.coroutines.awaitAll
                     }
                 }
                 out.toByteArray()
             } ?: throw IllegalStateException("Could not open selected package file")
 
-import kotlinx.coroutines.awaitAll
             val unpacked = MornyePackageParser.read(bytes)
             installUnpacked(unpacked, repositoryId = null, iconUrl = null)
         }
