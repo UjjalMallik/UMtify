@@ -1944,8 +1944,11 @@ class MornyeQuickJsRuntime(
             options.firstOrNull { it.isSpatial }?.let { return it.id }
         }
         val configured = settings.str("downloadQuality")
-        if (!configured.isNullOrBlank() && options.any { it.id == configured && (!it.isSpatial || wantsAtmos) }) {
-            return configured
+        if (!configured.isNullOrBlank()) {
+            val mapped = providerQualityAlias(configured)
+            if (options.any { it.id.equals(mapped, ignoreCase = true) && (!it.isSpatial || wantsAtmos) }) {
+                return mapped
+            }
         }
         val stereo = options.filterNot { it.isSpatial }
         if (wantsLossless) {
@@ -1956,6 +1959,49 @@ class MornyeQuickJsRuntime(
             stereo.firstOrNull { !it.isLossless }?.let { return it.id }
         }
         return stereo.firstOrNull()?.id ?: options.first().id
+    }
+
+    private fun providerQualityAlias(raw: String): String {
+        val value = raw.trim().uppercase(Locale.ROOT)
+        val provider = manifest.providerKey.lowercase(Locale.ROOT)
+        return when {
+            "apple" in provider -> when (value) {
+                "ALAC", "FLAC", "LOSSLESS", "HI_RES", "HI_RES_LOSSLESS" -> "ALAC_LOSSLESS"
+                "ATMOS", "DOLBY", "DOLBY_ATMOS" -> "DOLBY_ATMOS"
+                "AC3", "AC-3", "DOLBY_DIGITAL" -> "DOLBY_DIGITAL"
+                "AAC", "HIGH", "LOSSY", "AAC_256" -> "AAC_256"
+                else -> value
+            }
+            "qobuz" in provider -> when (value) {
+                "27", "HI_RES_MAX", "HI_RES_LOSSLESS", "MAX" -> "HI_RES_LOSSLESS"
+                "7", "HI_RES", "24_BIT" -> "HI_RES"
+                "6", "LOSSLESS", "CD", "FLAC" -> "LOSSLESS"
+                else -> value
+            }
+            "tidal" in provider -> when (value) {
+                "HI_RES", "FLAC", "HI_RES_FLAC" -> "HI_RES_LOSSLESS"
+                "LOSSLESS", "CD" -> "LOSSLESS"
+                "HIGH", "LOW", "DOLBY_ATMOS" -> value
+                else -> value
+            }
+            "jiosaavn" in provider -> when (value) {
+                "320", "320KBPS" -> "AAC_320"
+                "160", "160KBPS" -> "AAC_160"
+                "96", "96KBPS" -> "AAC_96"
+                "48", "48KBPS" -> "AAC_48"
+                "12", "12KBPS" -> "AAC_12"
+                else -> value
+            }
+            "soundcloud" in provider -> "aac_160"
+            provider.startsWith("amazon") -> when (value) {
+                "BEST", "ULTRA_HD", "HD", "LOSSLESS", "FLAC", "HI_RES", "HI_RES_LOSSLESS" -> "best"
+                "OPUS", "HIGH" -> "opus"
+                "EAC3", "DOLBY_DIGITAL_PLUS" -> "eac3"
+                "AC4", "DOLBY_ATMOS" -> "ac4"
+                else -> value
+            }
+            else -> value
+        }
     }
 
     private fun buildQualityCandidates(chosenQuality: String, wantsLossless: Boolean, settings: JsonObject): List<String> {
@@ -1971,11 +2017,39 @@ class MornyeQuickJsRuntime(
             settings.str("streamQuality"),
         ).filter { it.isNotBlank() }
         val providerFallbacks = when {
-            "apple" in provider -> listOf("alac", "aac", "HI_RES", "LOSSLESS", "STANDARD", "HI_RES_LOSSLESS", "HIGH")
-            "qobuz" in provider -> listOf("27", "7", "6", "5", "HI_RES_LOSSLESS", "LOSSLESS", "FLAC", "MP3")
-            "soundcloud" in provider -> listOf("HIGH", "STANDARD", "MP3", "OPUS", "AAC", "320", "128", "LOSSLESS")
-            provider.startsWith("amazon") -> listOf("ULTRA_HD", "HD", "LOSSLESS", "FLAC", "STANDARD", "HI_RES_LOSSLESS", "HIGH")
-            else -> listOf("HI_RES_LOSSLESS", "LOSSLESS", "FLAC", "flac", "lossless", "HIGH")
+            "apple" in provider -> listOf(
+                "ALAC_LOSSLESS",
+                "DOLBY_ATMOS",
+                "DOLBY_DIGITAL",
+                "AAC_256",
+                "ALAC",
+                "AAC",
+            )
+            "qobuz" in provider -> listOf(
+                "HI_RES_LOSSLESS",
+                "HI_RES",
+                "LOSSLESS",
+                "27",
+                "7",
+                "6",
+            )
+            "tidal" in provider -> listOf(
+                "HI_RES_LOSSLESS",
+                "LOSSLESS",
+                "HIGH",
+                "LOW",
+                "DOLBY_ATMOS",
+            )
+            "soundcloud" in provider -> listOf("aac_160", "AAC_160", "HIGH", "STANDARD")
+            "jiosaavn" in provider -> listOf(
+                "AAC_320",
+                "AAC_160",
+                "AAC_96",
+                "AAC_48",
+                "AAC_12",
+            )
+            provider.startsWith("amazon") -> listOf("best", "opus", "eac3", "ac4")
+            else -> listOf("HI_RES_LOSSLESS", "LOSSLESS", "FLAC", "HIGH")
         }
         return (listOf(chosenQuality) + configuredIds + manifestIds + providerFallbacks)
             .filter { it.isNotBlank() }
@@ -2177,6 +2251,9 @@ class MornyeQuickJsRuntime(
       remove: key => call('storage.remove',[String(key)]).success,
       clear: () => call('storage.clear').success,
     };
+    globalThis.storage.getItem = globalThis.storage.get;
+    globalThis.storage.setItem = globalThis.storage.set;
+    globalThis.storage.removeItem = globalThis.storage.remove;
     globalThis.credentials = {
       get: (key,fallback) => { const r=call('credentials.get',[String(key)]); return r.found ? r.value : fallback; },
       store: (key,value) => call('credentials.set',[String(key),parse(goJSON(value))]),
@@ -2201,11 +2278,15 @@ class MornyeQuickJsRuntime(
     const hdrObj = Object.assign({}, lowerHeaders);
     Object.defineProperty(hdrObj, 'get', { value: k => { const lk = String(k).toLowerCase(); return lk in lowerHeaders ? lowerHeaders[lk] : null; }, enumerable: false });
     Object.defineProperty(hdrObj, 'has', { value: k => String(k).toLowerCase() in lowerHeaders, enumerable: false });
+    Object.defineProperty(hdrObj, 'entries', { value: () => Object.entries(lowerHeaders), enumerable: false });
+    Object.defineProperty(hdrObj, 'forEach', { value: fn => Object.entries(lowerHeaders).forEach(([k,v]) => fn(v,k,hdrObj)), enumerable: false });
     r.headers = hdrObj;
     if (!asFetch) return r;
-    r.text = () => r.body;
-    r.json = () => { try { return parse(r.body); } catch { return null; } };
+    r.bodyUsed = false;
+    r.text = () => { r.bodyUsed = true; return r.body; };
+    r.json = () => { r.bodyUsed = true; try { return parse(r.body); } catch (e) { throw Error('Invalid JSON response: ' + e.message); } };
     r.arrayBuffer = () => call('decodeBase64Bytes',[r.binary || '']);
+    r.clone = () => Object.assign({}, r, { bodyUsed:false });
     return r;
   }
   if (config.permissions && config.permissions.network && config.permissions.network.length) {
@@ -2216,6 +2297,9 @@ class MornyeQuickJsRuntime(
       request:(url,opts={})=>request(url,opts.method || 'GET',opts.body,opts.headers),
       clearCookies:()=>call('http.clearCookies'),
     };
+    globalThis.httpGet=(url,headers)=>globalThis.http.get(url,headers);
+    globalThis.httpPost=(url,body,headers)=>globalThis.http.post(url,body,headers);
+    globalThis.httpRequest=(url,opts={})=>globalThis.http.request(url,opts);
     globalThis.fetch = (url,opts={})=>request(url,opts.method || 'GET',opts.body,opts.headers,true);
     globalThis.auth = {};
     for (const name of ['openAuthUrl','getAuthCode','setAuthCode','getTokens','isAuthenticated','clearAuth','getPKCE','startOAuthWithPKCE','exchangeCodeWithPKCE']) auth[name]=(...args)=>call('auth.'+name,args);
@@ -2251,7 +2335,12 @@ class MornyeQuickJsRuntime(
     this.getAll=k=>entries.filter(e=>e[0]===String(k)).map(e=>e[1]);this.has=k=>entries.some(e=>e[0]===String(k));
     this.append=(k,v)=>{entries.push([String(k),String(v)]);changed();};
     this.delete=k=>{for(let i=entries.length-1;i>=0;i--)if(entries[i][0]===String(k))entries.splice(i,1);changed();};
-    this.set=(k,v)=>{for(let i=entries.length-1;i>=0;i--)if(entries[i][0]===String(k))entries.splice(i,1);entries.push([String(k),String(v)]);changed();};this.toString=()=>call('url.encode',[entries]);
+    this.set=(k,v)=>{for(let i=entries.length-1;i>=0;i--)if(entries[i][0]===String(k))entries.splice(i,1);entries.push([String(k),String(v)]);changed();};
+    this.entries=()=>entries.map(e=>[e[0],e[1]]);
+    this.forEach=fn=>entries.forEach(e=>fn(e[1],e[0],this));
+    this.keys=()=>entries.map(e=>e[0]);
+    this.values=()=>entries.map(e=>e[1]);
+    this.toString=()=>call('url.encode',[entries]);
   };
   return {
     registered:()=>!!extension && typeof extension==='object',

@@ -427,6 +427,10 @@ object MornyeExtensionManager {
             return@withContext Result.failure(IllegalStateException("JS load error: ${err.message ?: "unknown"}"))
         }
         val (searchFn, searchArgs) = when {
+            "searchTracks" in rt.exportedMethods -> "searchTracks" to listOf(
+                JsonPrimitive("Daft Punk Get Lucky"),
+                JsonPrimitive(10),
+            )
             "customSearch" in rt.exportedMethods -> "customSearch" to listOf(
                 JsonPrimitive("Daft Punk Get Lucky"),
             )
@@ -438,10 +442,6 @@ object MornyeExtensionManager {
                     put("duration", 248)
                     put("duration_ms", 248_000)
                 },
-            )
-            "searchTracks" in rt.exportedMethods -> "searchTracks" to listOf(
-                JsonPrimitive("Daft Punk Get Lucky"),
-                JsonPrimitive(10),
             )
             "search" in rt.exportedMethods -> "search" to listOf(
                 JsonPrimitive("Daft Punk Get Lucky"),
