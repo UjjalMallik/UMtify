@@ -973,6 +973,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val previous = likeStatusOf(videoId)
         if (previous == status) return
         LikeState.set(videoId, status)
+        if (status == LikeStatus.LIKE) {
+            com.music.bitchord.data.stats.UserTasteEngine.recordExplicitEngagement(videoId)
+        }
         if (!_signedIn.value) {
             if (status != LikeStatus.LIKE) dropFromLikedLists(videoId)
             return
@@ -1349,6 +1352,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (known?.any { it.videoId == song.videoId } == true) return AddOutcome.ALREADY_THERE
         return YtMusicRepository.addToPlaylist(playlist.playlistId, listOf(song.videoId)).fold(
             onSuccess = { added ->
+                com.music.bitchord.data.stats.UserTasteEngine.recordExplicitEngagement(song)
                 libraryStale = true
                 // The playlist's page may be open behind the picker — it is
                 // reachable from a row's own menu on it — so the track goes
@@ -1420,11 +1424,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         privacy: PlaylistPrivacy,
         videoIds: List<String>,
         songs: List<Song> = emptyList(),
+        localId: String? = null,
         /** [savedLocally] is true when the playlist went to this device, not YouTube Music. */
         onResult: ((browseId: String?, title: String, savedLocally: Boolean) -> Unit)? = null,
     ) {
         val name = title.trim().ifBlank { text(R.string.new_playlist) }
         viewModelScope.launch {
+            songs.forEach {
+                com.music.bitchord.data.stats.UserTasteEngine.recordExplicitEngagement(it)
+            }
             if (authStore.isSignedIn) {
                 val initialBatch = videoIds.take(50)
                 YtMusicRepository.createPlaylist(
@@ -1462,12 +1470,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         onResult?.invoke(created.browseId, created.title, false)
                     },
                     onFailure = {
-                        val local = com.music.bitchord.data.spotify.LocalPlaylistStore.savePlaylist(name, songs)
+                        val local = localId?.let {
+                            com.music.bitchord.data.spotify.LocalPlaylistStore.upsertPlaylist(it, name, songs)
+                        } ?: com.music.bitchord.data.spotify.LocalPlaylistStore.savePlaylist(name, songs)
                         onResult?.invoke(local.browseId, local.title, true)
                     },
                 )
             } else {
-                val local = com.music.bitchord.data.spotify.LocalPlaylistStore.savePlaylist(name, songs)
+                val local = localId?.let {
+                    com.music.bitchord.data.spotify.LocalPlaylistStore.upsertPlaylist(it, name, songs)
+                } ?: com.music.bitchord.data.spotify.LocalPlaylistStore.savePlaylist(name, songs)
                 onResult?.invoke(local.browseId, local.title, true)
             }
         }
@@ -1780,6 +1792,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        viewModelScope.launch {
+            com.music.bitchord.data.stats.UserTasteEngine.becauseYouPlayTrigger
+                .drop(1)
+                .collect {
+                    refreshBecauseYouPlayShelf()
+                }
+        }
         startSearchPipeline()
         startSuggestPipeline()
         startTypeaheadMediaPipeline()

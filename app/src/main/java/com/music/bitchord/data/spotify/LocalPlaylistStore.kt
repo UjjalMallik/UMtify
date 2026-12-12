@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 data class LocalPlaylist(
     val id: String,
@@ -79,6 +80,52 @@ object LocalPlaylistStore {
         _playlists.value = updated
         persist(updated)
         return playlist
+    }
+
+    fun upsertPlaylist(id: String, title: String, songs: List<Song>): LocalPlaylist {
+        val cleanId = id.removePrefix("local:playlist:").removePrefix("VL")
+        val playlist = LocalPlaylist(
+            id = cleanId,
+            title = title,
+            songs = deduplicate(songs),
+        )
+        val updated = listOf(playlist) + _playlists.value.filterNot {
+            it.id == cleanId || it.browseId == id
+        }
+        _playlists.value = updated
+        persist(updated)
+        return playlist
+    }
+
+    fun upsertPlaylistBatch(id: String, title: String, songs: List<Song>): LocalPlaylist {
+        val cleanId = id.removePrefix("local:playlist:").removePrefix("VL")
+        val existing = _playlists.value.firstOrNull {
+            it.id == cleanId || it.browseId == id
+        }
+        val playlist = LocalPlaylist(
+            id = cleanId,
+            title = title,
+            songs = deduplicate((existing?.songs.orEmpty() + songs)),
+        )
+        val updated = listOf(playlist) + _playlists.value.filterNot {
+            it.id == cleanId || it.browseId == id
+        }
+        _playlists.value = updated
+        persist(updated)
+        return playlist
+    }
+
+    private fun deduplicate(songs: List<Song>): List<Song> {
+        val seenIds = mutableSetOf<String>()
+        val seenSignatures = mutableSetOf<String>()
+        return songs.filter { song ->
+            val id = song.videoId.trim()
+            val signature = "${song.title.lowercase(Locale.ROOT).trim()}|" +
+                song.artist.lowercase(Locale.ROOT).trim()
+            val idUnique = id.isBlank() || seenIds.add(id)
+            val signatureUnique = seenSignatures.add(signature)
+            idUnique && signatureUnique
+        }
     }
 
     fun deletePlaylist(id: String) {

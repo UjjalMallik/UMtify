@@ -5118,12 +5118,20 @@ private fun BitChordApp(
             SpotifyImportAlert(
                 hazeState = hazeState,
                 signedIn = signedIn,
-                onImported = { title, privacy, songs ->
+                onBatch = { playlistId, title, songs ->
+                    com.music.bitchord.data.spotify.LocalPlaylistStore.upsertPlaylistBatch(
+                        id = "sp_$playlistId",
+                        title = title,
+                        songs = songs,
+                    )
+                },
+                onImported = { playlistId, title, privacy, songs ->
                     viewModel.createPlaylistWithVideoIds(
                         title,
                         privacy,
                         songs.map { it.videoId },
                         songs,
+                        localId = "sp_$playlistId",
                     ) { browseId, pTitle, savedLocally ->
                         showQueueNotice(
                             context.getString(

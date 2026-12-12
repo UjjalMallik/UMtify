@@ -18,6 +18,7 @@ import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.data.stats.ReplayPeriod
+import com.music.bitchord.data.stats.UserTasteEngine
 import com.music.bitchord.playback.MAX_QUEUED_AUTOPLAY
 import com.music.bitchord.playback.QueueBuilder
 import com.music.bitchord.playback.QueueCoordinator.asQueueEntry
@@ -36,6 +37,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Intelligent music recommendation and AutoPlay radio engine.
@@ -89,7 +91,9 @@ object RecommendationEngine {
         val recentSeeds = mutableListOf(seedSong)
         for (song in existing.asReversed()) {
             if (recentSeeds.size >= 3) break
-            if (recentSeeds.none { QueueBuilder.isSameRecording(it, song) }) {
+            if (UserTasteEngine.isEligibleMixSeed(song) &&
+                recentSeeds.none { QueueBuilder.isSameRecording(it, song) }
+            ) {
                 recentSeeds.add(song)
             }
         }
@@ -153,8 +157,20 @@ object RecommendationEngine {
         }
         val scoredCandidates = scoreAndRankCandidates(filteredCandidates, seedArtists)
 
+        val recentWindow = existing.takeLast(30)
+        val favoriteSeeds = UserTasteEngine.topAffinitySongs(limit * 2)
+            .filter { UserTasteEngine.isEligibleMixSeed(it) }
+            .filter { candidate ->
+                recentWindow.none { QueueBuilder.isSameRecording(it, candidate) }
+            }
+        val favoriteTarget = (limit * 0.35).roundToInt()
+        val favorites = favoriteSeeds.take(favoriteTarget)
+        val favoriteIds = favorites.mapTo(mutableSetOf()) { it.videoId }
+        val discoveries = scoredCandidates.filterNot { it.videoId in favoriteIds }
+        val blendedCandidates = (favorites + discoveries).take(limit)
+
         // 4. Extend queue with artist caps & deduplication
-        val extra = QueueBuilder.extend(existing, scoredCandidates, limit)
+        val extra = QueueBuilder.extend(existing, blendedCandidates, limit)
         if (extra.isEmpty()) return@withContext Result.success(emptyList())
 
         Result.success(extra.map {
@@ -199,6 +215,16 @@ object RecommendationEngine {
                 val artistPlays = songArtists.mapNotNull { playCountsByArtist[it] }.maxOrNull() ?: 0
                 if (artistPlays > 0) {
                     score += min(artistPlays * 3.0, 20.0)
+                }
+
+                score += UserTasteEngine.affinityFor(song) * 2.5
+
+                when (song.sourceQuality?.uppercase(Locale.ROOT)) {
+                    "LOSSLESS" -> score += 12.0
+                    "HIGH" -> score += 6.0
+                }
+                if (com.music.bitchord.extensions.MornyeExtensionManager.readyPlayableExtensions().isNotEmpty()) {
+                    score += 8.0
                 }
 
                 // Skip penalty: heavily downrank tracks skipped within the last 24h (-60)
@@ -285,6 +311,9 @@ object RecommendationEngine {
 
     @Volatile
     private var cachedTopArtistsShelf: HomeShelf? = null
+
+    @Volatile
+    private var cachedTasteShelves: List<HomeShelf> = emptyList()
 
     fun init(context: Context) {
         val dir = File(context.filesDir, "recommendations").apply { mkdirs() }
@@ -416,6 +445,7 @@ object RecommendationEngine {
         if (cachedBridgeShelf != null && System.currentTimeMillis() - cachedBridgeTimestamp < BRIDGE_CACHE_DURATION_MS) {
             cachedBridgeShelf?.let { result.add(it) }
         }
+        result.addAll(cachedTasteShelves)
         return result
     }
 
@@ -425,11 +455,93 @@ object RecommendationEngine {
     ) = withContext(Dispatchers.IO) {
         cachedTimeOfDayShelf = generateTimeOfDayShelf(context)
         cachedTopArtistsShelf = generateTopArtistsShelf(context)
+        cachedTasteShelves = generateTasteShelves(context)
         val needsBridgeUpdate = forceRotateBridge ||
             cachedBridgeShelf == null ||
             (System.currentTimeMillis() - cachedBridgeTimestamp >= BRIDGE_CACHE_DURATION_MS)
         if (needsBridgeUpdate && !AppSettings.isOffline) {
             cachedBridgeShelf = generateLocalToOnlineBridgeShelf(context, forceRotate = forceRotateBridge)
+        }
+    }
+
+    private suspend fun generateTasteShelves(context: Context): List<HomeShelf> {
+        val seeds = UserTasteEngine.topAffinitySongs(8)
+        if (seeds.isEmpty()) return emptyList()
+
+        val seedArtists = seeds.flatMap { QueueBuilder.artistSet(it.artist) }.toSet()
+        val rawCandidates = mutableListOf<Song>()
+        seeds.take(4).forEach { seed ->
+            val id = youtubeSeedFor(seed) ?: return@forEach
+            runCatching {
+                YtMusicRepository.radio(id).getOrNull()
+            }.getOrNull()?.let(rawCandidates::addAll)
+        }
+
+        val distinct = rawCandidates
+            .filter { SongContentFilter.isAllowed(it) && !isRecentlySkipped(it.videoId) }
+            .distinctBy { "${it.title.lowercase(Locale.ROOT)}|${it.artist.lowercase(Locale.ROOT)}" }
+        val ranked = scoreAndRankCandidates(distinct, seedArtists)
+
+        fun toShelfItems(songs: List<Song>): List<ShelfItem> = songs.map { song ->
+            ShelfItem(
+                title = song.title,
+                subtitle = song.artist,
+                thumbnailUrl = song.thumbnailUrl,
+                videoId = song.videoId,
+                browseId = null,
+            )
+        }
+
+        fun diversified(songs: List<Song>, maxPerArtist: Int): List<Song> {
+            val counts = mutableMapOf<String, Int>()
+            return songs.filter { song ->
+                val artist = QueueBuilder.artistSet(song.artist).firstOrNull().orEmpty()
+                    .lowercase(Locale.ROOT)
+                val count = counts.getOrDefault(artist, 0)
+                if (count >= maxPerArtist) false else {
+                    counts[artist] = count + 1
+                    true
+                }
+            }
+        }
+
+        val quickPicks = seeds.take(12)
+        val recommended = diversified(ranked.take(24), maxPerArtist = 2).take(12)
+        val discover = diversified(
+            ranked.filter { candidate ->
+                QueueBuilder.artistSet(candidate.artist).none { it in seedArtists }
+            }.take(32),
+            maxPerArtist = 1,
+        ).take(12)
+
+        return buildList {
+            if (quickPicks.isNotEmpty()) {
+                add(
+                    HomeShelf(
+                        title = "Quick Picks",
+                        subtitle = "Your strongest all-time affinities",
+                        items = toShelfItems(quickPicks),
+                    ),
+                )
+            }
+            if (recommended.isNotEmpty()) {
+                add(
+                    HomeShelf(
+                        title = "Recommended for You",
+                        subtitle = "Ranked from your listening taste",
+                        items = toShelfItems(recommended),
+                    ),
+                )
+            }
+            if (discover.isNotEmpty()) {
+                add(
+                    HomeShelf(
+                        title = "Discover",
+                        subtitle = "Fresh tracks outside your usual artists",
+                        items = toShelfItems(discover),
+                    ),
+                )
+            }
         }
     }
 
@@ -799,7 +911,10 @@ object RecommendationEngine {
                 distinctPool.add(extra)
             }
         }
-        return distinctPool
+        val withoutRecentAnchors = distinctPool.filterNot {
+            UserTasteEngine.isRecentAnchor(it.id, it.title, it.artist)
+        }
+        return withoutRecentAnchors.ifEmpty { distinctPool }
     }
 
     /**
@@ -832,7 +947,7 @@ object RecommendationEngine {
             }
         }
         val seen = HashSet<String>()
-        pool.filter { song ->
+        UserTasteEngine.eligibleMixSeeds(pool).filter { song ->
             song.videoId.isNotBlank() &&
                 SongContentFilter.isAllowed(song) &&
                 seen.add("${song.title.lowercase(Locale.ROOT).trim()}|${song.artist.lowercase(Locale.ROOT).trim()}")
@@ -866,6 +981,7 @@ object RecommendationEngine {
             bridgeSeedIndex % seedPool.size
         }
         val seed = seedPool[activeIndex]
+        UserTasteEngine.recordAnchor(seed.id, seed.title, seed.artist)
 
         val cleanTitle = cleanSearchTerm(seed.title)
         val cleanArtist = cleanSearchTerm(seed.artist)

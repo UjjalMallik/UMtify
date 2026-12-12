@@ -58,7 +58,8 @@ fun SpotifyImportAlert(
     hazeState: HazeState,
     signedIn: Boolean,
     /** Called once the songs are matched; [privacy] is meaningful only when signed in. */
-    onImported: (title: String, privacy: PlaylistPrivacy, songs: List<Song>) -> Unit,
+    onBatch: (playlistId: String, title: String, songs: List<Song>) -> Unit,
+    onImported: (playlistId: String, title: String, privacy: PlaylistPrivacy, songs: List<Song>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -83,11 +84,17 @@ fun SpotifyImportAlert(
         scope.launch {
             try {
                 val (name, tracks) = SpotifyImporter.fetchPlaylistTracks(id)
-                val (songs, missed) = SpotifyImporter.resolveToSongs(tracks) { done, total ->
-                    status = context.getString(R.string.spotify_import_matching, done, total)
-                }
+                val (songs, missed) = SpotifyImporter.resolveToSongs(
+                    tracks = tracks,
+                    onProgress = { done, total ->
+                        status = context.getString(R.string.spotify_import_matching, done, total)
+                    },
+                    onBatch = { batch ->
+                        onBatch(id, name, batch)
+                    },
+                )
                 if (songs.isEmpty()) error(context.getString(R.string.spotify_import_none))
-                onImported(name, privacy, songs)
+                onImported(id, name, privacy, songs)
                 if (missed.isEmpty()) onDismiss() else unmatched = missed
             } catch (e: CancellationException) {
                 throw e

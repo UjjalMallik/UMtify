@@ -155,6 +155,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         // PlaybackService because the Replay page reads it from the UI side and
         // both live in this process — one owner, one directory.
         ListeningStats.init(this)
+        com.music.bitchord.data.stats.UserTasteEngine.init(this)
         com.music.bitchord.playback.smart.RecommendationEngine.init(this)
         // After AppSettings, whose switch decides whether half of it runs.
         ArtistFacts.init(this)
