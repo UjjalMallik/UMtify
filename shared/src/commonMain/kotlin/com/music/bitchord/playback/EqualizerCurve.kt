@@ -90,15 +90,15 @@ class EqCurve(
     val gainsDb: FloatArray,
     val qs: FloatArray,
     /**
-     * Make-up attenuation, always at or below zero: half of however far the
+     * Make-up attenuation, always at or below zero: three quarters of however far the
      * curve's loudest point was pushed up.
      *
-     * Half rather than all of it. Taking the whole boost back assumes the
+     * Three quarters rather than all of it. Taking the whole boost back assumes the
      * music has full-scale content sitting exactly on the boosted frequency,
      * which almost nothing does, and the price of that assumption was every
      * boost reading as "the track got quieter" — a +6 dB bass lift left the
      * bass where it was and turned everything else down 6 dB. The overs the
-     * remaining half lets through are rare and brief, and [PeakLimiter] takes
+     * remaining quarter lets through are rare and brief, and [PeakLimiter] takes
      * them instead.
      */
     val preampDb: Float,
@@ -218,7 +218,7 @@ internal fun sectionGainDb(slot: FilterSlot, gainDb: Float, q: Float, hz: Float)
 }
 
 /** How much of a curve's peak boost [preampFor] takes back; [PeakLimiter] covers the rest. */
-private const val MAKEUP_FRACTION = 0.5f
+private const val MAKEUP_FRACTION = 0.75f
 
 /** Enough to find the peak of a curve this smooth without wasting time on it. */
 private const val RESPONSE_POINTS = 96

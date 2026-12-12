@@ -621,6 +621,7 @@ class PlaybackService : MediaLibraryService() {
      * a running renderer. Moving the setting therefore rebuilds both players.
      */
     private var configuredFloatOutput = false
+    private var configuredOffloadEnabled = false
     private var outputReconfigureJob: Job? = null
 
     /**
@@ -2253,12 +2254,15 @@ class PlaybackService : MediaLibraryService() {
         // well would not override that — OkHttpDataSource *appends* the
         // factory's agent after the request's, and the fetch would go out
         // carrying two contradictory User-Agent headers.
-        // Fast-fail media HTTP client derived from Http.client: shares warm HTTP/2 connection pool,
-        // DNS/IP family binding (required by googlevideo) and WebDAV auth, with crisp 5s connect / 8s read timeouts.
+        // Media HTTP client derived from Http.client: shares warm HTTP/2 connection pool,
+        // DNS/IP family binding (required by googlevideo) and WebDAV auth. The longer
+        // read timeout keeps high-bitrate FLAC/ALAC ranges from failing during a
+        // transient mobile-network stall while connect failures stay fast.
         val playbackHttpClient = Http.client.newBuilder()
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .build()
         val okHttpChunkedFactory = ChunkedDataSource.Factory(
             OkHttpDataSource.Factory(playbackHttpClient),
@@ -3898,6 +3902,8 @@ class PlaybackService : MediaLibraryService() {
         ownsSession: Boolean,
     ): ExoPlayer {
         val trackSelector = DefaultTrackSelector(this).apply {
+            val offloadEnabled = shouldEnableOffload()
+            configuredOffloadEnabled = offloadEnabled
             setParameters(
                 buildUponParameters()
                     .setPreferredAudioMimeTypes("audio/opus", "audio/flac", "audio/mp4")
@@ -3905,7 +3911,15 @@ class PlaybackService : MediaLibraryService() {
                     .clearVideoSizeConstraints()
                     .setAudioOffloadPreferences(
                         TrackSelectionParameters.AudioOffloadPreferences.Builder()
-                            .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+                            .setAudioOffloadMode(
+                                if (offloadEnabled) {
+                                    TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                                } else {
+                                    TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+                                },
+                            )
+                            .setIsGaplessSupportRequired(offloadEnabled)
+                            .setIsSpeedChangeSupportRequired(false)
                             .build()
                     )
             )
@@ -4001,6 +4015,7 @@ class PlaybackService : MediaLibraryService() {
         val shouldAdvertise = activePlayer.playWhenReady &&
             (activePlayer.playbackState == Player.STATE_BUFFERING ||
                 activePlayer.playbackState == Player.STATE_READY) &&
+            AppSettings.surround3d.value &&
             sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0
 
         if (!shouldAdvertise) {
@@ -7395,10 +7410,10 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun farBufferingLoadControl() = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            /* minBufferMs = */ 25_000,
-            /* maxBufferMs = */ 90_000,
-            /* bufferForPlaybackMs = */ 600,
-            /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+            /* minBufferMs = */ 30_000,
+            /* maxBufferMs = */ 120_000,
+            /* bufferForPlaybackMs = */ 1_200,
+            /* bufferForPlaybackAfterRebufferMs = */ 2_500,
         )
         .setPrioritizeTimeOverSizeThresholds(true)
         .setTargetBufferBytes(FAR_BUFFER_BYTES)
@@ -7898,7 +7913,10 @@ class PlaybackService : MediaLibraryService() {
             // Wait for the short transition to settle, then swap the engine.
             while (crossfade?.isTransitioning() == true) delay(50)
             val requestedFloat = shouldEnableFloatOutput()
-            if (requestedFloat == configuredFloatOutput) {
+            val requestedOffload = shouldEnableOffload()
+            if (requestedFloat == configuredFloatOutput &&
+                requestedOffload == configuredOffloadEnabled
+            ) {
                 applyOutputRoute()
             } else {
                 rebuildPlayersForOutput(requestedFloat)
@@ -8027,6 +8045,26 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
+    /**
+     * Audio offload is only safe while the complete path is transparent:
+     * no custom DSP, speed change, silence skipping or crossfade can be active.
+     *
+     * `AUDIO_OFFLOAD_MODE_ENABLED` intentionally allows PCM fallback. The
+     * device can therefore keep the battery-saving hardware path when it
+     * supports the format and automatically fall back to the software mixer
+     * whenever a custom processor or route requires one.
+     */
+    private fun shouldEnableOffload(): Boolean {
+        if (AppSettings.bitPerfectMode.value) return false
+        if (AppSettings.equalizerEnabled.value) return false
+        if (AppSettings.spatialAudio.value || AppSettings.surround3d.value) return false
+        if (AppSettings.loudnessNormalization.value) return false
+        if (AppSettings.studioMasterClarity.value) return false
+        if (AppSettings.skipSilence.value) return false
+        if (AppSettings.crossfadeSeconds.value > 0) return false
+        return AppSettings.playbackSpeed.value == 1f
+    }
+
     /** Runs [body] against both players, in whichever roles they currently hold. */
     private inline fun eachPlayer(body: (ExoPlayer) -> Unit) {
         player?.let(body)
@@ -8084,7 +8122,10 @@ class PlaybackService : MediaLibraryService() {
 
     private fun observeSettings() {
         scope.launch {
-            AppSettings.skipSilence.collect { on -> eachPlayer { it.skipSilenceEnabled = on } }
+            AppSettings.skipSilence.collect { on ->
+                eachPlayer { it.skipSilenceEnabled = on }
+                requestOutputReconfiguration()
+            }
         }
         scope.launch {
             // Flipping Offline Mode on is a promise about what plays next, and a
@@ -8135,8 +8176,10 @@ class PlaybackService : MediaLibraryService() {
             AppSettings.playbackSpeed.collect { speed ->
                 if (AppSettings.bitPerfectMode.value) {
                     eachPlayer { it.setPlaybackSpeed(1.0f) }
+                    requestOutputReconfiguration()
                     return@collect
                 }
+                requestOutputReconfiguration()
                 if (crossfade?.isTransitioning() == true) return@collect
                 crossfade?.applyPlaybackSpeed(speed) ?: eachPlayer { it.setPlaybackSpeed(speed) }
             }
@@ -8156,6 +8199,7 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             AppSettings.studioMasterClarity.collect { enabled ->
                 studioMasterClarity.setEnabled(enabled && !AppSettings.bitPerfectMode.value)
+                requestOutputReconfiguration()
             }
         }
         scope.launch {
@@ -8165,7 +8209,10 @@ class PlaybackService : MediaLibraryService() {
             // [applySpatialAudioEnabled].
             combine(AppSettings.spatialAudio, AppSettings.dolbyAtmos) { spatial, atmos ->
                 spatial to atmos
-            }.collect { applySpatialAudioEnabled() }
+            }.collect {
+                applySpatialAudioEnabled()
+                requestOutputReconfiguration()
+            }
         }
         scope.launch {
             combine(AppSettings.surround3d, AppSettings.surround3dStrength) { on, strength ->
@@ -8173,11 +8220,13 @@ class PlaybackService : MediaLibraryService() {
             }.collect { (on, strength) ->
                 applyNative3dEffectsState(on, strength)
                 applySpatialAudioEnabled()
+                requestOutputReconfiguration()
             }
         }
         scope.launch {
             AppSettings.loudnessNormalization.collect {
                 setupLoudness(player?.currentMediaItem?.mediaId)
+                requestOutputReconfiguration()
             }
         }
         scope.launch {
@@ -8189,7 +8238,10 @@ class PlaybackService : MediaLibraryService() {
             ) { off, onSpeaker -> off && onSpeaker }
                 .distinctUntilChanged()
                 .drop(1)
-                .collect { setupLoudness(player?.currentMediaItem?.mediaId) }
+                .collect {
+                    setupLoudness(player?.currentMediaItem?.mediaId)
+                    requestOutputReconfiguration()
+                }
         }
         scope.launch {
             // Explicit <Any, _>: these flows have mixed element types, and
@@ -8206,7 +8258,15 @@ class PlaybackService : MediaLibraryService() {
                 AppSettings.equalizerFocused,
                 AppSettings.equalizerBalance,
                 AppSettings.equalizerBands,
-            ) { }.collect { applyEqualizer() }
+            ) { }.collect {
+                applyEqualizer()
+                requestOutputReconfiguration()
+            }
+        }
+        scope.launch {
+            AppSettings.crossfadeSeconds.drop(1).collect {
+                requestOutputReconfiguration()
+            }
         }
     }
 
@@ -10467,9 +10527,9 @@ class PlaybackService : MediaLibraryService() {
          */
         const val WIDGET_PROGRESS_MS = 15_000L
 
-        /** Bounds on a track's normalization gain, in millibels: the range the platform LoudnessEnhancer this replaced accepted. */
+        /** Safe normalization gain bounds: never boost above +2 dB. */
         const val MIN_LOUDNESS_GAIN_MB = -1500
-        const val MAX_LOUDNESS_GAIN_MB = 300
+        const val MAX_LOUDNESS_GAIN_MB = 200
 
         /** How long [scheduleLoudnessRetry] waits for a still-resolving figure. */
         const val LOUDNESS_RETRY_MS = 6_000L
@@ -10494,8 +10554,8 @@ class PlaybackService : MediaLibraryService() {
         /** Past any song, so the byte ceiling is what stops loading. */
         const val FAR_BUFFER_MS = 15 * 60 * 1000
 
-        /** ~6 minutes at 160kbps: a whole track, for all but the longest. */
-        const val FAR_BUFFER_BYTES = 24 * 1024 * 1024
+        /** ~27 minutes at 160kbps; enough cushion for lossless bursts and stalls. */
+        const val FAR_BUFFER_BYTES = 32 * 1024 * 1024
 
         /**
          * A short nudge backwards, and no more: this shares the byte ceiling

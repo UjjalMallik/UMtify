@@ -49,7 +49,7 @@ import kotlin.math.tan
  *
  * ## Overs
  *
- * The make-up only takes back half of a boost ([EqCurve.preampDb]), so the
+ * The make-up takes back three quarters of a boost ([EqCurve.preampDb]), so the
  * odd peak can land past full scale. On the float path that is left alone
  * here — a later stage may well turn it back down — and caught at the end of
  * the chain by [LoudnessProcessor]'s limiter, which [isShaping] keeps engaged.

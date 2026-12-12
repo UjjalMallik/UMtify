@@ -513,6 +513,15 @@ object StreamResolver {
                 TrackLog.w(TAG, "InnerTubeX failed for $videoId: ${e.javaClass.simpleName}: ${e.message}")
                 return null
             } ?: return null
+            if (maxKbps != Int.MAX_VALUE && found.kbps > 0 && found.kbps > maxKbps) {
+                TrackLog.w(
+                    TAG,
+                    "InnerTubeX ${found.profileId} exceeded the $maxKbps kbps ceiling " +
+                        "(${found.kbps}kbps); trying a lower-rung client",
+                )
+                skip += found.profileId
+                continue
+            }
             val verdict = timed("$videoId InnerTubeX ${found.profileId} probe") { probe(found.url) }
             if (verdict == Probe.OK) {
                 TrackLog.d(TAG, "resolved $videoId via InnerTubeX ${found.profileId} @ ${found.kbps}kbps")
@@ -545,9 +554,16 @@ object StreamResolver {
         } catch (e: Exception) {
             TrackLog.w(TAG, "asking for $videoId as an upload failed: ${e.javaClass.simpleName}: ${e.message}")
             return null
-        }
-        if (found == null) {
+        } ?: run {
             TrackLog.w(TAG, "no stream for $videoId when asked as an upload")
+            return null
+        }
+        if (maxKbps != Int.MAX_VALUE && found.kbps > 0 && found.kbps > maxKbps) {
+            TrackLog.w(
+                TAG,
+                "InnerTubeX ${found.profileId} upload exceeded the $maxKbps kbps ceiling " +
+                    "(${found.kbps}kbps)",
+            )
             return null
         }
         val verdict = timed("$videoId InnerTubeX ${found.profileId} upload probe") { probe(found.url) }
