@@ -334,9 +334,9 @@ object SpotifyImporter {
             while (pending.containsKey(nextIndex)) {
                 val current = pending.remove(nextIndex)!!
                 current.song?.let { song ->
-                    songs += song
-                    readySongs += song
-                } ?: unmatched += current.track
+                    songs.add(song)
+                    readySongs.add(song)
+                } ?: unmatched.add(current.track)
                 nextIndex++
                 completed++
                 val now = System.currentTimeMillis()
