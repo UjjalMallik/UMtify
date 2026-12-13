@@ -323,6 +323,9 @@ fun HomeScreen(
         cachedHomeShelves = state.data
     }
     val displayShelves = (state as? UiState.Success)?.data ?: cachedHomeShelves
+    val validCategorySongs = remember(categorySongs) {
+        categorySongs.filter { SongContentFilter.isAllowed(it) }
+    }
 
     var visible by remember { mutableStateOf(cachedHomeShelves != null) }
     LaunchedEffect(Unit) {
@@ -391,9 +394,6 @@ fun HomeScreen(
                 }
             }
             if (selectedCategory != HomeMusicCategory.ALL) {
-                val validCategorySongs = remember(categorySongs) {
-                    categorySongs.filter { SongContentFilter.isAllowed(it) }
-                }
                 item(key = "home-category-header", contentType = "category-header") {
                     HomeCategoryFeedHeader(
                         category = selectedCategory,
