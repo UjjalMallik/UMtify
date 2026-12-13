@@ -173,10 +173,6 @@ fun orderHomeShelvesStrictly(
     val timeOfDay = mutableListOf<HomeShelf>()
     val recents = mutableListOf<HomeShelf>()
     val favoriteArtists = mutableListOf<HomeShelf>()
-    val quickPicks = mutableListOf<HomeShelf>()
-    val recommendedForToday = mutableListOf<HomeShelf>()
-    val topMixes = mutableListOf<HomeShelf>()
-    val recommendedStations = mutableListOf<HomeShelf>()
     val discover = mutableListOf<HomeShelf>()
     val popularAlbums = mutableListOf<HomeShelf>()
     val listenAgain = mutableListOf<HomeShelf>()
@@ -195,6 +191,11 @@ fun orderHomeShelvesStrictly(
             titleLower.startsWith("tương tự như") ||
             titleLower == "best of artists" ||
             titleLower.startsWith("this is ") ||
+            titleLower == "quick picks" ||
+            titleLower == "recommended for today" ||
+            titleLower == "your top mixes" ||
+            titleLower == "recommended stations" ||
+            titleLower == "popular radio" ||
             titleLower.contains("local → online") ||
             titleLower.contains("local -> online")
         ) {
@@ -205,10 +206,6 @@ fun orderHomeShelvesStrictly(
             isTimeOfDayShelf(title) -> timeOfDay.add(shelf)
             title.equals(RECENTS_TITLE, ignoreCase = true) || titleLower == "recents" -> recents.add(shelf)
             titleLower == "your favorite artists" || titleLower == "your top artists" || titleLower == "top artists" -> favoriteArtists.add(shelf)
-            titleLower == "quick picks" -> quickPicks.add(shelf)
-            titleLower == "recommended for today" || titleLower == "recommended for you" -> recommendedForToday.add(shelf)
-            titleLower == "your top mixes" -> topMixes.add(shelf)
-            titleLower == "recommended stations" || titleLower == "popular radio" -> recommendedStations.add(shelf)
             titleLower == "discover" -> discover.add(shelf)
             titleLower == "popular albums and singles" || titleLower == "new releases" || titleLower == "albums & singles" || titleLower == "new albums & singles" -> popularAlbums.add(shelf)
             titleLower == "listen again" -> listenAgain.add(shelf)
@@ -236,10 +233,6 @@ fun orderHomeShelvesStrictly(
     return singleTimeOfDay +
         recents +
         favoriteArtists +
-        quickPicks +
-        recommendedForToday +
-        topMixes +
-        recommendedStations +
         discover +
         popularAlbums +
         listenAgain +

@@ -531,6 +531,11 @@ object RecommendationEngine {
             titleLower.startsWith("tương tự như") ||
             titleLower == "best of artists" ||
             titleLower.startsWith("this is ") ||
+            titleLower == "quick picks" ||
+            titleLower == "recommended for today" ||
+            titleLower == "your top mixes" ||
+            titleLower == "recommended stations" ||
+            titleLower == "popular radio" ||
             titleLower.contains("local → online") ||
             titleLower.contains("local -> online")
 
@@ -611,55 +616,18 @@ object RecommendationEngine {
             }
         }
 
-        // 1. Quick picks (8-12 highest-affinity tracks, strictly capped at max 2 per artist)
-        val quickPicksPool = mutableListOf<Song>()
-        quickPicksPool.addAll(seedTracks)
-        if (quickPicksPool.size < 16) {
-            runCatching {
-                ListeningStats.summary(ReplayPeriod.ALL_TIME)?.songs?.map { it.song }.orEmpty()
-            }.getOrDefault(emptyList()).let { quickPicksPool.addAll(it) }
-            quickPicksPool.addAll(AudioCache.cachedSongs().map { it.song })
-        }
-        val cleanQuickPool = deduplicateSongs(quickPicksPool.filter { SongContentFilter.isAllowed(it) && !isRecentlySkipped(it.videoId) })
-        val quickPicks = diversifyByArtist(
-            rotateSongs(cleanQuickPool, tasteSeedRotationOffset),
-            maxPerArtist = 2,
-        ).take(12)
-
-        val quickPickIds = quickPicks.mapTo(HashSet()) { it.videoId }
-        val quickPickSigs = quickPicks.mapTo(HashSet()) { UserTasteEngine.trackSignature(it.title, it.artist) }
-
         if (AppSettings.isOffline || (seedTracks.isEmpty() && topArtistNames.isEmpty())) {
-            return@coroutineScope buildList {
-                if (quickPicks.isNotEmpty()) {
-                    add(
-                        HomeShelf(
-                            title = "Quick picks",
-                            subtitle = "Your top picks right now",
-                            items = quickPicks.toShelfItems(),
-                        ),
-                    )
-                }
-            }
+            return@coroutineScope emptyList()
         }
 
-        // Balance seeds across ALL top artists (max 1 seed per artist for radio so #1 artist never floods)
+        // Balance seeds across ALL top artists for Discover & Popular albums and singles
         val diversifiedSeeds = diversifyByArtist(seedTracks, maxPerArtist = 1)
         val rotatedSeeds = rotateSongs(diversifiedSeeds, tasteSeedRotationOffset)
-        val radioSeeds = rotatedSeeds.take(6).mapNotNull { youtubeSeedFor(it) }.distinct()
+        val radioSeeds = rotatedSeeds.take(4).mapNotNull { youtubeSeedFor(it) }.distinct()
         val radioDeferred = radioSeeds.map { seedId ->
             async { runCatching { YtMusicRepository.radio(seedId).getOrNull().orEmpty() }.getOrDefault(emptyList()) }
         }
         val rotatedArtists = rotateStrings(topArtistNames, tasteSeedRotationOffset)
-        val artistTracksDeferred = rotatedArtists.take(8).map { artist ->
-            async {
-                runCatching {
-                    YtMusicRepository.searchPage(artist, SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
-                        .mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song }
-                        .take(5)
-                }.getOrDefault(emptyList())
-            }
-        }
         val albumsDeferred = rotatedArtists.take(6).map { artist ->
             async {
                 runCatching {
@@ -687,42 +655,13 @@ object RecommendationEngine {
             }.getOrDefault(emptyList())
         }
 
-        val rawCandidates = (radioDeferred.awaitAll().flatten() + artistTracksDeferred.awaitAll().flatten())
+        val rawCandidates = radioDeferred.awaitAll().flatten()
             .filter { SongContentFilter.isAllowed(it) && !isRecentlySkipped(it.videoId) }
         val distinctCandidates = deduplicateSongs(rawCandidates)
         val seedArtistKeys = topArtistNames.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
         val rankedCandidates = scoreAndRankCandidates(distinctCandidates, seedArtistKeys)
 
-        // 2. Your top mixes (max 1 mix per artist, diverse taste clusters)
-        val topMixItems = buildTopMixItems(topArtistNames, quickPicks)
-
-        // 3. Recommended for today (zero overlap with Quick picks, max 2 per artist)
-        val recommendedPool = rankedCandidates.filter { song ->
-            song.videoId !in quickPickIds &&
-                UserTasteEngine.trackSignature(song.title, song.artist) !in quickPickSigs
-        }
-        val recommended = diversifyByArtist(recommendedPool, maxPerArtist = 2).take(12)
-        val recommendedIds = recommended.mapTo(HashSet()) { it.videoId }
-        val recommendedSigs = recommended.mapTo(HashSet()) { UserTasteEngine.trackSignature(it.title, it.artist) }
-
-        // 4. Recommended stations / Popular radio (max 1 station per normalized artist)
-        val seenStationArtists = HashSet<String>()
-        val stationItems = topArtistNames.mapNotNull { artistName ->
-            val key = UserTasteEngine.normalizePrimaryArtist(artistName)
-            if (key.isBlank() || !seenStationArtists.add(key)) return@mapNotNull null
-            val avatar = ArtistAvatarCache.get(key)
-                ?: ArtistFacts.imageFor(key)
-                ?: quickPicks.firstOrNull { UserTasteEngine.normalizePrimaryArtist(it.artist) == key }?.thumbnailUrl
-            ShelfItem(
-                title = "$artistName Radio",
-                subtitle = "Radio • Based on $artistName",
-                thumbnailUrl = avatar,
-                videoId = null,
-                browseId = "$SMART_RADIO_PREFIX$artistName",
-            )
-        }.take(8)
-
-        // 5. Popular albums and singles (max 2 albums per primary artist, round-robin)
+        // Popular albums and singles (max 2 albums per primary artist, round-robin)
         val albumByArtist = albumsDeferred.awaitAll().flatten()
             .distinctBy { it.browseId }
         val albumArtistCounts = HashMap<String, Int>()
@@ -747,7 +686,7 @@ object RecommendationEngine {
             )
         }
 
-        // 6. Discover (strict novelty: exclude history/library/favorites, top 5 artists, and prior shelves)
+        // Discover (strict novelty: exclude history/library/favorites and top 5 artists)
         val knownIds = UserTasteEngine.knownTrackIds()
         val knownSigs = UserTasteEngine.knownTrackSignatures()
         val top5Artists = UserTasteEngine.topNArtistKeys(5)
@@ -759,51 +698,11 @@ object RecommendationEngine {
                     !isRecentlySkipped(song.videoId) &&
                     song.videoId !in knownIds &&
                     sig !in knownSigs &&
-                    song.videoId !in quickPickIds &&
-                    sig !in quickPickSigs &&
-                    song.videoId !in recommendedIds &&
-                    sig !in recommendedSigs &&
                     (primaryArtist.isBlank() || primaryArtist !in top5Artists)
             }
         val discover = diversifyByArtist(deduplicateSongs(discoverRaw), maxPerArtist = 1).take(12)
 
         buildList {
-            if (quickPicks.isNotEmpty()) {
-                add(
-                    HomeShelf(
-                        title = "Quick picks",
-                        subtitle = "Your top picks right now",
-                        items = quickPicks.toShelfItems(),
-                    ),
-                )
-            }
-            if (recommended.isNotEmpty()) {
-                add(
-                    HomeShelf(
-                        title = "Recommended for today",
-                        subtitle = "Matched to your favorite artists & vibe",
-                        items = recommended.toShelfItems(),
-                    ),
-                )
-            }
-            if (topMixItems.isNotEmpty()) {
-                add(
-                    HomeShelf(
-                        title = "Your top mixes",
-                        subtitle = "Made for your taste clusters",
-                        items = topMixItems,
-                    ),
-                )
-            }
-            if (stationItems.isNotEmpty()) {
-                add(
-                    HomeShelf(
-                        title = "Recommended stations",
-                        subtitle = "Endless radio from artists you love",
-                        items = stationItems,
-                    ),
-                )
-            }
             if (discover.isNotEmpty()) {
                 add(
                     HomeShelf(
