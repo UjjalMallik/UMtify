@@ -299,6 +299,12 @@ object RecommendationEngine {
     @Volatile
     private var cachedTasteShelves: List<HomeShelf> = emptyList()
 
+    @Volatile
+    private var timeOfDayRotationOffset: Int = 0
+
+    @Volatile
+    private var tasteSeedRotationOffset: Int = 0
+
     fun init(context: Context) {
         val dir = File(context.filesDir, "recommendations").apply { mkdirs() }
         baseDir = dir
@@ -405,7 +411,14 @@ object RecommendationEngine {
         return result
     }
 
-    suspend fun refreshSmartShelves(context: Context) = withContext(Dispatchers.IO) {
+    suspend fun refreshSmartShelves(
+        context: Context,
+        rotateSeeds: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        if (rotateSeeds) {
+            timeOfDayRotationOffset++
+            tasteSeedRotationOffset++
+        }
         cachedTimeOfDayShelf = generateTimeOfDayShelf(context)
         cachedTopArtistsShelf = generateTopArtistsShelf(context)
         cachedTasteShelves = generateTasteShelves(context)
@@ -413,10 +426,11 @@ object RecommendationEngine {
 
     fun refreshSmartShelvesAsync(
         context: Context,
+        rotateSeeds: Boolean = false,
         onNewShelves: (List<HomeShelf>) -> Unit,
     ) {
         scope.launch {
-            refreshSmartShelves(context)
+            refreshSmartShelves(context, rotateSeeds = rotateSeeds)
             val smart = getSmartShelves()
             withContext(Dispatchers.Main) {
                 onNewShelves(smart)
@@ -515,6 +529,8 @@ object RecommendationEngine {
         titleLower.contains("because you play") ||
             titleLower.startsWith("similar to") ||
             titleLower.startsWith("tương tự như") ||
+            titleLower == "best of artists" ||
+            titleLower.startsWith("this is ") ||
             titleLower.contains("local → online") ||
             titleLower.contains("local -> online")
 
@@ -595,17 +611,20 @@ object RecommendationEngine {
             }
         }
 
-        // 1. Quick picks (8-12 highest-affinity tracks)
+        // 1. Quick picks (8-12 highest-affinity tracks, strictly capped at max 2 per artist)
         val quickPicksPool = mutableListOf<Song>()
         quickPicksPool.addAll(seedTracks)
-        if (quickPicksPool.size < 10) {
+        if (quickPicksPool.size < 16) {
             runCatching {
                 ListeningStats.summary(ReplayPeriod.ALL_TIME)?.songs?.map { it.song }.orEmpty()
             }.getOrDefault(emptyList()).let { quickPicksPool.addAll(it) }
             quickPicksPool.addAll(AudioCache.cachedSongs().map { it.song })
         }
-        val quickPicks = deduplicateSongs(quickPicksPool.filter { SongContentFilter.isAllowed(it) && !isRecentlySkipped(it.videoId) })
-            .take(12)
+        val cleanQuickPool = deduplicateSongs(quickPicksPool.filter { SongContentFilter.isAllowed(it) && !isRecentlySkipped(it.videoId) })
+        val quickPicks = diversifyByArtist(
+            rotateSongs(cleanQuickPool, tasteSeedRotationOffset),
+            maxPerArtist = 2,
+        ).take(12)
 
         val quickPickIds = quickPicks.mapTo(HashSet()) { it.videoId }
         val quickPickSigs = quickPicks.mapTo(HashSet()) { UserTasteEngine.trackSignature(it.title, it.artist) }
@@ -624,28 +643,31 @@ object RecommendationEngine {
             }
         }
 
-        // Fetch multi-seed candidates in parallel from radio + top artist searches + albums
-        val radioSeeds = seedTracks.take(5).mapNotNull { youtubeSeedFor(it) }.distinct()
+        // Balance seeds across ALL top artists (max 1 seed per artist for radio so #1 artist never floods)
+        val diversifiedSeeds = diversifyByArtist(seedTracks, maxPerArtist = 1)
+        val rotatedSeeds = rotateSongs(diversifiedSeeds, tasteSeedRotationOffset)
+        val radioSeeds = rotatedSeeds.take(6).mapNotNull { youtubeSeedFor(it) }.distinct()
         val radioDeferred = radioSeeds.map { seedId ->
             async { runCatching { YtMusicRepository.radio(seedId).getOrNull().orEmpty() }.getOrDefault(emptyList()) }
         }
-        val artistTracksDeferred = topArtistNames.take(5).map { artist ->
+        val rotatedArtists = rotateStrings(topArtistNames, tasteSeedRotationOffset)
+        val artistTracksDeferred = rotatedArtists.take(8).map { artist ->
             async {
                 runCatching {
                     YtMusicRepository.searchPage(artist, SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
                         .mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song }
-                        .take(8)
+                        .take(5)
                 }.getOrDefault(emptyList())
             }
         }
-        val albumsDeferred = topArtistNames.take(4).map { artist ->
+        val albumsDeferred = rotatedArtists.take(6).map { artist ->
             async {
                 runCatching {
                     YtMusicRepository.searchPage(artist, SearchFilter.ALBUMS).getOrNull()?.rows.orEmpty()
                         .filterIsInstance<SearchResult.Browse>()
                         .map { it.item }
                         .filter { it.type == BrowseType.ALBUM }
-                        .take(4)
+                        .take(3)
                 }.getOrDefault(emptyList())
             }
         }
@@ -653,7 +675,7 @@ object RecommendationEngine {
         // Secondary artist seeds for Discover (6th-10th artists or vibe-based search)
         val secondaryArtists = topArtistNames.drop(5).take(4)
         val discoverQuery = when {
-            secondaryArtists.isNotEmpty() -> secondaryArtists.first()
+            secondaryArtists.isNotEmpty() -> secondaryArtists[tasteSeedRotationOffset % secondaryArtists.size]
             "bengali" in UserTasteEngine.topLanguages() -> "indie bengali acoustic songs"
             "hindi" in UserTasteEngine.topLanguages() -> "indie hindi acoustic songs"
             else -> "indie acoustic chill songs"
@@ -671,25 +693,10 @@ object RecommendationEngine {
         val seedArtistKeys = topArtistNames.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
         val rankedCandidates = scoreAndRankCandidates(distinctCandidates, seedArtistKeys)
 
-        // 2. Best of artists ("This Is [Artist]") for top 4-6 artists
-        val thisIsItems = topArtistNames.take(6).map { artistName ->
-            val key = artistName.lowercase(Locale.ROOT)
-            val avatar = ArtistAvatarCache.get(key)
-                ?: ArtistFacts.imageFor(key)
-                ?: quickPicks.firstOrNull { UserTasteEngine.normalizePrimaryArtist(it.artist) == key }?.thumbnailUrl
-            ShelfItem(
-                title = "This Is $artistName",
-                subtitle = "Essential tracks • $artistName",
-                thumbnailUrl = avatar,
-                videoId = null,
-                browseId = "$SMART_THIS_IS_PREFIX$artistName",
-            )
-        }
-
-        // 3. Your top mixes (Taste clusters: Top Artist Mix, Decade Mix, Vibe Mix, Chill Mix)
+        // 2. Your top mixes (max 1 mix per artist, diverse taste clusters)
         val topMixItems = buildTopMixItems(topArtistNames, quickPicks)
 
-        // 4. Recommended for today (zero overlap with Quick picks)
+        // 3. Recommended for today (zero overlap with Quick picks, max 2 per artist)
         val recommendedPool = rankedCandidates.filter { song ->
             song.videoId !in quickPickIds &&
                 UserTasteEngine.trackSignature(song.title, song.artist) !in quickPickSigs
@@ -698,9 +705,11 @@ object RecommendationEngine {
         val recommendedIds = recommended.mapTo(HashSet()) { it.videoId }
         val recommendedSigs = recommended.mapTo(HashSet()) { UserTasteEngine.trackSignature(it.title, it.artist) }
 
-        // 5. Recommended stations / Popular radio ([Artist] Radio)
-        val stationItems = topArtistNames.take(8).map { artistName ->
-            val key = artistName.lowercase(Locale.ROOT)
+        // 4. Recommended stations / Popular radio (max 1 station per normalized artist)
+        val seenStationArtists = HashSet<String>()
+        val stationItems = topArtistNames.mapNotNull { artistName ->
+            val key = UserTasteEngine.normalizePrimaryArtist(artistName)
+            if (key.isBlank() || !seenStationArtists.add(key)) return@mapNotNull null
             val avatar = ArtistAvatarCache.get(key)
                 ?: ArtistFacts.imageFor(key)
                 ?: quickPicks.firstOrNull { UserTasteEngine.normalizePrimaryArtist(it.artist) == key }?.thumbnailUrl
@@ -711,23 +720,34 @@ object RecommendationEngine {
                 videoId = null,
                 browseId = "$SMART_RADIO_PREFIX$artistName",
             )
+        }.take(8)
+
+        // 5. Popular albums and singles (max 2 albums per primary artist, round-robin)
+        val albumByArtist = albumsDeferred.awaitAll().flatten()
+            .distinctBy { it.browseId }
+        val albumArtistCounts = HashMap<String, Int>()
+        val albumItems = albumByArtist.filter { album ->
+            val artistKey = UserTasteEngine.normalizePrimaryArtist(
+                album.subtitle.substringAfter("•").trim().ifBlank { album.subtitle },
+            )
+            if (artistKey.isBlank()) true else {
+                val count = albumArtistCounts.getOrDefault(artistKey, 0)
+                if (count >= 2) false else {
+                    albumArtistCounts[artistKey] = count + 1
+                    true
+                }
+            }
+        }.take(12).map { album ->
+            ShelfItem(
+                title = album.title,
+                subtitle = album.subtitle.ifBlank { "Album" },
+                thumbnailUrl = album.thumbnailUrl,
+                videoId = null,
+                browseId = album.browseId,
+            )
         }
 
-        // 6. Popular albums and singles
-        val albumItems = albumsDeferred.awaitAll().flatten()
-            .distinctBy { it.browseId }
-            .take(12)
-            .map { album ->
-                ShelfItem(
-                    title = album.title,
-                    subtitle = album.subtitle.ifBlank { "Album" },
-                    thumbnailUrl = album.thumbnailUrl,
-                    videoId = null,
-                    browseId = album.browseId,
-                )
-            }
-
-        // 7. Discover (strict novelty: exclude history/library/favorites, top 5 artists, and prior shelves)
+        // 6. Discover (strict novelty: exclude history/library/favorites, top 5 artists, and prior shelves)
         val knownIds = UserTasteEngine.knownTrackIds()
         val knownSigs = UserTasteEngine.knownTrackSignatures()
         val top5Artists = UserTasteEngine.topNArtistKeys(5)
@@ -757,12 +777,12 @@ object RecommendationEngine {
                     ),
                 )
             }
-            if (thisIsItems.isNotEmpty()) {
+            if (recommended.isNotEmpty()) {
                 add(
                     HomeShelf(
-                        title = "Best of artists",
-                        subtitle = "This Is your favorite artists",
-                        items = thisIsItems,
+                        title = "Recommended for today",
+                        subtitle = "Matched to your favorite artists & vibe",
+                        items = recommended.toShelfItems(),
                     ),
                 )
             }
@@ -775,15 +795,6 @@ object RecommendationEngine {
                     ),
                 )
             }
-            if (recommended.isNotEmpty()) {
-                add(
-                    HomeShelf(
-                        title = "Recommended for today",
-                        subtitle = "Matched to your favorite artists & vibe",
-                        items = recommended.toShelfItems(),
-                    ),
-                )
-            }
             if (stationItems.isNotEmpty()) {
                 add(
                     HomeShelf(
@@ -793,21 +804,21 @@ object RecommendationEngine {
                     ),
                 )
             }
-            if (albumItems.isNotEmpty()) {
-                add(
-                    HomeShelf(
-                        title = "Popular albums and singles",
-                        subtitle = "Releases tailored to your taste",
-                        items = albumItems,
-                    ),
-                )
-            }
             if (discover.isNotEmpty()) {
                 add(
                     HomeShelf(
                         title = "Discover",
                         subtitle = "Fresh tracks outside your usual rotation",
                         items = discover.toShelfItems(),
+                    ),
+                )
+            }
+            if (albumItems.isNotEmpty()) {
+                add(
+                    HomeShelf(
+                        title = "Popular albums and singles",
+                        subtitle = "Releases tailored to your taste",
+                        items = albumItems,
                     ),
                 )
             }
@@ -950,7 +961,9 @@ object RecommendationEngine {
     }
 
     /**
-     * Generates active Time-of-Day mix shelf.
+     * Generates active Time-of-Day greeting shelf ("Evening Chill", etc.)
+     * STRICTLY from the user's own played tracks only (never unplayed radio tracks),
+     * with dynamic rotating window across top-played and recently played favorite tracks.
      */
     suspend fun generateTimeOfDayShelf(context: Context): HomeShelf? = withContext(Dispatchers.IO) {
         val slot = getCurrentTimeSlot()
@@ -967,80 +980,64 @@ object RecommendationEngine {
         val sortedSlotEntries = inSlotEntries.distinctBy { it.trackId }
             .sortedByDescending { trackCountMap[it.trackId] ?: 0 }
 
-        val mixSongs = mutableListOf<Song>()
+        val playedPool = mutableListOf<Song>()
         val seenTrackIds = mutableSetOf<String>()
         val seenSignatures = mutableSetOf<String>()
 
-        fun tryAddSong(song: Song): Boolean {
+        fun tryAddPlayed(song: Song): Boolean {
             val trackId = song.videoId.trim()
-            if (trackId.isBlank()) return false
+            if (trackId.isBlank() || !SongContentFilter.isAllowed(song) || isRecentlySkipped(trackId)) return false
             val signature = UserTasteEngine.trackSignature(song.title, song.artist)
             if (trackId in seenTrackIds || (signature.isNotBlank() && signature in seenSignatures)) {
                 return false
             }
             seenTrackIds.add(trackId)
             if (signature.isNotBlank()) seenSignatures.add(signature)
-            mixSongs.add(song)
+            playedPool.add(song)
             return true
         }
 
+        // 1. User's most-played tracks (playCount >= 2 with high completion / explicit engagement)
+        UserTasteEngine.topPlayedSongs(40, minPlays = 2).forEach { tryAddPlayed(it) }
+
+        // 2. Time-slot listening history
         sortedSlotEntries.forEach { entry ->
-            if (mixSongs.size < 15) {
-                tryAddSong(
-                    Song(
-                        videoId = entry.trackId,
-                        title = entry.title,
-                        artist = entry.artist,
-                        thumbnailUrl = entry.artworkUrl,
-                    ),
-                )
-            }
+            tryAddPlayed(
+                Song(
+                    videoId = entry.trackId,
+                    title = entry.title,
+                    artist = entry.artist,
+                    thumbnailUrl = entry.artworkUrl,
+                ),
+            )
         }
 
-        if (mixSongs.size < 18 && !AppSettings.isOffline) {
-            val radioSeed = mixSongs.firstOrNull()?.videoId?.takeIf { !it.startsWith("local:") }
-            if (radioSeed != null) {
-                runCatching { YtMusicRepository.radio(radioSeed).getOrNull() }
-                    .getOrNull()
-                    ?.forEach { candidate ->
-                        if (mixSongs.size < 20 && SongContentFilter.isAllowed(candidate)) {
-                            tryAddSong(candidate)
-                        }
-                    }
-            }
+        // 3. Recently played high-listen tracks from ListeningStats & AudioCache
+        val statsSummary = runCatching {
+            ListeningStats.summary(ReplayPeriod.THIS_MONTH)?.songs.orEmpty() +
+                ListeningStats.summary(ReplayPeriod.ALL_TIME)?.songs.orEmpty()
+        }.getOrDefault(emptyList())
+        statsSummary.filter { it.plays >= 1 }.forEach { tryAddPlayed(it.song) }
+        AudioCache.cachedSongs().forEach { tryAddPlayed(it.song) }
+
+        // 4. Local device music fallback if user has no online plays yet
+        if (playedPool.isEmpty()) {
+            runCatching { LocalMediaRepository.getLocalMusic(context).take(20) }
+                .getOrDefault(emptyList())
+                .forEach { tryAddPlayed(it) }
         }
 
-        if (mixSongs.size < 15) {
-            val recentSongs = runCatching {
-                ListeningStats.summary(ReplayPeriod.THIS_MONTH)?.songs?.map { it.song }.orEmpty() +
-                    ListeningStats.summary(ReplayPeriod.ALL_TIME)?.songs?.map { it.song }.orEmpty()
-            }.getOrDefault(emptyList())
+        if (playedPool.isEmpty()) return@withContext null
 
-            val extraCandidates = (recentSongs + AudioCache.cachedSongs().map { it.song }).shuffled()
-            for (candidate in extraCandidates) {
-                if (mixSongs.size >= 20) break
-                if (SongContentFilter.isAllowed(candidate)) {
-                    tryAddSong(candidate)
-                }
-            }
-        }
-
-        if (mixSongs.isEmpty()) {
-            val localSongs = runCatching {
-                LocalMediaRepository.getLocalMusic(context).take(15)
-            }.getOrDefault(emptyList())
-            for (local in localSongs) {
-                if (mixSongs.size >= 10) break
-                tryAddSong(local)
-            }
-        }
-
-        if (mixSongs.isEmpty()) return@withContext null
+        // Rotate a window over the played pool so Evening Chill refreshes dynamically
+        val rotatedPool = rotateSongs(playedPool, timeOfDayRotationOffset)
+        val mixSongs = diversifyByArtist(rotatedPool, maxPerArtist = 2).take(20)
+            .ifEmpty { rotatedPool.take(20) }
 
         currentTimeOfDayTracks = mixSongs
 
         val leadCover = mixSongs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
-        val shelfItems = mixSongs.take(20).map { song ->
+        val shelfItems = mixSongs.map { song ->
             ShelfItem(
                 title = song.title,
                 subtitle = song.artist,
@@ -1058,7 +1055,8 @@ object RecommendationEngine {
     }
 
     /**
-     * Generates "Your favorite artists" row from UserTasteEngine + ListeningStats + local plays.
+     * Generates "Your favorite artists" row, strictly deduplicated by normalized
+     * primary artist key AND canonical browseId so the same artist never appears twice.
      */
     suspend fun generateTopArtistsShelf(context: Context): HomeShelf? = withContext(Dispatchers.IO) {
         val artistScores = mutableMapOf<String, Double>()
@@ -1066,48 +1064,38 @@ object RecommendationEngine {
         val artistArtwork = mutableMapOf<String, String?>()
         val artistBrowseIds = mutableMapOf<String, String?>()
 
+        fun mergeArtist(rawName: String, scoreDelta: Double, artwork: String? = null, browseId: String? = null) {
+            val key = UserTasteEngine.normalizePrimaryArtist(rawName)
+            if (key.isBlank() || key == "unknown artist" || key == "various artists") return
+            val cleanLabel = rawName.substringBefore(",").substringBefore("&").trim().ifBlank { rawName.trim() }
+            artistScores[key] = (artistScores[key] ?: 0.0) + scoreDelta
+            if (artistLabels[key].isNullOrBlank()) artistLabels[key] = cleanLabel
+            if (artistArtwork[key].isNullOrBlank() && !artwork.isNullOrBlank()) artistArtwork[key] = artwork
+            if (artistBrowseIds[key].isNullOrBlank() && !browseId.isNullOrBlank()) artistBrowseIds[key] = browseId
+        }
+
         // 1. Unified UserTasteEngine (includes imported playlists, library, likes, repeats)
-        UserTasteEngine.topArtists(15).forEach { entry ->
-            artistScores[entry.key] = (artistScores[entry.key] ?: 0.0) + entry.score + 5.0
-            artistLabels[entry.key] = entry.label
+        UserTasteEngine.topArtists(20).forEach { entry ->
+            mergeArtist(entry.label, entry.score + 5.0)
         }
 
         // 2. From ListeningStats
         runCatching {
             val summary = ListeningStats.summary(ReplayPeriod.ALL_TIME)
             summary?.artists?.forEach { entry ->
-                val name = entry.title.trim()
-                if (name.isNotBlank()) {
-                    val key = name.lowercase(Locale.ROOT)
-                    artistScores[key] = (artistScores[key] ?: 0.0) + entry.plays * 1.5
-                    if (artistLabels[key].isNullOrBlank()) artistLabels[key] = name
-                    if (artistArtwork[key].isNullOrBlank()) artistArtwork[key] = entry.artworkUrl
-                    if (artistBrowseIds[key].isNullOrBlank()) artistBrowseIds[key] = entry.browseId
-                }
+                mergeArtist(entry.title, entry.plays * 1.5, entry.artworkUrl, entry.browseId)
             }
         }
 
         // 3. From Local play records
         localPlayMap.values.forEach { record ->
-            val name = record.artist.trim()
-            if (name.isNotBlank() && !name.equals("Unknown Artist", ignoreCase = true)) {
-                val key = name.lowercase(Locale.ROOT)
-                artistScores[key] = (artistScores[key] ?: 0.0) + record.plays + 1.0
-                if (artistLabels[key].isNullOrBlank()) artistLabels[key] = name
-                if (artistArtwork[key].isNullOrBlank()) artistArtwork[key] = record.artworkUrl
-            }
+            mergeArtist(record.artist, record.plays + 1.0, record.artworkUrl)
         }
 
         if (artistScores.isEmpty()) {
             runCatching {
                 LocalMediaRepository.getLocalMusic(context).forEach { song ->
-                    val name = song.artist.trim()
-                    if (name.isNotBlank() && !name.equals("Unknown Artist", ignoreCase = true)) {
-                        val key = name.lowercase(Locale.ROOT)
-                        artistScores[key] = (artistScores[key] ?: 0.0) + 1.0
-                        if (artistLabels[key].isNullOrBlank()) artistLabels[key] = name
-                        if (artistArtwork[key].isNullOrBlank()) artistArtwork[key] = song.thumbnailUrl
-                    }
+                    mergeArtist(song.artist, 1.0, song.thumbnailUrl)
                 }
             }
         }
@@ -1116,36 +1104,61 @@ object RecommendationEngine {
 
         val topKeys = artistScores.entries
             .sortedByDescending { it.value }
-            .take(10)
             .map { it.key }
 
-        val shelfItems = topKeys.map { key ->
+        val seenBrowseIds = HashSet<String>()
+        val seenDisplayNames = HashSet<String>()
+        val shelfItems = mutableListOf<ShelfItem>()
+
+        for (key in topKeys) {
+            if (shelfItems.size >= 10) break
             val fallbackName = artistLabels[key]
                 ?: key.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
             val displayName = ArtistAvatarCache.getDisplayName(key) ?: fallbackName
+            val normDisplay = UserTasteEngine.normalizePrimaryArtist(displayName)
+            if (normDisplay.isBlank() || !seenDisplayNames.add(normDisplay)) continue
+
+            val browseId = artistBrowseIds[key]
+                ?: ArtistAvatarCache.getBrowseId(key)
+                ?: ArtistFacts.browseIdFor(key)
+            if (!browseId.isNullOrBlank() && !seenBrowseIds.add(browseId)) continue
+
             val officialAvatar = ArtistAvatarCache.get(key) ?: ArtistFacts.imageFor(key)
             if (officialAvatar == null) {
                 ArtistAvatarCache.resolveInBackground(key)
             }
             val bestAvatar = officialAvatar ?: artistArtwork[key]
-            val browseId = artistBrowseIds[key]
-                ?: ArtistAvatarCache.getBrowseId(key)
-                ?: ArtistFacts.browseIdFor(key)
 
-            ShelfItem(
-                title = displayName,
-                subtitle = "Artist",
-                thumbnailUrl = bestAvatar,
-                videoId = null,
-                browseId = browseId,
+            shelfItems.add(
+                ShelfItem(
+                    title = displayName,
+                    subtitle = "Artist",
+                    thumbnailUrl = bestAvatar,
+                    videoId = null,
+                    browseId = browseId,
+                ),
             )
         }
+
+        if (shelfItems.isEmpty()) return@withContext null
 
         HomeShelf(
             title = "Your favorite artists",
             subtitle = "Based on your listening & library",
             items = shelfItems,
         )
+    }
+
+    private fun rotateSongs(songs: List<Song>, offset: Int): List<Song> {
+        if (songs.size <= 1 || offset <= 0) return songs
+        val shift = (offset * 3) % songs.size
+        return if (shift == 0) songs else songs.drop(shift) + songs.take(shift)
+    }
+
+    private fun rotateStrings(items: List<String>, offset: Int): List<String> {
+        if (items.size <= 1 || offset <= 0) return items
+        val shift = offset % items.size
+        return if (shift == 0) items else items.drop(shift) + items.take(shift)
     }
 
     /**

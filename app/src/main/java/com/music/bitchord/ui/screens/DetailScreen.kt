@@ -390,8 +390,8 @@ fun DetailScreen(
     // other name starts the moment the page opens.
     val nameSettled = !page.title.looksLikeCredit() || page.songs !is UiState.Loading
     val avatarRevision by com.music.bitchord.data.ArtistAvatarCache.revision.collectAsStateWithLifecycle()
-    val cachedArtistPortrait = remember(page.title, avatarRevision) {
-        if (isArtist) com.music.bitchord.data.ArtistAvatarCache.get(page.title) else null
+    val cachedArtistPortrait = remember(page.browseId, page.title, avatarRevision, nameSettled) {
+        if (isArtist && nameSettled) com.music.bitchord.data.ArtistAvatarCache.get(page.title) else null
     }
     LaunchedEffect(page.browseId, page.title, nameSettled) {
         if (isArtist && nameSettled) {
@@ -421,7 +421,11 @@ fun DetailScreen(
             if (signature != null) return@LaunchedEffect
         }
     }
-    val effectiveArtistHeroUrl = appleArt?.heroUrl ?: cachedArtistPortrait
+    val effectiveArtistHeroUrl = if (isArtist && nameSettled) {
+        appleArt?.heroUrl ?: page.thumbnailUrl ?: cachedArtistPortrait
+    } else {
+        page.thumbnailUrl
+    }
     val palette = rememberArtworkPalette(
         imageUrl = effectiveArtistHeroUrl ?: page.thumbnailUrl,
         keyColors = appleArt?.keyColors(),

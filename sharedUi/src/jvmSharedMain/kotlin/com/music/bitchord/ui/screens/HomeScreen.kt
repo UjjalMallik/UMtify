@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -60,7 +61,15 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.zIndex
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -161,16 +170,16 @@ fun orderHomeShelvesStrictly(
     shelves: List<HomeShelf>,
     showTimeOfDayMixes: Boolean = true,
 ): List<HomeShelf> {
-    val recents = mutableListOf<HomeShelf>()
     val timeOfDay = mutableListOf<HomeShelf>()
-    val quickPicks = mutableListOf<HomeShelf>()
+    val recents = mutableListOf<HomeShelf>()
     val favoriteArtists = mutableListOf<HomeShelf>()
-    val bestOfArtists = mutableListOf<HomeShelf>()
-    val topMixes = mutableListOf<HomeShelf>()
+    val quickPicks = mutableListOf<HomeShelf>()
     val recommendedForToday = mutableListOf<HomeShelf>()
+    val topMixes = mutableListOf<HomeShelf>()
     val recommendedStations = mutableListOf<HomeShelf>()
-    val popularAlbums = mutableListOf<HomeShelf>()
     val discover = mutableListOf<HomeShelf>()
+    val popularAlbums = mutableListOf<HomeShelf>()
+    val listenAgain = mutableListOf<HomeShelf>()
     val others = mutableListOf<HomeShelf>()
     val seen = HashSet<String>()
 
@@ -184,6 +193,8 @@ fun orderHomeShelvesStrictly(
         if (titleLower.contains("because you play") ||
             titleLower.startsWith("similar to") ||
             titleLower.startsWith("tương tự như") ||
+            titleLower == "best of artists" ||
+            titleLower.startsWith("this is ") ||
             titleLower.contains("local → online") ||
             titleLower.contains("local -> online")
         ) {
@@ -191,16 +202,16 @@ fun orderHomeShelvesStrictly(
         }
         if (!seen.add(titleLower)) return@forEach
         when {
-            title.equals(RECENTS_TITLE, ignoreCase = true) || titleLower == "recents" -> recents.add(shelf)
             isTimeOfDayShelf(title) -> timeOfDay.add(shelf)
-            titleLower == "quick picks" -> quickPicks.add(shelf)
+            title.equals(RECENTS_TITLE, ignoreCase = true) || titleLower == "recents" -> recents.add(shelf)
             titleLower == "your favorite artists" || titleLower == "your top artists" || titleLower == "top artists" -> favoriteArtists.add(shelf)
-            titleLower == "best of artists" -> bestOfArtists.add(shelf)
-            titleLower == "your top mixes" -> topMixes.add(shelf)
+            titleLower == "quick picks" -> quickPicks.add(shelf)
             titleLower == "recommended for today" || titleLower == "recommended for you" -> recommendedForToday.add(shelf)
+            titleLower == "your top mixes" -> topMixes.add(shelf)
             titleLower == "recommended stations" || titleLower == "popular radio" -> recommendedStations.add(shelf)
-            titleLower == "popular albums and singles" || titleLower == "new releases" || titleLower == "albums & singles" || titleLower == "new albums & singles" -> popularAlbums.add(shelf)
             titleLower == "discover" -> discover.add(shelf)
+            titleLower == "popular albums and singles" || titleLower == "new releases" || titleLower == "albums & singles" || titleLower == "new albums & singles" -> popularAlbums.add(shelf)
+            titleLower == "listen again" -> listenAgain.add(shelf)
             else -> others.add(shelf)
         }
     }
@@ -222,16 +233,16 @@ fun orderHomeShelvesStrictly(
                 ?: timeOfDay.last(),
         )
     }
-    return recents +
-        singleTimeOfDay +
-        quickPicks +
+    return singleTimeOfDay +
+        recents +
         favoriteArtists +
-        bestOfArtists +
-        topMixes +
+        quickPicks +
         recommendedForToday +
+        topMixes +
         recommendedStations +
-        popularAlbums +
         discover +
+        popularAlbums +
+        listenAgain +
         others
 }
 
@@ -300,7 +311,11 @@ fun HomeScreen(
     categories: List<HomeMusicCategory> = HomeMusicCategory.entries,
     selectedCategory: HomeMusicCategory = HomeMusicCategory.ALL,
     onCategorySelected: ((HomeMusicCategory) -> Unit)? = null,
+    onCategoryOrderChanged: ((List<HomeMusicCategory>) -> Unit)? = null,
     showTimeOfDayMixes: Boolean = true,
+    categorySongs: List<Song> = emptyList(),
+    categoryLoading: Boolean = false,
+    onPlayCategorySongs: ((List<Song>, Int, String) -> Unit)? = null,
     onInstantMixClick: (() -> Unit)? = null,
 ) {
     val recentsViewType by AppUi.host.homeRecentsViewType.collectAsStateWithLifecycle()
@@ -360,6 +375,7 @@ fun HomeScreen(
                         categories = categories,
                         selectedCategory = selectedCategory,
                         onCategorySelected = onCategorySelected,
+                        onCategoryOrderChanged = onCategoryOrderChanged,
                     )
                 }
             }
@@ -374,81 +390,126 @@ fun HomeScreen(
                     }
                 }
             }
-            val filteredDisplayShelves = displayShelves?.filter { shelf ->
-                HomeCategoryFilterRules.matchesShelf(selectedCategory, shelf.title)
-            }
-            when {
-                filteredDisplayShelves != null && filteredDisplayShelves.isNotEmpty() -> {
-                    if (recentlyPlayedLoading && state is UiState.Loading) {
-                        recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
-                    }
-                    itemsIndexedShelves(
-                        shelves = filteredDisplayShelves,
-                        onItemClick = onItemClick,
-                        onItemLongPress = onItemLongPress,
-                        currentSong = currentSong,
-                        isPlaying = isPlaying,
-                        firstIsHero = false,
-                        recentsViewType = recentsViewType,
-                        onRecentsViewTypeToggle = {
-                            AppUi.host.setHomeRecentsViewType(
-                                if (recentsViewType == LibraryViewType.LIST) {
-                                    LibraryViewType.GRID
-                                } else {
-                                    LibraryViewType.LIST
-                                },
-                            )
-                        },
-                        showTimeOfDayMixes = showTimeOfDayMixes,
-                    )
-                    if (loadingMore && selectedCategory == HomeMusicCategory.ALL) feedMoreSkeleton()
+            if (selectedCategory != HomeMusicCategory.ALL) {
+                val validCategorySongs = remember(categorySongs) {
+                    categorySongs.filter { SongContentFilter.isAllowed(it) }
                 }
-                displayShelves != null && displayShelves.isNotEmpty() && filteredDisplayShelves.isNullOrEmpty() -> {
+                item(key = "home-category-header", contentType = "category-header") {
+                    HomeCategoryFeedHeader(
+                        category = selectedCategory,
+                        hasSongs = validCategorySongs.isNotEmpty(),
+                        onPlayAll = {
+                            if (validCategorySongs.isNotEmpty()) {
+                                onPlayCategorySongs?.invoke(validCategorySongs, 0, selectedCategory.label)
+                            }
+                        },
+                        onShuffle = {
+                            if (validCategorySongs.isNotEmpty()) {
+                                val shuffled = validCategorySongs.shuffled()
+                                onPlayCategorySongs?.invoke(shuffled, 0, selectedCategory.label)
+                            }
+                        },
+                    )
+                }
+                if (categoryLoading && validCategorySongs.isEmpty()) {
+                    item(key = "home-category-loading", contentType = "loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(32.dp),
+                                strokeWidth = 2.5.dp,
+                            )
+                        }
+                    }
+                } else if (validCategorySongs.isEmpty()) {
                     item(key = "home-category-empty", contentType = "empty") {
                         Text(
-                            text = "No ${selectedCategory.label.lowercase()} sections available yet.",
+                            text = "No matching ${selectedCategory.label.lowercase()} tracks found yet.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 24.dp),
                         )
                     }
-                }
-                state is UiState.Loading -> {
-                    if (recentlyPlayedLoading) {
-                        recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
+                } else {
+                    itemsIndexed(
+                        items = validCategorySongs,
+                        key = { index, song -> "cat-${selectedCategory.id}-${song.videoId}-$index" },
+                        contentType = { _, _ -> "category-song" },
+                    ) { index, song ->
+                        HomeCategorySongRow(
+                            song = song,
+                            isCurrent = currentSong?.videoId == song.videoId,
+                            onClick = {
+                                onPlayCategorySongs?.invoke(validCategorySongs, index, selectedCategory.label)
+                            },
+                        )
                     }
-                    feedSkeleton(firstIsHero = false)
                 }
-                state is UiState.Error -> item(key = "home-error", contentType = "error") {
-                    MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
-                }
-                state is UiState.Success -> {
-                    if (recentlyPlayedLoading) {
-                        recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
+            } else {
+                when {
+                    displayShelves != null && displayShelves.isNotEmpty() -> {
+                        if (recentlyPlayedLoading && state is UiState.Loading) {
+                            recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
+                        }
+                        itemsIndexedShelves(
+                            shelves = displayShelves,
+                            onItemClick = onItemClick,
+                            onItemLongPress = onItemLongPress,
+                            currentSong = currentSong,
+                            isPlaying = isPlaying,
+                            firstIsHero = false,
+                            recentsViewType = recentsViewType,
+                            onRecentsViewTypeToggle = {
+                                AppUi.host.setHomeRecentsViewType(
+                                    if (recentsViewType == LibraryViewType.LIST) {
+                                        LibraryViewType.GRID
+                                    } else {
+                                        LibraryViewType.LIST
+                                    },
+                                )
+                            },
+                            showTimeOfDayMixes = showTimeOfDayMixes,
+                        )
+                        if (loadingMore) feedMoreSkeleton()
                     }
-                    val stateFiltered = state.data.filter { shelf ->
-                        HomeCategoryFilterRules.matchesShelf(selectedCategory, shelf.title)
+                    state is UiState.Loading -> {
+                        if (recentlyPlayedLoading) {
+                            recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
+                        }
+                        feedSkeleton(firstIsHero = false)
                     }
-                    itemsIndexedShelves(
-                        shelves = stateFiltered,
-                        onItemClick = onItemClick,
-                        onItemLongPress = onItemLongPress,
-                        currentSong = currentSong,
-                        isPlaying = isPlaying,
-                        firstIsHero = false,
-                        recentsViewType = recentsViewType,
-                        onRecentsViewTypeToggle = {
-                            AppUi.host.setHomeRecentsViewType(
-                                if (recentsViewType == LibraryViewType.LIST) {
-                                    LibraryViewType.GRID
-                                } else {
-                                    LibraryViewType.LIST
-                                },
-                            )
-                        },
-                        showTimeOfDayMixes = showTimeOfDayMixes,
-                    )
-                    if (loadingMore && selectedCategory == HomeMusicCategory.ALL) feedMoreSkeleton()
+                    state is UiState.Error -> item(key = "home-error", contentType = "error") {
+                        MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
+                    }
+                    state is UiState.Success -> {
+                        if (recentlyPlayedLoading) {
+                            recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
+                        }
+                        itemsIndexedShelves(
+                            shelves = state.data,
+                            onItemClick = onItemClick,
+                            onItemLongPress = onItemLongPress,
+                            currentSong = currentSong,
+                            isPlaying = isPlaying,
+                            firstIsHero = false,
+                            recentsViewType = recentsViewType,
+                            onRecentsViewTypeToggle = {
+                                AppUi.host.setHomeRecentsViewType(
+                                    if (recentsViewType == LibraryViewType.LIST) {
+                                        LibraryViewType.GRID
+                                    } else {
+                                        LibraryViewType.LIST
+                                    },
+                                )
+                            },
+                            showTimeOfDayMixes = showTimeOfDayMixes,
+                        )
+                        if (loadingMore) feedMoreSkeleton()
+                    }
                 }
             }
         }
@@ -2865,8 +2926,17 @@ private fun HomeCategoryChipStrip(
     categories: List<HomeMusicCategory>,
     selectedCategory: HomeMusicCategory,
     onCategorySelected: (HomeMusicCategory) -> Unit,
+    onCategoryOrderChanged: ((List<HomeMusicCategory>) -> Unit)? = null,
 ) {
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val liveCategories = remember(categories) {
+        mutableStateListOf<HomeMusicCategory>().apply { addAll(categories) }
+    }
+    var draggedCategory by remember { mutableStateOf<HomeMusicCategory?>(null) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    val chipWidths = remember { mutableStateMapOf<String, Float>() }
+    val haptics = LocalHapticFeedback.current
+    val spacingPx = with(LocalDensity.current) { 8.dp.toPx() }
 
     LazyRow(
         contentPadding = PaddingValues(horizontal = PAGE_GUTTER, vertical = 8.dp),
@@ -2874,11 +2944,12 @@ private fun HomeCategoryChipStrip(
         modifier = Modifier.fillMaxWidth(),
     ) {
         itemsIndexed(
-            items = categories,
+            items = liveCategories,
             key = { _, cat -> "home-cat-${cat.id}" },
             contentType = { _, _ -> "home-category-chip" },
-        ) { _, category ->
+        ) { index, category ->
             val selected = category == selectedCategory
+            val isDragged = draggedCategory == category
             val shape = RoundedCornerShape(percent = 50)
             val bgColor = if (selected) {
                 MaterialTheme.colorScheme.primary
@@ -2892,13 +2963,90 @@ private fun HomeCategoryChipStrip(
             } else {
                 MaterialTheme.colorScheme.onBackground
             }
+            val dragModifier = if (index >= 1 && onCategoryOrderChanged != null) {
+                Modifier
+                    .animateItem(
+                        placementSpec = spring(
+                            dampingRatio = 0.85f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    )
+                    .onSizeChanged { chipWidths[category.name] = it.width.toFloat() }
+                    .zIndex(if (isDragged) 10f else 0f)
+                    .graphicsLayer {
+                        translationX = if (isDragged) dragOffsetX else 0f
+                        scaleX = if (isDragged) 1.07f else 1f
+                        scaleY = if (isDragged) 1.07f else 1f
+                    }
+                    .pointerInput(category.name) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                draggedCategory = category
+                                dragOffsetX = 0f
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragOffsetX += dragAmount.x
+                                val currentIdx = liveCategories.indexOf(category)
+                                if (currentIdx >= 1) {
+                                    if (dragOffsetX > 0f && currentIdx < liveCategories.lastIndex) {
+                                        val nextCat = liveCategories[currentIdx + 1]
+                                        val stepPx = (chipWidths[nextCat.name] ?: 140f) + spacingPx
+                                        if (dragOffsetX >= stepPx * 0.5f) {
+                                            liveCategories[currentIdx + 1] = category
+                                            liveCategories[currentIdx] = nextCat
+                                            dragOffsetX -= stepPx
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    } else if (dragOffsetX < 0f && currentIdx > 1) {
+                                        val prevCat = liveCategories[currentIdx - 1]
+                                        val stepPx = (chipWidths[prevCat.name] ?: 140f) + spacingPx
+                                        if (-dragOffsetX >= stepPx * 0.5f) {
+                                            liveCategories[currentIdx - 1] = category
+                                            liveCategories[currentIdx] = prevCat
+                                            dragOffsetX += stepPx
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                draggedCategory = null
+                                dragOffsetX = 0f
+                                onCategoryOrderChanged(liveCategories.toList())
+                            },
+                            onDragCancel = {
+                                draggedCategory = null
+                                dragOffsetX = 0f
+                            },
+                        )
+                    }
+            } else {
+                Modifier
+                    .animateItem(
+                        placementSpec = spring(
+                            dampingRatio = 0.85f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    )
+                    .onSizeChanged { chipWidths[category.name] = it.width.toFloat() }
+            }
             Box(
-                modifier = Modifier
+                modifier = dragModifier
                     .clip(shape)
                     .background(bgColor)
                     .border(
-                        width = if (selected) 0.dp else 0.8.dp,
-                        color = if (selected) Color.Transparent else Color.White.copy(alpha = 0.14f),
+                        width = when {
+                            isDragged -> 1.5.dp
+                            selected -> 0.dp
+                            else -> 0.8.dp
+                        },
+                        color = when {
+                            isDragged -> MaterialTheme.colorScheme.primary
+                            selected -> Color.Transparent
+                            else -> Color.White.copy(alpha = 0.14f)
+                        },
                         shape = shape,
                     )
                     .clickable { onCategorySelected(category) }
@@ -2912,6 +3060,135 @@ private fun HomeCategoryChipStrip(
                     ),
                     color = textColor,
                     maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeCategoryFeedHeader(
+    category: HomeMusicCategory,
+    hasSongs: Boolean,
+    onPlayAll: () -> Unit,
+    onShuffle: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PAGE_GUTTER, vertical = 10.dp),
+    ) {
+        Text(
+            text = category.label,
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = category.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (hasSongs) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val pillShape = RoundedCornerShape(percent = 50)
+                Row(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable(onClick = onPlayAll)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Play All",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        .clickable(onClick = onShuffle)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Shuffle",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeCategorySongRow(
+    song: Song,
+    isCurrent: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val context = LocalPlatformContext.current
+        val imageRequest = remember(song.thumbnailUrl) {
+            ImageRequest.Builder(context)
+                .data(song.thumbnailUrl?.artworkAt(HEADER_ART_PX))
+                .crossfade(200)
+                .build()
+        }
+        AsyncImage(
+            model = imageRequest,
+            contentDescription = song.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(10.dp)),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = song.title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                ),
+                color = if (isCurrent) PlayingAccent else MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (song.artist.isNotBlank()) {
+                Text(
+                    text = song.artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

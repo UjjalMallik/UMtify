@@ -3273,6 +3273,7 @@ private fun BitChordApp(
                                 continuationToken = latestPage?.continuation ?: page.continuation,
                             )
                         }
+                        androidx.compose.runtime.key(page.browseId) {
                         DetailScreen(
                             page = page,
                             currentSong = player.song,
@@ -3382,6 +3383,7 @@ private fun BitChordApp(
                             folder = folder,
                             contentPadding = listPadding,
                         )
+                        }
                     } else when (key.removePrefix(TAB_KEY).toIntOrNull() ?: selectedTab) {
                         TAB_HOME -> AnimatedContent(
                             targetState = showOfflineHome,
@@ -3541,8 +3543,16 @@ private fun BitChordApp(
                                     },
                                     categories = viewModel.rankedHomeCategories.collectAsStateWithLifecycle().value,
                                     showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.collectAsStateWithLifecycle().value,
+                                    onCategoryOrderChanged = { order ->
+                                        viewModel.saveCustomHomeCategoryOrder(order.map { it.name })
+                                    },
                                     selectedCategory = viewModel.selectedHomeCategory.collectAsStateWithLifecycle().value,
                                     onCategorySelected = viewModel::selectHomeCategory,
+                                    categorySongs = viewModel.homeCategorySongs.collectAsStateWithLifecycle().value,
+                                    categoryLoading = viewModel.homeCategoryLoading.collectAsStateWithLifecycle().value,
+                                    onPlayCategorySongs = { songs, index, label ->
+                                        playFrom(songs, index, QueueSource(label, PlaybackSourceType.HOME))
+                                    },
                                 )
                             }
                         }

@@ -360,6 +360,30 @@ object UserTasteEngine {
             }
 
     @Synchronized
+    fun topPlayedSongs(limit: Int, minPlays: Int = 2): List<Song> =
+        profile.tracks.values
+            .filter {
+                !it.id.startsWith("sig:") &&
+                    it.score > 0.0 &&
+                    (it.playCount >= minPlays || it.explicitEngagementCount > 0)
+            }
+            .sortedByDescending { affinityForStored(it) + it.playCount * 1.5 }
+            .distinctBy { trackSignature(it.title, it.artist) }
+            .take(limit.coerceAtLeast(0))
+            .map { track ->
+                Song(
+                    videoId = track.id,
+                    title = track.title,
+                    artist = track.artist,
+                    thumbnailUrl = track.thumbnailUrl,
+                    durationText = track.durationSec.takeIf { it > 0 }?.let { seconds ->
+                        "${seconds / 60}:${"%02d".format(seconds % 60)}"
+                    },
+                    albumName = track.album,
+                )
+            }
+
+    @Synchronized
     fun topArtists(limit: Int): List<TasteTagAffinity> =
         profile.artists.values
             .filter {
