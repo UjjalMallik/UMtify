@@ -328,71 +328,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _selectedHomeCategory = MutableStateFlow(com.music.bitchord.ui.screens.HomeMusicCategory.ALL)
     val selectedHomeCategory: StateFlow<com.music.bitchord.ui.screens.HomeMusicCategory> = _selectedHomeCategory.asStateFlow()
 
-    private val _homeCategorySongs = MutableStateFlow<List<Song>>(emptyList())
-    val homeCategorySongs: StateFlow<List<Song>> = _homeCategorySongs.asStateFlow()
-
-    private val _homeCategoryLoading = MutableStateFlow(false)
-    val homeCategoryLoading: StateFlow<Boolean> = _homeCategoryLoading.asStateFlow()
-
-    private var categoryJob: Job? = null
-
     fun selectHomeCategory(category: com.music.bitchord.ui.screens.HomeMusicCategory) {
         _selectedHomeCategory.value = category
-        categoryJob?.cancel()
-        if (category == com.music.bitchord.ui.screens.HomeMusicCategory.ALL) {
-            _homeCategorySongs.value = emptyList()
-            _homeCategoryLoading.value = false
-            return
-        }
-        AppSettings.recordHomeCategoryInteraction(category.id, weight = 2)
-        val liked = (_library.value as? UiState.Success)?.data?.likedSongs.orEmpty()
-        val recentHistory = (_history.value as? UiState.Success)?.data.orEmpty()
-        _homeCategoryLoading.value = true
-        categoryJob = viewModelScope.launch(Dispatchers.Default) {
-            val localMatches = runCatching {
-                (liked + recentHistory)
-                    .distinctBy { it.videoId }
-                    .filter { song ->
-                        com.music.bitchord.ui.screens.MoodFilterRules.matches(
-                            category = category,
-                            title = song.title,
-                            artist = song.artist,
-                        )
-                    }
-            }.getOrDefault(emptyList())
-            _homeCategorySongs.value = localMatches
-
-            val topArtist = runCatching {
-                (liked + recentHistory).groupingBy { it.artist }.eachCount()
-                    .entries.maxByOrNull { it.value }?.key?.takeIf { it.isNotBlank() }
-            }.getOrNull()
-            val query = when (category) {
-                com.music.bitchord.ui.screens.HomeMusicCategory.SAD ->
-                    listOfNotNull(topArtist, "sad heartbreak emotional songs").joinToString(" ")
-                com.music.bitchord.ui.screens.HomeMusicCategory.ROMANCE ->
-                    listOfNotNull(topArtist, "romantic love songs").joinToString(" ")
-                else -> listOfNotNull(topArtist, "${category.label} music songs").joinToString(" ")
-            }
-            val online: List<Song> = runCatching {
-                YtMusicRepository.searchPage(query, SearchFilter.SONGS)
-                    .getOrNull()?.rows.orEmpty()
-                    .filterIsInstance<SearchResult.Track>()
-                    .map { it.song }
-                    .filter { song ->
-                        com.music.bitchord.ui.screens.MoodFilterRules.passesNegativeGuardrail(
-                            category = category,
-                            title = song.title,
-                            artist = song.artist,
-                        )
-                    }
-            }.getOrDefault(emptyList())
-            val merged = (localMatches + online)
-                .filter { com.music.bitchord.data.model.SongContentFilter.isAllowed(it) }
-                .distinctBy { it.videoId }
-                .distinctBy { it.title.trim().lowercase() }
-            _homeCategorySongs.value = merged
-            _homeCategoryLoading.value = false
-        }
     }
     val homeRecentlyPlayedLoading: StateFlow<Boolean> = _homeRecentlyPlayedLoading.asStateFlow()
     private val homeLoadGeneration = AtomicLong(0L)
@@ -840,47 +777,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val savedPlaylists: StateFlow<List<com.music.bitchord.data.settings.SavedPlaylistEntry>> = AppSettings.savedPlaylists
 
     val rankedHomeCategories: StateFlow<List<com.music.bitchord.ui.screens.HomeMusicCategory>> =
-        combine(
-            AppSettings.homeCategoryAffinity,
-            AppSettings.customHomeCategoryOrder,
-            _library,
-            _history,
-        ) { affinity, customOrder, lib, hist ->
-            val ranked = runCatching {
-                val likedTexts = (lib as? UiState.Success)?.data?.likedSongs.orEmpty()
-                    .take(80)
-                    .map { "${it.title} ${it.artist}" }
-                val historyTexts = (hist as? UiState.Success)?.data.orEmpty()
-                    .take(80)
-                    .map { "${it.title} ${it.artist}" }
-                val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-                com.music.bitchord.ui.screens.MoodFilterRules.rankCategories(
-                    affinityScores = affinity,
-                    recentAndLikedTexts = likedTexts + historyTexts,
-                    currentHour = hour,
-                )
-            }.getOrDefault(com.music.bitchord.ui.screens.HomeMusicCategory.entries)
-            if (customOrder.isEmpty()) {
-                ranked
-            } else {
-                val byName = com.music.bitchord.ui.screens.HomeMusicCategory.entries.associateBy { it.name }
-                val ordered = customOrder.mapNotNull { byName[it] }
-                    .filter { it != com.music.bitchord.ui.screens.HomeMusicCategory.ALL }
-                val remaining = ranked.filter {
-                    it != com.music.bitchord.ui.screens.HomeMusicCategory.ALL && it !in ordered
-                }
-                listOf(com.music.bitchord.ui.screens.HomeMusicCategory.ALL) + ordered + remaining
-            }
-        }.flowOn(Dispatchers.Default)
-            .stateIn(
-                viewModelScope,
-                SharingStarted.WhileSubscribed(5_000),
-                com.music.bitchord.ui.screens.HomeMusicCategory.entries,
-            )
-
-    fun saveCustomHomeCategoryOrder(order: List<String>) {
-        AppSettings.saveCustomHomeCategoryOrder(order)
-    }
+        MutableStateFlow(com.music.bitchord.ui.screens.HomeMusicCategory.entries).asStateFlow()
 
     /** In-memory cache is partitioned by account and profile; it is never shared. */
     private data class ListenerSnapshot(
@@ -1792,12 +1689,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
-        viewModelScope.launch {
-            com.music.bitchord.data.stats.UserTasteEngine.becauseYouPlayTrigger
-                .drop(1)
-                .collect {
-                    refreshBecauseYouPlayShelf()
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(
+                _library,
+                com.music.bitchord.data.spotify.LocalPlaylistStore.playlists,
+            ) { libState, importedPlaylists ->
+                val lib = (libState as? UiState.Success)?.data
+                Triple(
+                    lib?.likedSongs.orEmpty(),
+                    lib?.librarySongs.orEmpty(),
+                    importedPlaylists to lib?.shelves.orEmpty(),
+                )
+            }.collect { (liked, libSongs, playlistsAndShelves) ->
+                val (imported, shelves) = playlistsAndShelves
+                if (liked.isNotEmpty() || libSongs.isNotEmpty() || imported.isNotEmpty() || shelves.isNotEmpty()) {
+                    com.music.bitchord.data.stats.UserTasteEngine.ingestLibraryAnchors(
+                        likedSongs = liked,
+                        librarySongs = libSongs,
+                        importedPlaylists = imported,
+                        savedShelves = shelves,
+                    )
+                    com.music.bitchord.playback.smart.RecommendationEngine.refreshSmartShelvesAsync(
+                        context = getApplication(),
+                    ) {
+                        val current = (_home.value as? UiState.Success)?.data.orEmpty()
+                        if (current.isNotEmpty()) {
+                            val updated = injectSmartShelves(current)
+                            _home.value = UiState.Success(updated)
+                        }
+                    }
                 }
+            }
         }
         startSearchPipeline()
         startSuggestPipeline()
@@ -2351,7 +2273,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 viewModelScope.launch(Dispatchers.IO) {
                                     com.music.bitchord.playback.smart.RecommendationEngine.refreshSmartShelvesAsync(
                                         context = getApplication(),
-                                        forceRotateBridge = forceRefresh,
                                     ) {
                                         val current = (_home.value as? UiState.Success)?.data.orEmpty()
                                         if (current.isNotEmpty()) {
@@ -2456,41 +2377,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-    private val _becauseYouPlayRefreshing = MutableStateFlow(false)
-    val becauseYouPlayRefreshing: StateFlow<Boolean> = _becauseYouPlayRefreshing.asStateFlow()
-
-    fun refreshBecauseYouPlayShelf() {
-        if (AppSettings.isOffline || _becauseYouPlayRefreshing.value) return
-        _becauseYouPlayRefreshing.value = true
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val currentShelves = (_home.value as? UiState.Success)?.data.orEmpty()
-                val otherShelves = currentShelves.filterNot {
-                    it.title.contains("Because you play", ignoreCase = true)
-                }
-                val excludeIds = otherShelves.flatMap { shelf ->
-                    shelf.items.mapNotNull { it.videoId }
-                }.toSet()
-                val excludeSigs = otherShelves.flatMap { shelf ->
-                    shelf.items.map {
-                        "${it.title.lowercase(Locale.ROOT).trim()}|${it.subtitle.lowercase(Locale.ROOT).trim()}"
-                    }
-                }.toSet()
-
-                val freshShelf = com.music.bitchord.playback.smart.RecommendationEngine.refreshBridgeShelf(
-                    context = getApplication(),
-                    excludeVideoIds = excludeIds,
-                    excludeSignatures = excludeSigs,
-                )
-                if (freshShelf != null) {
-                    val updated = injectSmartShelves(otherShelves + freshShelf)
-                    _home.value = UiState.Success(updated)
-                    HomeCache.save(getApplication(), updated)
-                }
-            } finally {
-                _becauseYouPlayRefreshing.value = false
-            }
-        }
+    suspend fun resolveSmartCollection(browseId: String): Pair<String, List<Song>> {
+        return com.music.bitchord.playback.smart.RecommendationEngine.resolveSmartCollection(browseId)
     }
 
     suspend fun getInstantMixQueue(): List<Song> {
@@ -2499,20 +2387,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun injectSmartShelves(shelves: List<HomeShelf>): List<HomeShelf> {
-        val smartShelves = com.music.bitchord.playback.smart.RecommendationEngine.getSmartShelves(getApplication())
-        val hasSmartBridge = smartShelves.any { it.title.contains("Because you play", ignoreCase = true) }
-        val combined = if (hasSmartBridge) {
-            shelves.filterNot { it.title.contains("Because you play", ignoreCase = true) }.toMutableList()
-        } else {
-            shelves.toMutableList()
-        }
+        val smartShelves = com.music.bitchord.playback.smart.RecommendationEngine.getSmartShelves()
+        val combined = mutableListOf<HomeShelf>()
+        val seenTitles = HashSet<String>()
+        // Smart shelves (Quick picks, Your favorite artists, Best of artists, Your top mixes,
+        // Recommended for today, Recommended stations, Popular albums and singles, Discover)
+        // take priority over generic YouTube shelves with the same title.
         for (shelf in smartShelves) {
-            val titleLower = shelf.title.lowercase(Locale.ROOT)
-            if (combined.none { it.title.lowercase(Locale.ROOT) == titleLower }) {
+            if (seenTitles.add(shelf.title.trim().lowercase(Locale.ROOT))) {
                 combined.add(shelf)
             }
         }
-        return com.music.bitchord.ui.screens.orderHomeShelvesStrictly(combined.filterValidDurationShelves())
+        for (shelf in shelves) {
+            if (seenTitles.add(shelf.title.trim().lowercase(Locale.ROOT))) {
+                combined.add(shelf)
+            }
+        }
+        val ordered = com.music.bitchord.ui.screens.orderHomeShelvesStrictly(
+            combined.filterValidDurationShelves(),
+            showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.value,
+        )
+        return com.music.bitchord.playback.smart.RecommendationEngine.deduplicateAndFilterHomeShelves(ordered)
     }
 
     private fun publishHomeShelves(shelves: List<HomeShelf>, prepend: Boolean = false) {
@@ -2587,7 +2482,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // itself rather than run dry with a token still attached —
                     // treat it the same as exhausted so scrolling can't spin here.
                     homeContinuation = feed.continuation.takeIf { added.isNotEmpty() }
-                    if (added.isNotEmpty()) _home.value = UiState.Success(existing + added)
+                    if (added.isNotEmpty()) {
+                        val merged = com.music.bitchord.playback.smart.RecommendationEngine.deduplicateAndFilterHomeShelves(
+                            com.music.bitchord.ui.screens.orderHomeShelvesStrictly(
+                                existing + added,
+                                showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.value,
+                            ),
+                        )
+                        _home.value = UiState.Success(merged)
+                    }
                 }
             }
             if (identity == listenerKey()) _homeLoadingMore.value = false

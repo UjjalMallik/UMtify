@@ -2,13 +2,15 @@ package com.music.bitchord.data.stats
 
 import android.content.Context
 import com.music.bitchord.data.LanguageTrackFilter
+import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.durationMillis
+import com.music.bitchord.data.spotify.LocalPlaylist
+import com.music.bitchord.data.spotify.LocalPlaylistStore
 import com.music.bitchord.playback.AudioCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,19 +25,21 @@ import kotlin.math.ln
 import kotlin.math.ln1p
 
 /**
- * Persistent, device-local listener affinity.
+ * Persistent, device-local multi-signal listener taste engine.
  *
- * Every listen updates track, artist, language/region and vibe affinity. Scores
- * decay exponentially, while play count and explicit engagement keep all-time
- * favorites visible. The same object also owns the strict mix-seed eligibility
- * and "Because You Played" rotation state.
+ * Combines:
+ * 1. Saved Library & Imported Playlists (e.g., Spotify imported playlists, saved albums)
+ *    as foundational taste anchors.
+ * 2. Repeat Plays & High Completion (>= 75%): strong boost for tracks/artists played 2+ times.
+ * 3. Favorites / Liked Songs: strongest positive signal (+5.0).
+ * 4. Early Skips (< 20s): negative penalty (-2.5) suppressing disliked tracks/artists.
  */
 object UserTasteEngine {
 
     private const val FILE_NAME = "user_taste_engine.json"
     private const val DECAY_HALF_LIFE_MS = 30L * 24 * 60 * 60 * 1000
-    private const val ROTATION_INTERVAL_MS = 600_000L
-    private const val ANCHOR_HISTORY_SIZE = 6
+    private val TITLE_NOISE_REGEX = Regex("""(?i)\s*[\[(](official video|official audio|lyrics|lyric video|audio|video|hq|hd|remastered|feat\.?[^\])]*|ft\.?[^\])]*)[\])]""")
+    private val FEAT_SPLIT_REGEX = Regex("""(?i)\s+(?:feat\.?|ft\.?|featuring)\s+.*$""")
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -50,15 +54,20 @@ object UserTasteEngine {
     private val _tasteRevision = MutableStateFlow(0L)
     val tasteRevision: StateFlow<Long> = _tasteRevision.asStateFlow()
 
-    private val _becauseYouPlayTrigger = MutableStateFlow(0L)
-    val becauseYouPlayTrigger: StateFlow<Long> = _becauseYouPlayTrigger.asStateFlow()
-
     fun init(context: Context) {
         file = File(context.filesDir, FILE_NAME)
         scope.launch {
             load()
             backfillFromListeningStats()
-            runRotationTimer()
+            val imported = LocalPlaylistStore.playlists.value
+            if (imported.isNotEmpty()) {
+                ingestLibraryAnchors(
+                    likedSongs = emptyList(),
+                    librarySongs = emptyList(),
+                    importedPlaylists = imported,
+                    savedShelves = emptyList(),
+                )
+            }
         }
     }
 
@@ -66,9 +75,6 @@ object UserTasteEngine {
         if (!::file.isInitialized || !file.exists()) return
         runCatching {
             profile = json.decodeFromString<TasteProfile>(file.readText())
-        }
-        if (profile.lastRotationAt <= 0L) {
-            profile.lastRotationAt = System.currentTimeMillis()
         }
     }
 
@@ -92,14 +98,111 @@ object UserTasteEngine {
             if (track.playCount == 0) {
                 track.playCount = ranked.plays
                 track.healthyListenCount = ranked.plays
-                track.score += ln1p(ranked.plays.toDouble()) * 1.2 +
-                    ln1p(ranked.ms.toDouble() / 60_000.0) * 0.15
+                val repeatBonus = if (ranked.plays >= 2) ln1p(ranked.plays.toDouble()) * 1.6 else ln1p(ranked.plays.toDouble()) * 1.1
+                track.score += repeatBonus + ln1p(ranked.ms.toDouble() / 60_000.0) * 0.15
                 track.lastUpdatedAt = System.currentTimeMillis()
-                updateArtistAffinity(ranked.song, track.score * 0.6)
+                updateArtistAffinity(ranked.song, track.score * 0.65)
                 updateTagAffinity(ranked.song, track.score * 0.35)
                 changed = true
             }
         }
+        if (changed) {
+            persist()
+            _tasteRevision.value++
+        }
+    }
+
+    /**
+     * Ingests saved library songs, liked songs, imported playlists (e.g. Spotify),
+     * and saved albums/artists as foundational taste anchors. Idempotent per anchor key.
+     */
+    @Synchronized
+    fun ingestLibraryAnchors(
+        likedSongs: List<Song> = emptyList(),
+        librarySongs: List<Song> = emptyList(),
+        importedPlaylists: List<LocalPlaylist> = emptyList(),
+        savedShelves: List<HomeShelf> = emptyList(),
+    ) {
+        val now = System.currentTimeMillis()
+        var changed = false
+
+        fun anchorTrack(song: Song, trackDelta: Double, artistDelta: Double, isLiked: Boolean) {
+            if (song.videoId.isBlank() && song.title.isBlank()) return
+            val id = song.videoId.ifBlank { "sig:${trackSignature(song.title, song.artist)}" }
+            val anchorKey = if (isLiked) "liked:$id" else "lib:$id"
+            if (!profile.ingestedAnchors.add(anchorKey)) return
+
+            val track = profile.tracks.getOrPut(id) {
+                TasteTrackAffinity(
+                    id = id,
+                    title = song.title,
+                    artist = song.artist,
+                    album = song.albumName,
+                    thumbnailUrl = song.thumbnailUrl,
+                    durationSec = song.durationMillis().div(1000).toInt(),
+                )
+            }
+            if (track.thumbnailUrl.isNullOrBlank()) track.thumbnailUrl = song.thumbnailUrl
+            if (isLiked) track.explicitEngagementCount = maxOf(1, track.explicitEngagementCount)
+            track.score = maxOf(track.score, decayed(track.score, track.lastUpdatedAt) + trackDelta)
+            track.lastUpdatedAt = now
+            updateArtistAffinity(song, artistDelta)
+            updateTagAffinity(song, artistDelta * 0.45)
+            changed = true
+        }
+
+        // 1. Liked Songs: strongest positive signal (+5.0)
+        likedSongs.forEach { song ->
+            anchorTrack(song, trackDelta = 5.0, artistDelta = 3.5, isLiked = true)
+        }
+
+        // 2. Saved Library Tracks (+3.0)
+        librarySongs.forEach { song ->
+            anchorTrack(song, trackDelta = 3.0, artistDelta = 2.2, isLiked = false)
+        }
+
+        // 3. Imported Playlists (e.g., Spotify imported playlists) (+2.8 track, +2.2 artist)
+        importedPlaylists.forEach { playlist ->
+            val playlistAnchor = "pl:${playlist.id}:${playlist.songs.size}"
+            if (profile.ingestedAnchors.add(playlistAnchor)) {
+                playlist.songs.forEach { song ->
+                    anchorTrack(song, trackDelta = 2.8, artistDelta = 2.2, isLiked = false)
+                }
+            }
+        }
+
+        // 4. Saved Albums / Artists from Library shelves
+        savedShelves.forEach { shelf ->
+            shelf.items.forEach { item ->
+                val isArtistItem = item.subtitle.equals("Artist", ignoreCase = true) ||
+                    shelf.title.contains("artist", ignoreCase = true)
+                val artistName = if (isArtistItem) {
+                    item.title.trim()
+                } else {
+                    // Subtitle is often "Album • Artist" or "Artist • Year"
+                    val parts = item.subtitle.split("•", "·", ",").map { it.trim() }
+                    parts.firstOrNull {
+                        it.isNotBlank() &&
+                            !it.equals("Album", ignoreCase = true) &&
+                            !it.equals("EP", ignoreCase = true) &&
+                            !it.equals("Single", ignoreCase = true) &&
+                            !it.equals("Playlist", ignoreCase = true) &&
+                            !it.all(Char::isDigit)
+                    }.orEmpty()
+                }
+                val key = normalizePrimaryArtist(artistName)
+                if (key.isNotBlank() && profile.ingestedAnchors.add("shelf_artist:$key")) {
+                    val affinity = profile.artists.getOrPut(key) {
+                        TasteTagAffinity(key = key, label = artistName)
+                    }
+                    affinity.score = decayed(affinity.score, affinity.lastUpdatedAt) + if (isArtistItem) 3.5 else 2.0
+                    affinity.lastUpdatedAt = now
+                    affinity.playCount = maxOf(1, affinity.playCount)
+                    changed = true
+                }
+            }
+        }
+
         if (changed) {
             persist()
             _tasteRevision.value++
@@ -140,8 +243,9 @@ object UserTasteEngine {
         track.thumbnailUrl = song.thumbnailUrl
         track.durationSec = duration.div(1000).toInt()
 
-        val repeatBoost = if (countsAsPlay && track.playCount > 0) {
-            ln(track.playCount + 1.0) * 0.35
+        // Strong boost for repeat plays (2+ plays) and high completion (>= 75%)
+        val repeatBoost = if (countsAsPlay && track.playCount >= 1) {
+            ln(track.playCount + 1.0) * if (completion >= 0.75) 0.85 else 0.45
         } else {
             0.0
         }
@@ -150,7 +254,12 @@ object UserTasteEngine {
         if (countsAsPlay) track.playCount++
         if (completion >= 0.40 || playedMs >= 90_000L) track.healthyListenCount++
 
-        updateArtistAffinity(song, delta * 0.65 + repeatBoost * 0.35)
+        val artistDelta = if (playedMs < 20_000L) {
+            -1.5
+        } else {
+            delta * 0.65 + repeatBoost * 0.45
+        }
+        updateArtistAffinity(song, artistDelta)
         updateTagAffinity(song, delta * 0.35 + repeatBoost * 0.15)
         persist()
         _tasteRevision.value++
@@ -197,44 +306,11 @@ object UserTasteEngine {
     }
 
     @Synchronized
-    fun recordQualifiedListen() {
-        val now = System.currentTimeMillis()
-        if (profile.lastRotationAt <= 0L) profile.lastRotationAt = now
-        profile.qualifiedSinceRotation++
-        if (profile.qualifiedSinceRotation >= 2 ||
-            now - profile.lastRotationAt >= ROTATION_INTERVAL_MS
-        ) {
-            triggerRotation(now)
-        } else {
-            persist()
-        }
-    }
-
-    @Synchronized
-    fun recordExplicitSelectionPast45Seconds() {
-        triggerRotation(System.currentTimeMillis())
-    }
-
-    @Synchronized
-    fun recordAnchor(id: String, title: String, artist: String) {
-        val key = anchorKey(id, title, artist)
-        if (key.isBlank()) return
-        profile.anchorHistory = (profile.anchorHistory.filterNot { it == key } + key)
-            .takeLast(ANCHOR_HISTORY_SIZE)
-        profile.lastRotationAt = System.currentTimeMillis()
-        profile.qualifiedSinceRotation = 0
-        persist()
-    }
-
-    @Synchronized
-    fun isRecentAnchor(id: String, title: String, artist: String): Boolean =
-        anchorKey(id, title, artist) in profile.anchorHistory
-
-    @Synchronized
     fun isEligibleMixSeed(song: Song): Boolean {
         val track = profile.tracks[song.videoId] ?: return false
         return track.explicitEngagementCount > 0 ||
-            (track.playCount >= 2 && track.healthyListenCount > 0)
+            (track.playCount >= 2 && track.healthyListenCount > 0) ||
+            decayed(track.score, track.lastUpdatedAt) >= 2.5
     }
 
     @Synchronized
@@ -245,10 +321,10 @@ object UserTasteEngine {
     fun affinityFor(song: Song): Double {
         val track = profile.tracks[song.videoId]
         val trackScore = track?.let {
-            decayed(it.score, it.lastUpdatedAt) + ln1p(it.playCount.toDouble()) * 0.35
+            decayed(it.score, it.lastUpdatedAt) + ln1p(it.playCount.toDouble()) * 0.45
         } ?: 0.0
-        val artistScore = profile.artists[artistKey(song.artist)]?.let {
-            decayed(it.score, it.lastUpdatedAt) + ln1p(it.playCount.toDouble()) * 0.25
+        val artistScore = profile.artists[normalizePrimaryArtist(song.artist)]?.let {
+            decayed(it.score, it.lastUpdatedAt) + ln1p(it.playCount.toDouble()) * 0.30
         } ?: 0.0
         val languageScore = languageTags(song).sumOf { tag ->
             profile.languages[tag]?.let {
@@ -260,14 +336,15 @@ object UserTasteEngine {
                 decayed(it.score, it.lastUpdatedAt) + ln1p(it.playCount.toDouble()) * 0.10
             } ?: 0.0
         }
-        return trackScore + artistScore * 0.75 + languageScore * 0.45 + vibeScore * 0.35
+        return trackScore + artistScore * 0.80 + languageScore * 0.45 + vibeScore * 0.35
     }
 
     @Synchronized
     fun topAffinitySongs(limit: Int): List<Song> =
         profile.tracks.values
-            .filter { it.score > 0.0 }
+            .filter { it.score > 0.0 && !it.id.startsWith("sig:") }
             .sortedByDescending { affinityForStored(it) }
+            .distinctBy { trackSignature(it.title, it.artist) }
             .take(limit.coerceAtLeast(0))
             .map { track ->
                 Song(
@@ -282,16 +359,91 @@ object UserTasteEngine {
                 )
             }
 
+    @Synchronized
+    fun topArtists(limit: Int): List<TasteTagAffinity> =
+        profile.artists.values
+            .filter {
+                it.key.isNotBlank() &&
+                    !it.key.equals("unknown artist", ignoreCase = true) &&
+                    !it.key.equals("various artists", ignoreCase = true) &&
+                    decayed(it.score, it.lastUpdatedAt) > 0.0
+            }
+            .sortedByDescending {
+                decayed(it.score, it.lastUpdatedAt) + ln1p(it.playCount.toDouble()) * 0.4
+            }
+            .take(limit.coerceAtLeast(0))
+
+    @Synchronized
+    fun topArtistNames(limit: Int): List<String> =
+        topArtists(limit).map { it.label }
+
+    @Synchronized
+    fun topNArtistKeys(n: Int = 5): Set<String> =
+        topArtists(n).mapTo(HashSet()) { it.key }
+
+    @Synchronized
+    fun topLanguages(): Set<String> =
+        profile.languages.values
+            .filter { decayed(it.score, it.lastUpdatedAt) > 0.0 }
+            .sortedByDescending { decayed(it.score, it.lastUpdatedAt) }
+            .mapTo(HashSet()) { it.key }
+
+    @Synchronized
+    fun topVibes(limit: Int = 5): List<String> =
+        profile.vibes.values
+            .filter { decayed(it.score, it.lastUpdatedAt) > 0.0 }
+            .sortedByDescending { decayed(it.score, it.lastUpdatedAt) }
+            .take(limit)
+            .map { it.key }
+
+    @Synchronized
+    fun knownTrackIds(): Set<String> =
+        profile.tracks.keys.filterNot { it.startsWith("sig:") }.toHashSet()
+
+    @Synchronized
+    fun knownTrackSignatures(): Set<String> =
+        profile.tracks.values.mapTo(HashSet()) { trackSignature(it.title, it.artist) }
+
+    fun normalizePrimaryArtist(artist: String): String =
+        artist
+            .substringBefore(",")
+            .substringBefore("&")
+            .substringBefore(" x ")
+            .substringBefore(" X ")
+            .replace(FEAT_SPLIT_REGEX, "")
+            .lowercase(Locale.ROOT)
+            .trim()
+
+    fun normalizeTitle(title: String): String =
+        title
+            .replace(TITLE_NOISE_REGEX, "")
+            .replace(Regex("""\s+"""), " ")
+            .lowercase(Locale.ROOT)
+            .trim()
+
+    fun trackSignature(title: String, artist: String): String =
+        "${normalizeTitle(title)}|${normalizePrimaryArtist(artist)}"
+
     private fun updateArtistAffinity(song: Song, delta: Double) {
-        val key = artistKey(song.artist)
-        if (key.isBlank()) return
+        val rawArtists = song.artist.split(",", "&")
+            .map { it.replace(FEAT_SPLIT_REGEX, "").trim() }
+            .filter { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
+        val primary = rawArtists.firstOrNull() ?: return
         val now = System.currentTimeMillis()
-        val affinity = profile.artists.getOrPut(key) {
-            TasteTagAffinity(key = key, label = song.artist.trim())
+        rawArtists.forEachIndexed { idx, name ->
+            val key = name.lowercase(Locale.ROOT)
+            val weight = if (idx == 0) 1.0 else 0.45
+            val affinity = profile.artists.getOrPut(key) {
+                TasteTagAffinity(key = key, label = name)
+            }
+            affinity.score = decayed(affinity.score, affinity.lastUpdatedAt) + (delta * weight)
+            affinity.lastUpdatedAt = now
+            if (delta > 0) affinity.playCount++
         }
-        affinity.score = decayed(affinity.score, affinity.lastUpdatedAt) + delta
-        affinity.lastUpdatedAt = now
-        affinity.playCount++
+        // Keep primary artist label fresh
+        profile.artists[primary.lowercase(Locale.ROOT)]?.let {
+            if (it.label.isBlank()) it.label = primary
+        }
     }
 
     private fun updateTagAffinity(song: Song, delta: Double) {
@@ -302,7 +454,7 @@ object UserTasteEngine {
             }
             affinity.score = decayed(affinity.score, affinity.lastUpdatedAt) + delta
             affinity.lastUpdatedAt = now
-            affinity.playCount++
+            if (delta > 0) affinity.playCount++
         }
         vibeTags(song).forEach { tag ->
             val affinity = profile.vibes.getOrPut(tag) {
@@ -310,39 +462,17 @@ object UserTasteEngine {
             }
             affinity.score = decayed(affinity.score, affinity.lastUpdatedAt) + delta
             affinity.lastUpdatedAt = now
-            affinity.playCount++
+            if (delta > 0) affinity.playCount++
         }
     }
 
     private fun affinityForStored(track: TasteTrackAffinity): Double {
         val trackScore = decayed(track.score, track.lastUpdatedAt) +
-            ln1p(track.playCount.toDouble()) * 0.35
-        val artistScore = profile.artists[artistKey(track.artist)]?.let {
-            decayed(it.score, it.lastUpdatedAt) + ln1p(it.playCount.toDouble()) * 0.25
+            ln1p(track.playCount.toDouble()) * 0.45
+        val artistScore = profile.artists[normalizePrimaryArtist(track.artist)]?.let {
+            decayed(it.score, it.lastUpdatedAt) + ln1p(it.playCount.toDouble()) * 0.30
         } ?: 0.0
-        return trackScore + artistScore * 0.75
-    }
-
-    private fun triggerRotation(now: Long) {
-        profile.lastRotationAt = now
-        profile.qualifiedSinceRotation = 0
-        _becauseYouPlayTrigger.value++
-        persist()
-    }
-
-    private suspend fun runRotationTimer() {
-        while (true) {
-            val remaining = synchronized(this) {
-                (ROTATION_INTERVAL_MS - (System.currentTimeMillis() - profile.lastRotationAt))
-                    .coerceIn(1L, ROTATION_INTERVAL_MS)
-            }
-            delay(remaining)
-            synchronized(this) {
-                if (System.currentTimeMillis() - profile.lastRotationAt >= ROTATION_INTERVAL_MS) {
-                    triggerRotation(System.currentTimeMillis())
-                }
-            }
-        }
+        return trackScore + artistScore * 0.80
     }
 
     private fun persist() {
@@ -352,7 +482,7 @@ object UserTasteEngine {
             artists = profile.artists.toMutableMap(),
             languages = profile.languages.toMutableMap(),
             vibes = profile.vibes.toMutableMap(),
-            anchorHistory = profile.anchorHistory.toList(),
+            ingestedAnchors = profile.ingestedAnchors.toMutableSet(),
         )
         scope.launch {
             runCatching {
@@ -368,15 +498,6 @@ object UserTasteEngine {
         return score * factor
     }
 
-    private fun artistKey(artist: String): String =
-        artist.lowercase(Locale.ROOT).trim()
-
-    private fun anchorKey(id: String, title: String, artist: String): String {
-        val cleanId = id.trim()
-        if (cleanId.isNotBlank()) return cleanId
-        return "${title.lowercase(Locale.ROOT).trim()}|${artist.lowercase(Locale.ROOT).trim()}"
-    }
-
     private fun languageTags(song: Song): Set<String> {
         val text = "${song.title} ${song.artist} ${song.albumName.orEmpty()}"
         return when {
@@ -388,7 +509,7 @@ object UserTasteEngine {
 
     private fun vibeTags(song: Song): Set<String> {
         val text = "${song.title} ${song.artist} ${song.albumName.orEmpty()}".lowercase(Locale.ROOT)
-        return VIBE_TAGS.filter { (tag, keywords) ->
+        return VIBE_TAGS.filter { (_, keywords) ->
             keywords.any { text.contains(it) }
         }.map { it.first }.toSet()
     }
@@ -419,13 +540,11 @@ object UserTasteEngine {
         val artists: MutableMap<String, TasteTagAffinity> = mutableMapOf(),
         val languages: MutableMap<String, TasteTagAffinity> = mutableMapOf(),
         val vibes: MutableMap<String, TasteTagAffinity> = mutableMapOf(),
-        var lastRotationAt: Long = 0L,
-        var qualifiedSinceRotation: Int = 0,
-        var anchorHistory: List<String> = emptyList(),
+        val ingestedAnchors: MutableSet<String> = mutableSetOf(),
     )
 
     @Serializable
-    private data class TasteTrackAffinity(
+    data class TasteTrackAffinity(
         val id: String,
         var title: String,
         var artist: String,
@@ -440,9 +559,9 @@ object UserTasteEngine {
     )
 
     @Serializable
-    private data class TasteTagAffinity(
+    data class TasteTagAffinity(
         val key: String,
-        val label: String,
+        var label: String,
         var score: Double = 0.0,
         var lastUpdatedAt: Long = 0L,
         var playCount: Int = 0,

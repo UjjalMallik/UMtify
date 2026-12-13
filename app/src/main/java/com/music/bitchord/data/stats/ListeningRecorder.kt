@@ -51,8 +51,6 @@ object ListeningRecorder {
     private var playedThisTrack: Long = 0L
     private var playCounted = false
     private var recorded30s = false
-    private var recorded45s = false
-    private var recordedQualified = false
     private var samplesSinceFlush = 0
 
     /**
@@ -75,8 +73,6 @@ object ListeningRecorder {
             playedThisTrack = 0L
             playCounted = false
             recorded30s = false
-            recorded45s = false
-            recordedQualified = false
             return
         }
         val step = (now - lastSampleAt).coerceIn(0L, MAX_STEP_MS)
@@ -85,20 +81,6 @@ object ListeningRecorder {
         playedThisTrack += step
 
         if (durationMs > 0L) currentDurationMs = durationMs
-        if (playedThisTrack >= 45_000L && !recorded45s &&
-            song.queueTier != QueueTier.AUTOPLAY
-        ) {
-            recorded45s = true
-            UserTasteEngine.recordExplicitSelectionPast45Seconds()
-        }
-
-        val duration = currentDurationMs.takeIf { it > 0L } ?: song.durationMillis()
-        val qualified = playedThisTrack >= 90_000L ||
-            (duration > 0L && playedThisTrack.toDouble() / duration.toDouble() >= 0.60)
-        if (qualified && !recordedQualified) {
-            recordedQualified = true
-            UserTasteEngine.recordQualifiedListen()
-        }
 
         if (playedThisTrack >= 30_000L && !recorded30s) {
             recorded30s = true
@@ -144,13 +126,8 @@ object ListeningRecorder {
                 durationMs = duration,
                 countsAsPlay = playCounted,
             )
-            val qualified = playedThisTrack >= 90_000L ||
-                (duration > 0L && playedThisTrack.toDouble() / duration.toDouble() >= 0.60)
-            if (qualified && !recordedQualified) {
-                UserTasteEngine.recordQualifiedListen()
-            }
         }
-        if (playedThisTrack in 1..14_999L && currentId != null) {
+        if (playedThisTrack in 1..19_999L && currentId != null) {
             com.music.bitchord.playback.smart.RecommendationEngine.recordSkip(currentId!!)
         }
         currentId = null
@@ -159,8 +136,6 @@ object ListeningRecorder {
         playedThisTrack = 0L
         playCounted = false
         recorded30s = false
-        recorded45s = false
-        recordedQualified = false
         samplesSinceFlush = 0
         ListeningStats.flush()
     }

@@ -3460,7 +3460,8 @@ private fun BitChordApp(
                                                 return@HomeScreen
                                             }
                                         }
-                                        if (shelfTitle.equals("Your Top Artists", ignoreCase = true) ||
+                                        if (shelfTitle.equals("Your favorite artists", ignoreCase = true) ||
+                                            shelfTitle.equals("Your Top Artists", ignoreCase = true) ||
                                             shelfTitle.equals("Top Artists", ignoreCase = true)
                                         ) {
                                             val browseId = item.browseId
@@ -3484,6 +3485,22 @@ private fun BitChordApp(
                                         // Kotlin will not smart-cast a public nullable
                                         // property declared in another module.
                                         val browseId = item.browseId
+                                        if (browseId != null && browseId.startsWith("smart:")) {
+                                            scope.launch {
+                                                val (resolvedTitle, songs) = viewModel.resolveSmartCollection(browseId)
+                                                if (songs.isNotEmpty()) {
+                                                    playFrom(
+                                                        songs,
+                                                        0,
+                                                        QueueSource(
+                                                            resolvedTitle.ifBlank { item.title },
+                                                            PlaybackSourceType.HOME,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                            return@HomeScreen
+                                        }
                                         when {
                                             song != null -> playRadio(
                                                 song,
@@ -3524,18 +3541,8 @@ private fun BitChordApp(
                                     },
                                     categories = viewModel.rankedHomeCategories.collectAsStateWithLifecycle().value,
                                     showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.collectAsStateWithLifecycle().value,
-                                    onCategoryOrderChanged = { order ->
-                                        viewModel.saveCustomHomeCategoryOrder(order.map { it.name })
-                                    },
                                     selectedCategory = viewModel.selectedHomeCategory.collectAsStateWithLifecycle().value,
                                     onCategorySelected = viewModel::selectHomeCategory,
-                                    categorySongs = viewModel.homeCategorySongs.collectAsStateWithLifecycle().value,
-                                    categoryLoading = viewModel.homeCategoryLoading.collectAsStateWithLifecycle().value,
-                                    onPlayCategorySongs = { songs, index, label ->
-                                        playFrom(songs, index, QueueSource(label, PlaybackSourceType.HOME))
-                                    },
-                                    onRefreshBecauseYouPlay = viewModel::refreshBecauseYouPlayShelf,
-                                    becauseYouPlayRefreshing = viewModel.becauseYouPlayRefreshing.collectAsStateWithLifecycle().value,
                                 )
                             }
                         }
