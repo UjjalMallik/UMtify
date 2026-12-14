@@ -1037,7 +1037,7 @@ object AppSettings {
                 .apply()
         }
         studioMasterClarity.value = prefs.getBoolean(KEY_STUDIO_MASTER_CLARITY, true)
-        com.music.bitchord.playback.StudioMasterClarityController.enabled = studioMasterClarity.value
+        com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = studioMasterClarity.value
         if (studioMasterClarity.value) {
             dolbyAtmos.value = false
             spatialAudio.value = false
@@ -1457,7 +1457,7 @@ object AppSettings {
 
     fun setDolbyAtmos(value: Boolean) {
         if (value && studioMasterClarity.value) {
-            com.music.bitchord.playback.StudioMasterClarityController.enabled = false
+            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
             studioMasterClarity.value = false
             prefs.edit()
                 .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
@@ -1470,7 +1470,7 @@ object AppSettings {
 
     fun setSpatialAudio(value: Boolean) {
         if (value && studioMasterClarity.value) {
-            com.music.bitchord.playback.StudioMasterClarityController.enabled = false
+            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
             studioMasterClarity.value = false
             prefs.edit()
                 .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
@@ -1509,10 +1509,10 @@ object AppSettings {
             loudnessNormalization.value = false
             skipSilence.value = false
             equalizerEnabled.value = false
-            com.music.bitchord.playback.StudioMasterClarityController.enabled = true
+            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = true
             studioMasterClarity.value = true
         } else {
-            com.music.bitchord.playback.StudioMasterClarityController.enabled = false
+            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
             studioMasterClarity.value = false
             val editor = prefs.edit().putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
             if (prefs.getBoolean("clarity_snapshot_active", false)) {
@@ -1551,7 +1551,7 @@ object AppSettings {
 
     fun setEqualizerEnabled(value: Boolean) {
         if (value && studioMasterClarity.value) {
-            com.music.bitchord.playback.StudioMasterClarityController.enabled = false
+            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
             studioMasterClarity.value = false
             prefs.edit()
                 .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
@@ -2306,7 +2306,7 @@ object AppSettings {
 
     fun setBitPerfectMode(value: Boolean) {
         if (value && studioMasterClarity.value) {
-            com.music.bitchord.playback.StudioMasterClarityController.enabled = false
+            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
             studioMasterClarity.value = false
             prefs.edit().putBoolean(KEY_STUDIO_MASTER_CLARITY, false).apply()
         }
@@ -2321,7 +2321,7 @@ object AppSettings {
 
     fun setLoudnessNormalization(value: Boolean) {
         if (value && studioMasterClarity.value) {
-            com.music.bitchord.playback.StudioMasterClarityController.enabled = false
+            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
             studioMasterClarity.value = false
             prefs.edit()
                 .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)

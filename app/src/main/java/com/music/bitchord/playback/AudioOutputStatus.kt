@@ -298,7 +298,15 @@ object AudioOutputStatus {
             floatFallback = fallback,
             fallbackReason = reason,
             fallbackDetail = detail,
-            systemMixerRateHz = systemMixerRateHz ?: if (isUsbDevice && !isDirectAudioTrack && !isDirectUsbViable) 48000 else null,
+            // The AudioFlinger mixing rate, read from the framework rather than
+            // assumed to be 48 kHz. Null when it is not reported.
+            systemMixerRateHz = systemMixerRateHz ?: if (isUsbDevice && !isDirectAudioTrack && !isDirectUsbViable) {
+                manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
+                    ?.toIntOrNull()
+                    ?.takeIf { it > 0 }
+            } else {
+                null
+            },
             directUsbProbe = directUsbProbe,
             directSupport = directSupport,
             directPlaybackSupported = directSupport?.isDirectSupported == true,
@@ -466,6 +474,9 @@ object AudioOutputStatus {
         } else {
             snapshot.negotiationResult?.route?.advertisedEncodings?.toIntArray() ?: intArrayOf()
         }
+        // Only what the route itself advertises. A missing set stays null
+        // rather than being filled in with a plausible "PCM24 packed".
+        val advertisedHal = advertisedEncodingLabels(encodings)
 
         // An unresolved rate/encoding means "not measured yet", not "unsupported":
         // vetoing direct playback here would flash a false rejection before the
@@ -477,7 +488,7 @@ object AudioOutputStatus {
             encoding == null ||
             encodings.contains(encoding)
 
-        val defaultMixerRate = snapshot.systemMixerRateHz ?: 48000
+        val defaultMixerRate = snapshot.systemMixerRateHz
 
         return when (snapshot.routeKind) {
             AudioRouting.Kind.PHONE -> {
@@ -488,7 +499,7 @@ object AudioOutputStatus {
                     directPlaybackRejected = false,
                     directPlaybackSelected = false,
                     systemMixerRateHz = defaultMixerRate,
-                    halFormat = "PCM24 packed",
+                    halFormat = advertisedHal,
                     usbEndpointFormat = null,
                 )
             }
@@ -500,15 +511,21 @@ object AudioOutputStatus {
                 val encodingSupported = encodingMatchesDescriptors || directSupported
                 val isFloatPcm = encoding == AudioFormat.ENCODING_PCM_FLOAT
 
-                val maxUsbRate = sampleRates.maxOrNull() ?: 48000
+                // Both parts are only stated when the device actually reported
+                // them. An unadvertised rate or encoding leaves that half of the
+                // capability line out rather than inventing a "nice" default.
+                val maxUsbRate = sampleRates.maxOrNull()
                 val usbEnc = when {
                     encodings.contains(AudioFormat.ENCODING_PCM_32BIT) -> "PCM32"
                     encodings.contains(AudioFormat.ENCODING_PCM_24BIT_PACKED) -> "PCM24"
                     encodings.contains(AudioFormat.ENCODING_PCM_FLOAT) -> "Float32"
                     encodings.contains(AudioFormat.ENCODING_PCM_16BIT) -> "PCM16"
-                    else -> "PCM16"
+                    else -> null
                 }
-                val usbEndpointStr = "$usbEnc / $maxUsbRate Hz"
+                val usbEndpointStr: String? = listOfNotNull(
+                    usbEnc,
+                    maxUsbRate?.let { "$it Hz" },
+                ).joinToString(" / ").takeIf { it.isNotEmpty() }
 
                 val isGenuineDirect = requestedDirect &&
                     directSupported &&
@@ -535,7 +552,7 @@ object AudioOutputStatus {
                         directPlaybackRejected = true,
                         directPlaybackSelected = false,
                         systemMixerRateHz = defaultMixerRate,
-                        halFormat = "PCM24 packed",
+                        halFormat = advertisedHal,
                         usbEndpointFormat = usbEndpointStr,
                         fallbackReason = FallbackReason.ROUTE_LIMITATION,
                         fallbackDetail = "Direct playback unavailable for active USB device",
@@ -548,7 +565,7 @@ object AudioOutputStatus {
                         directPlaybackRejected = false,
                         directPlaybackSelected = false,
                         systemMixerRateHz = defaultMixerRate,
-                        halFormat = "PCM24 packed",
+                        halFormat = advertisedHal,
                         usbEndpointFormat = usbEndpointStr,
                     )
                 }
@@ -561,7 +578,7 @@ object AudioOutputStatus {
                     directPlaybackRejected = false,
                     directPlaybackSelected = false,
                     systemMixerRateHz = defaultMixerRate,
-                    halFormat = "PCM24 packed",
+                    halFormat = advertisedHal,
                     usbEndpointFormat = null,
                 )
             }
@@ -589,7 +606,7 @@ object AudioOutputStatus {
                         directPlaybackRejected = requestedDirect,
                         directPlaybackSelected = false,
                         systemMixerRateHz = defaultMixerRate,
-                        halFormat = "PCM24 packed",
+                        halFormat = advertisedHal,
                         usbEndpointFormat = null,
                         fallbackReason = if (requestedDirect) FallbackReason.ROUTE_LIMITATION else snapshot.fallbackReason,
                         fallbackDetail = if (requestedDirect) "Direct playback unavailable for active ${snapshot.routeKind.name} device" else snapshot.fallbackDetail,
@@ -610,5 +627,27 @@ object AudioOutputStatus {
         AudioFormat.ENCODING_PCM_16BIT -> if (snapshot.floatFallback) "16-bit fallback" else "16-bit PCM"
         null -> if (snapshot.floatFallback) "16-bit fallback" else snapshot.requestedPcmMode.label
         else -> "PCM (${snapshot.actualEncoding})"
+    }
+
+    /**
+     * The PCM encodings a route actually advertises, in a compact human label.
+     *
+     * Returns null when the route reported none, so the pipeline sheet can omit
+     * the HAL line entirely instead of stating a fabricated "PCM24 packed". A
+     * device that only advertises 16-bit is described as 16-bit.
+     */
+    private fun advertisedEncodingLabels(encodings: IntArray): String? {
+        if (encodings.isEmpty()) return null
+        val labels = LinkedHashSet<String>()
+        for (encoding in encodings) {
+            when (encoding) {
+                AudioFormat.ENCODING_PCM_16BIT -> labels.add("PCM16")
+                AudioFormat.ENCODING_PCM_24BIT_PACKED -> labels.add("PCM24")
+                AudioFormat.ENCODING_PCM_32BIT -> labels.add("PCM32")
+                AudioFormat.ENCODING_PCM_FLOAT -> labels.add("Float32")
+                else -> Unit
+            }
+        }
+        return labels.takeIf { it.isNotEmpty() }?.joinToString(" / ")
     }
 }

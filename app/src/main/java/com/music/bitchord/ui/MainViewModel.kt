@@ -144,6 +144,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
     val home: StateFlow<UiState<List<HomeShelf>>> = _home.asStateFlow()
 
+    /**
+     * The local Recents shelf, written whenever a track has actually played.
+     * It outranks YouTube's account history (which a guest does not have and a
+     * signed-in listener can see lag behind) and is rebuilt into every home
+     * emission so a play is reflected without a refresh.
+     */
+    @Volatile
+    private var localRecentsShelf: HomeShelf? = null
+
+    /** Device music shown only when neither local nor remote history exists. */
+    @Volatile
+    private var mediaStoreRecentsShelf: HomeShelf? = null
+
     private val _offlineHome = MutableStateFlow<OfflineHome?>(null)
     val offlineHome: StateFlow<OfflineHome?> = _offlineHome.asStateFlow()
     val isOfflineMode: StateFlow<Boolean> get() = AppSettings.offlineModeEnabled
@@ -1897,6 +1910,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             PlaybackTracker.registeredPlays.drop(1).collect { homeStale = true }
         }
         viewModelScope.launch {
+            // The local history is the shelf's first source: it exists for
+            // guests, for local files, and updates the instant a play is
+            // recorded instead of waiting for the network feed.
+            com.music.bitchord.data.stats.RecentPlays.init(getApplication())
+            com.music.bitchord.data.stats.RecentPlays.songs.collect { songs ->
+                if (songs.isNotEmpty()) publishLocalRecents(songs)
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            // Last resort, only when there is no local or remote history to
+            // show: recent device audio, newest first. Permission may be
+            // missing, in which case this deliberately leaves the shelf alone.
+            com.music.bitchord.data.stats.RecentPlays.init(getApplication())
+            if (com.music.bitchord.data.stats.RecentPlays.songs.value.isNotEmpty()) return@launch
+            val context = getApplication<android.app.Application>()
+            if (!LocalMediaRepository.hasStoragePermission(context)) return@launch
+            val local = LocalMediaRepository.getAllLocalSongsRaw(context)
+                .sortedByDescending {
+                    it.localDateAddedSeconds ?: it.localDateModifiedSeconds ?: 0L
+                }
+                .take(30)
+            if (local.isNotEmpty()) {
+                withContext(Dispatchers.Main) { publishMediaStoreRecents(local) }
+            }
+        }
+        viewModelScope.launch {
             BoundedContextRequests.snapshot.collect { snapshot ->
                 snapshot?.let(::applyBoundedContextSnapshot)
             }
@@ -2489,20 +2528,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .filterValidDuration()
     }
 
+    /**
+     * Rebuilds a home feed with the best available Recents shelf. Priority is
+     * local history, then the account's history, then the device-music
+     * fallback — so a guest or an offline listener still sees what they played,
+     * and a signed-in listener is never shown unrelated device audio while
+     * YouTube history exists.
+     */
     private fun injectSmartShelves(shelves: List<HomeShelf>): List<HomeShelf> {
         val smartShelves = com.music.bitchord.playback.smart.RecommendationEngine.getSmartShelves()
         val combined = mutableListOf<HomeShelf>()
         val seenTitles = HashSet<String>()
+        val remoteRecents = shelves.firstOrNull { it.title.equals(RECENTS_TITLE, ignoreCase = true) }
+        val recents = localRecentsShelf?.takeIf { it.items.isNotEmpty() }
+            ?: remoteRecents
+            ?: mediaStoreRecentsShelf?.takeIf { it.items.isNotEmpty() }
+        if (recents != null) {
+            seenTitles.add(RECENTS_KEY)
+            combined.add(recents)
+        }
         // Smart shelves (Quick picks, Your favorite artists, Best of artists, Your top mixes,
         // Recommended for today, Recommended stations, Popular albums and singles, Discover)
         // take priority over generic YouTube shelves with the same title.
         for (shelf in smartShelves) {
-            if (seenTitles.add(shelf.title.trim().lowercase(Locale.ROOT))) {
+            if (!shelf.title.equals(RECENTS_TITLE, ignoreCase = true) &&
+                seenTitles.add(shelf.title.trim().lowercase(Locale.ROOT))
+            ) {
                 combined.add(shelf)
             }
         }
         for (shelf in shelves) {
-            if (seenTitles.add(shelf.title.trim().lowercase(Locale.ROOT))) {
+            if (!shelf.title.equals(RECENTS_TITLE, ignoreCase = true) &&
+                seenTitles.add(shelf.title.trim().lowercase(Locale.ROOT))
+            ) {
                 combined.add(shelf)
             }
         }
@@ -2511,6 +2569,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.value,
         )
         return com.music.bitchord.playback.smart.RecommendationEngine.deduplicateAndFilterHomeShelves(ordered)
+    }
+
+    private fun publishLocalRecents(songs: List<Song>) {
+        val shelf = recentsShelf(songs) ?: return
+        localRecentsShelf = shelf
+        refreshHomeWithRecents()
+    }
+
+    private fun publishMediaStoreRecents(songs: List<Song>) {
+        val shelf = recentsShelf(songs) ?: return
+        mediaStoreRecentsShelf = shelf
+        refreshHomeWithRecents()
+    }
+
+    private fun refreshHomeWithRecents() {
+        val current = (_home.value as? UiState.Success)?.data ?: return
+        val updated = injectSmartShelves(current)
+        _home.value = UiState.Success(updated)
+        viewModelScope.launch(Dispatchers.IO) {
+            HomeCache.save(getApplication(), updated)
+        }
+    }
+
+    private fun recentsShelf(songs: List<Song>): HomeShelf? {
+        val items = songs.distinctBy { it.videoId }.take(RECENTS_LIMIT).map { song ->
+            ShelfItem(
+                title = song.title,
+                subtitle = song.artist,
+                thumbnailUrl = song.thumbnailUrl,
+                videoId = song.videoId,
+                browseId = null,
+                durationText = song.durationText,
+                localUri = song.localUri,
+                localPath = song.localPath,
+            )
+        }
+        if (items.isEmpty()) return null
+        return HomeShelf(title = RECENTS_TITLE, items = items)
     }
 
     private fun publishHomeShelves(shelves: List<HomeShelf>, prepend: Boolean = false) {
@@ -3379,6 +3475,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        private const val RECENTS_TITLE = "Recents"
+        private const val RECENTS_KEY = "recents"
+        private const val RECENTS_LIMIT = 30
+
         /** Per-addon budget for the Addons search tab; a slow addon is left out, not waited on. */
         private const val ADDON_SEARCH_TIMEOUT_MS = 12_000L
         private const val ADDON_SEARCH_LIMIT = 20

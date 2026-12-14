@@ -51,6 +51,7 @@ object ListeningRecorder {
     private var playedThisTrack: Long = 0L
     private var playCounted = false
     private var recorded30s = false
+    private var recentRecorded = false
     private var samplesSinceFlush = 0
 
     /**
@@ -73,6 +74,7 @@ object ListeningRecorder {
             playedThisTrack = 0L
             playCounted = false
             recorded30s = false
+            recentRecorded = false
             return
         }
         val step = (now - lastSampleAt).coerceIn(0L, MAX_STEP_MS)
@@ -81,6 +83,14 @@ object ListeningRecorder {
         playedThisTrack += step
 
         if (durationMs > 0L) currentDurationMs = durationMs
+
+        // A Recents entry is earned after three seconds of audible playback.
+        // Duration is deliberately not part of the test: a live stream or a row
+        // with no runtime still has a "last played" moment.
+        if (playedThisTrack >= RECENT_FLOOR_MS && !recentRecorded) {
+            recentRecorded = true
+            RecentPlays.markPlayed(enriched(song))
+        }
 
         if (playedThisTrack >= 30_000L && !recorded30s) {
             recorded30s = true
@@ -136,6 +146,7 @@ object ListeningRecorder {
         playedThisTrack = 0L
         playCounted = false
         recorded30s = false
+        recentRecorded = false
         samplesSinceFlush = 0
         ListeningStats.flush()
     }
@@ -207,6 +218,9 @@ object ListeningRecorder {
      * full, while the unbounded gap across a pause is not.
      */
     private const val MAX_STEP_MS = 8_000L
+
+    /** Three audible seconds put the track in the local Recents shelf. */
+    private const val RECENT_FLOOR_MS = 3_000L
 
     /** Under half a minute is not a listen, however it ended. */
     private const val PLAY_FLOOR_MS = 30_000L

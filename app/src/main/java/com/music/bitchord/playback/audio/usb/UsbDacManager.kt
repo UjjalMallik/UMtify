@@ -37,8 +37,6 @@ object UsbDacManager {
     private const val TAG = "UsbDacManager"
     private const val ACTION_USB_PERMISSION = "com.music.bitchord.USB_PERMISSION"
 
-    val STANDARD_HI_RES_RATES = intArrayOf(44100, 48000, 88200, 96000, 176400, 192000, 384000)
-
     data class UsbDacState(
         val isConnected: Boolean = false,
         val deviceName: String? = null,
@@ -47,7 +45,41 @@ object UsbDacManager {
         val supportedBitDepths: List<Int> = emptyList(),
         val probeResult: DirectUsbProbeResult = DirectUsbProbeResult.notPresent(),
         val hardwareVolumeSupported: Boolean = false,
+        /**
+         * Mixer formats the framework will accept for this device on API 34+,
+         * straight from [AudioManager.getSupportedMixerAttributes]. Empty on
+         * older builds, where the API does not exist — never a stand-in list.
+         */
+        val supportedMixerFormats: List<MixerFormat> = emptyList(),
+        /** The mixer format currently pinned, if any. */
+        val activeMixerFormat: MixerFormat? = null,
     )
+
+    /** A single [android.media.AudioMixerAttributes] entry, flattened for the UI. */
+    data class MixerFormat(
+        val sampleRateHz: Int,
+        val encoding: Int,
+        val channelMask: Int,
+        /** True when the framework marks the mixer [MIXER_BEHAVIOR_BIT_PERFECT]. */
+        val isBitPerfect: Boolean = false,
+    ) {
+        val encodingLabel: String
+            get() = when (encoding) {
+                AudioFormat.ENCODING_PCM_16BIT -> "PCM16"
+                AudioFormat.ENCODING_PCM_24BIT_PACKED -> "PCM24"
+                AudioFormat.ENCODING_PCM_32BIT -> "PCM32"
+                AudioFormat.ENCODING_PCM_FLOAT -> "Float32"
+                else -> "PCM ($encoding)"
+            }
+
+        fun label(): String = buildString {
+            append(encodingLabel)
+            append(" / ")
+            append(sampleRateHz)
+            append(" Hz")
+            if (isBitPerfect) append(" · bit-perfect")
+        }
+    }
 
     private val _state = MutableStateFlow(UsbDacState())
     val state: StateFlow<UsbDacState> = _state.asStateFlow()
@@ -122,6 +154,7 @@ object UsbDacManager {
         val rates = querySupportedSampleRates(audioDeviceInfo)
         val bitDepths = querySupportedBitDepths(audioDeviceInfo)
         val hwVolume = audioDeviceInfo != null && (AppSettings.preferUsbDac.value || AppSettings.bitPerfectMode.value)
+        val mixerFormats = querySupportedMixerFormats(audioManager, audioDeviceInfo)
 
         val next = UsbDacState(
             isConnected = usbAudioDevice != null || audioDeviceInfo != null,
@@ -132,6 +165,11 @@ object UsbDacManager {
             supportedBitDepths = bitDepths,
             probeResult = probe,
             hardwareVolumeSupported = hwVolume,
+            supportedMixerFormats = mixerFormats,
+            // The format the framework is actually pinned to right now, read
+            // back from getPreferredMixerAttributes — never inferred from what
+            // we asked for.
+            activeMixerFormat = queryPreferredMixerFormat(audioManager, audioDeviceInfo),
         )
         _state.value = next
         return next
@@ -155,13 +193,23 @@ object UsbDacManager {
         }
     }
 
+    /**
+     * The rates Android actually reports for [device], or an empty list when it
+     * reports none. No "standard hi-res" fallback: a phone that says nothing is
+     * not evidence that a DAC supports 384 kHz, and showing it as though it were
+     * is exactly the kind of fabricated capability this readout exists to avoid.
+     */
     fun querySupportedSampleRates(device: AudioDeviceInfo?): List<Int> {
         if (device == null) return emptyList()
-        val reported = device.sampleRates.filter { it > 0 }.distinct().sorted()
-        if (reported.isNotEmpty()) return reported
-        return STANDARD_HI_RES_RATES.toList()
+        return device.sampleRates.filter { it > 0 }.distinct().sorted()
     }
 
+    /**
+     * Bit depths implied by the encodings Android advertises for [device].
+     *
+     * An empty answer means "not reported", not "16/24 assumed". A device that
+     * advertises only 16-bit must not be shown as 24-bit capable.
+     */
     fun querySupportedBitDepths(device: AudioDeviceInfo?): List<Int> {
         if (device == null) return emptyList()
         val depths = mutableListOf<Int>()
@@ -171,7 +219,143 @@ object UsbDacManager {
         if (encs.contains(AudioFormat.ENCODING_PCM_32BIT) || encs.contains(AudioFormat.ENCODING_PCM_FLOAT)) {
             depths.add(32)
         }
-        return depths.ifEmpty { listOf(16, 24) }
+        return depths
+    }
+
+    /**
+     * Reads the exact mixer formats the framework will accept for [device] via
+     * the API 34+ [AudioManager.getSupportedMixerAttributes] surface.
+     *
+     * This is the only place the app learns what the HAL will genuinely accept
+     * without the system mixer resampling, so it is the honest answer to
+     * "32-bit? 384 kHz?". On older builds the API does not exist and this
+     * returns an empty list — never a fabricated standard set.
+     */
+    fun querySupportedMixerFormats(
+        audioManager: AudioManager?,
+        device: AudioDeviceInfo?,
+    ): List<MixerFormat> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return emptyList()
+        if (audioManager == null || device == null) return emptyList()
+        // The API-34 class is touched only inside this guarded body — never in
+        // a method signature — so loading this object on an older device cannot
+        // trip over a class that does not exist there yet. Same pattern as
+        // DirectAudioProbe's API-33 probe.
+        return runCatching {
+            val formats = ArrayList<MixerFormat>()
+            for (attrs in audioManager.getSupportedMixerAttributes(device)) {
+                val f = attrs.format
+                val rate = f.sampleRate
+                if (rate <= 0) continue
+                formats.add(
+                    MixerFormat(
+                        sampleRateHz = rate,
+                        encoding = f.encoding,
+                        channelMask = f.channelMask,
+                        isBitPerfect = attrs.mixerBehavior ==
+                            android.media.AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT,
+                    ),
+                )
+            }
+            formats.distinct().sortedWith(
+                compareByDescending<MixerFormat> { it.sampleRateHz }
+                    .thenByDescending { bitDepthOf(it.encoding) },
+            )
+        }.onFailure {
+            Log.w(TAG, "getSupportedMixerAttributes failed", it)
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * The mixer format the framework is currently pinned to for [device], or
+     * null when none is pinned (the system picks freely).
+     *
+     * Read back from the framework rather than remembered from our own last
+     * request, so the UI can never claim a format that was not actually applied.
+     */
+    fun queryPreferredMixerFormat(
+        audioManager: AudioManager?,
+        device: AudioDeviceInfo?,
+    ): MixerFormat? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        if (audioManager == null || device == null) return null
+        return runCatching {
+            val attrs = audioManager.getPreferredMixerAttributes(
+                DEFAULT_AUDIO_ATTRIBUTES,
+                device,
+            ) ?: return@runCatching null
+            val f = attrs.format
+            val rate = f.sampleRate
+            if (rate <= 0) {
+                null
+            } else {
+                MixerFormat(
+                    sampleRateHz = rate,
+                    encoding = f.encoding,
+                    channelMask = f.channelMask,
+                    isBitPerfect = attrs.mixerBehavior ==
+                        android.media.AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT,
+                )
+            }
+        }.onFailure {
+            Log.w(TAG, "getPreferredMixerAttributes failed", it)
+        }.getOrNull()
+    }
+
+    /**
+     * Pins [format] as the preferred mixer attributes for [device] on API 34+,
+     * where Android will route the app's output through it only if the HAL
+     * advertised it. Returns true when the framework accepted the request.
+     *
+     * Passing null clears the preference so the system picks its own format.
+     */
+    fun setPreferredMixerFormat(
+        audioManager: AudioManager?,
+        device: AudioDeviceInfo?,
+        format: MixerFormat?,
+        audioAttributes: android.media.AudioAttributes = DEFAULT_AUDIO_ATTRIBUTES,
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        if (audioManager == null || device == null) return false
+        return runCatching {
+            if (format == null) {
+                audioManager.clearPreferredMixerAttributes(audioAttributes, device)
+            } else {
+                val audioFormat = android.media.AudioFormat.Builder()
+                    .setSampleRate(format.sampleRateHz)
+                    .setEncoding(format.encoding)
+                    .setChannelMask(format.channelMask)
+                    .build()
+                val behavior = if (format.isBitPerfect) {
+                    android.media.AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
+                } else {
+                    android.media.AudioMixerAttributes.MIXER_BEHAVIOR_DEFAULT
+                }
+                val mixerAttributes = android.media.AudioMixerAttributes
+                    .Builder(audioFormat)
+                    .setMixerBehavior(behavior)
+                    .build()
+                audioManager.setPreferredMixerAttributes(
+                    audioAttributes,
+                    device,
+                    mixerAttributes,
+                )
+            }
+        }.onFailure {
+            Log.w(TAG, "set/clearPreferredMixerAttributes failed", it)
+        }.getOrDefault(false)
+    }
+
+    /** Records the format the framework just accepted, without a full re-probe. */
+    fun noteAppliedMixerFormat(format: MixerFormat?) {
+        _state.value = _state.value.copy(activeMixerFormat = format)
+    }
+
+    private fun bitDepthOf(encoding: Int): Int = when (encoding) {
+        AudioFormat.ENCODING_PCM_16BIT -> 16
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
+        AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
+        else -> 0
     }
 
     private fun isUsbAudioDevice(device: UsbDevice): Boolean {
@@ -183,4 +367,14 @@ object UsbDacManager {
         }
         return false
     }
+
+    /**
+     * The attributes BitChord's music plays under. Mixer preferences are keyed
+     * by usage/content type, so the read and write have to use the same pair.
+     */
+    private val DEFAULT_AUDIO_ATTRIBUTES: android.media.AudioAttributes =
+        android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
 }

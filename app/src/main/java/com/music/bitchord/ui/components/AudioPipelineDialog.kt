@@ -157,6 +157,7 @@ fun AudioPipelineDialog(
 ) {
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
+    val usbDac by com.music.bitchord.playback.audio.usb.UsbDacManager.state.collectAsStateWithLifecycle()
 
     val eqEnabled by AppSettings.equalizerEnabled.collectAsStateWithLifecycle()
     val eqPreset by AppSettings.equalizerPreset.collectAsStateWithLifecycle()
@@ -506,6 +507,19 @@ fun AudioPipelineDialog(
                 audioTrackRate != null -> rateText(audioTrackRate)
                 else -> "—"
             }
+            // What the track itself is, independent of how it is delivered.
+            val sourceFormatText = buildString {
+                val depth = nerdStats?.bitDepth
+                    ?: nerdStats?.claimed?.bitDepth
+                val sourceRate = dsdRateHz ?: nerdStats?.sampleRateHz
+                    ?: nerdStats?.claimed?.sampleRateHz
+                if (depth != null) append("$depth-bit")
+                if (sourceRate != null) {
+                    if (isNotEmpty()) append(" / ")
+                    append(rateText(sourceRate))
+                }
+                if (isEmpty()) append(codec)
+            }
 
             PipelineRule()
             PipelineSection(
@@ -545,7 +559,45 @@ fun AudioPipelineDialog(
                         "Not Supported (Mixed Path)"
                 }
                 PipelineRow("Direct", directStatusText)
-                PipelineRow("AudioTrack", audioTrackText)
+                // Three separate facts, deliberately not merged into one
+                // "format" claim: what the track itself is, what the hardware
+                // can accept, and what Android is actually delivering now.
+                PipelineRow("Source Format", sourceFormatText)
+                PipelineRow("Active Output", audioTrackText)
+
+                // Hardware DAC Capability — only facts Android actually
+                // reports. A DAC that advertises nothing shows "Not reported"
+                // rather than an assumed 24-bit/384 kHz.
+                if (usbDac.isConnected) {
+                    val dacRates = usbDac.supportedSampleRatesHz
+                    val dacDepths = usbDac.supportedBitDepths
+                    val capabilityText = buildString {
+                        if (dacDepths.isNotEmpty()) {
+                            append(dacDepths.joinToString("/") { "$it-bit" })
+                        }
+                        if (dacRates.isNotEmpty()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(dacRates.joinToString(", ") { rateText(it) })
+                        }
+                        if (isEmpty() && usbDac.supportedMixerFormats.isNotEmpty()) {
+                            // API 34+ may not populate sampleRates/encodings but
+                            // does expose mixer formats; use those, still real.
+                            append(usbDac.supportedMixerFormats.joinToString(" · ") { it.label() })
+                        }
+                    }.ifEmpty { "Not reported by Android" }
+                    PipelineRow("DAC Capability", capabilityText)
+                    val applied = usbDac.activeMixerFormat
+                    if (applied != null) {
+                        PipelineRow("Active Mixer", applied.label())
+                    } else if (usbDac.supportedMixerFormats.isNotEmpty()) {
+                        PipelineRow("Best Mixer", usbDac.supportedMixerFormats.first().label())
+                    }
+                    PipelineNote(
+                        "DAC Capability is what the connected device reports to Android. " +
+                            "Source Format is the track. Active Output is the format being " +
+                            "delivered right now — they can differ when the system mixer resamples.",
+                    )
+                }
 
                 val mixerText = when {
                     outputStatus.transportType == com.music.bitchord.playback.audio.TransportType.DIRECT_USB ->

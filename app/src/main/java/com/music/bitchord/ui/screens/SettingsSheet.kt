@@ -697,8 +697,23 @@ fun SettingsScreen(
                         append(outputStatus.sink)
                         append(" · ")
                         append(outputStatus.deviceName)
-                        (outputStatus.actualSampleRateHz ?: outputStatus.sampleRatesHz.firstOrNull())
-                            ?.let { append(" · ${it / 1000.0} kHz") }
+                        // Active output first: the rate actually being delivered
+                        // right now. If that is not known yet, fall back to the
+                        // route's advertised rates and say so rather than
+                        // implying the first one is live.
+                        val activeRate = outputStatus.actualSampleRateHz
+                            ?: outputStatus.negotiationResult?.output?.sampleRateHz
+                        if (activeRate != null && activeRate > 0) {
+                            append(" · ")
+                            append(khzLabel(activeRate))
+                        } else {
+                            val advertised = outputStatus.sampleRatesHz.firstOrNull()
+                            if (advertised != null && advertised > 0) {
+                                append(" · ")
+                                append(khzLabel(advertised))
+                                append(" (device)")
+                            }
+                        }
                         append(" · ")
                         append(AudioOutputStatus.encodingLabel(outputStatus))
                     },
@@ -2841,6 +2856,17 @@ fun SettingsScreen(
         )
     }
 
+}
+
+/** 44100 -> "44.1 kHz", 384000 -> "384 kHz", 48000 -> "48 kHz". */
+private fun khzLabel(hz: Int): String {
+    val khz = hz / 1000.0
+    val text = if (khz == khz.toLong().toDouble()) {
+        khz.toLong().toString()
+    } else {
+        "%.1f".format(java.util.Locale.ROOT, khz)
+    }
+    return "$text kHz"
 }
 
 /** "3 months of listening" — the unit a backup is actually measured in. */

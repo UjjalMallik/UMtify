@@ -5,7 +5,8 @@ import kotlin.math.max
 
 /**
  * Zero-permission, lock-free real-time dual-band spectral-flux beat & bass detector
- * tapped directly from the active PCM pipeline in [StudioMasterClarityProcessor].
+ * tapped directly from the active Float32 PCM pipeline in
+ * [com.music.bitchord.playback.audio.ClarityProcessor].
  *
  * Uses a 2-pole low-pass (~140 Hz) for kick/sub-bass and a band-pass (140–500 Hz)
  * for snare/punch with ultra-fast attack (18 ms) and crisp musical release (190 ms).

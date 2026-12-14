@@ -412,6 +412,15 @@ data class ShelfItem(
     val thumbnailUrl: String?,
     val videoId: String?,
     val browseId: String?,
+    /**
+     * Local playback fields for cards built from the device's own history.
+     * The Home feed's remote rows leave these null; a recently played file
+     * carries them so tapping the card plays the file rather than resolving a
+     * catalogue id that does not exist.
+     */
+    val durationText: String? = null,
+    val localUri: String? = null,
+    val localPath: String? = null,
 )
 
 /** The signed-in Google account, as YouTube Music reports it. */

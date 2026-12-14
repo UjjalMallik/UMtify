@@ -91,6 +91,8 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.guava.future
 import com.music.bitchord.playback.audio.DspChain
+import com.music.bitchord.playback.audio.PlaybackFadeController
+import com.music.bitchord.data.stats.RecentPlays
 import com.music.bitchord.playback.cast.CastController
 import com.music.bitchord.playback.cast.CastPlayback
 import com.music.bitchord.playback.cast.CastSink
@@ -634,7 +636,6 @@ class PlaybackService : MediaLibraryService() {
      */
     private val spatialAudioProcessorA = SpatialAudioProcessor()
     private val spatialAudioProcessorB = SpatialAudioProcessor()
-    private val studioMasterClarity = StudioMasterClarityProcessor(AppSettings.studioMasterClarity.value)
     private val equalizerProcessorA = EqualizerProcessor()
     private val equalizerProcessorB = EqualizerProcessor()
     private val transitionFilterA = TransitionFilterProcessor()
@@ -1364,6 +1365,17 @@ class PlaybackService : MediaLibraryService() {
             // The player this fired on, which is by definition the one the
             // session is currently pointed at.
             val exoPlayer = player ?: return
+            // Recents are written when a track is actually ready to play, not
+            // only after the sampler has ticked. Skipped mid-crossfade so an
+            // armed spare cannot record the next track as though it had played.
+            if (state == Player.STATE_READY && crossfade?.isTransitioning() != true) {
+                runCatching {
+                    exoPlayer.currentMediaItem
+                        ?.toSong()
+                        ?.takeIf { it.videoId.isNotBlank() }
+                        ?.let { RecentPlays.markPlayed(it) }
+                }
+            }
             val actuallyPlaying = exoPlayer.isPlaying && state != Player.STATE_ENDED && state != Player.STATE_IDLE
             publishWidgetState(playing = actuallyPlaying)
             if (state == Player.STATE_ENDED) {
@@ -7631,7 +7643,11 @@ class PlaybackService : MediaLibraryService() {
                 .setEnableAudioTrackPlaybackParams(true)
                 .setAudioProcessorChain(
                     DefaultAudioSink.DefaultAudioProcessorChain(
-                        arrayOf(studioMasterClarity),
+                        // Clarity now runs inside [DspChain] on the Float32
+                        // block, which every linear-PCM path reaches. Keeping
+                        // a second instance here would double-process the
+                        // 16-bit branch and still miss the float one.
+                        arrayOf<androidx.media3.common.audio.AudioProcessor>(),
                         SilenceSkippingAudioProcessor(
                             MIN_SILENCE_US,
                             SilenceSkippingAudioProcessor.DEFAULT_SILENCE_RETENTION_RATIO,
@@ -7710,6 +7726,17 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
+     * The AudioFlinger mixing rate the framework actually reports, or null when
+     * it does not state one. Used instead of assuming 48 kHz on USB — a
+     * fabricated mixer rate is what made the pipeline sheet claim a conversion
+     * that may not be happening.
+     */
+    private fun realSystemMixerRateHz(): Int? =
+        audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
+            ?.toIntOrNull()
+            ?.takeIf { it > 0 }
+
+    /**
      * Applies the user's USB-DAC preference through the public Android routing
      * API. This does not bypass the system USB driver: it intentionally lets
      * Android negotiate only formats the connected DAC actually advertises.
@@ -7755,11 +7782,42 @@ class PlaybackService : MediaLibraryService() {
             directUsbProbe = directUsbProbe,
             directSupport = directSupport,
             bluetoothTelemetry = btTelemetry,
-            systemMixerRateHz = if (routeKind == AudioRouting.Kind.USB) 48000 else null,
+            systemMixerRateHz = if (routeKind == AudioRouting.Kind.USB) realSystemMixerRateHz() else null,
         )
+
+        if (routeKind == AudioRouting.Kind.USB) {
+            applyPreferredMixerFormat(manager, activeDevice, sampleRate)
+        }
 
         if (format != null) {
             resolvePreferredOutputEncoding(format)
+        }
+    }
+
+    /**
+     * On API 34+, pins the highest supported USB mixer format that matches the
+     * track (bit-perfect first when the listener chose it) via
+     * [UsbDacManager.setPreferredMixerFormat]. On older builds the call is a
+     * no-op and the app leaves the format to the framework, exactly as before.
+     */
+    private fun applyPreferredMixerFormat(
+        manager: AudioManager,
+        device: AudioDeviceInfo?,
+        sampleRateHz: Int?,
+    ) {
+        if (device == null) return
+        val supported = UsbDacManager.querySupportedMixerFormats(manager, device)
+        if (supported.isEmpty()) return
+        val bitPerfect = AppSettings.bitPerfectMode.value
+        // `supported` is sorted highest-rate/highest-depth first, so the first
+        // entry that satisfies the constraints is the best honest choice.
+        val preferred = supported.firstOrNull {
+            (!bitPerfect || it.isBitPerfect) &&
+                (sampleRateHz == null || it.sampleRateHz == sampleRateHz)
+        } ?: supported.firstOrNull { !bitPerfect || it.isBitPerfect }
+            ?: supported.first()
+        if (UsbDacManager.setPreferredMixerFormat(manager, device, preferred)) {
+            UsbDacManager.noteAppliedMixerFormat(preferred)
         }
     }
 
@@ -7855,7 +7913,7 @@ class PlaybackService : MediaLibraryService() {
             // silently re-converted, costing an extra quantization and leaving
             // this readout naming a bit depth that was never written.
             delegateSupportsPcm24 = false,
-            knownSystemMixerRateHz = if (routeKind == AudioRouting.Kind.USB) 48000 else null,
+            knownSystemMixerRateHz = if (routeKind == AudioRouting.Kind.USB) realSystemMixerRateHz() else null,
         )
 
         AudioOutputStatus.publishNegotiation(negotiation)
@@ -8109,10 +8167,11 @@ class PlaybackService : MediaLibraryService() {
             AppSettings.bitPerfectMode.drop(1).collect { bitPerfect ->
                 if (bitPerfect) {
                     UsbDacManager.requestPermissionIfNeeded(this@PlaybackService)
-                    studioMasterClarity.setEnabled(false)
+                    com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
                     eachPlayer { it.setPlaybackSpeed(1.0f) }
                 } else {
-                    studioMasterClarity.setEnabled(AppSettings.studioMasterClarity.value)
+                    com.music.bitchord.playback.audio.StudioMasterClarityController.enabled =
+                        AppSettings.studioMasterClarity.value
                     eachPlayer { it.setPlaybackSpeed(AppSettings.playbackSpeed.value) }
                 }
                 requestOutputReconfiguration()
@@ -8155,7 +8214,10 @@ class PlaybackService : MediaLibraryService() {
         }
         scope.launch {
             AppSettings.studioMasterClarity.collect { enabled ->
-                studioMasterClarity.setEnabled(enabled && !AppSettings.bitPerfectMode.value)
+                // The Float32 chain reads this live, so the switch is audible
+                // on the next block with no engine rebuild.
+                com.music.bitchord.playback.audio.StudioMasterClarityController.enabled =
+                    enabled && !AppSettings.bitPerfectMode.value
                 requestOutputReconfiguration()
             }
         }

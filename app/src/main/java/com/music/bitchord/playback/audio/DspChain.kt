@@ -12,16 +12,24 @@ import com.music.bitchord.playback.TransitionFilterProcessor
  * Composite DSP chain executing BitChord's custom audio processors in their canonical sequence:
  *
  * AudioBlock(Float32) -> SpatialAudioProcessor -> EqualizerProcessor
- *   -> TransitionFilterProcessor -> LoudnessProcessor -> AudioBlock(Float32)
+ *   -> TransitionFilterProcessor -> LoudnessProcessor -> ClarityProcessor
+ *   -> AudioBlock(Float32)
  *
  * Operates purely on in-place Float32 audio blocks without intermediate fixed-point quantization,
  * preserving full dynamic range and headroom.
  *
- * Loudness normalization is the last stage, and per sink on purpose: each
+ * Studio Master Clarity lives here rather than in Media3's own processor chain
+ * because Media3 only runs that chain on its 16-bit branch; the float branch
+ * dropped it entirely. Putting it after loudness keeps the fade envelope last
+ * and lets its own transparent limiter have the final word on the clarity
+ * boosts.
+ *
+ * Loudness normalization runs per sink on purpose: each
  * player levels the track *it* is playing, so the two sides of a crossfade are
- * each levelled for their own song — see [LoudnessProcessor]. Last because its
- * limiter has to see the signal every other stage has finished shaping.
- * That limiter is also the equaliser's: [EqualizerProcessor] only takes back
+ * each levelled for their own song — see [LoudnessProcessor]. It runs after
+ * the shaping stages because its limiter has to see the signal every other
+ * stage has finished shaping. That limiter is also the equaliser's:
+ * [EqualizerProcessor] only takes back
  * half of a boost, and while it is shaping the signal the limiter stays on.
  *
  * ## Staying out of the way
@@ -37,6 +45,7 @@ class DspChain(
     val equalizer: EqualizerProcessor = EqualizerProcessor(),
     val transition: TransitionFilterProcessor = TransitionFilterProcessor(),
     val loudness: LoudnessProcessor = LoudnessProcessor(),
+    val clarity: ClarityProcessor = ClarityProcessor(),
 ) : FloatAudioProcessor {
 
     private var currentSampleRate: Int = 0
@@ -48,6 +57,7 @@ class DspChain(
         equalizer.configure(sampleRate, channelCount)
         transition.configure(sampleRate, channelCount)
         loudness.configure(sampleRate, channelCount)
+        clarity.configure(sampleRate, channelCount)
     }
 
     /** A new track has begun gaplessly on this sink; see [LoudnessProcessor.onStreamBoundary]. */
@@ -57,7 +67,12 @@ class DspChain(
 
     override fun process(block: AudioBlock) {
         if (block.frameCount == 0) return
-        if (AppSettings.bitPerfectMode.value) return
+        if (AppSettings.bitPerfectMode.value) {
+            // Bit-Perfect Mode bypasses every tone/level stage, but the visual
+            // beat tap is not audio processing and should keep running.
+            clarity.tapTelemetryOnly(block)
+            return
+        }
 
         if (BuildConfig.DEBUG) {
             processCounter++
@@ -69,10 +84,11 @@ class DspChain(
                     val spatialOn = spatial.enabled
                     val eqOn = equalizer.isEnabled
                     val transitionOn = transition.isFiltering
+                    val clarityOn = StudioMasterClarityController.enabled
                     Log.d(
                         TAG,
                         "process() #$count frames=$frames sr=$sr " +
-                            "spatial=$spatialOn eq=$eqOn transition=$transitionOn",
+                            "spatial=$spatialOn eq=$eqOn transition=$transitionOn clarity=$clarityOn",
                     )
                 } catch (_: Throwable) {
                 }
@@ -86,6 +102,7 @@ class DspChain(
         // see; the loudness stage's limiter is what catches whatever survives.
         loudness.holdLimiter = equalizer.isShaping
         loudness.process(block)
+        clarity.process(block)
     }
 
     @Suppress("DEPRECATION")
@@ -94,6 +111,7 @@ class DspChain(
         equalizer.flush()
         transition.flush()
         loudness.flush()
+        clarity.flush()
     }
 
     override fun reset() {
@@ -102,6 +120,7 @@ class DspChain(
         equalizer.reset()
         transition.reset()
         loudness.reset()
+        clarity.reset()
     }
 
     companion object {

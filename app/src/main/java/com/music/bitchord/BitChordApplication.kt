@@ -101,6 +101,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             ExtensionManager.init(this)
             ExtensionManager.seedBundledExtensionsIfNeeded()
             LocalMediaRepository.init(this)
+            com.music.bitchord.data.stats.RecentPlays.init(this)
             AndroidStreamHooks.initInnerTubeX(this)
             // Its own directory: canvas clips are looping video, not audio, and
             // belong in a cache AudioCache's own limit and eviction policy were

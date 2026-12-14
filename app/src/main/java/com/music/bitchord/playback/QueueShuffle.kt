@@ -6,9 +6,12 @@ import androidx.media3.common.Player
 import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.stats.RecentPlays
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
+import java.util.Random
 import java.util.UUID
 
 /**
@@ -197,12 +200,117 @@ object QueueShuffle {
         val rest = songs.filterIndexed { i, _ -> i != startIndex }
         val userQueue = rest.filter { it.queueTier == QueueTier.USER_QUEUE }
         val context = rest.filter { it.queueTier == QueueTier.CONTEXT }
-        val shuffledContext = if (context.size > 1) {
-            val s = context.shuffled()
-            if (s == context) s.drop(1) + s.first() else s
-        } else context
-        val autoplay = rest.filter { it.queueTier == QueueTier.AUTOPLAY }.shuffled()
+        val shuffledContext = smartShuffle(
+            context,
+            idOf = { it.videoId },
+            artistOf = { it.artist },
+            albumOf = { it.albumName ?: it.albumId.orEmpty() },
+        )
+        val autoplay = smartShuffle(
+            rest.filter { it.queueTier == QueueTier.AUTOPLAY },
+            idOf = { it.videoId },
+            artistOf = { it.artist },
+            albumOf = { it.albumName ?: it.albumId.orEmpty() },
+        )
         return listOf(songs[startIndex]) + userQueue + shuffledContext + autoplay
+    }
+
+    /**
+     * A full-collection Fisher-Yates shuffle with two listening-quality rules.
+     *
+     * Tracks already in the last 30 plays are held until the back half, so
+     * pressing Shuffle twice does not open with the song that just finished.
+     * Within each half, consecutive tracks by the same artist or from the same
+     * album are separated where the list allows it — a plain random shuffle of
+     * an album-heavy collection regularly plays three tracks from one record in
+     * a row, which reads as shuffle being broken rather than random.
+     *
+     * The current track is not passed in: callers keep it at index 0 and this
+     * only orders what follows it.
+     */
+    private fun <T> smartShuffle(
+        items: List<T>,
+        idOf: (T) -> String,
+        artistOf: (T) -> String,
+        albumOf: (T) -> String,
+    ): List<T> {
+        if (items.size <= 1) return items
+        val recent = RecentPlays.recentIds(30)
+        val fresh = ArrayList<T>(items.size)
+        val stale = ArrayList<T>()
+        for (item in items) {
+            if (idOf(item) in recent) stale.add(item) else fresh.add(item)
+        }
+        val freshShuffled = separateArtists(fisherYates(fresh), artistOf, albumOf)
+        val staleShuffled = separateArtists(fisherYates(stale), artistOf, albumOf)
+        if (staleShuffled.isEmpty()) return freshShuffled
+        if (freshShuffled.isEmpty()) return staleShuffled
+
+        // Fill the first half with unheard tracks and hold repeats from the
+        // midpoint on. When one side runs dry the other fills the remainder.
+        val result = ArrayList<T>(items.size)
+        val midpoint = items.size / 2
+        var freshIndex = 0
+        var staleIndex = 0
+        while (result.size < items.size) {
+            val useStale = result.size >= midpoint && staleIndex < staleShuffled.size
+            val next = when {
+                useStale -> staleShuffled[staleIndex++]
+                freshIndex < freshShuffled.size -> freshShuffled[freshIndex++]
+                else -> staleShuffled[staleIndex++]
+            }
+            result.add(next)
+        }
+        return result
+    }
+
+    /** Fisher-Yates, in place on a copy, so every permutation is equally likely. */
+    private fun <T> fisherYates(items: List<T>): List<T> {
+        if (items.size <= 1) return items
+        val out = items.toMutableList()
+        val random = Random(System.nanoTime())
+        for (i in out.lastIndex downTo 1) {
+            val j = random.nextInt(i + 1)
+            val tmp = out[i]
+            out[i] = out[j]
+            out[j] = tmp
+        }
+        return out
+    }
+
+    /**
+     * Greedy artist/album separation. Where no conflict-free choice remains it
+     * accepts the first remaining track rather than dropping or duplicating one.
+     */
+    private fun <T> separateArtists(
+        items: List<T>,
+        artistOf: (T) -> String,
+        albumOf: (T) -> String,
+    ): List<T> {
+        if (items.size <= 2) return items
+        val remaining = items.toMutableList()
+        val result = ArrayList<T>(items.size)
+        var lastArtist = ""
+        var lastAlbum = ""
+        while (remaining.isNotEmpty()) {
+            var pick = -1
+            for (i in remaining.indices) {
+                val artist = artistOf(remaining[i]).trim().lowercase(Locale.ROOT)
+                val album = albumOf(remaining[i]).trim().lowercase(Locale.ROOT)
+                val artistOk = artist.isEmpty() || artist != lastArtist
+                val albumOk = album.isEmpty() || album != lastAlbum
+                if (artistOk && albumOk) {
+                    pick = i
+                    break
+                }
+            }
+            if (pick < 0) pick = 0
+            val item = remaining.removeAt(pick)
+            result.add(item)
+            lastArtist = artistOf(item).trim().lowercase(Locale.ROOT)
+            lastAlbum = albumOf(item).trim().lowercase(Locale.ROOT)
+        }
+        return result
     }
 
     /**
@@ -247,8 +355,14 @@ object QueueShuffle {
         val contextIndices = upcoming.indices.filter { upcoming[it].queueTier == QueueTier.CONTEXT }
         val autoplayIndices = upcoming.indices.filter { upcoming[it].queueTier == QueueTier.AUTOPLAY }
 
-        val shuffledContext = if (contextIndices.size > 1) {
-            avoidIdentityShuffle(contextIndices, contextIndices.shuffled())
+        val contextPairs = contextIndices.map { it to upcoming[it] }
+        val shuffledContext = if (contextPairs.size > 1) {
+            smartShuffle(
+                contextPairs,
+                idOf = { it.second.mediaId },
+                artistOf = { it.second.mediaMetadata.artist?.toString().orEmpty() },
+                albumOf = { it.second.mediaMetadata.albumTitle?.toString().orEmpty() },
+            ).map { it.first }
         } else {
             contextIndices
         }
@@ -272,9 +386,6 @@ object QueueShuffle {
         if (original.size <= 1 || shuffled != original) return shuffled
         return shuffled.drop(1) + shuffled.first()
     }
-
-    private fun shuffledSection(indices: List<Int>): List<Int> =
-        avoidIdentityShuffle(indices, indices.shuffled())
 
     internal fun avoidIdentityShuffle(original: List<Int>, shuffled: List<Int>): List<Int> {
         if (original.size <= 1 || shuffled != original) return shuffled
