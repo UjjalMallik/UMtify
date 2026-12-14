@@ -31,6 +31,15 @@ object QueueBuilder {
     /** The artist the station was seeded on gets more room, but not the run of it. */
     const val SEED_ARTIST_LIMIT = 4
 
+    /** A standalone radio keeps at most this many tracks by the seed's own artist. */
+    const val RADIO_SEED_ARTIST_LIMIT = 2
+
+    /** Every other artist contributes a single track to a standalone radio. */
+    const val RADIO_OTHER_ARTIST_LIMIT = 1
+
+    /** Tracks by other artists that must sit between two seed-artist tracks. */
+    const val RADIO_SEED_ARTIST_SPACING = 2
+
     /**
      * The subset of [candidates] worth appending after [existing]: nothing
      * already queued, nothing repeated, at most [limit] tracks.
@@ -74,6 +83,97 @@ object QueueBuilder {
     }
 
     /**
+     * Builds a standalone radio continuation seated on [seed].
+     *
+     * This is deliberately stricter than [extend]. A radio started from one
+     * song belongs to that song, not to the listener's whole library, so the
+     * seed's artist gets two slots at most and must be spaced apart from
+     * itself; every other artist gets one. Nothing already queued (including
+     * the seed) is repeated, whether under the same id or the audio/video cut
+     * of the same recording.
+     */
+    fun buildRadio(
+        existing: List<Song>,
+        seed: Song,
+        candidates: List<Song>,
+        limit: Int,
+    ): List<Song> {
+        if (limit <= 0) return emptyList()
+
+        // The seed is never offered back, whether or not the caller passed the
+        // queue that already contains it.
+        val taken = (existing + seed).toMutableList()
+        val seen = taken.mapTo(mutableSetOf()) { signatureOf(it) }
+        val seedArtist = primaryArtistOf(seed)
+        val artistCounts = mutableMapOf<String, Int>()
+        val out = mutableListOf<Song>()
+        val deferredSeedArtist = mutableListOf<Song>()
+        var seedArtistCount = 0
+        var lastSeedArtistIndex = -1
+
+        val valid = candidates.filter { SongContentFilter.isAllowed(it) }
+        val songsOnly = valid.filterNot { it.isVideo }
+        val ordered = songsOnly.ifEmpty { valid }
+
+        for (candidate in ordered) {
+            if (out.size >= limit) break
+            val signature = signatureOf(candidate)
+            if (signature.isNotBlank() && signature in seen) continue
+            if (taken.any { isSameRecording(it, candidate) }) continue
+
+            val primary = primaryArtistOf(candidate)
+            if (seedArtist.isNotBlank() && (primary == seedArtist || seedArtist in artistSet(candidate.artist))) {
+                if (seedArtistCount >= RADIO_SEED_ARTIST_LIMIT) continue
+                val spaced = seedArtistCount == 0 ||
+                    out.size - lastSeedArtistIndex - 1 >= RADIO_SEED_ARTIST_SPACING
+                if (!spaced) {
+                    // Keep it for after another artist or two, rather than
+                    // dropping a good seed-artist track for ordering reasons.
+                    deferredSeedArtist += candidate
+                    continue
+                }
+                seedArtistCount++
+                lastSeedArtistIndex = out.size
+                artistCounts[primary] = (artistCounts[primary] ?: 0) + 1
+                taken += candidate
+                out += candidate
+                if (signature.isNotBlank()) seen += signature
+                continue
+            }
+
+            if (primary.isNotBlank()) {
+                val count = artistCounts[primary] ?: 0
+                if (count >= RADIO_OTHER_ARTIST_LIMIT) continue
+                artistCounts[primary] = count + 1
+            }
+            taken += candidate
+            out += candidate
+            if (signature.isNotBlank()) seen += signature
+        }
+
+        // A radio that starts with three seed-artist tracks can leave the
+        // eligible seed track deferred until the very end. Slot it in only
+        // where the spacing rule still holds.
+        for (candidate in deferredSeedArtist) {
+            if (out.size >= limit) break
+            if (seedArtistCount >= RADIO_SEED_ARTIST_LIMIT) break
+            val spaced = seedArtistCount == 0 ||
+                out.size - lastSeedArtistIndex - 1 >= RADIO_SEED_ARTIST_SPACING
+            if (!spaced) continue
+            val signature = signatureOf(candidate)
+            if (signature.isNotBlank() && signature in seen) continue
+            if (taken.any { isSameRecording(it, candidate) }) continue
+            seedArtistCount++
+            lastSeedArtistIndex = out.size
+            taken += candidate
+            out += candidate
+            if (signature.isNotBlank()) seen += signature
+        }
+
+        return out
+    }
+
+    /**
      * Whether two entries are the same recording. Ids differ between the audio
      * and video cuts of a track, which is exactly the case id equality misses.
      */
@@ -100,6 +200,12 @@ object QueueBuilder {
         .replace(PUNCTUATION, " ")
         .replace(SPACES, " ")
         .trim()
+
+    /** The lead credit of a song, used as its artist-diversity key. */
+    fun primaryArtistOf(song: Song): String = artistSet(song.artist).firstOrNull().orEmpty()
+
+    /** Normalised title plus lead artist — the cross-id identity of a recording. */
+    fun signatureOf(song: Song): String = "${normalisedTitle(song.title)}|${primaryArtistOf(song)}"
 
     /** The cast behind a credit, split out so billing order stops mattering. */
     fun artistSet(raw: String): Set<String> = raw.lowercase(Locale.ROOT)

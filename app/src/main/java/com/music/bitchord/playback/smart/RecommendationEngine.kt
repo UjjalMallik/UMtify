@@ -7,9 +7,9 @@ import com.music.bitchord.data.LanguageTrackFilter
 import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.innertube.InnertubeParser
+import com.music.bitchord.data.model.BrowseItem
 import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.HomeShelf
-import com.music.bitchord.data.model.PlaybackSourceType
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
@@ -41,13 +41,13 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
  * Intelligent music recommendation, AutoPlay radio, and Home feed personalization engine.
  *
  * Provides:
- *  - Multi-seed radio blending from the unified [UserTasteEngine] profile.
+ *  - Single-seed radio from the played track's own watch queue, topped up with
+ *    artist/language/mood searches when the queue is thin.
  *  - Smart affinity scoring with repeat play, completion, and early-skip (<20s) penalties.
  *  - Home-wide cross-shelf deduplication (zero duplicate tracks within or across shelves).
  *  - UGC / spam playlist and unpersonalized viral feed filtering.
@@ -63,6 +63,24 @@ object RecommendationEngine {
 
     private const val SKIP_EXPIRY_MS = 24 * 60 * 60 * 1000L // 24 hours
     private val recentSkips = ConcurrentHashMap<String, Long>()
+
+    /** A standalone watch queue under this size gets targeted artist searches. */
+    private const val MIN_RADIO_CANDIDATES = 15
+
+    /** How many distinct search queries a thin radio is topped up with. */
+    private const val RADIO_SUPPLEMENT_QUERIES = 4
+
+    /** Hard ceiling on one primary artist across the whole Home feed. */
+    private const val MAX_HOME_ITEMS_PER_ARTIST = 2
+
+    /** Era terms rotated through the curated playlist shelf. */
+    private val PLAYLIST_ERAS = listOf("2010s", "2000s", "90s", "classic")
+
+    private val NON_ARTIST_KEYS = setOf(
+        "unknown artist", "various artists", "youtube music", "playlist", "album", "single",
+    )
+    private val COUNT_ONLY = Regex("""^\d+\s*(?:songs?|tracks?|views?|plays?)?$""")
+    private val RELEASE_WORD = Regex("""\b(?:album|single|ep)\b""")
 
     private val GENERIC_SPAM_PLAYLIST_PATTERNS = listOf(
         "car", "car music", "car songs", "driving songs", "hindi songs", "bengali songs",
@@ -94,7 +112,17 @@ object RecommendationEngine {
     }
 
     /**
-     * Loads, multi-seed blends, scores, and resolves the next AutoPlay queue batch.
+     * Loads the radio batch that follows [seedSong].
+     *
+     * The station is seeded exclusively from the song that was played. There
+     * is deliberately no injection from [UserTasteEngine]'s affinity list:
+     * that used to append the same handful of top-liked tracks after every
+     * unrelated song, which made a station feel like the library leaking into
+     * it rather than a continuation of the track the listener chose.
+     *
+     * The watch queue supply is topped up, when thin, with searches derived
+     * from this track's own lead artist, language and mood — never with global
+     * top-affinity tracks.
      */
     suspend fun loadAutoplayTracks(
         existing: List<Song>,
@@ -102,82 +130,42 @@ object RecommendationEngine {
         limit: Int = MAX_QUEUED_AUTOPLAY,
     ): Result<List<Song>> = withContext(Dispatchers.IO) {
         val primarySeed = youtubeSeedFor(seedSong) ?: return@withContext Result.success(emptyList())
+        val seedArtists = QueueBuilder.artistSet(seedSong.artist)
 
-        val recentSeeds = mutableListOf(seedSong)
-        for (song in existing.asReversed()) {
-            if (recentSeeds.size >= 3) break
-            if (UserTasteEngine.isEligibleMixSeed(song) &&
-                recentSeeds.none { QueueBuilder.isSameRecording(it, song) }
-            ) {
-                recentSeeds.add(song)
-            }
-        }
-
-        val seedArtists = recentSeeds.flatMap { QueueBuilder.artistSet(it.artist) }.take(3).toSet()
-
-        val primaryCandidates = YtMusicRepository.radio(primarySeed).getOrElse {
-            return@withContext Result.failure(it)
-        }
-
+        val radioResult = YtMusicRepository.radio(primarySeed)
         val allCandidates = mutableListOf<Song>()
-        allCandidates.addAll(primaryCandidates)
+        radioResult.getOrNull()?.let { allCandidates.addAll(it) }
 
-        if (allCandidates.size < 15 && recentSeeds.size > 1) {
-            val secondarySeedId = youtubeSeedFor(recentSeeds[1])
-            if (secondarySeedId != null && secondarySeedId != primarySeed) {
-                YtMusicRepository.radio(secondarySeedId).onSuccess { secondaryList ->
-                    for (candidate in secondaryList) {
-                        if (allCandidates.none { QueueBuilder.isSameRecording(it, candidate) }) {
-                            allCandidates.add(candidate)
-                        }
-                    }
+        if (allCandidates.size < MIN_RADIO_CANDIDATES) {
+            for (candidate in supplementRadioCandidates(seedSong)) {
+                if (allCandidates.none { QueueBuilder.isSameRecording(it, candidate) }) {
+                    allCandidates.add(candidate)
                 }
             }
         }
 
-        val category = seedSong.playbackSource.orEmpty()
-        val isBengaliExplore = LanguageTrackFilter.isBengaliCategory(category) ||
-            (seedSong.playbackSourceType == PlaybackSourceType.EXPLORE && LanguageTrackFilter.isBengali(seedSong.title, seedSong.artist))
-        val isHindiExplore = LanguageTrackFilter.isHindiCategory(category) ||
-            (seedSong.playbackSourceType == PlaybackSourceType.EXPLORE && LanguageTrackFilter.isHindi(seedSong.title, seedSong.artist))
-
-        var languageFiltered = when {
-            isBengaliExplore -> allCandidates.filter { LanguageTrackFilter.isBengali(it.title, it.artist, it.albumName) }
-            isHindiExplore -> allCandidates.filter { LanguageTrackFilter.isHindi(it.title, it.artist, it.albumName) }
-            else -> allCandidates
+        if (allCandidates.isEmpty()) {
+            return@withContext Result.failure(
+                radioResult.exceptionOrNull() ?: IllegalStateException("no radio tracks for ${seedSong.videoId}"),
+            )
         }
 
-        if (languageFiltered.size < limit && (isBengaliExplore || isHindiExplore)) {
-            val query = if (isBengaliExplore) "Bengali songs ${seedSong.artist}" else "Hindi songs ${seedSong.artist}"
-            val extraTracks = runCatching {
-                YtMusicRepository.searchPage(query, SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
-            }.getOrDefault(emptyList()).mapNotNull { sr ->
-                (sr as? SearchResult.Track)?.song ?: (sr as? SearchResult.TopTrack)?.song
-            }
-            val cleanExtra = if (isBengaliExplore) {
-                extraTracks.filter { LanguageTrackFilter.isBengali(it.title, it.artist, it.albumName) }
-            } else {
-                extraTracks.filter { LanguageTrackFilter.isHindi(it.title, it.artist, it.albumName) }
-            }
-            languageFiltered = (languageFiltered + cleanExtra).distinctBy { it.videoId }
+        val languageFiltered = run {
+            val language = languageOf(seedSong)
+            when (language) {
+                "bengali" -> allCandidates.filter {
+                    LanguageTrackFilter.isBengali(it.title, it.artist, it.albumName)
+                }
+                "hindi" -> allCandidates.filter {
+                    LanguageTrackFilter.isHindi(it.title, it.artist, it.albumName)
+                }
+                else -> allCandidates
+            }.ifEmpty { allCandidates }
         }
 
         val filteredCandidates = languageFiltered.filter { SongContentFilter.isAllowed(it) }
         val scoredCandidates = scoreAndRankCandidates(filteredCandidates, seedArtists)
-
-        val recentWindow = existing.takeLast(30)
-        val favoriteSeeds = UserTasteEngine.topAffinitySongs(limit * 2)
-            .filter { UserTasteEngine.isEligibleMixSeed(it) }
-            .filter { candidate ->
-                recentWindow.none { QueueBuilder.isSameRecording(it, candidate) }
-            }
-        val favoriteTarget = (limit * 0.35).roundToInt()
-        val favorites = favoriteSeeds.take(favoriteTarget)
-        val favoriteIds = favorites.mapTo(mutableSetOf()) { it.videoId }
-        val discoveries = scoredCandidates.filterNot { it.videoId in favoriteIds }
-        val blendedCandidates = (favorites + discoveries).take(limit)
-
-        val extra = QueueBuilder.extend(existing, blendedCandidates, limit)
+        val extra = QueueBuilder.buildRadio(existing, seedSong, scoredCandidates, limit)
         if (extra.isEmpty()) return@withContext Result.success(emptyList())
 
         Result.success(
@@ -190,6 +178,50 @@ object RecommendationEngine {
                 )
             },
         )
+    }
+
+    /**
+     * Targeted InnerTube searches for a thin watch queue, built from the seed
+     * track's lead artist, its own language and its mood tags. These are
+     * candidates for this station only; they are not the listener's top
+     * affinity tracks, and none of them can repeat the seed.
+     */
+    private suspend fun supplementRadioCandidates(seed: Song): List<Song> = coroutineScope {
+        val artist = UserTasteEngine.normalizePrimaryArtist(seed.artist)
+        val language = languageOf(seed)
+        val mood = UserTasteEngine.moodKeywords(seed).firstOrNull()
+        val queries = buildList<String> {
+            if (artist.isNotBlank()) {
+                add(artist)
+                add("$artist songs")
+                if (mood != null) add("$artist $mood songs")
+                if (language.isNotBlank()) add("$language $artist songs")
+            }
+            if (artist.isBlank()) {
+                add(listOfNotNull(seed.title, seed.albumName).joinToString(" ").trim())
+            }
+        }.filter { it.isNotBlank() }
+            .distinct()
+            .take(RADIO_SUPPLEMENT_QUERIES)
+
+        queries.map { query ->
+            async {
+                runCatching {
+                    YtMusicRepository.searchPage(query, SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
+                        .mapNotNull { row ->
+                            (row as? SearchResult.Track)?.song ?: (row as? SearchResult.TopTrack)?.song
+                        }
+                }.getOrDefault(emptyList())
+            }
+        }.awaitAll().flatten()
+            .filter { SongContentFilter.isAllowed(it) }
+            .filterNot { QueueBuilder.isSameRecording(it, seed) }
+    }
+
+    private fun languageOf(song: Song): String = when {
+        LanguageTrackFilter.isBengali(song.title, song.artist, song.albumName) -> "bengali"
+        LanguageTrackFilter.isHindi(song.title, song.artist, song.albumName) -> "hindi"
+        else -> ""
     }
 
     private suspend fun scoreAndRankCandidates(
@@ -459,6 +491,7 @@ object RecommendationEngine {
         val seenTrackSignatures = HashSet<String>()
         val seenBrowseIds = HashSet<String>()
         val seenShelfTitles = HashSet<String>()
+        val homeArtistCounts = HashMap<String, Int>()
 
         val result = mutableListOf<HomeShelf>()
 
@@ -470,6 +503,12 @@ object RecommendationEngine {
             // Completely remove "Because You Played" & "Similar to"
             if (isForbiddenShelfTitle(titleLower)) continue
 
+            // The unpersonalized community shelf is replaced by the curated
+            // "Recommended playlists" shelf from [generateTasteShelves].
+            if (isGenericCommunityPlaylistShelf(titleLower, rawShelf.subtitle.lowercase(Locale.ROOT))) {
+                continue
+            }
+
             // Filter out unpersonalized viral/chart feeds unless they match user taste
             if (isUnpersonalizedViralShelf(titleLower, rawShelf.items, allUserArtistKeys, userLanguages)) {
                 continue
@@ -478,13 +517,19 @@ object RecommendationEngine {
             if (!seenShelfTitles.add(titleLower)) continue
 
             val isDiscoverShelf = titleLower == "discover"
+            // The curated shelf was already spam-filtered when it was built;
+            // its artist-billed playlists would otherwise be dropped here by
+            // the same generic-title rule it deliberately makes an exception for.
+            val isCuratedPlaylistShelf = titleLower == "recommended playlists"
             val isArtistRow = titleLower == "your favorite artists" ||
                 titleLower == "your top artists" ||
                 titleLower == "top artists"
 
             val filteredItems = rawShelf.items.filter { item ->
                 if (!SongContentFilter.isAllowed(item)) return@filter false
-                if (!isArtistRow && isSpamOrLowQualityPlaylistItem(item)) return@filter false
+                if (!isArtistRow && !isCuratedPlaylistShelf && isSpamOrLowQualityPlaylistItem(item)) {
+                    return@filter false
+                }
 
                 val videoId = item.videoId?.trim().orEmpty()
                 val browseId = item.browseId?.trim().orEmpty()
@@ -502,6 +547,7 @@ object RecommendationEngine {
 
                     if (!seenTrackIds.add(videoId)) return@filter false
                     if (sig.isNotBlank() && !sig.startsWith("|") && !seenTrackSignatures.add(sig)) return@filter false
+                    if (!isArtistRow && !reserveArtistSlot(item, homeArtistCounts)) return@filter false
                     true
                 } else if (browseId.isNotBlank()) {
                     // Deduplicate non-track cards (albums, playlists, artists, mixes)
@@ -510,7 +556,9 @@ object RecommendationEngine {
                     } else {
                         "browse:$browseId"
                     }
-                    seenBrowseIds.add(dedupeKey)
+                    if (!seenBrowseIds.add(dedupeKey)) return@filter false
+                    if (!isArtistRow && !reserveArtistSlot(item, homeArtistCounts)) return@filter false
+                    true
                 } else {
                     false
                 }
@@ -538,6 +586,37 @@ object RecommendationEngine {
             titleLower == "popular radio" ||
             titleLower.contains("local → online") ||
             titleLower.contains("local -> online")
+
+    private fun isGenericCommunityPlaylistShelf(titleLower: String, subtitleLower: String): Boolean =
+        titleLower.contains("community playlist") ||
+            titleLower == "from the community" ||
+            subtitleLower == "from the community" ||
+            subtitleLower.contains("community picks")
+
+    /**
+     * Enforces the Home-wide artist ceiling. Tracks and album cards count;
+     * playlist cards do not, since their subtitle names a curator or a track
+     * count rather than a performing artist.
+     */
+    private fun reserveArtistSlot(item: ShelfItem, counts: MutableMap<String, Int>): Boolean {
+        val key = homeItemArtistKey(item) ?: return true
+        val used = counts.getOrDefault(key, 0)
+        if (used >= MAX_HOME_ITEMS_PER_ARTIST) return false
+        counts[key] = used + 1
+        return true
+    }
+
+    private fun homeItemArtistKey(item: ShelfItem): String? {
+        val subtitle = item.subtitle.trim()
+        val lower = subtitle.lowercase(Locale.ROOT)
+        if (lower == "artist" || lower.contains("playlist") || lower.contains("mix")) return null
+        val looksLikeRelease = RELEASE_WORD.containsMatchIn(lower)
+        if (item.videoId.isNullOrBlank() && !looksLikeRelease) return null
+        val artist = InnertubeParser.artistFromSubtitle(subtitle)
+        val key = UserTasteEngine.normalizePrimaryArtist(artist)
+        if (key.isBlank() || key in NON_ARTIST_KEYS || COUNT_ONLY.matches(key)) return null
+        return key
+    }
 
     private fun isUnpersonalizedViralShelf(
         titleLower: String,
@@ -639,6 +718,22 @@ object RecommendationEngine {
                 }.getOrDefault(emptyList())
             }
         }
+        // Curated playlist shelf built from the same taste profile: lead
+        // artists, the languages actually listened to, a mood word and an era
+        // term. This replaces the unpersonalized "community" shelf with real
+        // matches instead of whatever user uploads YouTube happened to show.
+        val playlistQueries = buildPlaylistQueries(rotatedArtists)
+        val playlistsDeferred = playlistQueries.map { query ->
+            async {
+                runCatching {
+                    YtMusicRepository.searchPage(query, SearchFilter.PLAYLISTS).getOrNull()?.rows.orEmpty()
+                        .filterIsInstance<SearchResult.Browse>()
+                        .map { it.item }
+                        .filter { it.type == BrowseType.PLAYLIST || it.browseId.startsWith("VL") || it.browseId.startsWith("PL") }
+                        .take(3)
+                }.getOrDefault(emptyList())
+            }
+        }
 
         // Secondary artist seeds for Discover (6th-10th artists or vibe-based search)
         val secondaryArtists = topArtistNames.drop(5).take(4)
@@ -686,6 +781,11 @@ object RecommendationEngine {
             )
         }
 
+        val playlistItems = curatedPlaylistItems(
+            playlistsDeferred.awaitAll(),
+            rotatedArtists.take(4).mapTo(HashSet()) { it.lowercase(Locale.ROOT) },
+        )
+
         // Discover (strict novelty: exclude history/library/favorites and top 5 artists)
         val knownIds = UserTasteEngine.knownTrackIds()
         val knownSigs = UserTasteEngine.knownTrackSignatures()
@@ -721,7 +821,75 @@ object RecommendationEngine {
                     ),
                 )
             }
+            if (playlistItems.isNotEmpty()) {
+                add(
+                    HomeShelf(
+                        title = "Recommended playlists",
+                        subtitle = "Curated from your artists, languages and eras",
+                        items = playlistItems,
+                    ),
+                )
+            }
         }
+    }
+
+    /**
+     * Playlist searches for the listener's actual taste, spanning their lead
+     * artists, the languages they listen in, a mood tag and a rotating era.
+     */
+    private fun buildPlaylistQueries(topArtistNames: List<String>): List<String> {
+        val languages = UserTasteEngine.topLanguages().take(2)
+        val vibe = UserTasteEngine.topVibes(1).firstOrNull()
+        val era = PLAYLIST_ERAS[tasteSeedRotationOffset % PLAYLIST_ERAS.size]
+        val languageQueries = languages.map { language ->
+            val label = when (language) {
+                "bengali" -> "Bengali"
+                "hindi" -> "Hindi"
+                else -> "Global"
+            }
+            "$label ${vibe ?: "romantic"} hits playlist"
+        }
+        return buildList<String> {
+            topArtistNames.take(4).forEach { artist -> add("$artist best songs") }
+            languageQueries.forEach { add(it) }
+            add("$era ${vibe ?: "melody"} playlist")
+        }.distinct().take(6)
+    }
+
+    /**
+     * Interleaves the per-query playlist results instead of letting the first
+     * artist's search fill the shelf, then drops spam uploads and duplicates.
+     *
+     * A playlist billed to one of the listener's own top artists is kept even
+     * when its title reads like a generic "best songs" upload: the artist's
+     * own playlist is a different thing from a stranger's compilation, and
+     * the spam rule cannot tell them apart by title alone.
+     */
+    private fun curatedPlaylistItems(
+        groups: List<List<BrowseItem>>,
+        tasteArtistKeys: Set<String>,
+    ): List<ShelfItem> {
+        val seen = HashSet<String>()
+        val out = mutableListOf<ShelfItem>()
+        for (round in 0 until 3) {
+            for (group in groups) {
+                val playlist = group.getOrNull(round) ?: continue
+                if (!seen.add(playlist.browseId)) continue
+                val item = ShelfItem(
+                    title = playlist.title,
+                    subtitle = playlist.subtitle.ifBlank { "Playlist" },
+                    thumbnailUrl = playlist.thumbnailUrl,
+                    videoId = null,
+                    browseId = playlist.browseId,
+                )
+                val subtitleLower = item.subtitle.lowercase(Locale.ROOT)
+                val fromTasteArtist = tasteArtistKeys.any { it.isNotBlank() && subtitleLower.contains(it) }
+                if (isSpamOrLowQualityPlaylistItem(item) && !fromTasteArtist) continue
+                out += item
+                if (out.size >= 12) return out
+            }
+        }
+        return out
     }
 
     private fun buildTopMixItems(

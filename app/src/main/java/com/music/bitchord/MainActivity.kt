@@ -3251,7 +3251,9 @@ private fun BitChordApp(
                             val pageSongKeys =
                                 (page.songs as? UiState.Success)?.data.orEmpty().mapTo(HashSet()) { it.contextEntryKey() }
                             val useBounded =
-                                (page.type == BrowseType.ALBUM || page.type == BrowseType.PLAYLIST) &&
+                                (page.type == BrowseType.ALBUM ||
+                                    page.type == BrowseType.PLAYLIST ||
+                                    page.type == BrowseType.ARTIST) &&
                                     selected?.contextEntryKey()?.let(pageSongKeys::contains) == true &&
                                     !CastController.state.value.casting
                             val latestPage = if (useBounded) {

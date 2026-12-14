@@ -38,6 +38,9 @@ object UserTasteEngine {
 
     private const val FILE_NAME = "user_taste_engine.json"
     private const val DECAY_HALF_LIFE_MS = 30L * 24 * 60 * 60 * 1000
+
+    /** How strongly repeated plays of one artist are dampened logarithmically. */
+    private const val ARTIST_REPEAT_DAMPENING = 0.35
     private val TITLE_NOISE_REGEX = Regex("""(?i)\s*[\[(](official video|official audio|lyrics|lyric video|audio|video|hq|hd|remastered|feat\.?[^\])]*|ft\.?[^\])]*)[\])]""")
     private val FEAT_SPLIT_REGEX = Regex("""(?i)\s+(?:feat\.?|ft\.?|featuring)\s+.*$""")
 
@@ -460,7 +463,17 @@ object UserTasteEngine {
             val affinity = profile.artists.getOrPut(key) {
                 TasteTagAffinity(key = key, label = name)
             }
-            affinity.score = decayed(affinity.score, affinity.lastUpdatedAt) + (delta * weight)
+            // Logarithmic dampening: the tenth play of one artist must not
+            // count ten times as much as the first, or one artist wins every
+            // ranking in the app and the Home feed becomes their discography.
+            // Penalties are left undamped — a skipped artist should not get
+            // cheaper to skip by having been skipped before.
+            val dampening = if (delta > 0.0) {
+                1.0 + ARTIST_REPEAT_DAMPENING * ln1p(affinity.playCount.toDouble())
+            } else {
+                1.0
+            }
+            affinity.score = decayed(affinity.score, affinity.lastUpdatedAt) + (delta * weight / dampening)
             affinity.lastUpdatedAt = now
             if (delta > 0) affinity.playCount++
         }
@@ -469,6 +482,10 @@ object UserTasteEngine {
             if (it.label.isBlank()) it.label = primary
         }
     }
+
+    /** Mood/genre words this track reads as, for artist-targeted radio searches. */
+    @Synchronized
+    fun moodKeywords(song: Song): List<String> = vibeTags(song).toList()
 
     private fun updateTagAffinity(song: Song, delta: Double) {
         val now = System.currentTimeMillis()

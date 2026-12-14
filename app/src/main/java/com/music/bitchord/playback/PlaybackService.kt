@@ -3590,6 +3590,11 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         val current = exoPlayer.currentMediaItem?.toSong() ?: return
+        // An album, playlist or artist page owns the queue until its own
+        // tracks have all played. Appending radio while unplayed context
+        // remains is what used to mix a station into a playlist in the
+        // middle; only an exhausted context may hand over to AutoPlay.
+        if (hasUnplayedContextAhead(exoPlayer)) return
         if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += current
         // In a party the server's queue is the one being topped up, and this
         // player's copy of it lags behind by however long reconcile is held off
@@ -3743,6 +3748,19 @@ class PlaybackService : MediaLibraryService() {
         autoplayLoadJob = null
         autoplaySeed = null
         loadAutoplayForCurrentTrack()
+    }
+
+    /**
+     * Whether the current track still has an unplayed album/playlist/artist
+     * row after it. User-queued rows do not count — those are explicit
+     * requests and may legitimately sit ahead of the context.
+     */
+    private fun hasUnplayedContextAhead(exoPlayer: ExoPlayer): Boolean {
+        val start = exoPlayer.currentMediaItemIndex + 1
+        if (start <= 0) return false
+        return (start until exoPlayer.mediaItemCount).any {
+            exoPlayer.getMediaItemAt(it).queueTier == QueueTier.CONTEXT
+        }
     }
 
     private fun boundedAutoplayEligible(exoPlayer: ExoPlayer): Boolean {
