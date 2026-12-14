@@ -159,11 +159,11 @@ private const val HOME_HISTORY_LIMIT = 20
  * 1. Time-of-Day Flow ("Morning Energy", …) + its Auto Mix pill
  * 2. Recents
  * 3. Your favorite artists (circular avatar row)
- * 4. Listen again (3-row horizontal grid)
- * 5. Popular albums and singles (square-card row)
- * 6. Discover (square-card row)
- * 7. New releases (square album row)
- * 8. Recommended playlists (square playlist row)
+ * 4. Popular albums and singles (square-card row)
+ * 5. Discover (square-card row)
+ * 6. New releases (square album row)
+ * 7. Recommended playlists (square playlist row)
+ * 8. Listen again (3-row horizontal grid)
  * 9. Remaining allowed shelves
  *
  * The ordering is a pure function of the shelf titles, so a supplement that
@@ -240,11 +240,11 @@ fun orderHomeShelvesStrictly(
     return singleTimeOfDay +
         recents +
         favoriteArtists +
-        listenAgain +
         popularAlbums +
         discover +
         newReleases +
         recommendedPlaylists +
+        listenAgain +
         others
 }
 

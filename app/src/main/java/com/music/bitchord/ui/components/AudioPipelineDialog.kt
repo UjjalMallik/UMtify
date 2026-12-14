@@ -318,12 +318,17 @@ fun AudioPipelineDialog(
                 nerdStats?.fileSizeBytes?.takeIf { it > 0L }?.let {
                     PipelineRow("File Size", formatFileSize(it))
                 }
-                nerdStats?.locationUri?.takeIf { it.isNotBlank() }?.let { uri ->
-                    PipelineRow("Location", uri)
+                nerdStats?.locationUri?.takeIf { it.isNotBlank() }?.let { rawUri ->
+                    val displayUri = if (rawUri.startsWith("bitchord://", ignoreCase = true)) {
+                        "umtify://" + rawUri.substring("bitchord://".length)
+                    } else {
+                        rawUri
+                    }
+                    PipelineRow("Location", displayUri)
                     IconButton(
                         onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("Audio location", uri))
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("Audio location", displayUri))
                             android.widget.Toast.makeText(context, "Location copied", android.widget.Toast.LENGTH_SHORT).show()
                         },
                         modifier = Modifier.size(28.dp),

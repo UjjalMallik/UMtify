@@ -2380,85 +2380,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // out: it has its own skeleton at the head of the page rather than the
         // one at the tail.
         _homePendingShelves.value = 1 + YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size
-        viewModelScope.launch {
-            launch {
-                try {
-                    YtMusicRepository.home()
-                        .onSuccess { feed ->
-                            if (!isCurrentHomeLoad(identity, generation)) return@onSuccess
-                            homeContinuation = feed.continuation
-                            homeSeenTitles.clear()
-                            val shelves = feed.shelves.withoutRepeatsOf(emptyList())
-                                .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
-                            if (shelves.isNotEmpty()) {
-                                val existingRecents = (_home.value as? UiState.Success)?.data?.firstOrNull { it.title.equals("Recents", ignoreCase = true) }
-                                val shelvesWithRecents = if (existingRecents != null) {
-                                    listOf(existingRecents) + shelves.filterNot { it.title.equals("Recents", ignoreCase = true) }
-                                } else {
-                                    shelves
-                                }
-
-                                if (hasFreshCache) {
-                                    // Cache is valid (<30 min) on startup: silently update disk cache for next launch
-                                    // without replacing visible songs on screen so the feed never jumps!
-                                    viewModelScope.launch(Dispatchers.IO) {
-                                        val withSmart = injectSmartShelves(shelvesWithRecents)
-                                        HomeCache.save(getApplication(), withSmart)
-                                    }
-                                } else {
-                                    val withSmart = injectSmartShelves(shelvesWithRecents)
-                                    _home.value = UiState.Success(withSmart)
-                                    viewModelScope.launch(Dispatchers.IO) {
-                                        HomeCache.save(getApplication(), withSmart)
-                                    }
-                                }
-                                viewModelScope.launch(Dispatchers.IO) {
-                                    com.music.bitchord.playback.smart.RecommendationEngine.refreshSmartShelvesAsync(
-                                        context = getApplication(),
-                                    ) {
-                                        val current = (_home.value as? UiState.Success)?.data.orEmpty()
-                                        if (current.isNotEmpty()) {
-                                            val withUpdated = injectSmartShelves(current)
-                                            _home.value = UiState.Success(withUpdated)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .onFailure { failure ->
-                            if (isCurrentHomeLoad(identity, generation) && _home.value !is UiState.Success) {
-                                _home.value = UiState.Error(failure.friendly())
-                            }
-                        }
-                } finally {
-                    homeShelfRequestSettled(identity, generation)
-                }
+        viewModelScope.launch(Dispatchers.IO) {
+            val homeDeferred = kotlinx.coroutines.async {
+                YtMusicRepository.home()
             }
-            if (_signedIn.value) {
-                launch {
+            val recentDeferred = if (_signedIn.value) {
+                kotlinx.coroutines.async {
                     YtMusicRepository.homeRecentlyPlayed()
-                        .onSuccess { shelf ->
-                            if (isCurrentHomeLoad(identity, generation)) {
-                                _homeRecentlyPlayedLoading.value = false
-                                shelf?.let { publishHomeShelves(listOf(it), prepend = true) }
-                            }
-                        }
-                        .onFailure {
-                            if (isCurrentHomeLoad(identity, generation)) _homeRecentlyPlayedLoading.value = false
-                        }
+                }
+            } else {
+                null
+            }
+            val supplementDeferreds = YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.map { browseId ->
+                kotlinx.coroutines.async {
+                    YtMusicRepository.homeSupplement(browseId)
                 }
             }
-            YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.forEach { browseId ->
-                launch {
-                    try {
-                        YtMusicRepository.homeSupplement(browseId).onSuccess { shelves ->
-                            if (isCurrentHomeLoad(identity, generation) && !hasFreshCache) {
-                                publishHomeShelves(shelves)
-                            }
-                        }
-                    } finally {
-                        homeShelfRequestSettled(identity, generation)
+
+            val homeResult = homeDeferred.await()
+            val recentResult = recentDeferred?.await()
+            val supplementResults = supplementDeferreds.map { it.await() }
+
+            if (!isCurrentHomeLoad(identity, generation)) return@launch
+            _homeRecentlyPlayedLoading.value = false
+            _homePendingShelves.value = 0
+
+            homeResult.onSuccess { feed ->
+                homeContinuation = feed.continuation
+                homeSeenTitles.clear()
+                val baseShelves = feed.shelves.withoutRepeatsOf(emptyList())
+                    .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
+                val recentShelf = recentResult?.getOrNull()
+                val supplementShelves = supplementResults.flatMap { it.getOrNull().orEmpty() }
+                    .withoutRepeatsOf(baseShelves)
+                    .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
+
+                val existingRecents = (_home.value as? UiState.Success)?.data?.firstOrNull {
+                    it.title.equals("Recents", ignoreCase = true)
+                }
+                val combined = buildList {
+                    if (recentShelf != null) {
+                        add(recentShelf)
+                    } else if (existingRecents != null) {
+                        add(existingRecents)
                     }
+                    addAll(baseShelves.filterNot { it.title.equals("Recents", ignoreCase = true) })
+                    addAll(supplementShelves)
+                }
+
+                if (combined.isNotEmpty()) {
+                    val withSmart = injectSmartShelves(combined)
+                    if (!hasFreshCache) {
+                        _home.value = UiState.Success(withSmart)
+                    }
+                    HomeCache.save(getApplication(), withSmart)
+                }
+
+                com.music.bitchord.playback.smart.RecommendationEngine.refreshSmartShelvesAsync(
+                    context = getApplication(),
+                ) {
+                    val current = (_home.value as? UiState.Success)?.data.orEmpty()
+                    if (current.isNotEmpty() && !hasFreshCache) {
+                        _home.value = UiState.Success(injectSmartShelves(current))
+                    }
+                }
+            }.onFailure { failure ->
+                if (_home.value !is UiState.Success) {
+                    _home.value = UiState.Error(failure.friendly())
                 }
             }
         }
