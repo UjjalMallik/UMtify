@@ -16,6 +16,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.statusBarsPadding
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -57,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -294,103 +297,100 @@ private fun MostPlayedLibrarySection(
     onShuffle: () -> Unit,
 ) {
     val shape = RoundedCornerShape(24.dp)
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PAGE_GUTTER)
             .padding(top = 8.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(
-            text = "Most Played",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
         Row(
             modifier = Modifier
-                .fillMaxWidth()
+                .weight(1f)
                 .clip(shape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                            MaterialTheme.colorScheme.surfaceContainerHigh,
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.54f),
-                        ),
-                    ),
-                )
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), shape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
                 .clickable(onClick = onOpen)
-                .padding(14.dp),
+                .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(modifier = Modifier.size(92.dp), contentAlignment = Alignment.CenterStart) {
-                songs.take(3).forEachIndexed { index, entry ->
-                    AsyncImage(
-                        model = entry.song.thumbnailUrl,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = (index * 18).dp)
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
-                    )
-                }
-                if (songs.isEmpty()) {
-                    Icon(
-                        imageVector = BitChordIcons.TabLibrary,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(start = 16.dp).size(48.dp),
-                    )
+            Column(
+                modifier = Modifier
+                    .size(76.dp)
+                    .clip(RoundedCornerShape(14.dp)),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                repeat(2) { row ->
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        repeat(2) { column ->
+                            val art = songs.getOrNull(row * 2 + column)?.song?.thumbnailUrl
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (art != null) {
+                                    AsyncImage(
+                                        model = art,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(
+                                        BitChordIcons.TabLibrary,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
                     text = "Most Played",
                     style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (songs.isEmpty()) {
-                        "Songs played twice appear here"
-                    } else {
-                        "${songs.size} ${if (songs.size == 1) "track" else "tracks"} · " +
-                            songs.take(3).joinToString(" · ") { it.song.title }
-                    },
+                    text = "${songs.size} ${if (songs.size == 1) "song" else "songs"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (songs.size >= 100) "Top 100" else "${songs.size} tracks",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(
                         onClick = onPlay,
                         enabled = songs.isNotEmpty(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     ) {
                         Icon(BitChordIcons.Play, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text("Play")
                     }
                     Button(
                         onClick = onShuffle,
                         enabled = songs.isNotEmpty(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     ) {
                         Icon(BitChordIcons.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text("Shuffle")
                     }
                 }
@@ -406,27 +406,40 @@ private fun MostPlayedDetailScreen(
     onPlay: (Int) -> Unit,
     onShuffle: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .statusBarsPadding(),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Most Played", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    text = if (songs.size >= 100) "Top 100 songs" else "${songs.size} songs",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
             IconButton(onClick = onBack) {
                 Icon(
                     BitChordIcons.ChevronRight,
                     contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.rotate(180f),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Your Most Played Songs",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${songs.size} songs",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -455,7 +468,7 @@ private fun MostPlayedDetailScreen(
                 Text("Shuffle")
             }
         }
-        HorizontalDivider()
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         if (songs.isEmpty()) {
             Text(
                 text = "Tracks appear here after two qualified plays.",
@@ -472,20 +485,25 @@ private fun MostPlayedDetailScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = PAGE_GUTTER, vertical = 4.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
                             .clickable { onPlay(index) }
-                            .padding(horizontal = PAGE_GUTTER, vertical = 7.dp),
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         AsyncImage(
                             model = entry.song.thumbnailUrl,
                             contentDescription = null,
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)),
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = entry.song.title,
                                 style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -500,8 +518,12 @@ private fun MostPlayedDetailScreen(
                         Text(
                             text = "${entry.playCount}×",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.secondaryContainer)
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
                         )
                     }
                 }
@@ -654,7 +676,7 @@ private fun LibraryBentoCard(
     modifier: Modifier = Modifier,
     isSpotify: Boolean = false,
 ) {
-    val cardShape = RoundedCornerShape(22.dp)
+    val cardShape = RoundedCornerShape(20.dp)
 
     val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
     val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
@@ -681,12 +703,12 @@ private fun LibraryBentoCard(
 
     Box(
         modifier = modifier
-            .height(64.dp)
+            .height(72.dp)
             .clip(cardShape)
             .background(cardBg)
             .border(1.2.dp, specularBorder, cardShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 12.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -742,20 +764,18 @@ private fun LibraryBentoCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            val badge = link.count?.toString() ?: if (isSpotify) "✓" else null
-            if (badge != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(accent.copy(alpha = 0.13f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = badge,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = accent,
-                    )
-                }
+            val badge = link.count?.toString() ?: if (isSpotify) "✓" else "—"
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.13f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = accent,
+                )
             }
         }
     }

@@ -312,8 +312,9 @@ fun String?.durationMillis(): Long {
 fun String?.artworkAt(px: Int): String? {
     if (this == null) return null
     if (this.startsWith("file://") || this.startsWith("local_art://") || this.startsWith("content://") || this.startsWith("/")) return this
-    val sized = this.replace(SIZE_HINT, "w$px-h$px")
-    return if (isGoogleImageHost(this)) {
+    val source = if (px >= 1080) replace("hqdefault", "maxresdefault") else this
+    val sized = source.replace(SIZE_HINT, "w$px-h$px")
+    return if (isGoogleImageHost(source)) {
         sized.replace(PARAM_SIZE_HINT, "=s$px")
     } else {
         sized
@@ -355,9 +356,9 @@ const val HEADER_ART_PX = 720
 const val NOTIFICATION_ART_PX = 544
 
 /**
- * Artwork for the full player — capped at 720px to prevent 4K decodes bloating RAM.
+ * Artwork for the full player — capped at 1080px to keep album art sharp on HD displays.
  */
-const val PLAYER_ART_PX = 720
+const val PLAYER_ART_PX = 1080
 
 enum class BrowseType { ALBUM, ARTIST, PLAYLIST, OTHER }
 

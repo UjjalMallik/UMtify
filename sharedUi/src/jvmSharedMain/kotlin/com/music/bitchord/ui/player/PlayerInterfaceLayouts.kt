@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -62,7 +60,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -73,7 +70,6 @@ import androidx.compose.ui.unit.sp
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
 import kotlin.math.PI
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -141,27 +137,6 @@ fun CustomPlayerInterfaceLayout(
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
             onToggleLike, onShare, onPlayPause, onNext, onPrevious, onToggleShuffle,
             onCycleRepeat, modifier,
-        )
-        PlayerInterfaceStyle.CHRONO_PILLAR -> ChronoPillarPlayerLayout(
-            colors, song, queueSubtitle, realStatsForNerdsText, isPlaying, isLoading,
-            shuffleEnabled, repeatMode, likeStatus,
-            artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
-            onToggleLike, onShare, onPlayPause, onNext, onPrevious, onToggleShuffle,
-            onCycleRepeat, modifier,
-        )
-        PlayerInterfaceStyle.ORBIT_GROOVE -> OrbitGroovePlayerLayout(
-            colors, song, queueSubtitle, realStatsForNerdsText, isPlaying, isLoading,
-            playbackProgress, durationMs, shuffleEnabled, repeatMode, likeStatus,
-            artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
-            onToggleLike, onShare, onPlayPause, onNext, onPrevious, onToggleShuffle,
-            onCycleRepeat, onSeekFraction, onSeekFinished, modifier,
-        )
-        PlayerInterfaceStyle.MASTER_TURNTABLE -> MasterTurntablePlayerLayout(
-            colors, song, queueSubtitle, realStatsForNerdsText, isPlaying, isLoading,
-            playbackProgress, durationMs, shuffleEnabled, repeatMode, likeStatus,
-            artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
-            onToggleLike, onShare, onPlayPause, onNext, onPrevious, onToggleShuffle,
-            onCycleRepeat, onSeekFraction, onSeekFinished, modifier,
         )
     }
 }
@@ -381,9 +356,6 @@ private fun BespokeStatsWithActionsRow(
 
             PlayerInterfaceStyle.SYNTH_VINYL,
             PlayerInterfaceStyle.HALO_ARCH,
-            PlayerInterfaceStyle.CHRONO_PILLAR,
-            PlayerInterfaceStyle.ORBIT_GROOVE,
-            PlayerInterfaceStyle.MASTER_TURNTABLE,
             PlayerInterfaceStyle.UMTIFY_DEFAULT -> {
                 val neonRing = Brush.sweepGradient(
                     listOf(colors.primaryAccent, colors.secondaryAccent, colors.primaryAccent),
@@ -499,10 +471,7 @@ private fun BespokeStatsPillContainer(
                 }
             }
             PlayerInterfaceStyle.SYNTH_VINYL,
-            PlayerInterfaceStyle.HALO_ARCH,
-            PlayerInterfaceStyle.CHRONO_PILLAR,
-            PlayerInterfaceStyle.ORBIT_GROOVE,
-            PlayerInterfaceStyle.MASTER_TURNTABLE -> {
+            PlayerInterfaceStyle.HALO_ARCH -> {
                 Box(
                     modifier = modifier
                         .clip(CircleShape)
@@ -1607,365 +1576,6 @@ private fun HaloArchPlayerLayout(
                 volumeBar(Modifier.fillMaxWidth())
                 AdaptivePlayerActionDock(ActionDockStyle.GLASS_RIBBON, colors) { playerActions() }
             }
-        }
-    }
-}
-
-@Composable
-private fun ChronoPillarPlayerLayout(
-    colors: PlayerResolvedColors,
-    song: Song,
-    queueSubtitle: String,
-    statsText: String?,
-    isPlaying: Boolean,
-    isLoading: Boolean,
-    shuffleEnabled: Boolean,
-    repeatMode: Int,
-    likeStatus: LikeStatus,
-    artwork: @Composable (Modifier) -> Unit,
-    qualityPill: @Composable () -> Unit,
-    lyricsPreview: @Composable () -> Unit,
-    seekbar: @Composable (Modifier) -> Unit,
-    volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
-    onToggleLike: () -> Unit,
-    onShare: () -> Unit,
-    onPlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgMid, colors.bgBottom)))
-            .statusBarsPadding()
-            .padding(horizontal = 18.dp),
-    ) {
-        val scale = (maxHeight / 780.dp).coerceIn(0.74f, 1.04f)
-        val spinAngle = rememberSpinAngle(isPlaying, degreesPerSecond = 200f)
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            PlayerDragHandle(colors)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(0.80f)
-                    .weight(1f)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(colors.cardSurface.copy(alpha = 0.92f), colors.dockSurface.copy(alpha = 0.88f)),
-                        ),
-                    )
-                    .border(
-                        1.dp,
-                        Brush.verticalGradient(listOf(colors.primaryAccent.copy(alpha = 0.60f), colors.cardBorder)),
-                        CircleShape,
-                    )
-                    .padding(horizontal = 20.dp, vertical = 22.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(queueSubtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
-                        Spacer(Modifier.height(8.dp))
-                        Text(song.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                        Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.74f)
-                            .aspectRatio(1f)
-                            .graphicsLayer { rotationZ = spinAngle.value }
-                            .clip(CircleShape)
-                            .background(Brush.radialGradient(listOf(colors.controlSurface, colors.bgBottom)))
-                            .border(1.dp, colors.primaryAccent.copy(alpha = 0.66f), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        VinylGrooves(colors, Modifier.fillMaxSize(), accentRing = true)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize(0.58f)
-                                .clip(CircleShape)
-                                .border(2.dp, colors.secondaryAccent, CircleShape),
-                        ) { artwork(Modifier.fillMaxSize()) }
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(colors.textPrimary))
-                    }
-                    Text("33⅓ RPM", style = MaterialTheme.typography.labelSmall, color = colors.primaryAccent)
-                }
-            }
-            BespokeStatsWithActionsRow(
-                statsText, PlayerInterfaceStyle.CHRONO_PILLAR, colors, likeStatus, onShare, onToggleLike,
-            )
-            qualityPill()
-            seekbar(Modifier.fillMaxWidth())
-            SignatureTransportRow(
-                colors, isPlaying, isLoading, shuffleEnabled, repeatMode,
-                onToggleShuffle, onPrevious, onPlayPause, onNext, onCycleRepeat,
-                scale = scale,
-            )
-            lyricsPreview()
-            volumeBar(Modifier.fillMaxWidth())
-            AdaptivePlayerActionDock(ActionDockStyle.SOFT_CAPSULE_PILL, colors) { playerActions() }
-        }
-    }
-}
-
-@Composable
-private fun OrbitGroovePlayerLayout(
-    colors: PlayerResolvedColors,
-    song: Song,
-    queueSubtitle: String,
-    statsText: String?,
-    isPlaying: Boolean,
-    isLoading: Boolean,
-    progress: () -> Float,
-    durationMs: Long,
-    shuffleEnabled: Boolean,
-    repeatMode: Int,
-    likeStatus: LikeStatus,
-    artwork: @Composable (Modifier) -> Unit,
-    qualityPill: @Composable () -> Unit,
-    lyricsPreview: @Composable () -> Unit,
-    seekbar: @Composable (Modifier) -> Unit,
-    volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
-    onToggleLike: () -> Unit,
-    onShare: () -> Unit,
-    onPlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
-    onSeek: (Float) -> Unit,
-    onSeekFinished: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgMid, colors.bgBottom)))
-            .statusBarsPadding()
-            .padding(horizontal = 18.dp),
-    ) {
-        val scale = (maxHeight / 780.dp).coerceIn(0.76f, 1.06f)
-        val spinAngle = rememberSpinAngle(isPlaying, degreesPerSecond = 18f)
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                PlayerDragHandle(colors)
-                Text(queueSubtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .aspectRatio(1f)
-                    .padding(8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val radius = size.minDimension / 2f
-                    drawCircle(colors.cardBorder.copy(alpha = 0.62f), radius * 0.98f, style = Stroke(1.dp.toPx()))
-                    drawCircle(colors.primaryAccent.copy(alpha = 0.28f), radius * 0.91f, style = Stroke(5.dp.toPx()))
-                    drawCircle(colors.secondaryAccent.copy(alpha = 0.26f), radius * 0.84f, style = Stroke(1.dp.toPx()))
-                    drawArc(
-                        colors.primaryAccent,
-                        -90f,
-                        progress().coerceIn(0f, 1f) * 360f,
-                        false,
-                        style = Stroke(3.dp.toPx(), cap = StrokeCap.Round),
-                        topLeft = Offset(radius * 0.07f, radius * 0.07f),
-                        size = Size(radius * 1.86f, radius * 1.86f),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize(0.78f)
-                        .graphicsLayer { rotationZ = spinAngle.value }
-                        .clip(CircleShape)
-                        .background(Brush.radialGradient(listOf(colors.controlSurface, colors.bgBottom)))
-                        .border(1.dp, colors.primaryAccent.copy(alpha = 0.50f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    VinylGrooves(colors, Modifier.fillMaxSize(), accentRing = false)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize(0.66f)
-                            .clip(CircleShape)
-                            .border(2.dp, colors.secondaryAccent.copy(alpha = 0.82f), CircleShape),
-                    ) { artwork(Modifier.fillMaxSize()) }
-                    Box(Modifier.size(9.dp).clip(CircleShape).background(colors.textPrimary))
-                }
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .pointerInput(durationMs) {
-                            fun seekAt(point: Offset) {
-                                val angle = Math.toDegrees(
-                                    atan2(point.y - size.height / 2f, point.x - size.width / 2f).toDouble(),
-                                ).toFloat()
-                                onSeek((((angle + 90f + 360f) % 360f) / 360f).coerceIn(0f, 1f))
-                            }
-                            detectTapGestures { point ->
-                                seekAt(point)
-                                onSeekFinished()
-                            }
-                        }
-                        .pointerInput(durationMs) {
-                            detectDragGestures(
-                                onDragStart = { point ->
-                                    val angle = Math.toDegrees(
-                                        atan2(point.y - size.height / 2f, point.x - size.width / 2f).toDouble(),
-                                    ).toFloat()
-                                    onSeek((((angle + 90f + 360f) % 360f) / 360f).coerceIn(0f, 1f))
-                                },
-                                onDragEnd = onSeekFinished,
-                            ) { change, _ ->
-                                change.consume()
-                                val angle = Math.toDegrees(
-                                    atan2(change.position.y - size.height / 2f, change.position.x - size.width / 2f).toDouble(),
-                                ).toFloat()
-                                onSeek((((angle + 90f + 360f) % 360f) / 360f).coerceIn(0f, 1f))
-                            }
-                        },
-                )
-            }
-            BespokeStatsWithActionsRow(
-                statsText, PlayerInterfaceStyle.ORBIT_GROOVE, colors, likeStatus, onShare, onToggleLike,
-            )
-            TrackTitle(song, colors)
-            qualityPill()
-            seekbar(Modifier.fillMaxWidth())
-            lyricsPreview()
-            SignatureTransportRow(
-                colors, isPlaying, isLoading, shuffleEnabled, repeatMode,
-                onToggleShuffle, onPrevious, onPlayPause, onNext, onCycleRepeat,
-                scale = scale,
-            )
-            volumeBar(Modifier.fillMaxWidth())
-            AdaptivePlayerActionDock(ActionDockStyle.SCULPTED_NEUMORPHIC, colors) { playerActions() }
-        }
-    }
-}
-
-@Composable
-private fun MasterTurntablePlayerLayout(
-    colors: PlayerResolvedColors,
-    song: Song,
-    queueSubtitle: String,
-    statsText: String?,
-    isPlaying: Boolean,
-    isLoading: Boolean,
-    progress: () -> Float,
-    durationMs: Long,
-    shuffleEnabled: Boolean,
-    repeatMode: Int,
-    likeStatus: LikeStatus,
-    artwork: @Composable (Modifier) -> Unit,
-    qualityPill: @Composable () -> Unit,
-    lyricsPreview: @Composable () -> Unit,
-    seekbar: @Composable (Modifier) -> Unit,
-    volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
-    onToggleLike: () -> Unit,
-    onShare: () -> Unit,
-    onPlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
-    onSeek: (Float) -> Unit,
-    onSeekFinished: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgMid, colors.bgBottom)))
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp),
-    ) {
-        val scale = (maxHeight / 780.dp).coerceIn(0.74f, 1.02f)
-        val spinAngle = rememberSpinAngle(isPlaying, degreesPerSecond = 200f)
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                PlayerDragHandle(colors)
-                Text(queueSubtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1)
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .aspectRatio(1f)
-                    .shadow(22.dp, RoundedCornerShape(28.dp), clip = false)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF282B31), Color(0xFF101216))))
-                    .border(1.dp, colors.primaryAccent.copy(alpha = 0.26f), RoundedCornerShape(28.dp))
-                    .padding(13.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val margin = 12.dp.toPx()
-                    listOf(
-                        Offset(margin, margin),
-                        Offset(size.width - margin, margin),
-                        Offset(margin, size.height - margin),
-                        Offset(size.width - margin, size.height - margin),
-                    ).forEach { drawCircle(Color(0xFF747B88), 2.dp.toPx(), center = it) }
-                    val platterRadius = size.minDimension * 0.47f
-                    drawCircle(colors.primaryAccent.copy(alpha = 0.18f), platterRadius + 2.dp.toPx(), style = Stroke(3.dp.toPx()))
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize(0.95f)
-                        .graphicsLayer { rotationZ = spinAngle.value }
-                        .clip(CircleShape)
-                        .background(Brush.radialGradient(listOf(Color(0xFF343740), Color(0xFF111318), Color(0xFF050608))))
-                        .border(1.5.dp, Brush.linearGradient(listOf(colors.secondaryAccent, Color(0xFF525865), colors.primaryAccent)), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    VinylGrooves(colors, Modifier.fillMaxSize(), accentRing = true)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize(0.44f)
-                            .clip(CircleShape)
-                            .border(2.dp, Brush.linearGradient(listOf(colors.secondaryAccent, colors.primaryAccent)), CircleShape),
-                    ) { artwork(Modifier.fillMaxSize()) }
-                    Box(Modifier.size(9.dp).clip(CircleShape).background(Color(0xFFE7E9ED)))
-                }
-                PrecisionTonearm(colors, isPlaying, progress, Modifier.fillMaxSize())
-            }
-            BespokeStatsWithActionsRow(
-                statsText, PlayerInterfaceStyle.MASTER_TURNTABLE, colors, likeStatus, onShare, onToggleLike,
-            )
-            TrackTitle(song, colors)
-            qualityPill()
-            seekbar(Modifier.fillMaxWidth())
-            SignatureTransportRow(
-                colors, isPlaying, isLoading, shuffleEnabled, repeatMode,
-                onToggleShuffle, onPrevious, onPlayPause, onNext, onCycleRepeat,
-                scale = scale,
-            )
-            lyricsPreview()
-            volumeBar(Modifier.fillMaxWidth())
-            AdaptivePlayerActionDock(ActionDockStyle.DECK_SEGMENTED, colors) { playerActions() }
         }
     }
 }

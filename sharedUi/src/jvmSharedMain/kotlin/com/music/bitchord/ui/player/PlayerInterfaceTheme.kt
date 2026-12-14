@@ -29,10 +29,7 @@ enum class PlayerInterfaceStyle(
     CASSETTE_DECK("Cassette Deck", ActionDockStyle.DECK_SEGMENTED),
     PHANTOM_TURNTABLE("Phantom Turntable", ActionDockStyle.SCULPTED_NEUMORPHIC),
     SYNTH_VINYL("Synth Vinyl", ActionDockStyle.GLASS_RIBBON),
-    HALO_ARCH("Halo Arch", ActionDockStyle.GLASS_RIBBON),
-    CHRONO_PILLAR("Chrono Pillar", ActionDockStyle.SOFT_CAPSULE_PILL),
-    ORBIT_GROOVE("Orbit Groove", ActionDockStyle.SCULPTED_NEUMORPHIC),
-    MASTER_TURNTABLE("Master Turntable", ActionDockStyle.DECK_SEGMENTED);
+    HALO_ARCH("Halo Arch", ActionDockStyle.GLASS_RIBBON);
 
     companion object {
         fun fromName(name: String?): PlayerInterfaceStyle = when (name) {

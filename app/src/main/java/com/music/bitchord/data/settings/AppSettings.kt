@@ -156,16 +156,12 @@ enum class SongSort {
  */
 enum class SeekbarStyle(val displayName: String) {
     CLASSIC_WAVY("Classic Wavy"),
-    FLUID_WAVEFORM("Fluid Waveform"),
     DOUBLE_HELIX("DNA Helix"),
     HEARTBEAT_PULSE("Pulse ECG"),
     NEON_DASH("Segmented Dash"),
     HEARTBEAT_MONITOR("Heartbeat Monitor"),
     LIQUID_CAPSULE("Minimal Capsule"),
     SPECTRUM_EQUALIZER("Spectrum Equalizer"),
-    LASER_COMET("Laser Comet"),
-    VINYL_GROOVE("Vinyl Groove"),
-    NEON_ZIGZAG("Neon Zigzag"),
     ORBITAL_BEADS("Orbital Beads"),
     TACTILE_RULER("Tactile Ruler"),
 }

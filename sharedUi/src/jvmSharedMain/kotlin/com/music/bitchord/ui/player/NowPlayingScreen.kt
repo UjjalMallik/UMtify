@@ -200,12 +200,11 @@ import kotlin.math.roundToInt
 internal const val ART_PX = PLAYER_ART_PX
 
 /**
- * The photocard's own rung: 800 pixels is more than a phone-width square at 3x
- * needs, and two thirds the memory of the banner's source-size decode. Only the
- * full-bleed presentation asks for [ART_PX], because there the same bitmap has
- * to fill a taller frame.
+ * The photocard requests full-HD artwork to avoid magnifying low-resolution
+ * thumbnails on modern phone displays. Only the full-bleed presentation asks
+ * for [ART_PX], because there the same bitmap has to fill a taller frame.
  */
-internal const val CARD_ART_PX = 720
+internal const val CARD_ART_PX = 1080
 
 /**
  * How many further goes a cover that failed to load gets.
@@ -4209,74 +4208,69 @@ fun NowPlayingScreen(
                             onPrevious = onPrevious,
                         )
                     } else {
-                    PlayerScrubber(
-                        shown = shown,
-                        durationMs = durationMs,
-                        isPlaying = isPlaying && position.advancing,
-                        loading = versionSwitching,
-                        mixing = mixing && !scrub.scrubbing,
-                        // Hidden while scrubbing: the planner is still describing
-                        // where the transition *would* be, and a marker sitting under
-                        // a finger that is moving the playhead invites reading it as
-                        // a drag target.
-                        transitionWindow = transitionWindow
-                            ?.takeIf { !scrub.scrubbing && it.end > it.start }
-                            ?.let { it.start..it.end },
-                        onScrub = onScrub,
-                        onScrubFinished = onScrubFinished,
-                    ) {
-                        PlaybackQualityLabel(
-                            song = song,
-                            isLoading = isLoading,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(horizontal = 8.dp),
+                        PlayerScrubber(
+                            shown = shown,
+                            durationMs = durationMs,
+                            isPlaying = isPlaying && position.advancing,
+                            loading = versionSwitching,
+                            mixing = mixing && !scrub.scrubbing,
+                            transitionWindow = transitionWindow
+                                ?.takeIf { !scrub.scrubbing && it.end > it.start }
+                                ?.let { it.start..it.end },
+                            onScrub = onScrub,
+                            onScrubFinished = onScrubFinished,
                         )
-                    }
 
-                    // The transport rides midway between the two blocks it separates:
-                    // the scrubber above it, and the volume bar and toggle row below,
-                    // which sit close enough together to read as one. Both of its own
-                    // gaps take half the spread, so on a tall screen it holds the
-                    // centre rather than drifting up under the seek bar. On a short
-                    // one these gaps take a sixth of the tighten — see
-                    // [CONTROL_GAP_TIGHTEN_MAX] — which is what keeps a full-width
-                    // sleeve on a phone whose controls would otherwise squeeze it.
-                    Spacer(
-                        Modifier.height(
-                            (6.dp * uiScale).coerceAtLeast(4.dp),
-                        ),
-                    )
+                        Spacer(
+                            Modifier.height((10.dp * uiScale).coerceAtLeast(8.dp)),
+                        )
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            PlaybackQualityLabel(
+                                song = song,
+                                isLoading = isLoading,
+                            )
+                        }
 
-                    val playProgress = if (durationMs > 0L) {
-                        scrub.shown(position.positionMs, durationMs).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                    TransportRow(
-                        isPlaying = isPlaying,
-                        isLoading = isLoading || audioVersionSwitching,
-                        previousEnabled = !controlsLocked &&
-                            (hasPrevious || pastRestartPoint),
-                        nextEnabled = !controlsLocked && hasNext,
-                        onPrevious = onPrevious,
-                        onPlayPause = onPlayPause,
-                        onNext = onNext,
-                        compact = densePortrait,
-                        buttonHeight = if (densePortrait) 44.dp else (54.dp * uiScale).coerceAtLeast(44.dp),
-                        progress = playProgress,
-                    )
+                        // Keep the badge visually separate from both the seekbar and the
+                        // transport controls, including on short phone layouts.
+                        Spacer(
+                            Modifier.height(
+                                (14.dp * uiScale).coerceAtLeast(10.dp),
+                            ),
+                        )
 
-                    Spacer(
-                        Modifier.height(
-                            (4.dp * uiScale).coerceAtLeast(2.dp),
-                        ),
-                    )
+                        val playProgress = if (durationMs > 0L) {
+                            scrub.shown(position.positionMs, durationMs).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        TransportRow(
+                            isPlaying = isPlaying,
+                            isLoading = isLoading || audioVersionSwitching,
+                            previousEnabled = !controlsLocked &&
+                                (hasPrevious || pastRestartPoint),
+                            nextEnabled = !controlsLocked && hasNext,
+                            onPrevious = onPrevious,
+                            onPlayPause = onPlayPause,
+                            onNext = onNext,
+                            compact = densePortrait,
+                            buttonHeight = if (densePortrait) 44.dp else (54.dp * uiScale).coerceAtLeast(44.dp),
+                            progress = playProgress,
+                        )
 
-                    TransportWaveVisualizer(
-                        isPlaying = isPlaying,
-                        height = (24.dp * uiScale).coerceAtLeast(14.dp),
-                    )
+                        Spacer(
+                            Modifier.height(
+                                (4.dp * uiScale).coerceAtLeast(2.dp),
+                            ),
+                        )
+
+                        TransportWaveVisualizer(
+                            isPlaying = isPlaying,
+                            height = (24.dp * uiScale).coerceAtLeast(14.dp),
+                        )
 
                     if (!hideVolumeBar) {
                         Spacer(

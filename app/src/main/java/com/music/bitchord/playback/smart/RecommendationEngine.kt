@@ -75,11 +75,21 @@ object RecommendationEngine {
     /** How many distinct search queries a thin radio is topped up with. */
     private const val RADIO_SUPPLEMENT_QUERIES = 4
 
-    /** Hard ceiling on one primary artist across the whole Home feed. */
+    /** Artist ceiling for general Home shelves; population shelves use broader mixes. */
     private const val MAX_HOME_ITEMS_PER_ARTIST = 2
 
     /** Era terms rotated through the curated playlist shelf. */
     private val PLAYLIST_ERAS = listOf("2010s", "2000s", "90s", "classic")
+    private val HOME_POPULATION_SHELF_TITLES = setOf(
+        "song mixes",
+        "covers and remixes",
+        "trending songs for you",
+        "mixed for you",
+        "discover",
+        "popular albums and singles",
+        "new releases",
+        "recommended playlists",
+    )
 
     private val NON_ARTIST_KEYS = setOf(
         "unknown artist", "various artists", "youtube music", "playlist", "album", "single",
@@ -96,6 +106,10 @@ object RecommendationEngine {
     )
     private val UNOFFICIAL_REWORK_PATTERN = Regex(
         """\b(?:cover\s+(?:version|song|by|of)|(?:acoustic|female|male)\s+cover|song\s+cover|mashup|remix|nightcore|sped[\s-]?up|slowed[\s-]+reverb)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val COVER_REMIX_TITLE_PATTERN = Regex(
+        """\b(?:cover|remix(?:ed)?|rework)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val VERIFIED_CHANNEL_PATTERN = Regex(
@@ -546,9 +560,12 @@ object RecommendationEngine {
                 continue
             }
 
-            if (!seenShelfTitles.add(titleLower)) continue
+            val shelfKey = homePopulationShelfKey(title) ?: titleLower
+            if (!seenShelfTitles.add(shelfKey)) continue
 
             val isDiscoverShelf = titleLower == "discover"
+            val isCoversShelf = titleLower == "covers and remixes"
+            val isPopulationShelf = isHomePopulationShelf(title)
             // The curated shelf was already spam-filtered when it was built;
             // its artist-billed playlists would otherwise be dropped here by
             // the same generic-title rule it deliberately makes an exception for.
@@ -565,7 +582,7 @@ object RecommendationEngine {
 
             val filteredItems = rawShelf.items.filter { item ->
                 if (!SongContentFilter.isAllowed(item)) return@filter false
-                if (isAiSlop(item)) return@filter false
+                if (isAiSlop(item) && !(isCoversShelf && isValidCoverRemixItem(item))) return@filter false
                 // Discover, Popular albums and singles, New releases and the
                 // Auto Mix rows all pass through here, so one language rule
                 // covers every generated shelf as well as the remote feed.
@@ -595,7 +612,9 @@ object RecommendationEngine {
 
                     if (!seenTrackIds.add(videoId)) return@filter false
                     if (sig.isNotBlank() && !sig.startsWith("|") && !seenTrackSignatures.add(sig)) return@filter false
-                    if (!isArtistRow && !isHistoryShelf && !reserveArtistSlot(item, homeArtistCounts)) return@filter false
+                    if (!isArtistRow && !isHistoryShelf && !isPopulationShelf &&
+                        !reserveArtistSlot(item, homeArtistCounts)
+                    ) return@filter false
                     true
                 } else if (browseId.isNotBlank()) {
                     // Deduplicate non-track cards (albums, playlists, artists, mixes)
@@ -605,20 +624,44 @@ object RecommendationEngine {
                         "browse:$browseId"
                     }
                     if (!seenBrowseIds.add(dedupeKey)) return@filter false
-                    if (!isArtistRow && !isHistoryShelf && !reserveArtistSlot(item, homeArtistCounts)) return@filter false
+                    if (!isArtistRow && !isHistoryShelf && !isPopulationShelf &&
+                        !reserveArtistSlot(item, homeArtistCounts)
+                    ) return@filter false
                     true
                 } else {
                     false
                 }
             }
 
-            if (filteredItems.isNotEmpty()) {
+            val shelfItems = if (isPopulationShelf) filteredItems.take(12) else filteredItems
+            if (shelfItems.isNotEmpty() && (!isPopulationShelf || shelfItems.size >= 3)) {
                 result.add(
-                    if (filteredItems.size == rawShelf.items.size) rawShelf else rawShelf.copy(items = filteredItems),
+                    if (shelfItems.size == rawShelf.items.size) rawShelf else rawShelf.copy(items = shelfItems),
                 )
             }
         }
         return result
+    }
+
+    fun isHomePopulationShelf(title: String): Boolean =
+        homePopulationShelfKey(title) != null
+
+    fun homePopulationShelfKey(title: String): String? {
+        val normalized = title.trim().lowercase(Locale.ROOT)
+        return when (normalized) {
+            "albums & singles", "new albums & singles" -> "popular albums and singles"
+            else -> normalized.takeIf { it in HOME_POPULATION_SHELF_TITLES }
+        }
+    }
+
+    private fun isValidCoverRemixItem(item: ShelfItem): Boolean {
+        val text = "${item.title} ${item.subtitle} ${item.browseId.orEmpty()}"
+        if (!COVER_REMIX_TITLE_PATTERN.containsMatchIn(item.title)) return false
+        if (AI_SLOP_PATTERN.containsMatchIn(text) ||
+            UNTRUSTED_UPLOAD_PATTERN.containsMatchIn(text) ||
+            GENERIC_COVER_FARM_PATTERN.containsMatchIn(text)
+        ) return false
+        return true
     }
 
     private fun isForbiddenShelfTitle(titleLower: String): Boolean =
@@ -674,7 +717,7 @@ object RecommendationEngine {
     ): Boolean {
         val isViralTitle = UNPERSONALIZED_VIRAL_SHELF_TITLES.any { titleLower == it || titleLower.startsWith("$it ") }
         if (!isViralTitle) return false
-        if (userArtistKeys.isEmpty() || items.isEmpty()) return true
+        if (items.isEmpty() || (userArtistKeys.isEmpty() && userLanguages.isEmpty())) return true
         val matchCount = items.count { item ->
             val artistKey = UserTasteEngine.normalizePrimaryArtist(InnertubeParser.artistFromSubtitle(item.subtitle))
             val matchesArtist = artistKey.isNotBlank() && artistKey in userArtistKeys
@@ -694,6 +737,7 @@ object RecommendationEngine {
      */
     private fun languageAllows(item: ShelfItem, allowed: Set<String>, isHistoryShelf: Boolean): Boolean {
         if (allowed.isEmpty() || isHistoryShelf) return true
+        if (item.browseId?.startsWith(SMART_MIX_PREFIX) == true) return true
         val artist = InnertubeParser.artistFromSubtitle(item.subtitle).ifBlank { item.subtitle }
         return LanguageTrackFilter.isAllowedFor(allowed, item.title, artist, item.subtitle)
     }
@@ -758,6 +802,11 @@ object RecommendationEngine {
         if (AppSettings.isOffline || (seedTracks.isEmpty() && topArtistNames.isEmpty())) {
             return@coroutineScope emptyList()
         }
+        val tasteArtistNames = (topArtistNames + seedTracks.map { it.artist })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { UserTasteEngine.normalizePrimaryArtist(it) }
+            .take(12)
 
         // Balance seeds across ALL top artists for Discover & Popular albums and singles
         val diversifiedSeeds = diversifyByArtist(seedTracks, maxPerArtist = 1)
@@ -766,7 +815,8 @@ object RecommendationEngine {
         val radioDeferred = radioSeeds.map { seedId ->
             async { runCatching { YtMusicRepository.radio(seedId).getOrNull().orEmpty() }.getOrDefault(emptyList()) }
         }
-        val rotatedArtists = rotateStrings(topArtistNames, tasteSeedRotationOffset)
+        val rotatedArtists = rotateStrings(tasteArtistNames, tasteSeedRotationOffset)
+        val baseSongMixItems = buildTopMixItems(rotatedArtists, seedTracks)
         val albumsDeferred = rotatedArtists.take(6).map { artist ->
             async {
                 runCatching {
@@ -795,21 +845,48 @@ object RecommendationEngine {
             }
         }
 
-        // Secondary artist seeds for Discover (6th-10th artists or vibe-based search)
+        val languageLabels = allowedLanguageLabels()
+        val mixQueries = buildList {
+            if (baseSongMixItems.size < 8) {
+                rotatedArtists.take(2).forEach { add("$it mix playlist") }
+                languageLabels.take(2).forEach { add("$it music mix playlist") }
+            }
+        }.distinct().take(6)
+        val coversQueries = buildList {
+            rotatedArtists.take(2).forEach { add("$it cover remix songs") }
+            languageLabels.take(1).forEach { add("$it cover remix songs") }
+        }.distinct().take(3)
+        val trendingQueries = buildList {
+            rotatedArtists.take(2).forEach { add("$it popular songs") }
+            languageLabels.take(1).forEach { add("$it trending songs") }
+        }.distinct().take(3)
+        val mixedQueries = buildList {
+            rotatedArtists.take(2).forEach { add("$it songs") }
+            val vibe = UserTasteEngine.topVibes(1).firstOrNull() ?: "hits"
+            languageLabels.take(1).forEach { add("$it $vibe songs") }
+        }.distinct().take(3)
+        val latestAlbumQueries = buildList {
+            rotatedArtists.take(3).forEach { add("$it latest albums") }
+            languageLabels.take(1).forEach { add("$it new albums") }
+        }.distinct().take(4)
+        val popularAlbumQueries = languageLabels.take(1).map { "$it popular albums" }
+
+        val mixPlaylistsDeferred = searchBrowseGroups(mixQueries, SearchFilter.PLAYLISTS)
+        val coverSongsDeferred = searchSongGroups(coversQueries)
+        val trendingSongsDeferred = searchSongGroups(trendingQueries)
+        val mixedSongsDeferred = searchSongGroups(mixedQueries)
+        val latestAlbumsDeferred = searchBrowseGroups(latestAlbumQueries, SearchFilter.ALBUMS)
+        val popularAlbumsDeferred = searchBrowseGroups(popularAlbumQueries, SearchFilter.ALBUMS)
+
+        // Secondary artist seeds for Discover, with language-specific fallbacks.
         val secondaryArtists = topArtistNames.drop(5).take(4)
         val allowedLanguages = UserTasteEngine.allowedLanguages()
-        val discoverQuery = when {
-            secondaryArtists.isNotEmpty() -> secondaryArtists[tasteSeedRotationOffset % secondaryArtists.size]
-            "bengali" in allowedLanguages -> "indie bengali acoustic songs"
-            "hindi" in allowedLanguages -> "indie hindi acoustic songs"
-            else -> "indie acoustic chill songs"
+        val discoverQueries = buildList {
+            secondaryArtists.forEach { add("$it songs") }
+            languageLabels.take(1).forEach { add("indie $it acoustic songs") }
+            if (isEmpty()) add("indie acoustic chill songs")
         }
-        val discoverSearchDeferred = async {
-            runCatching {
-                YtMusicRepository.searchPage(discoverQuery, SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
-                    .mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song }
-            }.getOrDefault(emptyList())
-        }
+        val discoverSearchDeferred = searchSongGroups(discoverQueries)
 
         val rawCandidates = radioDeferred.awaitAll().flatten()
             .filter {
@@ -818,11 +895,25 @@ object RecommendationEngine {
                     !isRecentlySkipped(it.videoId)
             }
         val distinctCandidates = deduplicateSongs(rawCandidates)
-        val seedArtistKeys = topArtistNames.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+        val seedArtistKeys = tasteArtistNames.mapTo(HashSet()) {
+            UserTasteEngine.normalizePrimaryArtist(it)
+        }
         val rankedCandidates = scoreAndRankCandidates(distinctCandidates, seedArtistKeys)
 
         // Popular albums and singles (max 2 albums per primary artist, round-robin)
-        val albumByArtist = albumsDeferred.awaitAll().flatten()
+        val latestAlbumGroups = latestAlbumsDeferred.await()
+        val latestAlbumIds = latestAlbumGroups.flatten().mapTo(HashSet()) { it.browseId }
+        val albumCandidates = albumsDeferred.awaitAll().flatten() + popularAlbumsDeferred.await().flatten()
+        val albumByArtist = albumCandidates
+            .filterNot { it.browseId in latestAlbumIds }
+            .filter { album ->
+                LanguageTrackFilter.isAllowedFor(
+                    allowedLanguages,
+                    album.title,
+                    album.subtitle,
+                    album.browseId,
+                )
+            }
             .distinctBy { it.browseId }
         val albumArtistCounts = HashMap<String, Int>()
         val albumItems = albumByArtist.filter { album ->
@@ -850,17 +941,25 @@ object RecommendationEngine {
             playlistsDeferred.awaitAll(),
             rotatedArtists.take(4).mapTo(HashSet()) { it.lowercase(Locale.ROOT) },
         )
+        val songMixItems = (
+            baseSongMixItems +
+                curatedPlaylistItems(
+                    mixPlaylistsDeferred.await(),
+                    rotatedArtists.take(4).mapTo(HashSet()) { it.lowercase(Locale.ROOT) },
+                )
+            ).distinctBy { it.browseId ?: it.title.lowercase(Locale.ROOT) }
+            .take(12)
 
         // Discover (strict novelty: exclude history/library/favorites and top 5 artists)
         val knownIds = UserTasteEngine.knownTrackIds()
         val knownSigs = UserTasteEngine.knownTrackSignatures()
         val top5Artists = UserTasteEngine.topNArtistKeys(5)
-        val discoverRaw = (discoverSearchDeferred.await() + rankedCandidates)
+        val discoverRaw = (discoverSearchDeferred.await().flatten() + rankedCandidates)
             .filter { song ->
                 val sig = UserTasteEngine.trackSignature(song.title, song.artist)
                 val primaryArtist = UserTasteEngine.normalizePrimaryArtist(song.artist)
                 SongContentFilter.isAllowed(song) &&
-                !isAiSlop(song.title, song.artist, song.albumName) &&
+                    !isAiSlop(song.title, song.artist, song.albumName) &&
                     LanguageTrackFilter.isAllowedFor(allowedLanguages, song.title, song.artist, song.albumName) &&
                     !isRecentlySkipped(song.videoId) &&
                     song.videoId !in knownIds &&
@@ -869,35 +968,140 @@ object RecommendationEngine {
             }
         val discover = diversifyByArtist(deduplicateSongs(discoverRaw), maxPerArtist = 1).take(12)
 
+        val coverSongs = createTrackShelfItems(
+            coverSongsDeferred.await().flatten(),
+            allowedLanguages,
+            seedArtistKeys,
+            requireCoverOrRemix = true,
+        )
+        val trendingSongs = createTrackShelfItems(
+            trendingSongsDeferred.await().flatten(),
+            allowedLanguages,
+            seedArtistKeys,
+        )
+        val usedTrackIds = (coverSongs + trendingSongs).mapNotNullTo(HashSet()) { it.videoId }
+        val mixedSongs = createTrackShelfItems(
+            mixedSongsDeferred.await().flatten() + rankedCandidates + topTracks,
+            allowedLanguages,
+            seedArtistKeys,
+            excludeVideoIds = usedTrackIds,
+        )
+        val newReleaseItems = latestAlbumGroups.flatten()
+            .filter { album ->
+                album.type == BrowseType.ALBUM &&
+                    !isAiSlop(album) &&
+                    LanguageTrackFilter.isAllowedFor(
+                        allowedLanguages,
+                        album.title,
+                        album.subtitle,
+                        album.browseId,
+                    )
+            }
+            .distinctBy { it.browseId }
+            .take(12)
+            .map { album ->
+                ShelfItem(
+                    title = album.title,
+                    subtitle = album.subtitle.ifBlank { "Album" },
+                    thumbnailUrl = album.thumbnailUrl,
+                    videoId = null,
+                    browseId = album.browseId,
+                )
+            }
+
         buildList {
-            if (discover.isNotEmpty()) {
-                add(
-                    HomeShelf(
-                        title = "Discover",
-                        subtitle = "Fresh tracks outside your usual rotation",
-                        items = discover.toShelfItems(),
-                    ),
-                )
-            }
-            if (albumItems.isNotEmpty()) {
-                add(
-                    HomeShelf(
-                        title = "Popular albums and singles",
-                        subtitle = "Releases tailored to your taste",
-                        items = albumItems,
-                    ),
-                )
-            }
-            if (playlistItems.isNotEmpty()) {
-                add(
-                    HomeShelf(
-                        title = "Recommended playlists",
-                        subtitle = "Curated from your artists, languages and eras",
-                        items = playlistItems,
-                    ),
-                )
+            listOf(
+                Triple("Song mixes", "Mixes based on your favorite artists and sounds", songMixItems),
+                Triple("Covers and remixes", "Versions related to the music you enjoy", coverSongs),
+                Triple("Trending songs for you", "Popular songs matched to your taste", trendingSongs),
+                Triple("Mixed for you", "A personal mix from your artists and listening history", mixedSongs),
+                Triple("Discover", "Fresh tracks outside your usual rotation", discover.toShelfItems()),
+                Triple("Popular albums and singles", "Releases tailored to your taste", albumItems),
+                Triple("New releases", "Recent releases from artists you listen to", newReleaseItems),
+                Triple("Recommended playlists", "Curated from your artists, languages and eras", playlistItems),
+            ).forEach { (title, subtitle, items) ->
+                if (items.size >= 3) add(HomeShelf(title, items.take(12), subtitle))
             }
         }
+    }
+
+    private suspend fun searchSongGroups(queries: List<String>): List<List<Song>> = coroutineScope {
+        queries.map { query ->
+            async {
+                runCatching {
+                    YtMusicRepository.searchPage(query, SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
+                        .mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song }
+                }.getOrDefault(emptyList())
+            }
+        }.awaitAll()
+    }
+
+    private suspend fun searchBrowseGroups(
+        queries: List<String>,
+        filter: SearchFilter,
+    ): List<List<BrowseItem>> = coroutineScope {
+        queries.map { query ->
+            async {
+                runCatching {
+                    YtMusicRepository.searchPage(query, filter).getOrNull()?.rows.orEmpty()
+                        .filterIsInstance<SearchResult.Browse>()
+                        .map { it.item }
+                        .filter { item ->
+                            when (filter) {
+                                SearchFilter.ALBUMS -> item.type == BrowseType.ALBUM
+                                SearchFilter.PLAYLISTS ->
+                                    item.type == BrowseType.PLAYLIST ||
+                                        item.browseId.startsWith("VL") ||
+                                        item.browseId.startsWith("PL")
+                                else -> false
+                            }
+                        }
+                }.getOrDefault(emptyList())
+            }
+        }.awaitAll()
+    }
+
+    private fun allowedLanguageLabels(): List<String> =
+        UserTasteEngine.allowedLanguages()
+            .filterNot { it.equals("global", ignoreCase = true) }
+            .map { LanguageTrackFilter.labelFor(it) }
+
+    private suspend fun createTrackShelfItems(
+        candidates: List<Song>,
+        allowedLanguages: Set<String>,
+        seedArtists: Set<String>,
+        requireCoverOrRemix: Boolean = false,
+        excludeVideoIds: Set<String> = emptySet(),
+    ): List<ShelfItem> {
+        val filtered = deduplicateSongs(candidates.filter { song ->
+            val shelfContentIsAllowed = if (requireCoverOrRemix) {
+                hasValidCoverRemix(song)
+            } else {
+                !isAiSlop(song.title, song.artist, song.albumName)
+            }
+            SongContentFilter.isAllowed(song) &&
+                song.videoId !in excludeVideoIds &&
+                !isRecentlySkipped(song.videoId) &&
+                LanguageTrackFilter.isAllowedFor(
+                    allowedLanguages,
+                    song.title,
+                    song.artist,
+                    song.albumName,
+                ) &&
+                shelfContentIsAllowed
+        })
+        val ranked = scoreAndRankCandidates(filtered, seedArtists)
+        return diversifyByArtist(ranked, maxPerArtist = 4).take(12).toShelfItems()
+    }
+
+    private fun hasValidCoverRemix(song: Song): Boolean {
+        val text = "${song.title} ${song.artist} ${song.albumName.orEmpty()}"
+        if (!COVER_REMIX_TITLE_PATTERN.containsMatchIn(song.title)) return false
+        if (AI_SLOP_PATTERN.containsMatchIn(text) ||
+            UNTRUSTED_UPLOAD_PATTERN.containsMatchIn(text) ||
+            GENERIC_COVER_FARM_PATTERN.containsMatchIn(text)
+        ) return false
+        return true
     }
 
     /**
@@ -1015,6 +1219,17 @@ object RecommendationEngine {
                 browseId = "${SMART_MIX_PREFIX}chill",
             ),
         )
+        topArtistNames.drop(1).take(7).forEach { artist ->
+            mixes.add(
+                ShelfItem(
+                    title = "$artist Mix",
+                    subtitle = "Songs picked from your listening",
+                    thumbnailUrl = ArtistAvatarCache.get(artist.lowercase(Locale.ROOT)) ?: leadCover,
+                    videoId = null,
+                    browseId = "${SMART_MIX_PREFIX}artist:$artist",
+                ),
+            )
+        }
         return mixes
     }
 
@@ -1063,6 +1278,32 @@ object RecommendationEngine {
                     },
                 ).take(25)
                 "$artist Radio" to songs
+            }
+            browseId.startsWith("${SMART_MIX_PREFIX}artist:") -> {
+                val artist = browseId.removePrefix("${SMART_MIX_PREFIX}artist:").trim()
+                val language = UserTasteEngine.allowedLanguages().firstOrNull()
+                    ?.let { LanguageTrackFilter.labelFor(it) }
+                val queries = listOfNotNull(
+                    "$artist songs",
+                    language?.let { "$it $artist songs" },
+                )
+                val searchTracks = searchSongGroups(queries).flatten()
+                val radioTracks = UserTasteEngine.topAffinitySongs(8)
+                    .filter { it.artist.contains(artist, ignoreCase = true) }
+                    .take(3)
+                    .flatMap { seed ->
+                        val id = youtubeSeedFor(seed) ?: return@flatMap emptyList()
+                        runCatching { YtMusicRepository.radio(id).getOrNull().orEmpty() }
+                            .getOrDefault(emptyList())
+                    }
+                val songs = deduplicateSongs(
+                    (searchTracks + radioTracks).filter {
+                        SongContentFilter.isAllowed(it) &&
+                            !isAiSlop(it.title, it.artist, it.albumName) &&
+                            UserTasteEngine.isLanguageAllowed(it)
+                    },
+                ).take(25)
+                "$artist Mix" to songs
             }
             browseId.startsWith(SMART_MIX_PREFIX) -> {
                 val mixKey = browseId.removePrefix(SMART_MIX_PREFIX).trim()

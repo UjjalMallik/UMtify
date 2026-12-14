@@ -2537,14 +2537,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             seenTitles.add(RECENTS_KEY)
             combined.add(recents)
         }
-        // Smart shelves (Quick picks, Your favorite artists, Best of artists, Your top mixes,
-        // Recommended for today, Recommended stations, Popular albums and singles, Discover)
-        // take priority over generic YouTube shelves with the same title.
-        for (shelf in smartShelves) {
-            if (!shelf.title.equals(RECENTS_TITLE, ignoreCase = true) &&
-                seenTitles.add(shelf.title.trim().lowercase(Locale.ROOT))
+        // Generated population shelves are merged with their feed counterparts before
+        // filtering, so the feed remains a fallback rather than replacing personalization.
+        for (smartShelf in smartShelves) {
+            if (smartShelf.title.equals(RECENTS_TITLE, ignoreCase = true)) continue
+            val shelfKey = smartShelf.title.trim().lowercase(Locale.ROOT)
+            val remoteFallback = if (
+                com.music.bitchord.playback.smart.RecommendationEngine.isHomePopulationShelf(smartShelf.title)
             ) {
+                shelves.firstOrNull {
+                    com.music.bitchord.playback.smart.RecommendationEngine.homePopulationShelfKey(it.title) ==
+                        com.music.bitchord.playback.smart.RecommendationEngine.homePopulationShelfKey(smartShelf.title)
+                }
+            } else {
+                null
+            }
+            val shelf = if (remoteFallback != null) {
+                smartShelf.copy(
+                    items = (smartShelf.items + remoteFallback.items).distinctBy { item ->
+                        item.videoId?.takeIf { it.isNotBlank() }?.let { "video:$it" }
+                            ?: item.browseId?.takeIf { it.isNotBlank() }?.let { "browse:$it" }
+                            ?: "title:${item.title.trim().lowercase(Locale.ROOT)}|${item.subtitle.trim().lowercase(Locale.ROOT)}"
+                    },
+                )
+            } else {
+                smartShelf
+            }
+            if (seenTitles.add(shelfKey)) {
                 combined.add(shelf)
+                remoteFallback?.let { seenTitles.add(it.title.trim().lowercase(Locale.ROOT)) }
             }
         }
         for (shelf in shelves) {

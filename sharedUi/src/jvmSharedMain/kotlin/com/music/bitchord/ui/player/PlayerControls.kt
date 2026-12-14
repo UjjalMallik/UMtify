@@ -224,8 +224,8 @@ internal fun PlaybackOriginCaption(
 }
 
 /**
- * The wavy seek bar, with elapsed and total either side under it and
- * [centerLabel] — the quality badge — between them.
+ * The seek bar, with elapsed and total labels below it and an optional label
+ * drawn over its center.
  */
 @Composable
 private fun StyledSeekBar(
@@ -340,25 +340,6 @@ private fun StyledSeekBar(
             val motionAmp = if (isPlaying && !isDragging) 1f else 0.35f
 
             when (styleName) {
-                "FLUID_WAVEFORM" -> {
-                    val bars = 38
-                    val step = size.width / bars
-                    for (i in 0 until bars) {
-                        val bx = i * step + step * 0.45f
-                        val env = 0.3f + 0.7f * kotlin.math.abs(kotlin.math.sin(i * 0.65f + phase * 0.4f))
-                        val h = (4.dp.toPx() + env * 12.dp.toPx()) * if (isPlaying && !isDragging) 1f else 0.72f
-                        drawLine(
-                            color = if (bx <= splitX) activeColor else trackColor,
-                            start = Offset(bx, cy - h / 2f),
-                            end = Offset(bx, cy + h / 2f),
-                            strokeWidth = 2.4.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
-                    }
-                    // Vertical glowing capsule playhead
-                    drawLine(activeColor.copy(alpha = 0.28f), Offset(splitX, cy - 9.dp.toPx() * thumbScale), Offset(splitX, cy + 9.dp.toPx() * thumbScale), strokeWidth = 7.dp.toPx(), cap = StrokeCap.Round)
-                    drawLine(activeColor, Offset(splitX, cy - 8.dp.toPx() * thumbScale), Offset(splitX, cy + 8.dp.toPx() * thumbScale), strokeWidth = 3.5.dp.toPx(), cap = StrokeCap.Round)
-                }
                 "DOUBLE_HELIX" -> {
                     drawLine(trackColor, Offset(splitX, cy), Offset(size.width, cy), strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
                     val p1 = Path().apply { moveTo(0f, cy) }
@@ -534,89 +515,6 @@ private fun StyledSeekBar(
                         cap = StrokeCap.Round,
                     )
                 }
-                "LASER_COMET" -> {
-                    drawLine(
-                        Color.White.copy(alpha = 0.16f),
-                        Offset(0f, cy),
-                        Offset(size.width, cy),
-                        strokeWidth = 2.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
-                    drawLine(
-                        activeColor.copy(alpha = 0.3f),
-                        Offset(0f, cy),
-                        Offset(splitX, cy),
-                        strokeWidth = 8.dp.toPx() * thumbScale,
-                        cap = StrokeCap.Round,
-                    )
-                    drawLine(
-                        activeColor,
-                        Offset(0f, cy),
-                        Offset(splitX, cy),
-                        strokeWidth = 2.2.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color.White, activeColor, activeColor.copy(alpha = 0f)),
-                            center = Offset(splitX, cy),
-                            radius = 11.dp.toPx() * thumbScale,
-                        ),
-                        radius = 11.dp.toPx() * thumbScale,
-                        center = Offset(splitX, cy),
-                    )
-                    drawCircle(Color.White, 2.8.dp.toPx() * thumbScale, Offset(splitX, cy))
-                }
-                "VINYL_GROOVE" -> {
-                    drawLine(trackColor.copy(alpha = 0.6f), Offset(0f, cy), Offset(size.width, cy), strokeWidth = 1.6.dp.toPx())
-                    val tickCount = (size.width / 4.dp.toPx()).toInt().coerceAtLeast(1)
-                    for (i in 0..tickCount) {
-                        val x = size.width * i / tickCount
-                        val major = i % 4 == 0
-                        val tickHeight = if (major) 5.dp.toPx() else 2.5.dp.toPx()
-                        drawLine(
-                            color = if (x <= splitX) activeColor.copy(alpha = if (major) 0.88f else 0.48f) else trackColor,
-                            start = Offset(x, cy - tickHeight / 2f),
-                            end = Offset(x, cy + tickHeight / 2f),
-                            strokeWidth = 0.8.dp.toPx(),
-                        )
-                    }
-                    val diamondRadius = 5.dp.toPx() * thumbScale
-                    val stylus = Path().apply {
-                        moveTo(splitX, cy - diamondRadius)
-                        lineTo(splitX + diamondRadius, cy)
-                        lineTo(splitX, cy + diamondRadius)
-                        lineTo(splitX - diamondRadius, cy)
-                        close()
-                    }
-                    drawPath(stylus, Color.White)
-                    drawCircle(activeColor, 1.5.dp.toPx(), Offset(splitX, cy))
-                }
-                "NEON_ZIGZAG" -> {
-                    val teeth = (size.width / 10.dp.toPx()).toInt().coerceAtLeast(1)
-                    val path = Path().apply {
-                        moveTo(0f, cy)
-                        for (i in 0 until teeth) {
-                            val x0 = splitX * i / teeth
-                            val x1 = splitX * (i + 1) / teeth
-                            lineTo((x0 + x1) / 2f, cy + if (i % 2 == 0) -5.dp.toPx() else 5.dp.toPx())
-                            lineTo(x1, cy)
-                        }
-                    }
-                    drawPath(
-                        path,
-                        color = activeColor.copy(alpha = 0.28f),
-                        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-                    )
-                    drawPath(
-                        path,
-                        color = activeColor,
-                        style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-                    )
-                    drawLine(trackColor, Offset(splitX, cy), Offset(size.width, cy), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
-                    drawCircle(activeColor.copy(alpha = 0.35f), 7.dp.toPx() * thumbScale, Offset(splitX, cy))
-                    drawCircle(Color.White, 2.8.dp.toPx() * thumbScale, Offset(splitX, cy))
-                }
                 "ORBITAL_BEADS" -> {
                     val beads = (size.width / 9.dp.toPx()).toInt().coerceIn(12, 72)
                     for (i in 0..beads) {
@@ -753,10 +651,7 @@ internal fun PlayerScrubber(
         }
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                // The bar's touch strip extends past the drawn rail, so pull
-                // the labels back up under it.
-                .offset(y = (-8).dp),
+                .fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

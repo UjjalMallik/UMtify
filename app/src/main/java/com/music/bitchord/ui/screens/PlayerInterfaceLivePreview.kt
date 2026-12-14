@@ -28,10 +28,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,12 +56,16 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalPlatformContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Size
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.settings.SeekbarStyle
 import com.music.bitchord.ui.components.DefaultCoverTile
 import com.music.bitchord.ui.player.CustomPlayerInterfaceLayout
@@ -87,10 +95,20 @@ internal fun PlayerInterfaceLivePreviewSheet(
     val currentStyle = styles[pagerState.currentPage]
     val colorsEnabled = currentStyle != PlayerInterfaceStyle.UMTIFY_DEFAULT
     val song = rememberEditedSong(previewSong ?: fallbackSong)
+    val context = LocalPlatformContext.current
     val artworkUrl = PlayerPlatform.host.rememberRemoteArtworkUrl(song) ?: song.thumbnailUrl
+    val artworkRequest = remember(artworkUrl) {
+        artworkUrl?.artworkAt(1080)?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(Size.ORIGINAL)
+                .build()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.background,
     ) {
         BoxWithConstraints(
@@ -181,7 +199,7 @@ internal fun PlayerInterfaceLivePreviewSheet(
                             style = style,
                             colors = pageColors,
                             song = song,
-                            artworkUrl = artworkUrl,
+                            artworkRequest = artworkRequest,
                             seekbarStyle = seekbarStyle,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -296,12 +314,12 @@ private fun LivePlayerStylePreview(
     style: PlayerInterfaceStyle,
     colors: PlayerResolvedColors,
     song: Song,
-    artworkUrl: String?,
+    artworkRequest: ImageRequest?,
     seekbarStyle: SeekbarStyle,
     modifier: Modifier = Modifier,
 ) {
     if (style == PlayerInterfaceStyle.UMTIFY_DEFAULT) {
-        DefaultPlayerStylePreview(song, artworkUrl, seekbarStyle, modifier)
+        DefaultPlayerStylePreview(song, artworkRequest, seekbarStyle, modifier)
         return
     }
 
@@ -320,9 +338,9 @@ private fun LivePlayerStylePreview(
         repeatMode = 0,
         likeStatus = LikeStatus.INDIFFERENT,
         artwork = { artModifier ->
-            if (!artworkUrl.isNullOrBlank()) {
+            if (artworkRequest != null) {
                 AsyncImage(
-                    model = artworkUrl,
+                    model = artworkRequest,
                     contentDescription = song.title,
                     contentScale = ContentScale.Crop,
                     modifier = artModifier,
@@ -343,7 +361,7 @@ private fun LivePlayerStylePreview(
             )
         },
         volumeBar = {},
-        playerActions = {},
+        playerActions = { PreviewUtilityActions() },
         onToggleLike = {},
         onShare = {},
         onPlayPause = {},
@@ -360,7 +378,7 @@ private fun LivePlayerStylePreview(
 @Composable
 private fun DefaultPlayerStylePreview(
     song: Song,
-    artworkUrl: String?,
+    artworkRequest: ImageRequest?,
     seekbarStyle: SeekbarStyle,
     modifier: Modifier,
 ) {
@@ -369,13 +387,14 @@ private fun DefaultPlayerStylePreview(
             .background(
                 MaterialTheme.colorScheme.background,
             )
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 18.dp, vertical = 6.dp),
     ) {
-        val artSize = (maxHeight * 0.48f).coerceIn(110.dp, 210.dp)
+        val compactScale = (maxHeight / 300.dp).coerceIn(0.7f, 1f)
+        val artSize = (maxHeight * 0.26f).coerceIn(52.dp, 160.dp)
         Column(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceEvenly,
+            verticalArrangement = Arrangement.spacedBy((maxHeight * 0.012f).coerceIn(1.dp, 5.dp)),
         ) {
             Box(
                 modifier = Modifier
@@ -383,9 +402,9 @@ private fun DefaultPlayerStylePreview(
                     .clip(RoundedCornerShape(18.dp))
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp)),
             ) {
-                if (!artworkUrl.isNullOrBlank()) {
+                if (artworkRequest != null) {
                     AsyncImage(
-                        model = artworkUrl,
+                        model = artworkRequest,
                         contentDescription = song.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -398,7 +417,11 @@ private fun DefaultPlayerStylePreview(
                 Text(
                     text = song.title,
                     color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    style = (if (compactScale < 0.85f) {
+                        MaterialTheme.typography.titleSmall
+                    } else {
+                        MaterialTheme.typography.titleMedium
+                    }).copy(fontWeight = FontWeight.Bold),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -416,23 +439,57 @@ private fun DefaultPlayerStylePreview(
                 track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f),
                 progress = 0.42f,
             )
+            Text(
+                text = "High quality",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall,
+            )
             Row(
-                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                horizontalArrangement = Arrangement.spacedBy((24.dp * compactScale).coerceAtLeast(14.dp)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.FastRewind, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
+                Icon(
+                    Icons.Rounded.FastRewind,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size((20.dp * compactScale).coerceAtLeast(14.dp)),
+                )
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size((42.dp * compactScale).coerceAtLeast(30.dp))
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
+                    Icon(
+                        Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size((24.dp * compactScale).coerceAtLeast(18.dp)),
+                    )
                 }
-                Icon(Icons.Rounded.FastForward, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
+                Icon(
+                    Icons.Rounded.FastForward,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size((20.dp * compactScale).coerceAtLeast(14.dp)),
+                )
             }
+            PreviewUtilityActions(compactScale)
         }
+    }
+}
+
+@Composable
+private fun PreviewUtilityActions(scale: Float = 1f) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy((26.dp * scale).coerceAtLeast(14.dp)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val iconSize = (18.dp * scale).coerceAtLeast(14.dp)
+        Icon(Icons.Rounded.FavoriteBorder, contentDescription = "Like", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(iconSize))
+        Icon(Icons.Rounded.Share, contentDescription = "Share", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(iconSize))
+        Icon(Icons.Rounded.MoreHoriz, contentDescription = "More", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(iconSize))
     }
 }
 
@@ -462,8 +519,8 @@ internal fun SeekbarStyleMiniature(
                 drawLine(inactive, androidx.compose.ui.geometry.Offset(splitX, centerY), androidx.compose.ui.geometry.Offset(size.width, centerY), strokeWidth = stroke)
                 drawCircle(primary, 3.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, centerY))
             }
-            SeekbarStyle.FLUID_WAVEFORM, SeekbarStyle.SPECTRUM_EQUALIZER -> {
-                val bars = if (style == SeekbarStyle.SPECTRUM_EQUALIZER) 24 else 14
+            SeekbarStyle.SPECTRUM_EQUALIZER -> {
+                val bars = 24
                 val step = size.width / bars
                 repeat(bars) { index ->
                     val x = index * step + step * 0.5f
@@ -474,7 +531,7 @@ internal fun SeekbarStyleMiniature(
                         if (elapsed) primary else inactive,
                         androidx.compose.ui.geometry.Offset(x, centerY - height / 2f),
                         androidx.compose.ui.geometry.Offset(x, centerY + height / 2f),
-                        strokeWidth = if (style == SeekbarStyle.SPECTRUM_EQUALIZER) 2.4.dp.toPx() else 2.dp.toPx(),
+                        strokeWidth = 2.4.dp.toPx(),
                         cap = StrokeCap.Round,
                     )
                 }
@@ -524,55 +581,20 @@ internal fun SeekbarStyleMiniature(
                 drawRoundRect(primary.copy(alpha = 0.85f), topLeft = androidx.compose.ui.geometry.Offset(0f, centerY - barHeight / 2), size = androidx.compose.ui.geometry.Size(splitX, barHeight), cornerRadius = androidx.compose.ui.geometry.CornerRadius(barHeight / 2))
                 drawLine(Color.White, androidx.compose.ui.geometry.Offset(splitX, centerY - 6.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, centerY + 6.dp.toPx()), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
             }
-            SeekbarStyle.LASER_COMET -> {
-                drawLine(inactive.copy(alpha = 0.5f), androidx.compose.ui.geometry.Offset(0f, centerY), androidx.compose.ui.geometry.Offset(size.width, centerY), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(primary.copy(alpha = 0.28f), androidx.compose.ui.geometry.Offset(0f, centerY), androidx.compose.ui.geometry.Offset(splitX, centerY), strokeWidth = 8.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(primary, androidx.compose.ui.geometry.Offset(0f, centerY), androidx.compose.ui.geometry.Offset(splitX, centerY), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                drawCircle(primary.copy(alpha = 0.3f), 7.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, centerY))
-                drawCircle(Color.White, 3.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, centerY))
-            }
-            SeekbarStyle.VINYL_GROOVE, SeekbarStyle.TACTILE_RULER -> {
+            SeekbarStyle.TACTILE_RULER -> {
                 drawLine(inactive, androidx.compose.ui.geometry.Offset(0f, centerY), androidx.compose.ui.geometry.Offset(size.width, centerY), strokeWidth = 2.dp.toPx())
                 val ticks = 36
                 repeat(ticks + 1) { index ->
                     val x = size.width * index / ticks
-                    val major = if (style == SeekbarStyle.TACTILE_RULER) index % 4 == 0 else index % 2 == 0
+                    val major = index % 4 == 0
                     val height = if (major) 7.dp.toPx() else 3.dp.toPx()
                     drawLine(
                         if (x <= splitX) primary else inactive,
                         androidx.compose.ui.geometry.Offset(x, centerY - height / 2),
                         androidx.compose.ui.geometry.Offset(x, centerY + height / 2),
-                        strokeWidth = if (style == SeekbarStyle.VINYL_GROOVE) 0.7.dp.toPx() else 1.2.dp.toPx(),
+                        strokeWidth = 1.2.dp.toPx(),
                     )
                 }
-                if (style == SeekbarStyle.VINYL_GROOVE) {
-                    val radius = 4.dp.toPx()
-                    val diamond = Path().apply {
-                        moveTo(splitX, centerY - radius)
-                        lineTo(splitX + radius, centerY)
-                        lineTo(splitX, centerY + radius)
-                        lineTo(splitX - radius, centerY)
-                        close()
-                    }
-                    drawPath(diamond, primary)
-                } else {
-                    drawRoundRect(Color.White.copy(alpha = 0.9f), topLeft = androidx.compose.ui.geometry.Offset(splitX - 2.dp.toPx(), centerY - 8.dp.toPx()), size = androidx.compose.ui.geometry.Size(4.dp.toPx(), 16.dp.toPx()), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
-                }
-            }
-            SeekbarStyle.NEON_ZIGZAG -> {
-                val path = Path().apply {
-                    moveTo(0f, centerY)
-                    val teeth = 12
-                    repeat(teeth) { index ->
-                        val x = splitX * (index + 1) / teeth
-                        lineTo(x - splitX / teeth * 0.5f, centerY + if (index % 2 == 0) -4.dp.toPx() else 4.dp.toPx())
-                        lineTo(x, centerY)
-                    }
-                }
-                drawPath(path, primary.copy(alpha = 0.32f), style = Stroke(5.dp.toPx(), cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-                drawPath(path, primary, style = Stroke(stroke, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-                drawLine(inactive, androidx.compose.ui.geometry.Offset(splitX, centerY), androidx.compose.ui.geometry.Offset(size.width, centerY), strokeWidth = 1.5.dp.toPx())
-                drawCircle(primary, 3.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, centerY))
             }
             SeekbarStyle.ORBITAL_BEADS -> {
                 val beads = 28
@@ -604,7 +626,4 @@ private fun styleSubtitle(style: PlayerInterfaceStyle): String = when (style) {
     PlayerInterfaceStyle.PHANTOM_TURNTABLE -> "Dark vinyl with a precision tonearm"
     PlayerInterfaceStyle.SYNTH_VINYL -> "Neon-lit synthwave turntable"
     PlayerInterfaceStyle.HALO_ARCH -> "Soft halo framing and curved progress"
-    PlayerInterfaceStyle.CHRONO_PILLAR -> "Vertical pillar with a sculpted timeline"
-    PlayerInterfaceStyle.ORBIT_GROOVE -> "Orbiting vinyl grooves and radial controls"
-    PlayerInterfaceStyle.MASTER_TURNTABLE -> "Studio-grade turntable control surface"
 }
