@@ -691,12 +691,13 @@ fun AudioPipelineDialog(
                             "delivered right now — they can differ when the system mixer resamples.",
                     )
                 } else {
-                    val depths: List<Int> = outputStatus.encodings.mapNotNull { encoding: Int ->
-                        when (encoding) {
-                            AudioFormat.ENCODING_PCM_16BIT -> 16
-                            AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
-                            AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
-                            else -> null
+                    val depths: List<Int> = buildList {
+                        for (encoding in outputStatus.encodings) {
+                            when (encoding) {
+                                AudioFormat.ENCODING_PCM_16BIT -> add(16)
+                                AudioFormat.ENCODING_PCM_24BIT_PACKED -> add(24)
+                                AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> add(32)
+                            }
                         }
                     }.distinct().sorted()
                     val rates = outputStatus.sampleRatesHz.filter { it > 0 }.distinct().sorted()
