@@ -871,12 +871,12 @@ object RecommendationEngine {
         }.distinct().take(4)
         val popularAlbumQueries = languageLabels.take(1).map { "$it popular albums" }
 
-        val mixPlaylistsDeferred = searchBrowseGroups(mixQueries, SearchFilter.PLAYLISTS)
-        val coverSongsDeferred = searchSongGroups(coversQueries)
-        val trendingSongsDeferred = searchSongGroups(trendingQueries)
-        val mixedSongsDeferred = searchSongGroups(mixedQueries)
-        val latestAlbumsDeferred = searchBrowseGroups(latestAlbumQueries, SearchFilter.ALBUMS)
-        val popularAlbumsDeferred = searchBrowseGroups(popularAlbumQueries, SearchFilter.ALBUMS)
+        val mixPlaylistsDeferred = async { searchBrowseGroups(mixQueries, SearchFilter.PLAYLISTS) }
+        val coverSongsDeferred = async { searchSongGroups(coversQueries) }
+        val trendingSongsDeferred = async { searchSongGroups(trendingQueries) }
+        val mixedSongsDeferred = async { searchSongGroups(mixedQueries) }
+        val latestAlbumsDeferred = async { searchBrowseGroups(latestAlbumQueries, SearchFilter.ALBUMS) }
+        val popularAlbumsDeferred = async { searchBrowseGroups(popularAlbumQueries, SearchFilter.ALBUMS) }
 
         // Secondary artist seeds for Discover, with language-specific fallbacks.
         val secondaryArtists = topArtistNames.drop(5).take(4)
@@ -886,7 +886,7 @@ object RecommendationEngine {
             languageLabels.take(1).forEach { add("indie $it acoustic songs") }
             if (isEmpty()) add("indie acoustic chill songs")
         }
-        val discoverSearchDeferred = searchSongGroups(discoverQueries)
+        val discoverSearchDeferred = async { searchSongGroups(discoverQueries) }
 
         val rawCandidates = radioDeferred.awaitAll().flatten()
             .filter {
@@ -906,7 +906,7 @@ object RecommendationEngine {
         val albumCandidates = albumsDeferred.awaitAll().flatten() + popularAlbumsDeferred.await().flatten()
         val albumByArtist = albumCandidates
             .filterNot { it.browseId in latestAlbumIds }
-            .filter { album ->
+            .filter { album: BrowseItem ->
                 LanguageTrackFilter.isAllowedFor(
                     allowedLanguages,
                     album.title,
@@ -916,7 +916,7 @@ object RecommendationEngine {
             }
             .distinctBy { it.browseId }
         val albumArtistCounts = HashMap<String, Int>()
-        val albumItems = albumByArtist.filter { album ->
+        val albumItems = albumByArtist.filter { album: BrowseItem ->
             val artistKey = UserTasteEngine.normalizePrimaryArtist(
                 album.subtitle.substringAfter("•").trim().ifBlank { album.subtitle },
             )
@@ -927,7 +927,7 @@ object RecommendationEngine {
                     true
                 }
             }
-        }.take(12).map { album ->
+        }.take(12).map { album: BrowseItem ->
             ShelfItem(
                 title = album.title,
                 subtitle = album.subtitle.ifBlank { "Album" },
@@ -987,7 +987,7 @@ object RecommendationEngine {
             excludeVideoIds = usedTrackIds,
         )
         val newReleaseItems = latestAlbumGroups.flatten()
-            .filter { album ->
+            .filter { album: BrowseItem ->
                 album.type == BrowseType.ALBUM &&
                     !isAiSlop(album) &&
                     LanguageTrackFilter.isAllowedFor(
@@ -999,7 +999,7 @@ object RecommendationEngine {
             }
             .distinctBy { it.browseId }
             .take(12)
-            .map { album ->
+            .map { album: BrowseItem ->
                 ShelfItem(
                     title = album.title,
                     subtitle = album.subtitle.ifBlank { "Album" },
