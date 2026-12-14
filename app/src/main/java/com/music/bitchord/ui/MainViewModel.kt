@@ -2568,7 +2568,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             combined.filterValidDurationShelves(),
             showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.value,
         )
-        return com.music.bitchord.playback.smart.RecommendationEngine.deduplicateAndFilterHomeShelves(ordered)
+        val deduplicated = com.music.bitchord.playback.smart.RecommendationEngine.deduplicateAndFilterHomeShelves(ordered)
+        return padListenAgain(deduplicated)
     }
 
     private fun publishLocalRecents(songs: List<Song>) {
@@ -2593,20 +2594,116 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun recentsShelf(songs: List<Song>): HomeShelf? {
-        val items = songs.distinctBy { it.videoId }.take(RECENTS_LIMIT).map { song ->
-            ShelfItem(
-                title = song.title,
-                subtitle = song.artist,
-                thumbnailUrl = song.thumbnailUrl,
-                videoId = song.videoId,
-                browseId = null,
-                durationText = song.durationText,
-                localUri = song.localUri,
-                localPath = song.localPath,
-            )
-        }
+        // Deduplicated by canonical id first, then by normalized title +
+        // primary artist: the same recording arrives under a video id from the
+        // feed and under a local URI from disk, and Recents must show it once.
+        val seen = HashSet<String>()
+        val items = songs.asSequence()
+            .filter { it.videoId.isNotBlank() || it.title.isNotBlank() }
+            .filter { seen.add(recentsKey(it)) }
+            .take(RECENTS_LIMIT)
+            .map { song ->
+                ShelfItem(
+                    title = song.title,
+                    subtitle = song.artist,
+                    thumbnailUrl = song.thumbnailUrl,
+                    videoId = song.videoId,
+                    browseId = null,
+                    durationText = song.durationText,
+                    localUri = song.localUri,
+                    localPath = song.localPath,
+                )
+            }
+            .toList()
         if (items.isEmpty()) return null
         return HomeShelf(title = RECENTS_TITLE, items = items)
+    }
+
+    /**
+     * Identity for one Recents row. A catalogue id is authoritative; a local
+     * file falls back to the same normalized title + primary artist signature
+     * the taste engine uses, so it collapses with its catalogue twin.
+     */
+    private fun recentsKey(song: Song): String {
+        val id = song.videoId.trim()
+        if (id.isNotBlank() && !id.startsWith("local:")) return "id:$id"
+        return "sig:" + com.music.bitchord.data.stats.UserTasteEngine.trackSignature(song.title, song.artist)
+    }
+
+    /**
+     * Tops "Listen again" up to [LISTEN_AGAIN_LIMIT] from the device's own
+     * most-played history.
+     *
+     * YouTube's shelf is ranked by frequency rather than recency and is often
+     * only half a page; without this the grid was capped at whatever the feed
+     * returned. Rows already on another shelf are skipped so the pad cannot
+     * re-introduce the cross-shelf duplicates the dedupe pass just removed.
+     */
+    private fun padListenAgain(shelves: List<HomeShelf>): List<HomeShelf> {
+        val index = shelves.indexOfFirst { it.title.trim().equals(LISTEN_AGAIN_TITLE, ignoreCase = true) }
+        val base = shelves.getOrNull(index)
+        val items = base?.items.orEmpty().toMutableList()
+        if (items.size >= LISTEN_AGAIN_LIMIT) {
+            return if (index >= 0) {
+                shelves.toMutableList().also { it[index] = base!!.copy(items = items.take(LISTEN_AGAIN_LIMIT)) }
+            } else {
+                shelves
+            }
+        }
+
+        val used = HashSet<String>()
+        shelves.forEach { shelf ->
+            if (shelf === base) return@forEach
+            shelf.items.forEach { item ->
+                item.videoId?.takeIf { it.isNotBlank() }?.let(used::add)
+                (item.localUri ?: item.localPath)?.let(used::add)
+            }
+        }
+        items.forEach { item ->
+            item.videoId?.takeIf { it.isNotBlank() }?.let(used::add)
+            (item.localUri ?: item.localPath)?.let(used::add)
+        }
+
+        val frequent = runCatching {
+            com.music.bitchord.data.stats.RecentPlays.frequentSongs(LISTEN_AGAIN_LIMIT * 3)
+        }.getOrDefault(emptyList())
+        for (song in frequent) {
+            if (items.size >= LISTEN_AGAIN_LIMIT) break
+            val key = song.videoId.takeIf { it.isNotBlank() }
+                ?: song.localUri ?: song.localPath ?: song.title
+            if (!used.add(key)) continue
+            items.add(
+                ShelfItem(
+                    title = song.title,
+                    subtitle = song.artist,
+                    thumbnailUrl = song.thumbnailUrl,
+                    videoId = song.videoId,
+                    browseId = null,
+                    durationText = song.durationText,
+                    localUri = song.localUri,
+                    localPath = song.localPath,
+                ),
+            )
+        }
+        if (items.isEmpty()) return shelves
+
+        val padded = HomeShelf(
+            title = base?.title ?: LISTEN_AGAIN_TITLE,
+            subtitle = base?.subtitle ?: "Your most played tracks",
+            items = items.take(LISTEN_AGAIN_LIMIT),
+        )
+        val withPadded = if (index >= 0) {
+            shelves.toMutableList().also { it[index] = padded }
+        } else {
+            shelves + padded
+        }
+        // Re-applied because a shelf that was dropped by the dedupe pass (all
+        // its rows were already in Recents) is re-created at the tail above;
+        // the ordering pass puts it back in its fixed slot.
+        return com.music.bitchord.ui.screens.orderHomeShelvesStrictly(
+            withPadded,
+            showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.value,
+        )
     }
 
     private fun publishHomeShelves(shelves: List<HomeShelf>, prepend: Boolean = false) {
@@ -3477,7 +3574,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         private const val RECENTS_TITLE = "Recents"
         private const val RECENTS_KEY = "recents"
-        private const val RECENTS_LIMIT = 30
+        /** How many history rows the Recents grid draws. The store keeps 300. */
+        private const val RECENTS_LIMIT = 20
+
+        private const val LISTEN_AGAIN_TITLE = "Listen again"
+        /** The 3-row grid draws 20 rows, six per viewport. */
+        private const val LISTEN_AGAIN_LIMIT = 20
 
         /** Per-addon budget for the Addons search tab; a slow addon is left out, not waited on. */
         private const val ADDON_SEARCH_TIMEOUT_MS = 12_000L

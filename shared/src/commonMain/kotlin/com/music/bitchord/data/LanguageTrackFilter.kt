@@ -11,6 +11,33 @@ object LanguageTrackFilter {
     private val GUJARATI_SCRIPT = Regex("[\\u0A80-\\u0AFF]")
     private val ODIA_SCRIPT = Regex("[\\u0B00-\\u0B7F]")
 
+    /** The scripts a language's own catalogue is written in, split for attribution. */
+    private val TAMIL_SCRIPT = Regex("[\\u0B80-\\u0BFF]")
+    private val TELUGU_SCRIPT = Regex("[\\u0C00-\\u0C7F]")
+    private val KANNADA_SCRIPT = Regex("[\\u0C80-\\u0CFF]")
+    private val MALAYALAM_SCRIPT = Regex("[\\u0D00-\\u0D7F]")
+
+    // Canonical language keys. Kept as plain strings because they are persisted
+    // in the taste profile and compared against its stored map.
+    const val BENGALI = "bengali"
+    const val HINDI = "hindi"
+    const val PUNJABI = "punjabi"
+    const val ENGLISH = "english"
+    const val TAMIL = "tamil"
+    const val TELUGU = "telugu"
+    const val KANNADA = "kannada"
+    const val MALAYALAM = "malayalam"
+    const val MARATHI = "marathi"
+    const val BHOJPURI = "bhojpuri"
+    const val GUJARATI = "gujarati"
+    const val ODIA = "odia"
+    const val URDU = "urdu"
+
+    /** The regional industries filtered when the listener has never played them. */
+    val REGIONAL_LANGUAGES: Set<String> = setOf(
+        TAMIL, TELUGU, KANNADA, MALAYALAM, MARATHI, BHOJPURI, GUJARATI, ODIA,
+    )
+
     private val NON_BENGALI_KEYWORDS = listOf(
         "hindi", "bollywood", "tamil", "telugu", "malayalam", "kannada",
         "punjabi", "bhojpuri", "haryanvi", "marathi", "urdu", "gujarati",
@@ -58,6 +85,174 @@ object LanguageTrackFilter {
         "zee music", "sony music", "yrf", "sachin-jigar", "pritam",
         "mithoon", "armaan malik", "darshan raval",
     )
+
+    private val PUNJABI_KEYWORDS = listOf(
+        "punjabi", "bhangra", "gurmukhi", "diljit dosanjh", "diljit",
+        "ap dhillon", "karan aujla", "sidhu moose wala", "sidhu moose",
+        "guru randhawa", "b praak", "ammy virk", "jassie gill", "hardy sandhu",
+        "gur sidhu", "cheema y", "harrdy sandhu", "props records", "speed records",
+        "white hill music", "humble music", "rehaan records",
+    )
+
+    private val TAMIL_KEYWORDS = listOf(
+        "tamil", "kollywood", "anirudh", "ar rahman", "a.r. rahman",
+        "ilaiyaraaja", "yuvan shankar raja", "sid sriram", "gv prakash",
+        "vijay antony", "dhanush", "santhosh narayanan", "harris jayaraj",
+        "think music", "sony music south", "saregama tamil",
+    )
+
+    private val TELUGU_KEYWORDS = listOf(
+        "telugu", "tollywood", "devi sri prasad", "thaman", "s. thaman",
+        "ss thaman", "mithoon telugu", "aditya music", "lahari music",
+        "t-series telugu", "ram charan", "allu arjun", "mahesh babu",
+        "pawan kalyan", "jr ntr", "jf music",
+    )
+
+    private val KANNADA_KEYWORDS = listOf(
+        "kannada", "sandalwood", "sandlewood", "puneeth rajkumar",
+        "darshan thugudeepa", "darshan kannada", "yash kannada",
+        "vijay prakash kannada", "arjun janya", "anjani audio",
+        "ashwini media", "lahari kannada",
+    )
+
+    private val MALAYALAM_KEYWORDS = listOf(
+        "malayalam", "mollywood", "muzik247", "saregama malayalam",
+        "vineeth sreenivasan", "shaan rahman", "gopi sundar", "deepak dev",
+        "prithviraj", "dulquer salmaan", "mohanlal", "mammootty",
+    )
+
+    private val MARATHI_KEYWORDS = listOf(
+        "marathi", "marathi songs", "ajay atul", "ajay-atul", "bela shende",
+        "swapnil bandodkar", "ketaki mategaonkar", "sonali bendre",
+        "marathi hits", "marathi romantic", "zee marathi",
+    )
+
+    private val BHOJPURI_KEYWORDS = listOf(
+        "bhojpuri", "khesari", "khesari lal", "pawan singh", "nirahua",
+        "dinesh lal yadav", "bhojpuri hits", "bhojpuri songs",
+    )
+
+    private val GUJARATI_KEYWORDS = listOf(
+        "gujarati", "garba", "dandiya", "gujarati songs", "kinjal dave",
+        "falguni pathak", "sachin-jigar gujarati", "shemaroo gujarati",
+    )
+
+    private val ODIA_KEYWORDS = listOf(
+        "odia", "oriya", "odia songs", "olaa music", "sarthak music",
+        "humar studio", "odia romantic",
+    )
+
+    private val URDU_KEYWORDS = listOf(
+        "urdu", "ghazal", "nusrat fateh ali khan", "rahat fateh ali khan",
+        "jagjit singh", "ghulam ali", "mehdi hassan",
+    )
+
+    /**
+     * Bengali markers safe enough to attribute a track to the language.
+     *
+     * [BENGALI_KEYWORDS] is used to *accept* a track into the Bengali
+     * category and can afford a loose word like "james" or "nancy"; that same
+     * looseness in a filter would hide an English song whose artist happens to
+     * be called James. Attribution therefore uses only the markers that name
+     * the language, an industry or a Bengali-only act.
+     */
+    private val BENGALI_DETECT_KEYWORDS = listOf(
+        "bangla", "bengali", "rabindra", "nazrul", "lalon", "kolkata", "dhaka",
+        "anupam roy", "rupam islam", "fossils", "chandrabindoo", "warfaze",
+        "artcell", "shironamhin", "tahsan", "habib wahid", "pritom hasan",
+        "minar rahman", "arnob", "nagar baul", "ayub bachchu", "lrb", "miles",
+        "aurthohin", "avoidrafa", "asif akbar", "balam", "f a sumon",
+        "imran mahmudul", "tanveer evan", "monomoy", "lagnajita",
+        "iman chakraborty", "nachiketa", "anjan dutt", "srikanto acharya",
+        "subhamita", "lopamudra mitra", "somlata", "sahana bajpaie", "bhoomi",
+        "cactus", "lakkhichhara", "crosswinds", "moheener ghoraguli",
+        "hemanta mukherjee", "manna dey", "svf music", "g-series", "soundtek",
+        "coke studio bangla", "hoichoi", "chorki", "saregama bengali",
+        "bhalobasha", "valobasha", "tomar khola hawa",
+    )
+
+    /**
+     * Which language a track reads as, or null when nothing identifies it.
+     *
+     * Script wins over keywords: a Tamil title is Tamil whatever its channel
+     * says. Devanagari is Hindi unless a Marathi marker appears, because both
+     * languages share the script and the marker is the only evidence available
+     * from a title. Latin-script Hindi/Punjabi tracks are attributed from their
+     * artist and release keywords, and anything still unclaimed stays null —
+     * treated as global rather than guessed into a region the listener never
+     * played.
+     */
+    fun detectLanguage(title: String, artist: String? = null, subtitle: String? = null): String? {
+        val full = "$title ${artist.orEmpty()} ${subtitle.orEmpty()}".lowercase()
+
+        if (BENGALI_SCRIPT.containsMatchIn(full)) return BENGALI
+        if (TAMIL_SCRIPT.containsMatchIn(full)) return TAMIL
+        if (TELUGU_SCRIPT.containsMatchIn(full)) return TELUGU
+        if (KANNADA_SCRIPT.containsMatchIn(full)) return KANNADA
+        if (MALAYALAM_SCRIPT.containsMatchIn(full)) return MALAYALAM
+        if (GURMUKHI_SCRIPT.containsMatchIn(full)) return PUNJABI
+        if (GUJARATI_SCRIPT.containsMatchIn(full)) return GUJARATI
+        if (ODIA_SCRIPT.containsMatchIn(full)) return ODIA
+        if (DEVANAGARI_SCRIPT.containsMatchIn(full)) {
+            return if (MARATHI_KEYWORDS.any { full.contains(it) }) MARATHI else HINDI
+        }
+
+        // Latin script: the marker has to be specific enough not to swallow a
+        // neighbouring industry, so the narrower lists are asked first.
+        return when {
+            BHOJPURI_KEYWORDS.any { full.contains(it) } -> BHOJPURI
+            TAMIL_KEYWORDS.any { full.contains(it) } -> TAMIL
+            TELUGU_KEYWORDS.any { full.contains(it) } -> TELUGU
+            KANNADA_KEYWORDS.any { full.contains(it) } -> KANNADA
+            MALAYALAM_KEYWORDS.any { full.contains(it) } -> MALAYALAM
+            MARATHI_KEYWORDS.any { full.contains(it) } -> MARATHI
+            GUJARATI_KEYWORDS.any { full.contains(it) } -> GUJARATI
+            ODIA_KEYWORDS.any { full.contains(it) } -> ODIA
+            PUNJABI_KEYWORDS.any { full.contains(it) } -> PUNJABI
+            BENGALI_DETECT_KEYWORDS.any { full.contains(it) } -> BENGALI
+            URDU_KEYWORDS.any { full.contains(it) } -> URDU
+            HINDI_KEYWORDS.any { full.contains(it) } -> HINDI
+            else -> null
+        }
+    }
+
+    /**
+     * Whether a track in [title]/[artist]/[subtitle] belongs to one of the
+     * languages the listener actually plays.
+     *
+     * An empty [allowedLanguages] means nothing is known about the listener, so
+     * nothing is filtered. A track nothing can attribute (null language) is
+     * global and always allowed: the rule is to remove *known* unplayed
+     * regional charts, not to hide the rest of the catalogue.
+     */
+    fun isAllowedFor(
+        allowedLanguages: Set<String>,
+        title: String,
+        artist: String? = null,
+        subtitle: String? = null,
+    ): Boolean {
+        if (allowedLanguages.isEmpty()) return true
+        val language = detectLanguage(title, artist, subtitle) ?: return true
+        if (language !in REGIONAL_LANGUAGES) return true
+        return language in allowedLanguages
+    }
+
+    fun labelFor(language: String): String = when (language.lowercase()) {
+        BENGALI -> "Bengali"
+        HINDI -> "Hindi"
+        PUNJABI -> "Punjabi"
+        ENGLISH -> "English"
+        TAMIL -> "Tamil"
+        TELUGU -> "Telugu"
+        KANNADA -> "Kannada"
+        MALAYALAM -> "Malayalam"
+        MARATHI -> "Marathi"
+        BHOJPURI -> "Bhojpuri"
+        GUJARATI -> "Gujarati"
+        ODIA -> "Odia"
+        URDU -> "Urdu"
+        else -> language.replaceFirstChar { it.uppercase() }
+    }
 
     fun isBengali(title: String, artist: String?, subtitle: String? = null): Boolean {
         val full = "$title ${artist.orEmpty()} ${subtitle.orEmpty()}".lowercase()

@@ -18,6 +18,7 @@ import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ListeningStats
+import com.music.bitchord.data.stats.RecentPlays
 import com.music.bitchord.data.stats.ReplayPeriod
 import com.music.bitchord.data.stats.UserTasteEngine
 import com.music.bitchord.playback.AudioCache
@@ -66,6 +67,10 @@ object RecommendationEngine {
 
     /** A standalone watch queue under this size gets targeted artist searches. */
     private const val MIN_RADIO_CANDIDATES = 15
+
+    /** The Auto Mix queue aims for this many tracks, and never returns more than the cap. */
+    private const val MIN_INSTANT_MIX_TRACKS = 25
+    private const val MAX_INSTANT_MIX_TRACKS = 40
 
     /** How many distinct search queries a thin radio is topped up with. */
     private const val RADIO_SUPPLEMENT_QUERIES = 4
@@ -483,7 +488,7 @@ object RecommendationEngine {
     fun deduplicateAndFilterHomeShelves(shelves: List<HomeShelf>): List<HomeShelf> {
         val topArtistKeys = UserTasteEngine.topNArtistKeys(5)
         val allUserArtistKeys = UserTasteEngine.topArtists(25).mapTo(HashSet()) { it.key }
-        val userLanguages = UserTasteEngine.topLanguages()
+        val allowedLanguages = UserTasteEngine.allowedLanguages()
         val knownTrackIds = UserTasteEngine.knownTrackIds()
         val knownTrackSignatures = UserTasteEngine.knownTrackSignatures()
 
@@ -510,7 +515,7 @@ object RecommendationEngine {
             }
 
             // Filter out unpersonalized viral/chart feeds unless they match user taste
-            if (isUnpersonalizedViralShelf(titleLower, rawShelf.items, allUserArtistKeys, userLanguages)) {
+            if (isUnpersonalizedViralShelf(titleLower, rawShelf.items, allUserArtistKeys, allowedLanguages)) {
                 continue
             }
 
@@ -524,9 +529,24 @@ object RecommendationEngine {
             val isArtistRow = titleLower == "your favorite artists" ||
                 titleLower == "your top artists" ||
                 titleLower == "top artists"
+            // Recents, the Time-of-Day Flow and Listen again are the listener's
+            // own history: that history is the evidence the language filter is
+            // built from, so it must never be filtered by it.
+            val isHistoryShelf = titleLower == "recents" ||
+                titleLower == "listen again" ||
+                isTimeOfDayTitle(titleLower)
 
             val filteredItems = rawShelf.items.filter { item ->
                 if (!SongContentFilter.isAllowed(item)) return@filter false
+                // Discover, Popular albums and singles, New releases and the
+                // Auto Mix rows all pass through here, so one language rule
+                // covers every generated shelf as well as the remote feed.
+                // History and the listener's own artist row are exempt by
+                // construction: a track or artist they already play is itself
+                // the evidence the language filter is built from.
+                if (!languageAllows(item, allowedLanguages, isHistoryShelf || isArtistRow)) {
+                    return@filter false
+                }
                 if (!isArtistRow && !isCuratedPlaylistShelf && isSpamOrLowQualityPlaylistItem(item)) {
                     return@filter false
                 }
@@ -547,7 +567,7 @@ object RecommendationEngine {
 
                     if (!seenTrackIds.add(videoId)) return@filter false
                     if (sig.isNotBlank() && !sig.startsWith("|") && !seenTrackSignatures.add(sig)) return@filter false
-                    if (!isArtistRow && !reserveArtistSlot(item, homeArtistCounts)) return@filter false
+                    if (!isArtistRow && !isHistoryShelf && !reserveArtistSlot(item, homeArtistCounts)) return@filter false
                     true
                 } else if (browseId.isNotBlank()) {
                     // Deduplicate non-track cards (albums, playlists, artists, mixes)
@@ -557,7 +577,7 @@ object RecommendationEngine {
                         "browse:$browseId"
                     }
                     if (!seenBrowseIds.add(dedupeKey)) return@filter false
-                    if (!isArtistRow && !reserveArtistSlot(item, homeArtistCounts)) return@filter false
+                    if (!isArtistRow && !isHistoryShelf && !reserveArtistSlot(item, homeArtistCounts)) return@filter false
                     true
                 } else {
                     false
@@ -638,6 +658,21 @@ object RecommendationEngine {
             matchesArtist || matchesLang
         }
         return matchCount.toDouble() / items.size.toDouble() < 0.30
+    }
+
+    /**
+     * Whether a Home card belongs to a language the listener actually plays.
+     *
+     * Only *known* unplayed regional industries are removed. An unattributed
+     * card is global and stays, and an empty [allowed] set means nothing is
+     * known yet, so nothing is filtered. This is what keeps a Marathi chart out
+     * of Discovery for a listener who has never played one, without hiding the
+     * rest of the catalogue.
+     */
+    private fun languageAllows(item: ShelfItem, allowed: Set<String>, isHistoryShelf: Boolean): Boolean {
+        if (allowed.isEmpty() || isHistoryShelf) return true
+        val artist = InnertubeParser.artistFromSubtitle(item.subtitle).ifBlank { item.subtitle }
+        return LanguageTrackFilter.isAllowedFor(allowed, item.title, artist, item.subtitle)
     }
 
     private fun isSpamOrLowQualityPlaylistItem(item: ShelfItem): Boolean {
@@ -737,10 +772,11 @@ object RecommendationEngine {
 
         // Secondary artist seeds for Discover (6th-10th artists or vibe-based search)
         val secondaryArtists = topArtistNames.drop(5).take(4)
+        val allowedLanguages = UserTasteEngine.allowedLanguages()
         val discoverQuery = when {
             secondaryArtists.isNotEmpty() -> secondaryArtists[tasteSeedRotationOffset % secondaryArtists.size]
-            "bengali" in UserTasteEngine.topLanguages() -> "indie bengali acoustic songs"
-            "hindi" in UserTasteEngine.topLanguages() -> "indie hindi acoustic songs"
+            "bengali" in allowedLanguages -> "indie bengali acoustic songs"
+            "hindi" in allowedLanguages -> "indie hindi acoustic songs"
             else -> "indie acoustic chill songs"
         }
         val discoverSearchDeferred = async {
@@ -795,6 +831,7 @@ object RecommendationEngine {
                 val sig = UserTasteEngine.trackSignature(song.title, song.artist)
                 val primaryArtist = UserTasteEngine.normalizePrimaryArtist(song.artist)
                 SongContentFilter.isAllowed(song) &&
+                    LanguageTrackFilter.isAllowedFor(allowedLanguages, song.title, song.artist, song.albumName) &&
                     !isRecentlySkipped(song.videoId) &&
                     song.videoId !in knownIds &&
                     sig !in knownSigs &&
@@ -838,16 +875,11 @@ object RecommendationEngine {
      * artists, the languages they listen in, a mood tag and a rotating era.
      */
     private fun buildPlaylistQueries(topArtistNames: List<String>): List<String> {
-        val languages = UserTasteEngine.topLanguages().take(2)
+        val languages = UserTasteEngine.allowedLanguages().take(2)
         val vibe = UserTasteEngine.topVibes(1).firstOrNull()
         val era = PLAYLIST_ERAS[tasteSeedRotationOffset % PLAYLIST_ERAS.size]
         val languageQueries = languages.map { language ->
-            val label = when (language) {
-                "bengali" -> "Bengali"
-                "hindi" -> "Hindi"
-                else -> "Global"
-            }
-            "$label ${vibe ?: "romantic"} hits playlist"
+            "${LanguageTrackFilter.labelFor(language)} ${vibe ?: "romantic"} hits playlist"
         }
         return buildList<String> {
             topArtistNames.take(4).forEach { artist -> add("$artist best songs") }
@@ -1079,6 +1111,12 @@ object RecommendationEngine {
             )
         }
 
+        // 2b. The device's own history, most played first and then newest, so
+        // a listener whose taste profile is still thin fills the 15-20 card
+        // greeting carousel instead of getting a two-card shelf.
+        RecentPlays.frequentSongs(60).forEach { tryAddPlayed(it) }
+        RecentPlays.songs.value.take(60).forEach { tryAddPlayed(it) }
+
         // 3. Recently played high-listen tracks from ListeningStats & AudioCache
         val statsSummary = runCatching {
             ListeningStats.summary(ReplayPeriod.THIS_MONTH)?.songs.orEmpty() +
@@ -1096,10 +1134,18 @@ object RecommendationEngine {
 
         if (playedPool.isEmpty()) return@withContext null
 
-        // Rotate a window over the played pool so Evening Chill refreshes dynamically
+        // Rotate a window over the played pool so Evening Chill refreshes dynamically.
+        // Diversify by artist, then top up from the rotated pool when the artist
+        // cap leaves the greeting carousel under 15 cards.
         val rotatedPool = rotateSongs(playedPool, timeOfDayRotationOffset)
-        val mixSongs = diversifyByArtist(rotatedPool, maxPerArtist = 2).take(20)
-            .ifEmpty { rotatedPool.take(20) }
+        val diversified = diversifyByArtist(rotatedPool, maxPerArtist = 2)
+        val toppedUp = if (diversified.size < 15) {
+            val seen = diversified.mapTo(HashSet()) { it.videoId }
+            diversified + rotatedPool.filterNot { it.videoId in seen }
+        } else {
+            diversified
+        }
+        val mixSongs = toppedUp.take(20).ifEmpty { rotatedPool.take(20) }
 
         currentTimeOfDayTracks = mixSongs
 
@@ -1229,27 +1275,116 @@ object RecommendationEngine {
     }
 
     /**
-     * Returns a shuffled mix of valid tracks (>= 30s) for the Instant Mix quick-play pill.
+     * Builds the queue behind the "Auto Mix" pill.
+     *
+     * Ordered by evidence: the most-played (repeat plays with meaningful
+     * completion), then recent favourites, then this month's actual plays, then
+     * downloaded music, then — only when the personal pool is too thin — the
+     * listener's own artists and languages searched on InnerTube. The result is
+     * interleaved by primary artist so no two consecutive rows are the same
+     * singer, and language-filtered so an unplayed regional industry never
+     * enters the mix.
      */
     suspend fun getInstantMixTracks(context: Context): List<Song> = withContext(Dispatchers.IO) {
-        val pool = mutableListOf<Song>()
-        pool.addAll(currentTimeOfDayTracks)
-        pool.addAll(UserTasteEngine.topAffinitySongs(25))
-        runCatching {
-            ListeningStats.summary(ReplayPeriod.THIS_MONTH)?.songs?.map { it.song }.orEmpty()
-        }.getOrDefault(emptyList()).let { pool.addAll(it) }
-        pool.addAll(AudioCache.cachedSongs().map { it.song })
-        if (pool.size < 10) {
-            runCatching { LocalMediaRepository.getLocalMusic(context).take(20) }.getOrDefault(emptyList()).let {
-                pool.addAll(it)
+        val allowed = UserTasteEngine.allowedLanguages()
+        val selected = LinkedHashMap<String, Song>()
+        val seenSignatures = HashSet<String>()
+
+        fun add(song: Song): Boolean {
+            if (song.videoId.isBlank()) return false
+            if (selected.size >= MAX_INSTANT_MIX_TRACKS) return false
+            if (!SongContentFilter.isAllowed(song)) return false
+            if (!LanguageTrackFilter.isAllowedFor(allowed, song.title, song.artist, song.albumName)) {
+                return false
             }
+            if (selected.containsKey(song.videoId)) return false
+            val signature = UserTasteEngine.trackSignature(song.title, song.artist)
+            if (!signature.startsWith("|") && !seenSignatures.add(signature)) return false
+            selected[song.videoId] = song
+            return true
         }
-        val seen = HashSet<String>()
-        UserTasteEngine.eligibleMixSeeds(pool).filter { song ->
-            song.videoId.isNotBlank() &&
-                SongContentFilter.isAllowed(song) &&
-                seen.add(UserTasteEngine.trackSignature(song.title, song.artist))
-        }.shuffled().take(25)
+
+        // 1. Most-played with repeat + completion evidence.
+        UserTasteEngine.topPlayedSongs(MAX_INSTANT_MIX_TRACKS, minPlays = 2).forEach { add(it) }
+
+        // 2. The device's own play counts, newest first within equal counts.
+        RecentPlays.frequentSongs(MAX_INSTANT_MIX_TRACKS).forEach { add(it) }
+
+        // 3. Recent favourites and the current greeting-carousel pool.
+        UserTasteEngine.topAffinitySongs(MAX_INSTANT_MIX_TRACKS).forEach { add(it) }
+        currentTimeOfDayTracks.forEach { add(it) }
+
+        // 4. This month's actual plays.
+        runCatching { ListeningStats.summary(ReplayPeriod.THIS_MONTH)?.songs.orEmpty() }
+            .getOrDefault(emptyList())
+            .filter { it.plays >= 1 }
+            .forEach { add(it.song) }
+
+        // 5. Downloaded / cached music, which is certainly playable offline.
+        AudioCache.cachedSongs().forEach { add(it.song) }
+
+        // 6. Newest device history rows.
+        RecentPlays.songs.value.forEach { add(it) }
+
+        // 7. Network supplement, only when the personal pool is too thin to
+        //    fill a queue of MIN_INSTANT_MIX_TRACKS.
+        if (selected.size < MIN_INSTANT_MIX_TRACKS && !AppSettings.isOffline) {
+            instantMixSupplement().forEach { add(it) }
+        }
+
+        // 8. Device music, last resort for a listener with no online history.
+        if (selected.size < MIN_INSTANT_MIX_TRACKS) {
+            runCatching { LocalMediaRepository.getLocalMusic(context).take(MAX_INSTANT_MIX_TRACKS) }
+                .getOrDefault(emptyList())
+                .forEach { add(it) }
+        }
+
+        interleaveByArtist(selected.values.toList()).take(MAX_INSTANT_MIX_TRACKS)
+    }
+
+    /**
+     * InnerTube searches for the listener's own lead artists and languages,
+     * used to top an Auto Mix up when the local pool cannot fill it.
+     */
+    private suspend fun instantMixSupplement(): List<Song> = coroutineScope {
+        val artists = UserTasteEngine.topArtistNames(4)
+        val languages = UserTasteEngine.allowedLanguages().take(2)
+        val vibe = UserTasteEngine.topVibes(1).firstOrNull()
+        val queries = buildList {
+            artists.forEach { add("$it songs") }
+            languages.forEach { language ->
+                add("${LanguageTrackFilter.labelFor(language)} ${vibe ?: "hits"} songs")
+            }
+        }.filter { it.isNotBlank() }.distinct().take(RADIO_SUPPLEMENT_QUERIES)
+
+        if (queries.isEmpty()) return@coroutineScope emptyList()
+        queries.map { query ->
+            async {
+                runCatching {
+                    YtMusicRepository.searchPage(query, SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
+                        .mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song }
+                }.getOrDefault(emptyList())
+            }
+        }.awaitAll().flatten()
+    }
+
+    /**
+     * Reorders [songs] so the same primary artist never lands twice in a row.
+     * Greedy: take the next row whose artist differs from the last one, and only
+     * fall back to repeating when nothing else is left.
+     */
+    private fun interleaveByArtist(songs: List<Song>): List<Song> {
+        if (songs.size < 2) return songs
+        val remaining = songs.toMutableList()
+        val out = ArrayList<Song>(songs.size)
+        while (remaining.isNotEmpty()) {
+            val lastArtist = out.lastOrNull()?.let { UserTasteEngine.normalizePrimaryArtist(it.artist) }
+            val index = remaining.indexOfFirst {
+                UserTasteEngine.normalizePrimaryArtist(it.artist) != lastArtist
+            }
+            out.add(remaining.removeAt(if (index >= 0) index else 0))
+        }
+        return out
     }
 
     private fun deduplicateSongs(songs: List<Song>): List<Song> {

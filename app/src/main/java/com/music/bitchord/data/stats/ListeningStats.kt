@@ -563,21 +563,35 @@ object ListeningStats {
     }
 
     /**
-     * Replaces everything held with [buckets].
+     * Restores [buckets] month by month without discarding months the backup
+     * does not contain.
      *
-     * A replace rather than a merge, and deliberately so: an import is a restore
-     * onto a new device, and two copies of the same month added together would
-     * silently double every number on the page with no way to tell afterwards.
+     * A month present in the backup replaces its file — two copies of the same
+     * month added together would silently double every number, which is why
+     * this is a replace and not a merge. But a month that exists only on this
+     * device is kept: an import is a restore, and a restore that erased the
+     * listening this device already had would be data loss, not a restore.
+     *
+     * The open month is written first when the backup does not supply it, so a
+     * session's plays are not dropped on the floor either.
      */
     fun importAll(buckets: List<StoredBucket>) {
         if (!ready) return
         synchronized(lock) {
-            open = null
-            dirty = false
-            directory.listFiles()?.forEach { it.delete() }
             directory.mkdirs()
-            version++
-            cached = null
+            val importedKeys = buckets.mapNotNull { bucket ->
+                runCatching { YearMonth.parse(bucket.month).toString() }.getOrNull()
+            }.toHashSet()
+
+            open?.let { current ->
+                if (current.key !in importedKeys) {
+                    runCatching {
+                        File(directory, "${current.key}.json")
+                            .writeText(json.encodeToString(StoredBucket.serializer(), current.snapshot()))
+                    }.onFailure { Log.w(TAG, "Could not preserve the open month on import", it) }
+                }
+            }
+
             buckets.forEach { bucket ->
                 val key = runCatching { YearMonth.parse(bucket.month).toString() }.getOrNull()
                     ?: return@forEach
@@ -586,6 +600,10 @@ object ListeningStats {
                         .writeText(json.encodeToString(StoredBucket.serializer(), bucket))
                 }.onFailure { Log.w(TAG, "Could not import bucket $key", it) }
             }
+            open = null
+            dirty = false
+            version++
+            cached = null
         }
     }
 

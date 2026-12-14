@@ -141,7 +141,6 @@ import com.music.bitchord.ui.components.feedSkeleton
 import com.music.bitchord.ui.components.recentlyPlayedSkeleton
 import com.music.bitchord.ui.components.heroCardWidth
 import com.music.bitchord.ui.components.thumbnailBorder
-import com.music.bitchord.ui.components.trackColumnWidth
 import com.music.bitchord.ui.components.liquidGlassCard
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
@@ -151,20 +150,24 @@ private val HOME_TITLE_LIFT = 28.dp
 
 private const val RECENTS_TITLE = "Recents"
 private const val RECENT_TRACKS_PER_COLUMN = 3
+/** Recents and Listen again each draw at most 20 rows in their 3-row grids. */
+private const val HOME_HISTORY_LIMIT = 20
 
 /**
- * Strict top-to-bottom Spotify-inspired section ordering:
- * 1. Recents
- * 2. Time-of-Day Smart Mix (slim pill at top)
- * 3. Quick picks
- * 4. Your favorite artists (Circular avatar row)
- * 5. Best of artists ("This Is [Artist]")
- * 6. Your top mixes
- * 7. Recommended for today
- * 8. Recommended stations / Popular radio
- * 9. Popular albums and singles
- * 10. Discover
- * 11. Remaining allowed shelves
+ * Strict top-to-bottom Home ordering, independent of network arrival:
+ *
+ * 1. Time-of-Day Flow ("Morning Energy", …) + its Auto Mix pill
+ * 2. Recents
+ * 3. Your favorite artists (circular avatar row)
+ * 4. Listen again (3-row horizontal grid)
+ * 5. Popular albums and singles (square-card row)
+ * 6. Discover (square-card row)
+ * 7. New releases (square album row)
+ * 8. Recommended playlists (square playlist row)
+ * 9. Remaining allowed shelves
+ *
+ * The ordering is a pure function of the shelf titles, so a supplement that
+ * arrives late can never move a section above one already on screen.
  */
 fun orderHomeShelvesStrictly(
     shelves: List<HomeShelf>,
@@ -173,9 +176,11 @@ fun orderHomeShelvesStrictly(
     val timeOfDay = mutableListOf<HomeShelf>()
     val recents = mutableListOf<HomeShelf>()
     val favoriteArtists = mutableListOf<HomeShelf>()
-    val discover = mutableListOf<HomeShelf>()
-    val popularAlbums = mutableListOf<HomeShelf>()
     val listenAgain = mutableListOf<HomeShelf>()
+    val popularAlbums = mutableListOf<HomeShelf>()
+    val discover = mutableListOf<HomeShelf>()
+    val newReleases = mutableListOf<HomeShelf>()
+    val recommendedPlaylists = mutableListOf<HomeShelf>()
     val others = mutableListOf<HomeShelf>()
     val seen = HashSet<String>()
 
@@ -206,9 +211,11 @@ fun orderHomeShelvesStrictly(
             isTimeOfDayShelf(title) -> timeOfDay.add(shelf)
             title.equals(RECENTS_TITLE, ignoreCase = true) || titleLower == "recents" -> recents.add(shelf)
             titleLower == "your favorite artists" || titleLower == "your top artists" || titleLower == "top artists" -> favoriteArtists.add(shelf)
-            titleLower == "discover" -> discover.add(shelf)
-            titleLower == "popular albums and singles" || titleLower == "new releases" || titleLower == "albums & singles" || titleLower == "new albums & singles" -> popularAlbums.add(shelf)
             titleLower == "listen again" -> listenAgain.add(shelf)
+            titleLower == "popular albums and singles" || titleLower == "albums & singles" || titleLower == "new albums & singles" -> popularAlbums.add(shelf)
+            titleLower == "discover" -> discover.add(shelf)
+            titleLower == "new releases" -> newReleases.add(shelf)
+            titleLower == "recommended playlists" -> recommendedPlaylists.add(shelf)
             else -> others.add(shelf)
         }
     }
@@ -233,9 +240,11 @@ fun orderHomeShelvesStrictly(
     return singleTimeOfDay +
         recents +
         favoriteArtists +
-        discover +
-        popularAlbums +
         listenAgain +
+        popularAlbums +
+        discover +
+        newReleases +
+        recommendedPlaylists +
         others
 }
 
@@ -382,6 +391,7 @@ fun HomeScreen(
                         SlimTimeOfDayPill(
                             shelf = timeOfDayShelf,
                             onItemClick = { item -> onItemClick(item, timeOfDayShelf.title) },
+                            onAutoMixClick = onInstantMixClick,
                         )
                     }
                 }
@@ -559,11 +569,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
         // and re-compose it. Titles are unique after the ordering pass.
         item(key = "shelf-${shelf.title.lowercase(Locale.ROOT)}", contentType = "shelf") {
             val openItem: (ShelfItem) -> Unit = { item -> onItemClick(item, shelf.title) }
-            val isSparseSection = (shelf.items.size in 1..2 &&
-                !shelf.title.equals("Your favorite artists", ignoreCase = true) &&
-                !shelf.title.equals("Your Top Artists", ignoreCase = true) &&
-                !shelf.title.equals("Top Artists", ignoreCase = true)) ||
-                shelf.title.equals("Forgotten favorites", ignoreCase = true) ||
+            // Only the two explicitly banner-shaped shelves get the wide
+            // treatment. Everything else keeps its own row even with one or two
+            // items: a two-track album shelf rendered as a full-bleed banner
+            // was the oversized card the layout is meant to avoid.
+            val isSparseSection = shelf.title.equals("Forgotten favorites", ignoreCase = true) ||
                 shelf.title.equals("Archive Mix", ignoreCase = true)
 
             when {
@@ -613,7 +623,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                         isPlaying = isPlaying,
                     )
                 }
-                isCompactTrackListShelf(shelf.title) && shelf.items.size >= 3 -> {
+                isCompactTrackListShelf(shelf.title) && shelf.items.isNotEmpty() -> {
                     CompactTrackListShelf(
                         shelf = shelf,
                         onItemClick = openItem,
@@ -1099,15 +1109,19 @@ private fun RecentShelf(
             onViewTypeToggle = onViewTypeToggle,
         )
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val historyItems = shelf.items.take(HOME_HISTORY_LIMIT)
         if (viewType == LibraryViewType.LIST) {
             BoxWithConstraints {
-                val columnWidth = trackColumnWidth(maxWidth)
+                // Two columns per viewport so the three-row grid shows six rows
+                // at once, the count YouTube Music's own Recents uses.
+                val columnWidth = ((maxWidth - PAGE_GUTTER * 2f - 12.dp) / 2f)
+                    .coerceIn(140.dp, 340.dp)
                 ShelfRow(
                     contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     itemsIndexed(
-                        shelf.items.chunked(RECENT_TRACKS_PER_COLUMN),
+                        historyItems.chunked(RECENT_TRACKS_PER_COLUMN),
                         key = { position, column -> "recent-col-$position-${column.firstOrNull()?.videoId ?: column.firstOrNull()?.title ?: position}" },
                         contentType = { _, _ -> "recent_column" },
                     ) { _, column ->
@@ -1136,7 +1150,7 @@ private fun RecentShelf(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     itemsIndexed(
-                        shelf.items,
+                        historyItems,
                         key = { position, item -> shelfCardKey(position, item) },
                         contentType = { _, _ -> "hero_card" },
                     ) { _, item ->
@@ -1551,6 +1565,7 @@ internal fun SectionHeader(
 private fun SlimTimeOfDayPill(
     shelf: HomeShelf,
     onItemClick: (ShelfItem) -> Unit,
+    onAutoMixClick: (() -> Unit)? = null,
 ) {
     val items = shelf.items
     if (items.isEmpty()) return
@@ -1608,6 +1623,7 @@ private fun SlimTimeOfDayPill(
                     .clip(RoundedCornerShape(50))
                     .background(primary.copy(alpha = if (isLight) 0.14f else 0.22f))
                     .border(0.6.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .clickable(enabled = onAutoMixClick != null) { onAutoMixClick?.invoke() }
                     .padding(horizontal = 9.dp, vertical = 2.dp),
             ) {
                 Text(
@@ -2052,13 +2068,16 @@ private fun CompactTrackListShelf(
         SectionHeader(shelf.title, shelf.subtitle)
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
         BoxWithConstraints {
-            val columnWidth = trackColumnWidth(maxWidth)
+            // Two columns per viewport, matching Recents: a three-row grid
+            // shows six history rows without oversized full-width cards.
+            val columnWidth = ((maxWidth - PAGE_GUTTER * 2f - 12.dp) / 2f)
+                .coerceIn(140.dp, 340.dp)
             ShelfRow(
                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 itemsIndexed(
-                    shelf.items.chunked(3),
+                    shelf.items.take(HOME_HISTORY_LIMIT).chunked(3),
                     key = { position, column -> "compact-col-$position-${column.firstOrNull()?.videoId ?: column.firstOrNull()?.title ?: position}" },
                     contentType = { _, _ -> "compact_track_column" },
                 ) { _, column ->

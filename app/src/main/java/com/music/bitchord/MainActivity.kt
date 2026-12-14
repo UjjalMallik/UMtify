@@ -3558,6 +3558,18 @@ private fun BitChordApp(
                                     onPlayCategorySongs = { songs, index, label ->
                                         playFrom(songs, index, QueueSource(label, PlaybackSourceType.HOME))
                                     },
+                                    onInstantMixClick = {
+                                        scope.launch {
+                                            val mix = viewModel.getInstantMixQueue()
+                                            if (mix.isNotEmpty()) {
+                                                playFrom(
+                                                    mix,
+                                                    0,
+                                                    QueueSource("Auto Mix", PlaybackSourceType.HOME),
+                                                )
+                                            }
+                                        }
+                                    },
                                 )
                             }
                         }

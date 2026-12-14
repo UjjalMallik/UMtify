@@ -415,6 +415,48 @@ object UserTasteEngine {
             .sortedByDescending { decayed(it.score, it.lastUpdatedAt) }
             .mapTo(HashSet()) { it.key }
 
+    /**
+     * The languages this listener actually plays, strongest first.
+     *
+     * Only evidence counts: a language enters the set when it has a positive
+     * play count or a positive decayed score. A listener whose plays are all
+     * unattributable ("global") gets that single marker back, which keeps the
+     * regional filter active without letting every unknown title through.
+     *
+     * An empty answer means nothing is known yet, and callers must not filter.
+     */
+    @Synchronized
+    fun allowedLanguages(): Set<String> {
+        val evidenced = profile.languages.values
+            .filter { it.key.isNotBlank() && it.key != "global" }
+            .filter { it.playCount > 0 || decayed(it.score, it.lastUpdatedAt) > 0.0 }
+            .sortedByDescending { decayed(it.score, it.lastUpdatedAt) + ln1p(it.playCount.toDouble()) }
+            .mapTo(LinkedHashSet()) { it.key }
+        if (evidenced.isNotEmpty()) return evidenced
+
+        // No attributable language, but the profile is not empty: the listener
+        // has global-only evidence. The marker keeps regional charts out of the
+        // generated shelves while every unattributed card still passes.
+        val global = profile.languages["global"]
+        val hasGlobalEvidence = global != null &&
+            (global.playCount > 0 || decayed(global.score, global.lastUpdatedAt) > 0.0)
+        return if (hasGlobalEvidence) setOf("global") else emptySet()
+    }
+
+    /** True when [song] belongs to a language the listener actually plays. */
+    @Synchronized
+    fun isLanguageAllowed(song: Song): Boolean =
+        isLanguageAllowed(song.title, song.artist, song.albumName)
+
+    /** True when the given text belongs to an allowed language (or is global). */
+    @Synchronized
+    fun isLanguageAllowed(title: String, artist: String?, subtitle: String? = null): Boolean =
+        LanguageTrackFilter.isAllowedFor(allowedLanguages(), title, artist, subtitle)
+
+    /** The user's strongest language, for queries and labels. */
+    @Synchronized
+    fun primaryLanguage(): String? = allowedLanguages().firstOrNull()
+
     @Synchronized
     fun topVibes(limit: Int = 5): List<String> =
         profile.vibes.values
@@ -540,12 +582,10 @@ object UserTasteEngine {
     }
 
     private fun languageTags(song: Song): Set<String> {
-        val text = "${song.title} ${song.artist} ${song.albumName.orEmpty()}"
-        return when {
-            LanguageTrackFilter.isBengali(song.title, song.artist, song.albumName) -> setOf("bengali")
-            DEVANAGARI_SCRIPT.containsMatchIn(text) -> setOf("hindi")
-            else -> setOf("global")
-        }
+        val language = LanguageTrackFilter.detectLanguage(song.title, song.artist, song.albumName)
+        // An unattributed track is global: it says nothing about which regional
+        // industry the listener wants, and must not be read as one of them.
+        return setOf(language ?: "global")
     }
 
     private fun vibeTags(song: Song): Set<String> {
@@ -554,8 +594,6 @@ object UserTasteEngine {
             keywords.any { text.contains(it) }
         }.map { it.first }.toSet()
     }
-
-    private val DEVANAGARI_SCRIPT = Regex("[\\u0900-\\u097F]")
 
     private val VIBE_TAGS = listOf(
         "acoustic" to listOf("acoustic", "unplugged"),
