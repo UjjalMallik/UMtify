@@ -171,7 +171,7 @@ object JioSaavnService {
         explicitNulls = false
     }
 
-    // Note: BitChord uses OkHttp engine for ktor
+    // Note: UMtify uses OkHttp engine for ktor
     private val client by lazy {
         HttpClient(OkHttp) {
             install(ContentNegotiation) { json(json) }

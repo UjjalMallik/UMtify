@@ -1,5 +1,5 @@
-# R8 is on for release for speed, not size — see the note on isMinifyEnabled in
-# build.gradle.kts. These rules keep it away from everything that finds classes
+# R8 and resource shrinking are enabled for release — see build.gradle.kts.
+# These rules keep it away from everything that finds classes
 # by name at runtime, where a missing class shows up as a crash on a device
 # rather than as a build error.
 
@@ -158,7 +158,7 @@
 # ---- Extension Sandbox ----
 -keep class com.music.bitchord.extensions.** { *; }
 
-# ---- "BitChord for Wear OS": the ADB client that installs the watch app ----
+# ---- "UMtify for Wear OS": the ADB client that installs the watch app ----
 # libadb-android drives the pairing and transport through Conscrypt and SPAKE2,
 # both of which reach their native halves by name.
 -keep class io.github.muntashirakon.adb.** { *; }

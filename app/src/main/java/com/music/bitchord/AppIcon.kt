@@ -62,7 +62,7 @@ enum class AppIcon(val alias: String, val iconRes: Int, val labelRes: Int, val p
          * now-removed alias enabled ends up with every known alias disabled
          * (the old choice simply no longer exists in the manifest), which would
          * leave the user with no launcher entry at all. Called from
-         * [BitChordApplication] before anything reads the current icon.
+         * the application before anything reads the current icon.
          */
         fun ensureValid(context: Context) {
             if (entries.none { it.isEnabled(context) }) apply(context, Default)

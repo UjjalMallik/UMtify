@@ -17,7 +17,7 @@ import java.nio.ByteBuffer
  * Isolated abstraction for direct USB hardware audio streaming.
  *
  * Designed to bypass system audio mixers when an authorized, compatible USB Audio Class 2.0
- * DAC is active. When direct streaming is inactive, unavailable, or unpermitted, BitChord
+ * DAC is active. When direct streaming is inactive, unavailable, or unpermitted, UMtify
  * cleanly falls back to [com.music.bitchord.playback.audio.PrecisionAudioSink] and AudioTrack.
  */
 interface DirectAudioOutput {

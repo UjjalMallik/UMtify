@@ -115,6 +115,7 @@ fun MeshGradientBackground(
     colorFadeMillis: Int = 1400,
 ) {
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
 
     val tuned = (palette.colors.ifEmpty { FallbackColors } + FallbackColors)
         .take(4)
@@ -184,7 +185,7 @@ fun MeshGradientBackground(
                 scaleY = 1.3f
             }
             .background(baseColor)
-            .blur(blurRadius)
+            .then(if (reduceDynamicBlur) Modifier else Modifier.blur(blurRadius))
             .drawWithCache {
                 val drift = phase.value
                 val radius = size.maxDimension * 0.62f
@@ -228,7 +229,7 @@ fun MeshGradientBackground(
 const val MESH_CYCLE_MILLIS = 3_600
 
 /**
- * BitChord's own colours, for the surfaces that have no artwork to take them
+ * UMtify's own colours, for the surfaces that have no artwork to take them
  * from: the welcome pages and the sign-in card on Home. Starts on Apple
  * Music's red and wanders off from there.
  */

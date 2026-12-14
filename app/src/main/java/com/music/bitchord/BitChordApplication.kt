@@ -10,6 +10,7 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.request.allowHardware
+import coil3.request.allowRgb565
 import coil3.request.crossfade
 import coil3.svg.SvgDecoder
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
@@ -222,13 +223,8 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
     }
 
     /**
-     * Artwork loading, which was previously left entirely on Coil's defaults.
-     *
-     * The defaults aren't unreasonable, but the disk cache is sized at 2% of
-     * free space — which on a full phone is the 10MB floor, a few screens of
-     * covers, and covers are exactly the thing worth still having tomorrow.
-     * Naming a directory alongside it keeps that cache somewhere identifiable
-     * rather than in the process's temp dir.
+     * Keep artwork caches bounded so scrolling does not compete excessively
+     * with playback and the rest of the app for memory or disk space.
      */
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
@@ -256,18 +252,19 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25)
+                    .maxSizePercent(context, if (context.isLowRamDevice()) 0.15 else 0.20)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(150L * 1024 * 1024)
+                    .maxSizeBytes(100L * 1024 * 1024)
                     .build()
             }
             // Hardware bitmaps avoid allocating large software byte-arrays in Java/Kotlin heap,
             // and crossfade(false) guarantees instant frame presentation without jank on 120Hz displays.
             .allowHardware(true)
+            .allowRgb565(true)
             .crossfade(false)
             .build()
 

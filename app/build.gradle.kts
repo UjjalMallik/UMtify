@@ -89,41 +89,11 @@ android {
     }
 
     /*
-     * Only the languages this app is actually translated into ship. AGP
-     * otherwise keeps every locale any library carries — androidx, Media3,
-     * Play Services each bring dozens — and each one is a values table that
-     * is never read and never displayed, because there is no translation to
-     * select it. This list mirrors the `values-*` folders under res/ and
-     * sharedUi's composeResources, so dropping a language here means dropping
-     * its folder first.
-     *
-     * `androidResources.localeFilters` replaces the deprecated
-     * `defaultConfig.resourceConfigurations`; AGP rejects the two together, and
-     * the entries are the same resource-qualifier tags ("zh-rTW", "b+zh+Hant")
-     * the old list carried, so which translations survive is unchanged.
+     * Keep library translations out of the APK and ship only the app's active
+     * locales: English, Bengali and Hindi.
      */
     androidResources {
-        localeFilters += listOf(
-            "en",
-            "b+zh+Hant",
-            "de",
-            "es",
-            "fr",
-            "he",
-            "hi",
-            "id",
-            "it",
-            "ja",
-            "pl",
-            "pt",
-            "ru",
-            "th",
-            "tr",
-            "vi",
-            "zh",
-            "zh-rHK",
-            "zh-rTW",
-        )
+        localeFilters += listOf("en", "bn", "hi")
     }
 
     splits {
@@ -176,8 +146,8 @@ android {
         release {
             signingConfig = signingConfigs.getByName("release")
             /*
-             * On for what it does to speed, not size. Compose is written to be
-             * run through R8 — without it every composable keeps the debug-era
+             * R8 and resource shrinking reduce release size while optimizing
+             * Compose — without R8 every composable keeps the debug-era
              * shape the compiler emits, and the whole UI runs measurably slower.
              *
              * Nothing is renamed (-dontobfuscate), and every library that reaches
@@ -224,20 +194,22 @@ android {
     packaging {
         resources {
             // SMBJ's BouncyCastle and jspecify both ship this descriptor.
-            excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
-            // The three BouncyCastle jars (bcprov, bcutil, bcpkix) ship one licence between them.
+            excludes += setOf(
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "META-INF/*.kotlin_module",
+                "META-INF/DEPENDENCIES",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+            )
+            // Keep one copy of the notices where multiple dependencies provide them.
             pickFirsts += setOf("META-INF/LICENSE.md", "META-INF/LICENSE.txt", "META-INF/NOTICE.md")
         }
         jniLibs {
             /*
-             * Store the .so files compressed in the APK instead of page-aligned
-             * and uncompressed. Android extracts them at install time and loads
-             * them from the app's lib directory either way, so this costs a
-             * little install time and saves several megabytes of download —
-             * libonnxruntime, libquickjs and libffmpegJNI are together most of
-             * what is left of this APK.
+             * Package native libraries in their modern, page-aligned form so
+             * Android can load them directly without a second extracted copy.
              */
-            useLegacyPackaging = true
+            useLegacyPackaging = false
         }
     }
     buildFeatures {
@@ -463,7 +435,7 @@ dependencies {
     // Opens the watch app after an update, so its install prompt is on screen.
     implementation("androidx.wear:wear-remote-interactions:1.1.0")
 
-    // ---- "BitChord for Wear OS": the first install onto a watch ----
+    // ---- "UMtify for Wear OS": the first install onto a watch ----
     // Without the Play Store only ADB can install on a watch, so this phone is
     // the ADB client, over the watch's Wireless debugging — see WatchInstaller.
     // GPL-3.0/Apache-2.0 dual-licensed. Its own BouncyCastle (jdk15to18) is the
@@ -521,7 +493,7 @@ val verifyDevInstall = tasks.register("verifyDevInstall") {
 tasks.matching { it.name == "installDevDebug" }.configureEach { finalizedBy(verifyDevInstall) }
 
 /*
- * The watch app rides inside the phone app, so "BitChord for Wear OS" in
+ * The watch app rides inside the phone app, so "UMtify for Wear OS" in
  * Settings can put it on a watch — or update it — with no computer involved.
  *
  * Each phone variant carries the watch build of the same flavor *and* build

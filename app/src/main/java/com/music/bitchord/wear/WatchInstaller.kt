@@ -42,7 +42,7 @@ import java.util.concurrent.TimeUnit
 import com.music.bitchord.wear.WearProtocol as P
 
 /**
- * Settings → "BitChord for Wear OS": which watches have BitChord, whether it is
+ * Settings → "UMtify for Wear OS": which watches have UMtify, whether it is
  * this phone's build, and putting it there without a computer.
  *
  * The phone APK carries the watch APK of the same flavor and signing key
@@ -60,7 +60,7 @@ import com.music.bitchord.wear.WearProtocol as P
  */
 object WatchInstaller {
 
-    private const val TAG = "BitChordWear"
+    private const val TAG = "UMtifyWear"
     private const val APK_ASSET = "wear/BitChordWear.apk"
     private const val SHA_ASSET = "wear/BitChordWear.sha256"
     private const val PAIRING_SERVICE = "_adb-tls-pairing._tcp"
@@ -166,7 +166,7 @@ object WatchInstaller {
     private val installedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private const val SETTLE_MS = 60_000L
 
-    // ---- Updating a watch that has BitChord ----
+    // ---- Updating a watch that has UMtify ----
 
     fun sendUpdate(context: Context, nodeId: String) {
         val app = context.applicationContext
@@ -210,7 +210,7 @@ object WatchInstaller {
     }
 
     /**
-     * Brings BitChord to the front on the watch, which is where Android's
+     * Brings UMtify to the front on the watch, which is where Android's
      * install prompt can be shown: a background app may not open it itself,
      * and a Galaxy Watch gives the notification it falls back to no alert.
      */
@@ -395,7 +395,7 @@ object WatchInstaller {
                 cert = certFile.inputStream().use { CertificateFactory.getInstance("X.509").generateCertificate(it) }
             } else {
                 val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
-                val name = X500Name("CN=BitChord")
+                val name = X500Name("CN=UMtify")
                 val now = System.currentTimeMillis()
                 val holder = JcaX509v3CertificateBuilder(
                     name,

@@ -3,6 +3,7 @@ package com.music.bitchord.data.settings
 import com.music.bitchord.data.webdav.update
 import android.content.Context
 import android.content.SharedPreferences
+import com.music.bitchord.isLowRamDevice
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -172,6 +173,7 @@ enum class SeekbarStyle(val displayName: String) {
 object AppSettings {
 
     private lateinit var prefs: SharedPreferences
+    private var lowRamDevice = false
 
     /** Only for the Discord, WebDAV and SMB secrets — everything else on here is plain prefs. */
     private lateinit var authStore: AuthStore
@@ -332,7 +334,7 @@ object AppSettings {
      * normalizes by default for the same reason.
      *
      * The case against it is that a constant gain is still a multiplication,
-     * so this is the first thing in BitChord that is *on* out of the box and
+     * so this is the first thing in UMtify that is *on* out of the box and
      * alters samples. Rather than hide that, the Audio Pipeline readout names
      * it: its Bit-exact row reports the first stage in the chain that is
      * altering samples, and switching this off is the first thing a listener
@@ -472,7 +474,10 @@ object AppSettings {
     /** Bumped by every import, so picking a newer file under the same name re-sets the theme. */
     val customFontRevision = MutableStateFlow(0)
 
-    /** Freezes the main player's mesh gradient instead of letting it drift/crossfade. */
+    /**
+     * Freezes the main player's mesh gradient instead of letting it drift/crossfade.
+     * Defaults on low-RAM devices unless the listener has saved a preference.
+     */
     val reduceAnimation = MutableStateFlow(false)
 
     /**
@@ -535,7 +540,10 @@ object AppSettings {
     /** Analyzes audio waveform/envelope to align matching playback moment between versions. */
     val smartVersionAlignment = MutableStateFlow(true)
 
-    /** Drops haze blur (status bar, mini player, bottom fade, lyrics focus) for a solid-fill look. */
+    /**
+     * Drops haze blur (status bar, mini player, bottom fade, lyrics focus) for a solid-fill look.
+     * Defaults on low-RAM devices unless the listener has saved a preference.
+     */
     val reduceDynamicBlur = MutableStateFlow(false)
 
     /** Real backdrop-sampled glass (blur, lens refraction) on the floating nav bar, Android 12+ only. */
@@ -923,7 +931,7 @@ object AppSettings {
 
     /**
      * A temporary cap on [effectiveAudioQuality], for as long as something other
-     * than this phone's own speaker is playing — the BitChord watch app, whose
+     * than this phone's own speaker is playing — the UMtify watch app, whose
      * audio goes over a Bluetooth link that cannot keep up with lossless. Never
      * persisted, never shown: the listener's own settings are untouched, and
      * apply again the moment the phone takes the music back.
@@ -977,6 +985,7 @@ object AppSettings {
         }
         prefs = newPrefs
         this.authStore = authStore
+        lowRamDevice = context.isLowRamDevice()
         com.music.bitchord.data.spotify.LocalPlaylistStore.init(context)
         readAll()
         watchConnection(context)
@@ -1162,7 +1171,7 @@ object AppSettings {
         repeatMode.value = prefs.getInt(KEY_REPEAT_MODE, Player.REPEAT_MODE_OFF)
         showNerdStats.value = prefs.getBoolean(KEY_NERD_STATS, true)
         customFont.value = prefs.getString(KEY_CUSTOM_FONT, null)
-        reduceAnimation.value = prefs.getBoolean(KEY_REDUCE_ANIMATION, false)
+        reduceAnimation.value = prefs.getBoolean(KEY_REDUCE_ANIMATION, lowRamDevice)
         onboardingComplete.value = prefs.getBoolean(KEY_ONBOARDING_COMPLETE, false)
         highPerformanceMode.value = prefs.getBoolean(KEY_HIGH_PERFORMANCE_MODE, false)
         performanceRefreshRate.value = normalizePerformanceRefreshRate(
@@ -1184,7 +1193,7 @@ object AppSettings {
         dontRepeatSuggestions.value = prefs.getBoolean(KEY_DONT_REPEAT_SUGGESTIONS, false)
         preferMusicOnly.value = prefs.getBoolean(KEY_PREFER_MUSIC_ONLY, false)
         smartVersionAlignment.value = prefs.getBoolean(KEY_SMART_VERSION_ALIGNMENT, true)
-        reduceDynamicBlur.value = prefs.getBoolean(KEY_REDUCE_BLUR, false)
+        reduceDynamicBlur.value = prefs.getBoolean(KEY_REDUCE_BLUR, lowRamDevice)
         liquidGlass.value = prefs.getBoolean(KEY_LIQUID_GLASS, true)
         fontScale.value = prefs.getFloat(KEY_FONT_SCALE, 1f).coerceIn(MIN_INTERFACE_SCALE, MAX_INTERFACE_SCALE)
         displayScale.value = prefs.getFloat(KEY_DISPLAY_SCALE, 0.90f).coerceIn(MIN_INTERFACE_SCALE, MAX_INTERFACE_SCALE)

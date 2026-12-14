@@ -118,7 +118,7 @@ class DiscordRPC(
             //
             // A track with no artwork — or with artwork Discord can't reach,
             // which is anything that isn't an http URL — sends none, and Discord
-            // draws the BitChord application's own icon in its place.
+            // draws UMtify's own icon in its place.
             largeImage = song.artworkAt(ART_PX)
                 ?.takeIf { it.startsWith("http") }
                 ?.let(RpcImage::ExternalImage),

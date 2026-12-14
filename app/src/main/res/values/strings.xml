@@ -1185,7 +1185,7 @@
     <string name="onboarding_sign_in_google">Sign in with Google</string>
     <string name="onboarding_skip_sign_in">Skip sign in</string>
     <string name="onboarding_back">Back</string>
-    <!-- Settings: BitChord for Wear OS -->
+    <!-- Settings: UMtify for Wear OS -->
     <string name="wear_os_section">UMtify for Wear OS</string>
     <string name="wear_os_page_title">Wear OS</string>
     <string name="wear_os_your_watches">Your watches</string>

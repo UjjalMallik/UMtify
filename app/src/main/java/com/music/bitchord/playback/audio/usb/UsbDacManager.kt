@@ -369,7 +369,7 @@ object UsbDacManager {
     }
 
     /**
-     * The attributes BitChord's music plays under. Mixer preferences are keyed
+     * The attributes UMtify's music plays under. Mixer preferences are keyed
      * by usage/content type, so the read and write have to use the same pair.
      */
     private val DEFAULT_AUDIO_ATTRIBUTES: android.media.AudioAttributes =
