@@ -270,7 +270,6 @@ fun AudioPipelineDialog(
             else -> null
         },
     ) {
-        SignalPerfectionCard(perfection)
         // The signal flow redraws every frame while playing. On its own
         // layer, each frame re-records just these lines rather than every
         // stage row and the frosted card they sit on.
@@ -287,12 +286,19 @@ fun AudioPipelineDialog(
                 .fillMaxWidth()
                 .onGloballyPositioned { columnCoordinates = it },
         ) {
-            // 1. Track Info Stage
-            val trackTitle = nerdStats?.trackTitle?.takeIf { it.isNotBlank() }
-            val trackArtist = nerdStats?.trackArtist?.takeIf { it.isNotBlank() }
-            if (trackTitle != null || trackArtist != null) {
-                PipelineTrackCard(trackTitle.orEmpty(), trackArtist.orEmpty())
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SignalPerfectionCard(perfection)
+                val trackTitle = nerdStats?.trackTitle?.takeIf { it.isNotBlank() }
+                val trackArtist = nerdStats?.trackArtist?.takeIf { it.isNotBlank() }
+                if (trackTitle != null || trackArtist != null) {
+                    PipelineTrackCard(trackTitle.orEmpty(), trackArtist.orEmpty())
+                }
             }
+            Spacer(Modifier.height(14.dp))
+            // 1. Track Info Stage
             val sourceName = nerdStats?.sourceName?.takeIf { it.isNotBlank() }
                 ?: if (nerdStats?.locationUri?.startsWith("file:", ignoreCase = true) == true ||
                     nerdStats?.locationUri?.startsWith("content:", ignoreCase = true) == true ||
@@ -392,31 +398,31 @@ fun AudioPipelineDialog(
                             tint = Color.White.copy(alpha = 0.72f),
                             modifier = Modifier.size(16.dp),
                         )
-                    }
                 }
             }
+}
 
-            // 2. Decoder Stage
-            val decoderName = if (dsdRateHz != null) {
+                    // 2. Decoder Stage
+                    val decoderName = if (dsdRateHz != null) {
                 "DSD to PCM (native FIR decimator)"
             } else {
                 outputStatus.decoderName ?: "Not reported"
             }
 
-            PipelineRule()
-            PipelineSection(
-                stageIndex = 1,
-                icon = Icons.Rounded.Memory,
-                title = stringResource(R.string.pipeline_decoder),
-                columnCoordinates = columnCoordinates,
-                stageActivationProvider = stageActivation,
-                onStageIconPositioned = onStageIconPositioned,
-            ) {
-                PipelineRow(stringResource(R.string.pipeline_decoder_name), decoderName)
-                val decoderFormat = outputStatus.decoderOutputEncoding ?: "Not reported"
-                val withRate = if (dsdRateHz != null) "$decoderFormat / ${rateText(DsdFormat.PCM_RATE)}" else decoderFormat
-                PipelineRow(stringResource(R.string.pipeline_format), withRate)
-            }
+                    PipelineRule()
+                    PipelineSection(
+                        stageIndex = 1,
+                        icon = Icons.Rounded.Memory,
+                        title = stringResource(R.string.pipeline_decoder),
+                        columnCoordinates = columnCoordinates,
+                        stageActivationProvider = stageActivation,
+                        onStageIconPositioned = onStageIconPositioned,
+                    ) {
+                        PipelineRow(stringResource(R.string.pipeline_decoder_name), decoderName)
+                        val decoderFormat = outputStatus.decoderOutputEncoding ?: "Not reported"
+                        val withRate = if (dsdRateHz != null) "$decoderFormat / ${rateText(DsdFormat.PCM_RATE)}" else decoderFormat
+                        PipelineRow(stringResource(R.string.pipeline_format), withRate)
+                    }
 
             // 3. Resampler Stage
             // For DSD this is the decimation DsdExtractor did: the one
@@ -450,8 +456,8 @@ fun AudioPipelineDialog(
                 else -> "Resampled"
             }
 
-            PipelineRule()
-            PipelineSection(
+                    PipelineRule()
+                    PipelineSection(
                 stageIndex = 2,
                 icon = Icons.Rounded.Tune,
                 title = if (dsdRateHz != null) "DSD to PCM" else stringResource(R.string.pipeline_resampler),
@@ -516,8 +522,8 @@ fun AudioPipelineDialog(
                 else -> "Idle"
             }
 
-            PipelineRule()
-            PipelineSection(
+                    PipelineRule()
+                    PipelineSection(
                 stageIndex = 3,
                 icon = Icons.Rounded.GraphicEq,
                 title = stringResource(R.string.pipeline_dsp),
@@ -600,8 +606,8 @@ fun AudioPipelineDialog(
                 if (isEmpty()) append(codec)
             }
 
-            PipelineRule()
-            PipelineSection(
+                    PipelineRule()
+                    PipelineSection(
                 stageIndex = 4,
                 icon = Icons.AutoMirrored.Rounded.VolumeUp,
                 title = stringResource(R.string.pipeline_output_device),
@@ -770,13 +776,14 @@ private fun SignalPerfectionCard(score: com.music.bitchord.playback.audio.Signal
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .wrapContentHeight()
+            .padding(horizontal = 14.dp)
             .background(
                 Brush.linearGradient(listOf(Color(0xFF17362F), Color(0xFF17242C), Color(0xFF242331))),
                 shape,
             )
             .border(1.dp, Color(0xFF79D9B3).copy(alpha = 0.3f), shape)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(14.dp),
     ) {
         Text(
             "SIGNAL PERFECTION",
@@ -1053,7 +1060,7 @@ private fun PipelineTrackCard(title: String, artist: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp)
             .background(
                 Color.White.copy(alpha = 0.07f),
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),

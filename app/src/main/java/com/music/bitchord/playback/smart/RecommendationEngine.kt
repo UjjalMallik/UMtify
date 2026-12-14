@@ -497,9 +497,23 @@ object RecommendationEngine {
             timeOfDayRotationOffset++
             tasteSeedRotationOffset++
         }
-        cachedTimeOfDayShelf = generateTimeOfDayShelf(context)
-        cachedTopArtistsShelf = generateTopArtistsShelf(context)
-        cachedTasteShelves = generateTasteShelves(context)
+        generateTimeOfDayShelf(context)
+            ?.takeIf { it.items.isNotEmpty() }
+            ?.let { cachedTimeOfDayShelf = it }
+        generateTopArtistsShelf(context)
+            ?.takeIf { it.items.isNotEmpty() }
+            ?.let { cachedTopArtistsShelf = it }
+        val refreshedTasteShelves = generateTasteShelves(context).filter { it.items.isNotEmpty() }
+        if (refreshedTasteShelves.isNotEmpty()) {
+            val incoming = refreshedTasteShelves.associateByTo(LinkedHashMap()) {
+                it.title.trim().lowercase(Locale.ROOT)
+            }
+            cachedTasteShelves = (
+                cachedTasteShelves.map { existing ->
+                    incoming.remove(existing.title.trim().lowercase(Locale.ROOT)) ?: existing
+                } + incoming.values
+                )
+        }
     }
 
     fun refreshSmartShelvesAsync(

@@ -26,14 +26,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ModalBottomSheet
@@ -57,6 +59,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -140,12 +143,16 @@ internal fun PlayerInterfaceLivePreviewSheet(
                 ) {
                     Text(
                         text = currentStyle.displayName,
+                        modifier = Modifier.fillMaxWidth(),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        textAlign = TextAlign.Center,
                     )
                     Text(
                         text = styleSubtitle(currentStyle),
+                        modifier = Modifier.fillMaxWidth(),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
                     )
                 }
 
@@ -390,11 +397,11 @@ private fun DefaultPlayerStylePreview(
             .padding(horizontal = 18.dp, vertical = 6.dp),
     ) {
         val compactScale = (maxHeight / 300.dp).coerceIn(0.7f, 1f)
-        val artSize = (maxHeight * 0.26f).coerceIn(52.dp, 160.dp)
+        val artSize = (maxHeight * 0.29f).coerceIn(64.dp, 156.dp)
         Column(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy((maxHeight * 0.012f).coerceIn(1.dp, 5.dp)),
+            verticalArrangement = Arrangement.spacedBy((maxHeight * 0.009f).coerceIn(1.dp, 4.dp)),
         ) {
             Box(
                 modifier = Modifier
@@ -413,25 +420,47 @@ private fun DefaultPlayerStylePreview(
                     DefaultCoverTile(modifier = Modifier.fillMaxSize(), title = song.title)
                 }
             }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = song.title,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = (if (compactScale < 0.85f) {
-                        MaterialTheme.typography.titleSmall
-                    } else {
-                        MaterialTheme.typography.titleMedium
-                    }).copy(fontWeight = FontWeight.Bold),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = song.artist,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Text(
+                text = "FLAC · 24-bit · 48.0 kHz · Lossless",
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = song.title,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = (if (compactScale < 0.85f) {
+                            MaterialTheme.typography.titleSmall
+                        } else {
+                            MaterialTheme.typography.titleMedium
+                        }).copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = song.artist,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                PreviewCircularAction(Icons.Rounded.Share, "Share", compactScale)
+                PreviewCircularAction(Icons.Rounded.FavoriteBorder, "Like", compactScale)
             }
             SeekbarStyleMiniature(
                 style = seekbarStyle,
@@ -439,44 +468,72 @@ private fun DefaultPlayerStylePreview(
                 track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f),
                 progress = 0.42f,
             )
-            Text(
-                text = "High quality",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelSmall,
-            )
             Row(
-                horizontalArrangement = Arrangement.spacedBy((24.dp * compactScale).coerceAtLeast(14.dp)),
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("1:24", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "Hi-Res Lossless",
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text("3:16", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    Icons.Rounded.FastRewind,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size((20.dp * compactScale).coerceAtLeast(14.dp)),
-                )
-                Box(
+                PreviewCircularAction(Icons.Rounded.SkipPrevious, "Previous", compactScale)
+                Button(
+                    onClick = {},
                     modifier = Modifier
-                        .size((42.dp * compactScale).coerceAtLeast(30.dp))
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center,
+                        .padding(horizontal = 12.dp)
+                        .height((44.dp * compactScale).coerceAtLeast(36.dp)),
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 0.dp),
                 ) {
                     Icon(
-                        Icons.Rounded.PlayArrow,
-                        contentDescription = null,
+                        Icons.Rounded.Pause,
+                        contentDescription = "Pause",
                         tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size((24.dp * compactScale).coerceAtLeast(18.dp)),
+                        modifier = Modifier.size((20.dp * compactScale).coerceAtLeast(16.dp)),
                     )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Pause", maxLines = 1)
                 }
-                Icon(
-                    Icons.Rounded.FastForward,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size((20.dp * compactScale).coerceAtLeast(14.dp)),
-                )
+                PreviewCircularAction(Icons.Rounded.SkipNext, "Next", compactScale)
             }
-            PreviewUtilityActions(compactScale)
+            DefaultPreviewUtilityBar(compactScale)
         }
+    }
+}
+
+@Composable
+private fun PreviewCircularAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    scale: Float,
+) {
+    IconButton(
+        onClick = {},
+        modifier = Modifier
+            .size((38.dp * scale).coerceAtLeast(30.dp))
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size((18.dp * scale).coerceAtLeast(14.dp)),
+        )
     }
 }
 
@@ -484,6 +541,24 @@ private fun DefaultPlayerStylePreview(
 private fun PreviewUtilityActions(scale: Float = 1f) {
     Row(
         horizontalArrangement = Arrangement.spacedBy((26.dp * scale).coerceAtLeast(14.dp)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val iconSize = (18.dp * scale).coerceAtLeast(14.dp)
+        Icon(Icons.Rounded.FavoriteBorder, contentDescription = "Like", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(iconSize))
+        Icon(Icons.Rounded.Share, contentDescription = "Share", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(iconSize))
+        Icon(Icons.Rounded.MoreHoriz, contentDescription = "More", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(iconSize))
+    }
+}
+
+@Composable
+private fun DefaultPreviewUtilityBar(scale: Float) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(horizontal = 16.dp, vertical = (5.dp * scale).coerceAtLeast(3.dp)),
+        horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val iconSize = (18.dp * scale).coerceAtLeast(14.dp)

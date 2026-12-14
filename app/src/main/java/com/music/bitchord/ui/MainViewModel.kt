@@ -40,7 +40,6 @@ import com.music.bitchord.auth.CapturedSession
 import com.music.bitchord.auth.WebSessionMode
 import com.music.bitchord.data.model.Account
 import com.music.bitchord.data.model.AccountChannel
-import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.DetailPage
 import com.music.bitchord.data.model.HomeShelf
@@ -139,11 +138,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _signedIn = SignedIn.state(app)
     val signedIn: StateFlow<Boolean> = _signedIn.asStateFlow()
 
-    private val _home = MutableStateFlow<UiState<List<HomeShelf>>>(
-        HomeCache.load(app)?.filterValidDurationShelves()?.takeIf { it.isNotEmpty() }?.let { UiState.Success(it) } ?: UiState.Loading
-    )
-    val home: StateFlow<UiState<List<HomeShelf>>> = _home.asStateFlow()
-
     /**
      * The local Recents shelf, written whenever a track has actually played.
      * It outranks YouTube's account history (which a guest does not have and a
@@ -156,6 +150,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Device music shown only when neither local nor remote history exists. */
     @Volatile
     private var mediaStoreRecentsShelf: HomeShelf? = null
+
+    private val _home = MutableStateFlow(initialHomeState(app))
+    val home: StateFlow<UiState<List<HomeShelf>>> = _home.asStateFlow()
 
     private val _offlineHome = MutableStateFlow<OfflineHome?>(null)
     val offlineHome: StateFlow<OfflineHome?> = _offlineHome.asStateFlow()
@@ -2363,10 +2360,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val identity = listenerKey()
         val generation = homeLoadGeneration.incrementAndGet()
-        val hasFreshCache = !forceRefresh &&
-            HomeCache.isCacheFresh(getApplication()) &&
-            (_home.value as? UiState.Success)?.data?.isNotEmpty() == true
-
         if (_home.value !is UiState.Success) {
             _home.value = UiState.Loading
         }
@@ -2385,6 +2378,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val homeDeferred = async {
                     YtMusicRepository.home()
                 }
+                val smartDeferred = async {
+                    RecommendationEngine.refreshSmartShelves(getApplication())
+                }
                 val recentDeferred = if (_signedIn.value) {
                     async {
                         YtMusicRepository.homeRecentlyPlayed()
@@ -2401,6 +2397,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val homeResult = homeDeferred.await()
                 val recentResult = recentDeferred?.await()
                 val supplementResults = supplementDeferreds.map { it.await() }
+                smartDeferred.await()
 
                 if (!isCurrentHomeLoad(identity, generation)) return@coroutineScope
                 _homeRecentlyPlayedLoading.value = false
@@ -2415,43 +2412,57 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val supplementShelves = supplementResults.flatMap { it.getOrNull().orEmpty() }
                         .withoutRepeatsOf(baseShelves)
                         .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
-
-                    val existingRecents = (_home.value as? UiState.Success)?.data?.firstOrNull {
-                        it.title.equals("Recents", ignoreCase = true)
-                    }
                     val combined = buildList {
-                        if (recentShelf != null) {
-                            add(recentShelf)
-                        } else if (existingRecents != null) {
-                            add(existingRecents)
-                        }
+                        recentShelf?.let(::add)
                         addAll(baseShelves.filterNot { it.title.equals("Recents", ignoreCase = true) })
                         addAll(supplementShelves)
+                        addAll(homeSupplementBuffer)
                     }
+                    homeSupplementBuffer.clear()
 
-                    if (combined.isNotEmpty()) {
-                        val withSmart = injectSmartShelves(combined)
-                        if (!hasFreshCache) {
-                            _home.value = UiState.Success(withSmart)
-                        }
-                        HomeCache.save(getApplication(), withSmart)
-                    }
-
-                    com.music.bitchord.playback.smart.RecommendationEngine.refreshSmartShelvesAsync(
-                        context = getApplication(),
-                    ) {
-                        val current = (_home.value as? UiState.Success)?.data.orEmpty()
-                        if (current.isNotEmpty() && !hasFreshCache) {
-                            _home.value = UiState.Success(injectSmartShelves(current))
+                    var refreshed: List<HomeShelf>? = null
+                    _home.update { state ->
+                        val existing = (state as? UiState.Success)?.data.orEmpty()
+                        val merged = mergeNonEmptyHomeShelves(existing, combined)
+                        val withSmart = injectSmartShelves(merged)
+                        if (withSmart.isEmpty()) {
+                            state
+                        } else {
+                            refreshed = withSmart
+                            UiState.Success(withSmart)
                         }
                     }
+                    refreshed?.let { HomeCache.save(getApplication(), it) }
                 }.onFailure { failure ->
                     if (_home.value !is UiState.Success) {
                         _home.value = UiState.Error(failure.friendly())
                     }
                 }
+
             }
         }
+    }
+
+    private fun initialHomeState(context: Application): UiState<List<HomeShelf>> {
+        com.music.bitchord.data.stats.RecentPlays.init(context)
+        localRecentsShelf = recentsShelf(com.music.bitchord.data.stats.RecentPlays.songs.value)
+        val cached = HomeCache.load(context)?.filterValidDurationShelves().orEmpty()
+        val initial = injectSmartShelves(cached)
+        return if (initial.isNotEmpty()) UiState.Success(initial) else UiState.Loading
+    }
+
+    private fun mergeNonEmptyHomeShelves(
+        current: List<HomeShelf>,
+        refreshed: List<HomeShelf>,
+    ): List<HomeShelf> {
+        val incoming = refreshed
+            .filterValidDurationShelves()
+            .associateByTo(LinkedHashMap()) { it.title.trim().lowercase(Locale.ROOT) }
+        val merged = current.map { existing ->
+            incoming.remove(existing.title.trim().lowercase(Locale.ROOT)) ?: existing
+        }.toMutableList()
+        merged += incoming.values
+        return merged
     }
 
     /**
@@ -2718,6 +2729,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun publishHomeShelves(shelves: List<HomeShelf>, prepend: Boolean = false) {
+        val populated = shelves.filter { it.items.isNotEmpty() }
+        if (populated.isEmpty()) return
         // The first fan-out is still running: hold this shelf for the single
         // ordered emission in [flushHomeSupplementBuffer] rather than inserting
         // it above sections that have not arrived yet. "Recents" is exempt —
@@ -2726,16 +2739,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             homeSupplementBufferGeneration == homeLoadGeneration.get() &&
             _homePendingShelves.value > 0
         ) {
-            homeSupplementBuffer += shelves
+            homeSupplementBuffer += populated
             return
         }
         val existing = (_home.value as? UiState.Success)?.data.orEmpty()
         val updated = if (prepend) {
-            val replacing = shelves.map { it.title.lowercase(Locale.ROOT) }.toSet()
+            val replacing = populated.map { it.title.lowercase(Locale.ROOT) }.toSet()
             homeSeenTitles.addAll(replacing)
-            shelves + existing.filterNot { it.title.lowercase(Locale.ROOT) in replacing }
+            populated + existing.filterNot { it.title.lowercase(Locale.ROOT) in replacing }
         } else {
-            val added = shelves.withoutRepeatsOf(existing).filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
+            val added = populated.withoutRepeatsOf(existing).filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
             if (added.isEmpty()) return
             existing + added
         }
@@ -2747,7 +2760,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     private suspend fun refreshHome(identity: String?) = coroutineScope {
         val smartDeferred = async(Dispatchers.IO) {
-            com.music.bitchord.playback.smart.RecommendationEngine.refreshSmartShelves(
+            RecommendationEngine.refreshSmartShelves(
                 context = getApplication(),
                 rotateSeeds = true,
             )
@@ -2755,26 +2768,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val recent = if (_signedIn.value) async { YtMusicRepository.homeRecentlyPlayed() } else null
         val homeResult = YtMusicRepository.home()
         smartDeferred.await()
+        val recentShelf = recent?.await()?.getOrNull()
         homeResult.onSuccess { feed ->
             if (identity != listenerKey()) return@onSuccess
             homeContinuation = feed.continuation
             homeSeenTitles.clear()
             val shelves = feed.shelves.withoutRepeatsOf(emptyList())
                 .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
-            if (shelves.isNotEmpty()) {
-                val existingRecents = (_home.value as? UiState.Success)?.data?.firstOrNull { it.title.equals("Recents", ignoreCase = true) }
-                val shelvesWithRecents = if (existingRecents != null) {
-                    listOf(existingRecents) + shelves.filterNot { it.title.equals("Recents", ignoreCase = true) }
-                } else {
-                    shelves
-                }
-                val withSmart = injectSmartShelves(shelvesWithRecents)
-                _home.value = UiState.Success(withSmart)
-                HomeCache.save(getApplication(), withSmart)
+            val updates = buildList {
+                recentShelf?.takeIf { it.items.isNotEmpty() }?.let(::add)
+                addAll(shelves.filter { it.items.isNotEmpty() })
             }
-        }
-        recent?.await()?.onSuccess { shelf ->
-            if (identity == listenerKey()) shelf?.let { publishHomeShelves(listOf(it), prepend = true) }
+            var refreshed: List<HomeShelf>? = null
+            _home.update { state ->
+                val existing = (state as? UiState.Success)?.data.orEmpty()
+                val merged = mergeNonEmptyHomeShelves(existing, updates)
+                val withSmart = injectSmartShelves(merged)
+                if (withSmart.isEmpty()) {
+                    state
+                } else {
+                    refreshed = withSmart
+                    UiState.Success(withSmart)
+                }
+            }
+            refreshed?.let { HomeCache.save(getApplication(), it) }
         }
     }
 

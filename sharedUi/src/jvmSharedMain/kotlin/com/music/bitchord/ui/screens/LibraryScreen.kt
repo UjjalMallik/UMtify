@@ -307,18 +307,18 @@ private fun MostPlayedLibrarySection(
     ) {
         Row(
             modifier = Modifier
-                .weight(1f)
+                .fillMaxWidth()
                 .clip(shape)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
                 .clickable(onClick = onOpen)
-                .padding(12.dp),
+                .padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(
                 modifier = Modifier
-                    .size(76.dp)
+                    .size(68.dp)
                     .clip(RoundedCornerShape(14.dp)),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -357,44 +357,78 @@ private fun MostPlayedLibrarySection(
                 }
             }
             Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1.15f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
                     text = "Most Played",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${songs.size} ${if (songs.size == 1) "song" else "songs"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "${songs.size} songs",
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
                     maxLines = 1,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(
-                        onClick = onPlay,
-                        enabled = songs.isNotEmpty(),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .clickable(enabled = songs.isNotEmpty(), onClick = onPlay)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                     ) {
-                        Icon(BitChordIcons.Play, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Play")
+                        Text(
+                            "Play",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                        )
                     }
-                    Button(
-                        onClick = onShuffle,
-                        enabled = songs.isNotEmpty(),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable(enabled = songs.isNotEmpty(), onClick = onShuffle)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                     ) {
-                        Icon(BitChordIcons.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Shuffle")
+                        Text(
+                            "Shuffle",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                songs.take(3).forEachIndexed { index, entry ->
+                    Text(
+                        text = "${index + 1}. ${entry.song.title} · ${entry.playCount}×",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Icon(
+                BitChordIcons.ChevronRight,
+                contentDescription = "Open Most Played",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }
@@ -703,15 +737,14 @@ private fun LibraryBentoCard(
 
     Box(
         modifier = modifier
-            .height(72.dp)
+            .height(64.dp)
             .clip(cardShape)
             .background(cardBg)
             .border(1.2.dp, specularBorder, cardShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
