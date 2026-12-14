@@ -89,7 +89,7 @@ enum class EqualizerPreset(vararg val bandsDb: Float) {
         get() = when (this) {
             FLAT, HARMAN_TARGET_IEM, STUDIO_MASTER, ACOUSTIC_PURE,
             VOCAL_PODCAST_CLARITY, LATE_NIGHT_LOW_VOLUME, AUDIOPHILE_FLAT,
-            VOCAL_CLARITY, SPOKEN_WORD -> "Reference & Audiophile"
+            VOCAL, VOCAL_CLARITY, SPOKEN_WORD -> "Reference & Audiophile"
             POP_BOLLYWOOD, PUNJABI_HIP_HOP, EDM_CLUB_BASS, ROCK, HIP_HOP,
             ELECTRONIC, CLASSICAL, JAZZ, LO_FI_CHILL, GHAZAL_SUFI,
             LIVE_CONCERT_3D, ELECTRONIC_PANNING -> "Genre Tunings"
