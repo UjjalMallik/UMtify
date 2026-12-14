@@ -1062,6 +1062,7 @@ private fun PipelineTrackCard(title: String, artist: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .wrapContentHeight()
             .padding(horizontal = 14.dp)
             .background(
                 Color.White.copy(alpha = 0.07f),
