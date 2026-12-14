@@ -79,10 +79,6 @@ android {
         versionCode = 100 + runNumber
         versionName = customVersionName ?: "1.0"
 
-        ndk {
-            abiFilters += setOf("arm64-v8a", "armeabi-v7a")
-        }
-
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField(
@@ -100,6 +96,8 @@ android {
         localeFilters += listOf("en", "bn", "hi")
     }
 
+    // ABI splits are the APK packaging filter; Gradle rejects combining them
+    // with ndk.abiFilters. Keep only the supported ARM APKs and omit x86.
     splits {
         abi {
             isEnable = true
