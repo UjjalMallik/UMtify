@@ -70,7 +70,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
@@ -122,6 +121,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import com.music.bitchord.ui.icons.BitChordIcons
@@ -2093,7 +2093,7 @@ internal fun PlayerSurfaceButton(
 @Composable
 internal fun OutputCaption(
     accountName: String?,
-    onOpenOutput: () -> Unit,
+    onOpenAudioOutput: () -> Unit,
     /** Who's in it, before the settings page — see [ListenTogetherMembersSheet]. */
     onOpenMembers: () -> Unit,
     /**
@@ -2137,73 +2137,81 @@ internal fun OutputCaption(
     // name and chevron together say so before anything is tapped. Both halves
     // share one glass capsule so the switcher reads as a single destination.
     //
-    // The full capsule is the 48 dp touch target, including its label and chevron.
+    // Keep the 48 dp touch target transparent around the compact glass capsule.
     val badgeShape = RoundedCornerShape(50)
-    val captionModifier = Modifier
-        .widthIn(max = 240.dp)
-        .heightIn(min = 48.dp)
-        .clip(badgeShape)
-        .background(Color.White.copy(alpha = 0.10f))
-        .border(0.5.dp, Color.White.copy(alpha = 0.18f), badgeShape)
-        .clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = ripple(),
-        ) { onOpenOutput() }
-        .padding(horizontal = 14.dp, vertical = 8.dp)
     val listenTogetherDescription = stringResource(Res.string.listen_together)
     Row(
         modifier = Modifier.fillMaxWidth(0.86f),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = captionModifier,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = if (badge.inParty) Icons.Rounded.GraphicEq else Icons.Rounded.Speaker,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
-                modifier = Modifier.size(12.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            if (!badge.inParty && isHiResOutput) {
-                ShimmerText(
-                    text = outputName,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center,
-                    ),
+        Box(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .zIndex(12f)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onOpenAudioOutput,
                 )
-            } else {
-                Text(
-                    text = if (badge.inParty) jamName else outputName,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
+                .padding(vertical = 10.dp, horizontal = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier
+                    .height(28.dp)
+                    .widthIn(max = 240.dp)
+                    .clip(badgeShape)
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.18f), badgeShape)
+                    .padding(horizontal = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = if (badge.inParty) Icons.Rounded.GraphicEq else Icons.Rounded.Speaker,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                    modifier = Modifier.size(12.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                if (!badge.inParty && isHiResOutput) {
+                    ShimmerText(
+                        text = outputName,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                        ),
+                    )
+                } else {
+                    Text(
+                        text = if (badge.inParty) jamName else outputName,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                    modifier = Modifier.size(12.dp),
                 )
             }
-            Spacer(Modifier.width(6.dp))
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                modifier = Modifier.size(12.dp),
-            )
         }
         Spacer(Modifier.width(2.dp))
         val tones = LocalPlayerTones.current
         // The headphone control starts/joins a party, or opens its members
-        // when already in one. Keep its full 44 dp target reachable on phones.
+        // when already in one. Keep its full 48 dp target reachable on phones.
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(48.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,

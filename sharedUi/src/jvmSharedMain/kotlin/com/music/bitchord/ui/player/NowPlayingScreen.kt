@@ -1654,7 +1654,7 @@ fun NowPlayingScreen(
         ) {
             OutputCaption(
                 accountName = accountName,
-                onOpenOutput = openAudioOutput,
+                onOpenAudioOutput = openAudioOutput,
                 onOpenMembers = openListenTogetherMembers,
                 onListenTogether = onListenTogether,
             )
