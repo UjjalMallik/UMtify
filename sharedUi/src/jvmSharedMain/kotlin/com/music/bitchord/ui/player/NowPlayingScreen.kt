@@ -59,6 +59,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -863,8 +864,7 @@ fun NowPlayingScreen(
     var showCast by remember { mutableStateOf(false) }
     var showAudioOutput by remember { mutableStateOf(false) }
     var showLyricsProviders by remember { mutableStateOf(false) }
-    // Gated on the Bluetooth permission the first time — see [rememberOutputPicker].
-    val openAudioOutput = rememberOutputPicker { showAudioOutput = true }
+    val openAudioOutput = { showAudioOutput = true }
     // Listening in a party whose host has taken the controls: the transport
     // keeps only play/pause, which from here moves this device alone.
     val controlsLocked = rememberControlsLocked()
@@ -1641,16 +1641,15 @@ fun NowPlayingScreen(
             // way into Listen Together beside it when there is no party to open.
             Spacer(Modifier.height((8.dp * uiScale).coerceAtLeast(4.dp)))
         }
-        // The OutputCaption pill needs at minimum 48 dp of vertical space so the
-        // transparent touch-target padding added in PlayerControls reaches the
-        // Android-required minimum and is never clipped by the Box constraint.
-        // On shorter screens uiScale may shrink this, so the floor is set to
-        // 48 dp regardless of scale — a row of this height is never the reason
-        // a phone runs out of room.
+        // Keep the output control's full 48 dp touch target clear of navigation
+        // gestures and above neighboring player content on short phone layouts.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp),
+                .heightIn(min = 48.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp)
+                .zIndex(12f),
             contentAlignment = Alignment.Center,
         ) {
             OutputCaption(

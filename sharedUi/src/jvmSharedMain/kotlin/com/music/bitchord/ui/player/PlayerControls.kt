@@ -2086,8 +2086,9 @@ internal fun PlayerSurfaceButton(
  * read. A party overrides the output rather than sitting beside it because the
  * two are not the same kind of fact. "Kushagra's Phone" answers which speaker
  * in this room; once there are four devices playing the same song, the room is
- * no longer what the listener is checking. The tap follows the label —
- * whichever one is on screen is the thing it opens.
+ * no longer what the listener is checking. The capsule opens the audio output
+ * switcher, while the headphone control beside it handles Listen Together and
+ * its member list.
  */
 @Composable
 internal fun OutputCaption(
@@ -2136,28 +2137,18 @@ internal fun OutputCaption(
     // name and chevron together say so before anything is tapped. Both halves
     // share one glass capsule so the switcher reads as a single destination.
     //
-    // Touch-target hardening: the visible pill is a compact label, but the
-    // *tappable* area must meet the 48 dp minimum so gesture navigation bars
-    // on Samsung, Vivo and Xiaomi OEMs cannot swallow the tap. The pill is
-    // drawn at its natural size; the transparent padding around it enlarges
-    // only the hit-test rectangle.
+    // The full capsule is the 48 dp touch target, including its label and chevron.
     val badgeShape = RoundedCornerShape(50)
-    // Minimum touch target is 48 dp; natural pill height is ~28 dp, so add
-    // 10 dp inset on each vertical side to meet the requirement on all OEMs.
-    val pillTouchPadV = 10.dp
-    val pillTouchPadH = 8.dp
     val captionModifier = Modifier
         .widthIn(max = 240.dp)
-        // Transparent padding enlarges the touch target without altering the
-        // visual footprint of the pill.
-        .padding(horizontal = pillTouchPadH, vertical = pillTouchPadV)
+        .heightIn(min = 48.dp)
         .clip(badgeShape)
         .background(Color.White.copy(alpha = 0.10f))
         .border(0.5.dp, Color.White.copy(alpha = 0.18f), badgeShape)
         .clickable(
             interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-        ) { if (badge.inParty) onOpenMembers() else onOpenOutput() }
+            indication = ripple(),
+        ) { onOpenOutput() }
         .padding(horizontal = 14.dp, vertical = 8.dp)
     val listenTogetherDescription = stringResource(Res.string.listen_together)
     Row(
@@ -2206,38 +2197,34 @@ internal fun OutputCaption(
                 modifier = Modifier.size(12.dp),
             )
         }
-        if (!badge.inParty) {
-            Spacer(Modifier.width(2.dp))
-            val tones = LocalPlayerTones.current
-            // Listen Together button: enlarged to 44 dp touch target so the
-            // adjacent headphone glyph is reachable on all OEM navigation-bar
-            // configurations. The visual icon remains 14 dp inside a 28 dp
-            // disc; the outer Box pads to 44 dp transparently.
+        Spacer(Modifier.width(2.dp))
+        val tones = LocalPlayerTones.current
+        // The headphone control starts/joins a party, or opens its members
+        // when already in one. Keep its full 44 dp target reachable on phones.
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = if (badge.inParty) onOpenMembers else onListenTogether,
+                )
+                .semantics { contentDescription = listenTogetherDescription },
+            contentAlignment = Alignment.Center,
+        ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onListenTogether,
-                    )
-                    .semantics { contentDescription = listenTogetherDescription },
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(tones.primaryContainer.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(tones.primaryContainer.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Rounded.Headphones,
-                        contentDescription = null,
-                        tint = tones.onSecondaryContainer.copy(alpha = 0.62f),
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
+                Icon(
+                    Icons.Rounded.Headphones,
+                    contentDescription = null,
+                    tint = tones.onSecondaryContainer.copy(alpha = 0.62f),
+                    modifier = Modifier.size(14.dp),
+                )
             }
         }
     }

@@ -194,8 +194,6 @@ fun LibraryScreen(
                     MostPlayedLibrarySection(
                         songs = mostPlayed,
                         onOpen = { showingMostPlayed = true },
-                        onPlay = { onPlayMostPlayed(mostPlayed.map { it.song }, 0) },
-                        onShuffle = { onShuffleMostPlayed(mostPlayed.map { it.song }) },
                     )
                 }
                 item(key = "shelf:$PLAYLISTS", contentType = "shelf") {
@@ -230,8 +228,6 @@ fun LibraryScreen(
                             MostPlayedLibrarySection(
                                 songs = mostPlayed,
                                 onOpen = { showingMostPlayed = true },
-                                onPlay = { onPlayMostPlayed(mostPlayed.map { it.song }, 0) },
-                                onShuffle = { onShuffleMostPlayed(mostPlayed.map { it.song }) },
                             )
                         }
                         item(key = "shelf:$PLAYLISTS", contentType = "shelf") {
@@ -252,8 +248,6 @@ fun LibraryScreen(
                                 MostPlayedLibrarySection(
                                     songs = mostPlayed,
                                     onOpen = { showingMostPlayed = true },
-                                    onPlay = { onPlayMostPlayed(mostPlayed.map { it.song }, 0) },
-                                    onShuffle = { onShuffleMostPlayed(mostPlayed.map { it.song }) },
                                 )
                             }
                         }
@@ -293,10 +287,30 @@ fun LibraryScreen(
 private fun MostPlayedLibrarySection(
     songs: List<MostPlayedSong>,
     onOpen: () -> Unit,
-    onPlay: () -> Unit,
-    onShuffle: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(18.dp)
+    val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
+    val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
+    val outlineVariant = MaterialTheme.colorScheme.outlineVariant
+    val accent = MaterialTheme.colorScheme.primary
+    val cardBackground = Brush.linearGradient(
+        listOf(
+            surfaceHigh.copy(alpha = 0.72f),
+            accent.copy(alpha = 0.14f),
+            surfaceContainer.copy(alpha = 0.52f),
+        ),
+        start = Offset.Zero,
+        end = Offset.Infinite,
+    )
+    val cardBorder = Brush.linearGradient(
+        listOf(
+            Color.White.copy(alpha = 0.24f),
+            accent.copy(alpha = 0.35f),
+            outlineVariant.copy(alpha = 0.12f),
+        ),
+        start = Offset.Zero,
+        end = Offset.Infinite,
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -309,17 +323,17 @@ private fun MostPlayedLibrarySection(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+                .background(cardBackground)
+                .border(1.dp, cardBorder, shape)
                 .clickable(onClick = onOpen)
-                .padding(vertical = 10.dp),
+                .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(
                 modifier = Modifier
-                    .size(68.dp)
-                    .clip(RoundedCornerShape(14.dp)),
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(12.dp)),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 repeat(2) { row ->
@@ -378,36 +392,6 @@ private fun MostPlayedLibrarySection(
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     maxLines = 1,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .clickable(enabled = songs.isNotEmpty(), onClick = onPlay)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            "Play",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable(enabled = songs.isNotEmpty(), onClick = onShuffle)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            "Shuffle",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                }
             }
             Column(
                 modifier = Modifier.weight(1f),
