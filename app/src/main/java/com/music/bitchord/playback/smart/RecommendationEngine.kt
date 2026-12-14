@@ -871,12 +871,12 @@ object RecommendationEngine {
         }.distinct().take(4)
         val popularAlbumQueries = languageLabels.take(1).map { "$it popular albums" }
 
-        val mixPlaylistsDeferred = searchBrowseGroups(mixQueries, SearchFilter.PLAYLISTS)
-        val coverSongsDeferred = searchSongGroups(coversQueries)
-        val trendingSongsDeferred = searchSongGroups(trendingQueries)
-        val mixedSongsDeferred = searchSongGroups(mixedQueries)
-        val latestAlbumsDeferred = searchBrowseGroups(latestAlbumQueries, SearchFilter.ALBUMS)
-        val popularAlbumsDeferred = searchBrowseGroups(popularAlbumQueries, SearchFilter.ALBUMS)
+        val mixPlaylistsDeferred = async { searchBrowseGroups(mixQueries, SearchFilter.PLAYLISTS) }
+        val coverSongsDeferred = async { searchSongGroups(coversQueries) }
+        val trendingSongsDeferred = async { searchSongGroups(trendingQueries) }
+        val mixedSongsDeferred = async { searchSongGroups(mixedQueries) }
+        val latestAlbumsDeferred = async { searchBrowseGroups(latestAlbumQueries, SearchFilter.ALBUMS) }
+        val popularAlbumsDeferred = async { searchBrowseGroups(popularAlbumQueries, SearchFilter.ALBUMS) }
 
         // Secondary artist seeds for Discover, with language-specific fallbacks.
         val secondaryArtists = topArtistNames.drop(5).take(4)
@@ -886,7 +886,7 @@ object RecommendationEngine {
             languageLabels.take(1).forEach { add("indie $it acoustic songs") }
             if (isEmpty()) add("indie acoustic chill songs")
         }
-        val discoverSearchDeferred = searchSongGroups(discoverQueries)
+        val discoverSearchDeferred = async { searchSongGroups(discoverQueries) }
 
         val rawCandidates = radioDeferred.awaitAll().flatten()
             .filter {
