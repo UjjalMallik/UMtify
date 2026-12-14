@@ -509,6 +509,12 @@ fun AudioPipelineDialog(
             val loudnessMeasuredText = outputStatus.loudnessLufs?.let {
                 stringResource(R.string.loudness_lufs, "%+.1f".format(Locale.ROOT, it))
             } ?: "Not reported"
+            val runtimeDspText: String = when {
+                speakerBypass -> "Bypassed on built-in speaker; saved preferences retained"
+                bitPerfectMode -> "Bit-Perfect bypass active"
+                effectiveDspActive -> "Active"
+                else -> "Idle"
+            }
 
             PipelineRule()
             PipelineSection(
@@ -521,15 +527,7 @@ fun AudioPipelineDialog(
             ) {
                 PipelineRow(stringResource(R.string.pipeline_pcm_format), pcmFormat)
                 PipelineRow(stringResource(R.string.pipeline_sample_rate), dspRateText)
-                PipelineRow(
-                    "Runtime DSP",
-                    when {
-                        speakerBypass -> "Bypassed on built-in speaker; saved preferences retained"
-                        bitPerfectMode -> "Bit-Perfect bypass active"
-                        effectiveDspActive -> "Active"
-                        else -> "Idle",
-                    },
-                )
+                PipelineRow("Runtime DSP", runtimeDspText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_gain), loudnessGainText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_measured), loudnessMeasuredText)
                 PipelineRow(stringResource(R.string.pipeline_eq_preset), if (bitPerfectMode || speakerBypass) "Bypassed" else if (studioMasterClarity) "Studio Master Clarity (Active)" else eqPresetText)
@@ -693,7 +691,7 @@ fun AudioPipelineDialog(
                             "delivered right now — they can differ when the system mixer resamples.",
                     )
                 } else {
-                    val depths = outputStatus.encodings.mapNotNull { encoding ->
+                    val depths: List<Int> = outputStatus.encodings.mapNotNull { encoding: Int ->
                         when (encoding) {
                             AudioFormat.ENCODING_PCM_16BIT -> 16
                             AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
@@ -703,7 +701,7 @@ fun AudioPipelineDialog(
                     }.distinct().sorted()
                     val rates = outputStatus.sampleRatesHz.filter { it > 0 }.distinct().sorted()
                     val capability = buildString {
-                        if (depths.isNotEmpty()) append(depths.joinToString("/") { "$it-bit" })
+                        if (depths.isNotEmpty()) append(depths.joinToString("/") { depth -> "$depth-bit" })
                         if (rates.isNotEmpty()) {
                             if (isNotEmpty()) append(" · ")
                             append("up to ${rateText(rates.last())}")
