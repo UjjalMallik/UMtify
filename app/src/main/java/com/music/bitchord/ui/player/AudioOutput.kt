@@ -91,7 +91,10 @@ internal fun rememberAndroidAudioOutputs(): List<AudioOutputDevice> {
             override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = refreshSoon()
             override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) = refreshSoon()
         }
-        manager.registerAudioDeviceCallback(deviceCallback, handler)
+        // runCatching so a SecurityException on a locked-down OEM ROM (some
+        // OriginOS and MIUI builds revoke the callback registration for
+        // non-system apps) never crashes the UI.
+        runCatching { manager.registerAudioDeviceCallback(deviceCallback, handler) }
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) = refreshSoon()
@@ -104,15 +107,20 @@ internal fun rememberAndroidAudioOutputs(): List<AudioOutputDevice> {
             addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED)
         }
-        if (Build.VERSION.SDK_INT >= 33) {
-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            context.registerReceiver(receiver, filter)
+        // runCatching on both registration paths: some OEMs throw
+        // IllegalStateException or SecurityException for non-exported receivers
+        // on Android 13+ when the app is in the background.
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(receiver, filter)
+            }
         }
 
         onDispose {
-            manager.unregisterAudioDeviceCallback(deviceCallback)
+            runCatching { manager.unregisterAudioDeviceCallback(deviceCallback) }
             runCatching { context.unregisterReceiver(receiver) }
             handler.removeCallbacksAndMessages(null)
         }

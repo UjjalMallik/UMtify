@@ -1139,10 +1139,12 @@ private fun BluetoothCodecPermissionRow() {
             .fillMaxWidth()
             .clickable {
                 if (denied) {
-                    context.startActivity(
-                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                            .setData(Uri.fromParts("package", context.packageName, null)),
-                    )
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                .setData(Uri.fromParts("package", context.packageName, null)),
+                        )
+                    }
                 } else {
                     ask.launch(permission)
                 }

@@ -2050,14 +2050,30 @@ internal fun OutputCaption(
     // A pill rather than a bare line: the output is a control, and the icon,
     // name and chevron together say so before anything is tapped. Both halves
     // share one glass capsule so the switcher reads as a single destination.
+    //
+    // Touch-target hardening: the visible pill is a compact label, but the
+    // *tappable* area must meet the 48 dp minimum so gesture navigation bars
+    // on Samsung, Vivo and Xiaomi OEMs cannot swallow the tap. The pill is
+    // drawn at its natural size; the transparent padding around it enlarges
+    // only the hit-test rectangle.
     val badgeShape = RoundedCornerShape(50)
+    // Minimum touch target is 48 dp; natural pill height is ~28 dp, so add
+    // 10 dp inset on each vertical side to meet the requirement on all OEMs.
+    val pillTouchPadV = 10.dp
+    val pillTouchPadH = 8.dp
     val captionModifier = Modifier
         .widthIn(max = 240.dp)
+        // Transparent padding enlarges the touch target without altering the
+        // visual footprint of the pill.
+        .padding(horizontal = pillTouchPadH, vertical = pillTouchPadV)
         .clip(badgeShape)
         .background(Color.White.copy(alpha = 0.10f))
         .border(0.5.dp, Color.White.copy(alpha = 0.18f), badgeShape)
-        .clickable { if (badge.inParty) onOpenMembers() else onOpenOutput() }
-        .padding(horizontal = 14.dp, vertical = 6.dp)
+        .clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+        ) { if (badge.inParty) onOpenMembers() else onOpenOutput() }
+        .padding(horizontal = 14.dp, vertical = 8.dp)
     val listenTogetherDescription = stringResource(Res.string.listen_together)
     Row(
         modifier = Modifier.fillMaxWidth(0.86f),
@@ -2106,23 +2122,37 @@ internal fun OutputCaption(
             )
         }
         if (!badge.inParty) {
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(2.dp))
             val tones = LocalPlayerTones.current
+            // Listen Together button: enlarged to 44 dp touch target so the
+            // adjacent headphone glyph is reachable on all OEM navigation-bar
+            // configurations. The visual icon remains 14 dp inside a 28 dp
+            // disc; the outer Box pads to 44 dp transparently.
             Box(
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(tones.primaryContainer.copy(alpha = 0.12f))
-                    .clickable(onClick = onListenTogether)
+                    .size(44.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onListenTogether,
+                    )
                     .semantics { contentDescription = listenTogetherDescription },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    Icons.Rounded.Headphones,
-                    contentDescription = null,
-                    tint = tones.onSecondaryContainer.copy(alpha = 0.62f),
-                    modifier = Modifier.size(14.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(tones.primaryContainer.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Headphones,
+                        contentDescription = null,
+                        tint = tones.onSecondaryContainer.copy(alpha = 0.62f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
         }
     }

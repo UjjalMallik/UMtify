@@ -3564,8 +3564,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         private const val RECENTS_TITLE = "Recents"
         private const val RECENTS_KEY = "recents"
-        /** How many history rows the Recents grid draws. The store keeps 300. */
-        private const val RECENTS_LIMIT = 20
+        /** How many history rows the Recents 3×7 grid draws. The store keeps 300. */
+        private const val RECENTS_LIMIT = 21
 
         private const val LISTEN_AGAIN_TITLE = "Listen again"
         /** The 3-row grid draws 20 rows, six per viewport. */

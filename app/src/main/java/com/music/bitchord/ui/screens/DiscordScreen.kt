@@ -658,9 +658,11 @@ private fun RichPresencePreview(
                 enabled = song != null,
                 onClick = {
                     song?.let {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, DiscordRPC.watchUrl(it).toUri()),
-                        )
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, DiscordRPC.watchUrl(it).toUri()),
+                            )
+                        }
                     }
                 },
             )
@@ -671,9 +673,11 @@ private fun RichPresencePreview(
                 label = resolved(button2Text, DiscordRPC.DEFAULT_BUTTON_2),
                 enabled = true,
                 onClick = {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, DiscordRPC.PROJECT_URL.toUri()),
-                    )
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, DiscordRPC.PROJECT_URL.toUri()),
+                        )
+                    }
                 },
             )
         }

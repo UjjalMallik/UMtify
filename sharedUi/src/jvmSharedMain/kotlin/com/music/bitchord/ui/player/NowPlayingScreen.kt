@@ -61,6 +61,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -1656,9 +1657,17 @@ fun NowPlayingScreen(
             // way into Listen Together beside it when there is no party to open.
             Spacer(Modifier.height((8.dp * uiScale).coerceAtLeast(4.dp)))
         }
+        // The OutputCaption pill needs at minimum 48 dp of vertical space so the
+        // transparent touch-target padding added in PlayerControls reaches the
+        // Android-required minimum and is never clipped by the Box constraint.
+        // On shorter screens uiScale may shrink this, so the floor is set to
+        // 48 dp regardless of scale — a row of this height is never the reason
+        // a phone runs out of room.
         Box(
-            modifier = Modifier.fillMaxWidth().height((30.dp * uiScale).coerceAtLeast(26.dp)),
-            contentAlignment = Alignment.TopCenter,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
+            contentAlignment = Alignment.Center,
         ) {
             OutputCaption(
                 accountName = accountName,

@@ -347,6 +347,12 @@ private fun WatchRow(watch: WatchOutputUi, onClick: () -> Unit) {
 /**
  * One output. The playing one is lit and says so; the rest are there to be
  * tapped.
+ *
+ * A capability badge is shown as a subtitle when the device reports one:
+ * the negotiated bit-depth / sample-rate for USB/Wired outputs, the Bluetooth
+ * profile for wireless, or the pipeline format for the active phone speaker.
+ * Derived from [AudioOutputStatus.current] so it updates live as the pipeline
+ * negotiates without an extra query per row.
  */
 @Composable
 private fun OutputRow(
@@ -356,6 +362,17 @@ private fun OutputRow(
 ) {
     val haptics = rememberHaptics()
     val active = device.isActive
+    // The capability line under the device name. Only the active device has
+    // the full pipeline fact; inactive ones show a brief kind label.
+    val outputStatus by PlayerPlatform.host.outputFormat.collectAsStateWithLifecycle()
+    val capabilityBadge: String? = when {
+        active && outputStatus.summary.isNotBlank() -> outputStatus.summary
+        device.kind == AudioOutputKind.BLUETOOTH -> "A2DP"
+        device.kind == AudioOutputKind.USB -> "USB Audio"
+        device.kind == AudioOutputKind.WIRED -> "Wired"
+        device.kind == AudioOutputKind.HDMI -> "HDMI"
+        else -> null
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -403,6 +420,15 @@ private fun OutputRow(
                     text = stringResource(Res.string.audio_output_playing),
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White.copy(alpha = 0.55f),
+                )
+            } else if (!capabilityBadge.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = capabilityBadge,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.45f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

@@ -35,6 +35,9 @@ import com.music.bitchord.ui.components.ShelfRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.rememberPagerState
@@ -150,8 +153,8 @@ private val HOME_TITLE_LIFT = 28.dp
 
 private const val RECENTS_TITLE = "Recents"
 private const val RECENT_TRACKS_PER_COLUMN = 3
-/** Recents and Listen again each draw at most 20 rows in their 3-row grids. */
-private const val HOME_HISTORY_LIMIT = 20
+/** Recents and Listen again each draw at most 21 rows in their 3-row grids. */
+private const val HOME_HISTORY_LIMIT = 21
 
 /**
  * Strict top-to-bottom Home ordering, independent of network arrival:
@@ -1112,32 +1115,34 @@ private fun RecentShelf(
         val historyItems = shelf.items.take(HOME_HISTORY_LIMIT)
         if (viewType == LibraryViewType.LIST) {
             BoxWithConstraints {
-                // Two columns per viewport so the three-row grid shows six rows
-                // at once, the count YouTube Music's own Recents uses.
-                val columnWidth = ((maxWidth - PAGE_GUTTER * 2f - 12.dp) / 2f)
+                // 3-row × 7-column horizontally scrollable grid.
+                // Each item is sized to show approximately 6 tracks at once
+                // (two columns of 3 rows) while allowing scrolling across all 21.
+                val itemWidth = ((maxWidth - PAGE_GUTTER * 2f - 12.dp) / 2f)
                     .coerceIn(140.dp, 340.dp)
-                ShelfRow(
+                val rowHeight = 56.dp // compact track row height
+                LazyHorizontalGrid(
+                    rows = GridCells.Fixed(RECENT_TRACKS_PER_COLUMN),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(rowHeight * RECENT_TRACKS_PER_COLUMN + 8.dp * (RECENT_TRACKS_PER_COLUMN - 1)),
                     contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    itemsIndexed(
-                        historyItems.chunked(RECENT_TRACKS_PER_COLUMN),
-                        key = { position, column -> "recent-col-$position-${column.firstOrNull()?.videoId ?: column.firstOrNull()?.title ?: position}" },
-                        contentType = { _, _ -> "recent_column" },
-                    ) { _, column ->
-                        Column(
-                            modifier = Modifier.width(columnWidth),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            column.forEach { item ->
-                                RecentTrackRow(
-                                    item = item,
-                                    onClick = { onItemClick(item) },
-                                    onLongPress = onItemLongPress?.let { { it(item) } },
-                                    isCurrent = isCurrentItem(item),
-                                    isPlaying = isCurrentItem(item) && isPlaying,
-                                )
-                            }
+                    gridItemsIndexed(
+                        historyItems,
+                        key = { position, item -> "recent-grid-$position-${item.videoId ?: item.title ?: position}" },
+                        contentType = { _, _ -> "recent_row" },
+                    ) { _, item ->
+                        Box(modifier = Modifier.width(itemWidth)) {
+                            RecentTrackRow(
+                                item = item,
+                                onClick = { onItemClick(item) },
+                                onLongPress = onItemLongPress?.let { { it(item) } },
+                                isCurrent = isCurrentItem(item),
+                                isPlaying = isCurrentItem(item) && isPlaying,
+                            )
                         }
                     }
                 }

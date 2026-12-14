@@ -1310,6 +1310,21 @@ class PlaybackService : MediaLibraryService() {
             speakers.onLocalTransition(mediaItem, reason)
             lastPrefetchedNearEndIndex = C.INDEX_UNSET
 
+            // Record the track in Recents immediately the moment it becomes
+            // current — do not wait for STATE_READY, which can lag by seconds
+            // for online streams and never arrives for tracks that error out.
+            // This is an upsert, so the duplicate write in onPlaybackStateChanged
+            // (STATE_READY) is harmless and serves as a metadata refresh.
+            if (mediaItem != null) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        mediaItem.toSong()
+                            .takeIf { it.videoId.isNotBlank() }
+                            ?.let { RecentPlays.markPlayed(it) }
+                    }
+                }
+            }
+
             // No crossfade case to allow for here any more. A blended advance
             // never reaches this callback — the incoming track starts as the
             // *first* item of the other player — so it is booked by
@@ -3067,6 +3082,18 @@ class PlaybackService : MediaLibraryService() {
 
         swappingMediaId = null
         refreshCustomLayouts()
+
+        // Record the crossfade-adopted track in Recents immediately.
+        // onMediaItemTransition is not called for a crossfade handoff, so
+        // this is the only path that fires for blended advances.
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                incoming.currentMediaItem
+                    ?.toSong()
+                    ?.takeIf { it.videoId.isNotBlank() }
+                    ?.let { RecentPlays.markPlayed(it) }
+            }
+        }
 
         onTrackBecameCurrent(
             incoming.currentMediaItem,
