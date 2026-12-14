@@ -146,6 +146,7 @@ object LanguageTrackFilter {
         "urdu", "ghazal", "nusrat fateh ali khan", "rahat fateh ali khan",
         "jagjit singh", "ghulam ali", "mehdi hassan",
     )
+    private val LATIN_SCRIPT = Regex("[A-Za-z]")
 
     /**
      * Bengali markers safe enough to attribute a track to the language.
@@ -212,6 +213,7 @@ object LanguageTrackFilter {
             BENGALI_DETECT_KEYWORDS.any { full.contains(it) } -> BENGALI
             URDU_KEYWORDS.any { full.contains(it) } -> URDU
             HINDI_KEYWORDS.any { full.contains(it) } -> HINDI
+            LATIN_SCRIPT.containsMatchIn(full) -> ENGLISH
             else -> null
         }
     }
@@ -222,8 +224,8 @@ object LanguageTrackFilter {
      *
      * An empty [allowedLanguages] means nothing is known about the listener, so
      * nothing is filtered. A track nothing can attribute (null language) is
-     * global and always allowed: the rule is to remove *known* unplayed
-     * regional charts, not to hide the rest of the catalogue.
+     * global and always allowed. Once the profile has language evidence, every
+     * identified language is checked, not only regional-script catalogues.
      */
     fun isAllowedFor(
         allowedLanguages: Set<String>,
@@ -233,7 +235,7 @@ object LanguageTrackFilter {
     ): Boolean {
         if (allowedLanguages.isEmpty()) return true
         val language = detectLanguage(title, artist, subtitle) ?: return true
-        if (language !in REGIONAL_LANGUAGES) return true
+        if (language == ENGLISH && "global" in allowedLanguages) return true
         return language in allowedLanguages
     }
 

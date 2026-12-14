@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -18,8 +19,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -47,9 +50,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
@@ -64,11 +68,178 @@ import com.music.bitchord.data.settings.EqualizerMode
 import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.EqLayout
 import com.music.bitchord.playback.EqualizerPreset
+import com.music.bitchord.playback.manualCurve
+import com.music.bitchord.playback.responseCurveDb
+import com.music.bitchord.playback.toneCurve
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+@Composable
+private fun FrequencyResponseCard(response: List<Float>, enabled: Boolean) {
+    val primary = MaterialTheme.colorScheme.primary
+    val grid = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    val labels = listOf("+12 dB", "+6 dB", "0 dB", "−6 dB", "−12 dB")
+    val animated = response.mapIndexed { index, value ->
+        animateFloatAsState(
+            targetValue = value.coerceIn(-12f, 12f),
+            animationSpec = tween(110),
+            label = "eqResponse$index",
+        ).value
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = GROUP_INSET)
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), RoundedCornerShape(22.dp))
+            .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "FREQUENCY RESPONSE",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (enabled) "LIVE · FLOAT DSP" else "BYPASSED",
+                style = MaterialTheme.typography.labelSmall,
+                color = primary.copy(alpha = if (enabled) 1f else 0.55f),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth().height(126.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                Modifier.width(42.dp).height(104.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                labels.forEach {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize * 0.78f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Canvas(Modifier.weight(1f).height(112.dp)) {
+                val left = 2.dp.toPx()
+                val right = size.width - 2.dp.toPx()
+                val top = 4.dp.toPx()
+                val bottom = size.height - 4.dp.toPx()
+                val plotHeight = bottom - top
+                for (line in 0..4) {
+                    val y = top + plotHeight * line / 4f
+                    drawLine(grid, Offset(left, y), Offset(right, y), 1.dp.toPx())
+                }
+                if (animated.size >= 2) {
+                    val points = animated.mapIndexed { index, value ->
+                        Offset(
+                            x = left + (right - left) * index / (animated.size - 1),
+                            y = top + (12f - value) / 24f * plotHeight,
+                        )
+                    }
+                    val curve = Path().apply {
+                        moveTo(points.first().x, points.first().y)
+                        for (index in 0 until points.lastIndex) {
+                            val start = points[index]
+                            val end = points[index + 1]
+                            val handle = (end.x - start.x) * 0.36f
+                            cubicTo(start.x + handle, start.y, end.x - handle, end.y, end.x, end.y)
+                        }
+                    }
+                    val fill = Path().apply {
+                        addPath(curve)
+                        lineTo(points.last().x, bottom)
+                        lineTo(points.first().x, bottom)
+                        close()
+                    }
+                    drawPath(
+                        fill,
+                        Brush.verticalGradient(
+                            listOf(primary.copy(alpha = 0.28f), primary.copy(alpha = 0.015f)),
+                            startY = top,
+                            endY = bottom,
+                        ),
+                    )
+                    drawPath(
+                        curve,
+                        color = primary.copy(alpha = if (enabled) 1f else 0.45f),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()),
+                    )
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(start = 42.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            listOf("60Hz", "150Hz", "400Hz", "1kHz", "2.5kHz", "6kHz", "14kHz").forEach {
+                Text(it, style = MaterialTheme.typography.labelSmall.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize * 0.78f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetQuickChips(
+    selected: EqualizerPreset,
+    enabled: Boolean,
+    onSelect: (EqualizerPreset) -> Unit,
+) {
+    val quick = listOf(
+        EqualizerPreset.FLAT,
+        EqualizerPreset.HARMAN_TARGET_IEM,
+        EqualizerPreset.STUDIO_MASTER,
+        EqualizerPreset.POP_BOLLYWOOD,
+        EqualizerPreset.PUNJABI_HIP_HOP,
+        EqualizerPreset.EDM_CLUB_BASS,
+        EqualizerPreset.ROCK,
+        EqualizerPreset.CLASSICAL,
+        EqualizerPreset.JAZZ,
+        EqualizerPreset.LATE_NIGHT_LOW_VOLUME,
+    )
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = GROUP_INSET, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        quick.forEach { preset ->
+            Text(
+                text = preset.displayName,
+                modifier = Modifier
+                    .background(
+                        if (selected == preset) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        RoundedCornerShape(50),
+                    )
+                    .clickable(enabled = enabled) { onSelect(preset) }
+                    .padding(horizontal = 13.dp, vertical = 9.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected == preset) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreampControl(value: Float, enabled: Boolean, onChange: (Float) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = ROW_INSET, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Preamp / Headroom", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.weight(1f))
+            Text(
+                "${if (value > 0f) "+" else ""}${"%.1f".format(Locale.ROOT, value)} dB",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Text("AUTO ANTI-CLIP · soft ceiling −0.3 dBFS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Slider(value = value, onValueChange = onChange, valueRange = -12f..12f, enabled = enabled)
+    }
+}
 
 /**
  * The app's own equaliser, in the two shapes people have already been taught to
@@ -100,8 +271,10 @@ fun EqualizerScreen(
     val toneY by AppSettings.equalizerToneY.collectAsStateWithLifecycle()
     val focused by AppSettings.equalizerFocused.collectAsStateWithLifecycle()
     val balance by AppSettings.equalizerBalance.collectAsStateWithLifecycle()
+    val preampDb by AppSettings.equalizerPreampDb.collectAsStateWithLifecycle()
     val bands by AppSettings.equalizerBands.collectAsStateWithLifecycle()
     val preset by AppSettings.equalizerPreset.collectAsStateWithLifecycle()
+    val savedPreset by AppSettings.savedEqualizerPreset.collectAsStateWithLifecycle()
     val surround3d by AppSettings.surround3d.collectAsStateWithLifecycle()
     val surround3dStrength by AppSettings.surround3dStrength.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
@@ -156,6 +329,17 @@ fun EqualizerScreen(
         )
         Column(modifier = Modifier.graphicsLayer { alpha = settingsAlpha }) {
             Spacer(Modifier.height(18.dp))
+            val response = when (mode) {
+                EqualizerMode.DYNAMIC -> toneCurve(toneX, toneY, focused)
+                EqualizerMode.MANUAL -> manualCurve(bands)
+            }
+            val responsePoints = responseCurveDb(response, preampDb)
+            FrequencyResponseCard(responsePoints, enabled)
+            PresetQuickChips(
+                selected = preset,
+                onSelect = { AppSettings.setEqualizerPreset(it) },
+                enabled = enabled,
+            )
             SegmentedControl(
                 options = EqualizerMode.entries.map { it.localizedLabel() },
                 selectedIndex = EqualizerMode.entries.indexOf(mode),
@@ -201,7 +385,7 @@ fun EqualizerScreen(
                         SettingsRow(
                             icon = Icons.Rounded.GraphicEq,
                             title = stringResource(R.string.equalizer_preset),
-                            value = preset.localizedLabel(),
+                            value = preset.displayName,
                             onClick = { pickingPreset = true },
                             enabled = enabled,
                         )
@@ -216,6 +400,17 @@ fun EqualizerScreen(
                             enabled = enabled,
                         )
                         RowDivider()
+                        SettingsRow(
+                            icon = Icons.Rounded.Check,
+                            title = "Save Custom Preset",
+                            subtitle = if (savedPreset != null) "Custom curve saved" else "Store the current seven-band curve",
+                            onClick = {
+                                AppSettings.saveEqualizerCustomPreset()
+                                haptics.play(Haptic.Select)
+                            },
+                            enabled = enabled,
+                        )
+                        RowDivider()
                         DestructiveRow(
                             label = stringResource(R.string.equalizer_reset),
                             enabled = enabled,
@@ -225,6 +420,17 @@ fun EqualizerScreen(
                         }
                     }
                 }
+            }
+
+            SettingsGroup(
+                header = "Preamp / Headroom",
+                footer = "Automatic anti-clip protection keeps output below −0.3 dBFS.",
+            ) {
+                PreampControl(
+                    value = preampDb,
+                    enabled = enabled,
+                    onChange = AppSettings::setEqualizerPreampDb,
+                )
             }
 
             SettingsGroup(
@@ -327,8 +533,17 @@ fun EqualizerScreen(
         ) {
             PresetSheet(
                 selected = preset,
+                hasSavedCustom = savedPreset != null,
+                onSaveCustom = {
+                    AppSettings.saveEqualizerCustomPreset()
+                    pickingPreset = false
+                },
                 onSelect = {
-                    AppSettings.setEqualizerPreset(it)
+                    if (it == EqualizerPreset.CUSTOM) {
+                        AppSettings.applySavedEqualizerPreset()
+                    } else {
+                        AppSettings.setEqualizerPreset(it)
+                    }
                     pickingPreset = false
                 },
             )
@@ -591,7 +806,7 @@ private fun BandSliders(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = formatGain(value),
+                    text = "${formatGain(value)} dB",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (abs(value) < 0.05f) {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -863,7 +1078,12 @@ private fun BalanceControl(
 // ---- Presets ---------------------------------------------------------------
 
 @Composable
-private fun PresetSheet(selected: EqualizerPreset, onSelect: (EqualizerPreset) -> Unit) {
+private fun PresetSheet(
+    selected: EqualizerPreset,
+    hasSavedCustom: Boolean,
+    onSaveCustom: () -> Unit,
+    onSelect: (EqualizerPreset) -> Unit,
+) {
     val haptics = rememberHaptics()
     Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
         Text(
@@ -876,49 +1096,66 @@ private fun PresetSheet(selected: EqualizerPreset, onSelect: (EqualizerPreset) -
             thickness = 0.5.dp,
             color = MaterialTheme.colorScheme.outline,
         )
-        // Sixteen curves is taller than the sheet on most phones, and laid
-        // out straight the ones past the fold were simply unreachable. The
-        // title and its rule stay put while the list underneath scrolls;
-        // `fill = false` keeps a short list from stretching the sheet to the
-        // full height it is allowed.
         Column(
             modifier = Modifier
                 .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
         ) {
-            EqualizerPreset.entries.forEach { preset ->
-                // Custom is a state the bands can be in, not a curve anyone can
-                // choose, so it is only ever shown when it is the one in force.
-                if (preset == EqualizerPreset.CUSTOM && selected != EqualizerPreset.CUSTOM) {
-                    return@forEach
-                }
-                val chosen = preset == selected
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = preset != EqualizerPreset.CUSTOM) {
-                            haptics.play(Haptic.Select)
-                            onSelect(preset)
-                        }
-                        .padding(horizontal = 22.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = preset.localizedLabel(),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (chosen) {
-                        Icon(
-                            Icons.Rounded.Check,
-                            contentDescription = stringResource(R.string.selected),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
+            PresetOptionRow(
+                label = "Save Custom Preset",
+                selected = false,
+                onClick = {
+                    haptics.play(Haptic.Select)
+                    onSaveCustom()
+                },
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+            if (hasSavedCustom) {
+                PresetOptionRow(
+                    label = "Saved Custom Preset",
+                    selected = selected == EqualizerPreset.CUSTOM,
+                    onClick = {
+                        haptics.play(Haptic.Select)
+                        onSelect(EqualizerPreset.CUSTOM)
+                    },
+                )
+            }
+            listOf("Reference & Audiophile", "Genre Tunings", "Acoustic Profiles").forEach { category ->
+                Text(
+                    category.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 22.dp, top = 14.dp, bottom = 4.dp),
+                )
+                EqualizerPreset.entries
+                    .filter { it != EqualizerPreset.CUSTOM && it.category == category }
+                    .forEach { preset ->
+                        PresetOptionRow(
+                            label = preset.displayName,
+                            selected = preset == selected,
+                            onClick = {
+                                haptics.play(Haptic.Select)
+                                onSelect(preset)
+                            },
                         )
-                    }
                 }
+            }
         }
+    }
+}
+
+@Composable
+private fun PresetOptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 22.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.weight(1f))
+        if (selected) {
+            Icon(Icons.Rounded.Check, contentDescription = stringResource(R.string.selected), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
         }
     }
 }
@@ -977,34 +1214,6 @@ private fun EqualizerMode.localizedLabel(): String = stringResource(
     when (this) {
         EqualizerMode.DYNAMIC -> R.string.equalizer_dynamic
         EqualizerMode.MANUAL -> R.string.equalizer_manual
-    },
-)
-
-@Composable
-private fun EqualizerPreset.localizedLabel(): String = stringResource(
-    when (this) {
-        EqualizerPreset.FLAT -> R.string.eq_preset_flat
-        EqualizerPreset.ACOUSTIC -> R.string.eq_preset_acoustic
-        EqualizerPreset.BASS_BOOST -> R.string.eq_preset_bass_boost
-        EqualizerPreset.BASS_CUT -> R.string.eq_preset_bass_cut
-        EqualizerPreset.VOCAL -> R.string.eq_preset_vocal
-        EqualizerPreset.TREBLE_BOOST -> R.string.eq_preset_treble_boost
-        EqualizerPreset.TREBLE_CUT -> R.string.eq_preset_treble_cut
-        EqualizerPreset.LOUDNESS -> R.string.eq_preset_loudness
-        EqualizerPreset.SPOKEN_WORD -> R.string.eq_preset_spoken_word
-        EqualizerPreset.ELECTRONIC -> R.string.eq_preset_electronic
-        EqualizerPreset.ROCK -> R.string.eq_preset_rock
-        EqualizerPreset.HIP_HOP -> R.string.eq_preset_hip_hop
-        EqualizerPreset.JAZZ -> R.string.eq_preset_jazz
-        EqualizerPreset.CLASSICAL -> R.string.eq_preset_classical
-        EqualizerPreset.SMALL_SPEAKERS -> R.string.eq_preset_small_speakers
-        EqualizerPreset.LATE_NIGHT -> R.string.eq_preset_late_night
-        EqualizerPreset.AUDIOPHILE_FLAT -> R.string.eq_preset_audiophile_flat
-        EqualizerPreset.DEEP_BASS_PUNCH -> R.string.eq_preset_deep_bass_punch
-        EqualizerPreset.LIVE_CONCERT_3D -> R.string.eq_preset_live_concert_3d
-        EqualizerPreset.VOCAL_CLARITY -> R.string.eq_preset_vocal_clarity
-        EqualizerPreset.ELECTRONIC_PANNING -> R.string.eq_preset_electronic_panning
-        EqualizerPreset.CUSTOM -> R.string.eq_preset_custom
     },
 )
 

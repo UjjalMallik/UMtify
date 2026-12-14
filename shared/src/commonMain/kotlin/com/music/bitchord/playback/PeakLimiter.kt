@@ -46,7 +46,7 @@ class PeakLimiter {
 
     companion object {
         /** Just under full scale, matching `LoudnessProcessor`, so float and 16-bit round the same way. */
-        const val CEILING = 0.985f
+        const val CEILING = 0.9660509f
 
         /**
          * How quickly it lets go after a peak. A little slower than the

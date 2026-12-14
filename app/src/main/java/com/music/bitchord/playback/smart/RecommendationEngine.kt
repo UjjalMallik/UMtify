@@ -86,6 +86,26 @@ object RecommendationEngine {
     )
     private val COUNT_ONLY = Regex("""^\d+\s*(?:songs?|tracks?|views?|plays?)?$""")
     private val RELEASE_WORD = Regex("""\b(?:album|single|ep)\b""")
+    private val AI_SLOP_PATTERN = Regex(
+        """\b(?:ai[\s-]?(?:generated|cover|music|art|voice)|(?:cover|voice)[\s-]+(?:generated|cloned|by\s+ai)|voice[\s-]?clone|deepfake\s+voice|stable\s+diffusion|midjourney|nightcore|sped[\s-]?up|slowed[\s-]+(?:and[\s-]+)?reverb|lofi[\s-]+version)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val UNTRUSTED_UPLOAD_PATTERN = Regex(
+        """\b(?:fan[\s-]?made|unofficial|user[\s-]?upload|unknown\s+artist|various\s+users|no\s+copyright)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val UNOFFICIAL_REWORK_PATTERN = Regex(
+        """\b(?:cover\s+(?:version|song|by|of)|(?:acoustic|female|male)\s+cover|song\s+cover|mashup|remix|nightcore|sped[\s-]?up|slowed[\s-]+reverb)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val VERIFIED_CHANNEL_PATTERN = Regex(
+        """\b(?:official|topic|vevo|records|recordings|record label|label|music group|entertainment)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val GENERIC_COVER_FARM_PATTERN = Regex(
+        """\b(?:ai\s+cover|cover\s+(?:station|hub|world|factory)|mashup\s+(?:station|hub|world|factory)|fan\s+cover)\b""",
+        RegexOption.IGNORE_CASE,
+    )
 
     private val GENERIC_SPAM_PLAYLIST_PATTERNS = listOf(
         "car", "car music", "car songs", "driving songs", "hindi songs", "bengali songs",
@@ -155,20 +175,13 @@ object RecommendationEngine {
             )
         }
 
-        val languageFiltered = run {
-            val language = languageOf(seedSong)
-            when (language) {
-                "bengali" -> allCandidates.filter {
-                    LanguageTrackFilter.isBengali(it.title, it.artist, it.albumName)
-                }
-                "hindi" -> allCandidates.filter {
-                    LanguageTrackFilter.isHindi(it.title, it.artist, it.albumName)
-                }
-                else -> allCandidates
-            }.ifEmpty { allCandidates }
+        val language = languageOf(seedSong)
+        val languageFiltered = if (language == null) allCandidates else {
+            allCandidates.filter { languageOf(it) == language }
         }
-
-        val filteredCandidates = languageFiltered.filter { SongContentFilter.isAllowed(it) }
+        val filteredCandidates = languageFiltered.filter {
+            SongContentFilter.isAllowed(it) && !isAiSlop(it.title, it.artist, it.albumName)
+        }
         val scoredCandidates = scoreAndRankCandidates(filteredCandidates, seedArtists)
         val extra = QueueBuilder.buildRadio(existing, seedSong, scoredCandidates, limit)
         if (extra.isEmpty()) return@withContext Result.success(emptyList())
@@ -200,7 +213,7 @@ object RecommendationEngine {
                 add(artist)
                 add("$artist songs")
                 if (mood != null) add("$artist $mood songs")
-                if (language.isNotBlank()) add("$language $artist songs")
+                if (!language.isNullOrBlank()) add("$language $artist songs")
             }
             if (artist.isBlank()) {
                 add(listOfNotNull(seed.title, seed.albumName).joinToString(" ").trim())
@@ -219,15 +232,29 @@ object RecommendationEngine {
                 }.getOrDefault(emptyList())
             }
         }.awaitAll().flatten()
+            .filter { !isAiSlop(it.title, it.artist, it.albumName) }
             .filter { SongContentFilter.isAllowed(it) }
             .filterNot { QueueBuilder.isSameRecording(it, seed) }
     }
 
-    private fun languageOf(song: Song): String = when {
-        LanguageTrackFilter.isBengali(song.title, song.artist, song.albumName) -> "bengali"
-        LanguageTrackFilter.isHindi(song.title, song.artist, song.albumName) -> "hindi"
-        else -> ""
+    private fun languageOf(song: Song): String? =
+        LanguageTrackFilter.detectLanguage(song.title, song.artist, song.albumName)
+
+    private fun isAiSlop(title: String, creator: String, details: String? = null): Boolean {
+        val text = "$title $creator ${details.orEmpty()}"
+        return AI_SLOP_PATTERN.containsMatchIn(text) ||
+            UNTRUSTED_UPLOAD_PATTERN.containsMatchIn(text) ||
+            (GENERIC_COVER_FARM_PATTERN.containsMatchIn(creator) &&
+                !VERIFIED_CHANNEL_PATTERN.containsMatchIn(creator)) ||
+            (UNOFFICIAL_REWORK_PATTERN.containsMatchIn(title) &&
+                !VERIFIED_CHANNEL_PATTERN.containsMatchIn("$creator ${details.orEmpty()}"))
     }
+
+    private fun isAiSlop(item: ShelfItem): Boolean =
+        isAiSlop(item.title, item.subtitle, item.browseId)
+
+    private fun isAiSlop(item: BrowseItem): Boolean =
+        isAiSlop(item.title, item.subtitle, item.browseId)
 
     private suspend fun scoreAndRankCandidates(
         candidates: List<Song>,
@@ -538,6 +565,7 @@ object RecommendationEngine {
 
             val filteredItems = rawShelf.items.filter { item ->
                 if (!SongContentFilter.isAllowed(item)) return@filter false
+                if (isAiSlop(item)) return@filter false
                 // Discover, Popular albums and singles, New releases and the
                 // Auto Mix rows all pass through here, so one language rule
                 // covers every generated shelf as well as the remote feed.
@@ -650,11 +678,8 @@ object RecommendationEngine {
         val matchCount = items.count { item ->
             val artistKey = UserTasteEngine.normalizePrimaryArtist(InnertubeParser.artistFromSubtitle(item.subtitle))
             val matchesArtist = artistKey.isNotBlank() && artistKey in userArtistKeys
-            val matchesLang = when {
-                "bengali" in userLanguages -> LanguageTrackFilter.isBengali(item.title, item.subtitle)
-                "hindi" in userLanguages -> LanguageTrackFilter.isHindi(item.title, item.subtitle)
-                else -> false
-            }
+            val matchesLang = LanguageTrackFilter.detectLanguage(item.title, artistKey, item.subtitle)
+                ?.let { it in userLanguages } == true
             matchesArtist || matchesLang
         }
         return matchCount.toDouble() / items.size.toDouble() < 0.30
@@ -663,11 +688,9 @@ object RecommendationEngine {
     /**
      * Whether a Home card belongs to a language the listener actually plays.
      *
-     * Only *known* unplayed regional industries are removed. An unattributed
-     * card is global and stays, and an empty [allowed] set means nothing is
-     * known yet, so nothing is filtered. This is what keeps a Marathi chart out
-     * of Discovery for a listener who has never played one, without hiding the
-     * rest of the catalogue.
+     * Identified languages outside the listener's profile are removed. An
+     * unattributed card is global and stays, and an empty [allowed] set means
+     * nothing is known yet, so nothing is filtered.
      */
     private fun languageAllows(item: ShelfItem, allowed: Set<String>, isHistoryShelf: Boolean): Boolean {
         if (allowed.isEmpty() || isHistoryShelf) return true
@@ -684,6 +707,7 @@ object RecommendationEngine {
         val titleLower = item.title.lowercase(Locale.ROOT).trim()
         val subtitleLower = item.subtitle.lowercase(Locale.ROOT).trim()
         if (titleLower.length <= 2) return true
+        if (isAiSlop(item)) return true
         if (GENERIC_SPAM_PLAYLIST_PATTERNS.any { pattern ->
                 titleLower == pattern ||
                     titleLower.startsWith("$pattern ") ||
@@ -692,11 +716,12 @@ object RecommendationEngine {
         ) {
             return true
         }
-        // Personal low-view UGC playlists often have "Playlist • <random user>" with generic words
+        // Playlist browse ids do not expose a verified flag. Keep only listings
+        // whose byline carries official channel/label metadata.
         if ((browseId.startsWith("VLPL") || browseId.startsWith("PL")) &&
-            subtitleLower.contains("playlist") &&
             !subtitleLower.contains("youtube music") &&
-            !subtitleLower.contains("spotify")
+            !subtitleLower.contains("spotify") &&
+            !VERIFIED_CHANNEL_PATTERN.containsMatchIn(subtitleLower)
         ) {
             return true
         }
@@ -787,7 +812,11 @@ object RecommendationEngine {
         }
 
         val rawCandidates = radioDeferred.awaitAll().flatten()
-            .filter { SongContentFilter.isAllowed(it) && !isRecentlySkipped(it.videoId) }
+            .filter {
+                SongContentFilter.isAllowed(it) &&
+                    !isAiSlop(it.title, it.artist, it.albumName) &&
+                    !isRecentlySkipped(it.videoId)
+            }
         val distinctCandidates = deduplicateSongs(rawCandidates)
         val seedArtistKeys = topArtistNames.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
         val rankedCandidates = scoreAndRankCandidates(distinctCandidates, seedArtistKeys)
@@ -831,6 +860,7 @@ object RecommendationEngine {
                 val sig = UserTasteEngine.trackSignature(song.title, song.artist)
                 val primaryArtist = UserTasteEngine.normalizePrimaryArtist(song.artist)
                 SongContentFilter.isAllowed(song) &&
+                !isAiSlop(song.title, song.artist, song.albumName) &&
                     LanguageTrackFilter.isAllowedFor(allowedLanguages, song.title, song.artist, song.albumName) &&
                     !isRecentlySkipped(song.videoId) &&
                     song.videoId !in knownIds &&
@@ -1009,7 +1039,11 @@ object RecommendationEngine {
                 } else {
                     emptyList()
                 }
-                val songs = deduplicateSongs((artistSongs + fallback).filter { SongContentFilter.isAllowed(it) }).take(25)
+                val songs = deduplicateSongs(
+                    (artistSongs + fallback).filter {
+                        SongContentFilter.isAllowed(it) && !isAiSlop(it.title, it.artist, it.albumName)
+                    },
+                ).take(25)
                 "This Is $artist" to songs
             }
             browseId.startsWith(SMART_RADIO_PREFIX) -> {
@@ -1021,7 +1055,13 @@ object RecommendationEngine {
                 val radioTracks = searchHits.firstOrNull()?.let { seed ->
                     runCatching { YtMusicRepository.radio(seed.videoId).getOrNull().orEmpty() }.getOrDefault(emptyList())
                 }.orEmpty()
-                val songs = deduplicateSongs((radioTracks + searchHits).filter { SongContentFilter.isAllowed(it) }).take(25)
+                val songs = deduplicateSongs(
+                    (radioTracks + searchHits).filter {
+                        SongContentFilter.isAllowed(it) &&
+                            !isAiSlop(it.title, it.artist, it.albumName) &&
+                            UserTasteEngine.isLanguageAllowed(it)
+                    },
+                ).take(25)
                 "$artist Radio" to songs
             }
             browseId.startsWith(SMART_MIX_PREFIX) -> {
@@ -1046,7 +1086,13 @@ object RecommendationEngine {
                 } else {
                     emptyList()
                 }
-                val songs = deduplicateSongs((radioTracks + searchTracks + topSeeds).filter { SongContentFilter.isAllowed(it) }).take(25)
+                val songs = deduplicateSongs(
+                    (radioTracks + searchTracks + topSeeds).filter {
+                        SongContentFilter.isAllowed(it) &&
+                            !isAiSlop(it.title, it.artist, it.albumName) &&
+                            UserTasteEngine.isLanguageAllowed(it)
+                    },
+                ).take(25)
                 val title = when (mixKey) {
                     "top_artist" -> "${topArtists.firstOrNull() ?: "Top Artist"} Mix"
                     "decade_2010s" -> "2010s & Classics Mix"
@@ -1085,7 +1131,11 @@ object RecommendationEngine {
 
         fun tryAddPlayed(song: Song): Boolean {
             val trackId = song.videoId.trim()
-            if (trackId.isBlank() || !SongContentFilter.isAllowed(song) || isRecentlySkipped(trackId)) return false
+            if (trackId.isBlank() ||
+                !SongContentFilter.isAllowed(song) ||
+                isAiSlop(song.title, song.artist, song.albumName) ||
+                isRecentlySkipped(trackId)
+            ) return false
             val signature = UserTasteEngine.trackSignature(song.title, song.artist)
             if (trackId in seenTrackIds || (signature.isNotBlank() && signature in seenSignatures)) {
                 return false
@@ -1282,8 +1332,7 @@ object RecommendationEngine {
      * downloaded music, then — only when the personal pool is too thin — the
      * listener's own artists and languages searched on InnerTube. The result is
      * interleaved by primary artist so no two consecutive rows are the same
-     * singer, and language-filtered so an unplayed regional industry never
-     * enters the mix.
+     * singer, and language-filtered against the listener's profile.
      */
     suspend fun getInstantMixTracks(context: Context): List<Song> = withContext(Dispatchers.IO) {
         val allowed = UserTasteEngine.allowedLanguages()
@@ -1294,6 +1343,7 @@ object RecommendationEngine {
             if (song.videoId.isBlank()) return false
             if (selected.size >= MAX_INSTANT_MIX_TRACKS) return false
             if (!SongContentFilter.isAllowed(song)) return false
+            if (isAiSlop(song.title, song.artist, song.albumName)) return false
             if (!LanguageTrackFilter.isAllowedFor(allowed, song.title, song.artist, song.albumName)) {
                 return false
             }

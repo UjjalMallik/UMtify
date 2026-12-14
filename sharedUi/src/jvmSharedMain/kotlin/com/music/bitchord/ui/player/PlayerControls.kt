@@ -66,7 +66,6 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Speaker
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -136,6 +135,7 @@ import com.music.bitchord.data.model.Song
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -503,7 +503,197 @@ private fun StyledSeekBar(
                     }
                     drawLine(activeColor, Offset(splitX, cy - 7.dp.toPx() * thumbScale), Offset(splitX, cy + 7.dp.toPx() * thumbScale), strokeWidth = 3.2.dp.toPx(), cap = StrokeCap.Round)
                 }
-
+                "SPECTRUM_EQUALIZER" -> {
+                    val bars = 42
+                    val step = size.width / bars
+                    for (i in 0 until bars) {
+                        val x = i * step + step * 0.5f
+                        val envelope = 0.2f + 0.8f * abs(sin(i * 0.61f + phase * 1.35f))
+                        val height = (3.dp.toPx() + envelope * 13.dp.toPx()) *
+                            if (isPlaying && !isDragging) 1f else 0.72f
+                        drawLine(
+                            color = if (x <= splitX) activeColor else trackColor,
+                            start = Offset(x, cy - height / 2f),
+                            end = Offset(x, cy + height / 2f),
+                            strokeWidth = 2.2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    drawLine(
+                        activeColor.copy(alpha = 0.3f),
+                        Offset(splitX, cy - 10.dp.toPx() * thumbScale),
+                        Offset(splitX, cy + 10.dp.toPx() * thumbScale),
+                        strokeWidth = 8.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        activeColor,
+                        Offset(splitX, cy - 9.dp.toPx() * thumbScale),
+                        Offset(splitX, cy + 9.dp.toPx() * thumbScale),
+                        strokeWidth = 2.6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+                "LASER_COMET" -> {
+                    drawLine(
+                        Color.White.copy(alpha = 0.16f),
+                        Offset(0f, cy),
+                        Offset(size.width, cy),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        activeColor.copy(alpha = 0.3f),
+                        Offset(0f, cy),
+                        Offset(splitX, cy),
+                        strokeWidth = 8.dp.toPx() * thumbScale,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        activeColor,
+                        Offset(0f, cy),
+                        Offset(splitX, cy),
+                        strokeWidth = 2.2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color.White, activeColor, activeColor.copy(alpha = 0f)),
+                            center = Offset(splitX, cy),
+                            radius = 11.dp.toPx() * thumbScale,
+                        ),
+                        radius = 11.dp.toPx() * thumbScale,
+                        center = Offset(splitX, cy),
+                    )
+                    drawCircle(Color.White, 2.8.dp.toPx() * thumbScale, Offset(splitX, cy))
+                }
+                "VINYL_GROOVE" -> {
+                    drawLine(trackColor.copy(alpha = 0.6f), Offset(0f, cy), Offset(size.width, cy), strokeWidth = 1.6.dp.toPx())
+                    val tickCount = (size.width / 4.dp.toPx()).toInt().coerceAtLeast(1)
+                    for (i in 0..tickCount) {
+                        val x = size.width * i / tickCount
+                        val major = i % 4 == 0
+                        val tickHeight = if (major) 5.dp.toPx() else 2.5.dp.toPx()
+                        drawLine(
+                            color = if (x <= splitX) activeColor.copy(alpha = if (major) 0.88f else 0.48f) else trackColor,
+                            start = Offset(x, cy - tickHeight / 2f),
+                            end = Offset(x, cy + tickHeight / 2f),
+                            strokeWidth = 0.8.dp.toPx(),
+                        )
+                    }
+                    val diamondRadius = 5.dp.toPx() * thumbScale
+                    val stylus = Path().apply {
+                        moveTo(splitX, cy - diamondRadius)
+                        lineTo(splitX + diamondRadius, cy)
+                        lineTo(splitX, cy + diamondRadius)
+                        lineTo(splitX - diamondRadius, cy)
+                        close()
+                    }
+                    drawPath(stylus, Color.White)
+                    drawCircle(activeColor, 1.5.dp.toPx(), Offset(splitX, cy))
+                }
+                "NEON_ZIGZAG" -> {
+                    val teeth = (size.width / 10.dp.toPx()).toInt().coerceAtLeast(1)
+                    val path = Path().apply {
+                        moveTo(0f, cy)
+                        for (i in 0 until teeth) {
+                            val x0 = splitX * i / teeth
+                            val x1 = splitX * (i + 1) / teeth
+                            lineTo((x0 + x1) / 2f, cy + if (i % 2 == 0) -5.dp.toPx() else 5.dp.toPx())
+                            lineTo(x1, cy)
+                        }
+                    }
+                    drawPath(
+                        path,
+                        color = activeColor.copy(alpha = 0.28f),
+                        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    drawPath(
+                        path,
+                        color = activeColor,
+                        style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    drawLine(trackColor, Offset(splitX, cy), Offset(size.width, cy), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                    drawCircle(activeColor.copy(alpha = 0.35f), 7.dp.toPx() * thumbScale, Offset(splitX, cy))
+                    drawCircle(Color.White, 2.8.dp.toPx() * thumbScale, Offset(splitX, cy))
+                }
+                "ORBITAL_BEADS" -> {
+                    val beads = (size.width / 9.dp.toPx()).toInt().coerceIn(12, 72)
+                    for (i in 0..beads) {
+                        val x = size.width * i / beads
+                        val elapsed = x <= splitX
+                        val pulse = if (elapsed && isPlaying && !isDragging) {
+                            1f + 0.18f * sin(phase * 2f + i * 0.35f)
+                        } else 1f
+                        val radius = if (elapsed) 2.6.dp.toPx() else 1.6.dp.toPx()
+                        if (elapsed) {
+                            drawCircle(
+                                color = activeColor.copy(alpha = 0.2f),
+                                radius = radius * 2.2f * pulse,
+                                center = Offset(x, cy),
+                            )
+                        }
+                        drawCircle(
+                            color = if (elapsed) activeColor else trackColor,
+                            radius = radius * pulse,
+                            center = Offset(x, cy),
+                        )
+                    }
+                    drawCircle(
+                        color = activeColor.copy(alpha = 0.22f),
+                        radius = 9.dp.toPx() * thumbScale,
+                        center = Offset(splitX, cy),
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = 5.dp.toPx() * thumbScale,
+                        center = Offset(splitX, cy),
+                        style = Stroke(width = 1.6.dp.toPx()),
+                    )
+                    drawCircle(activeColor, 1.5.dp.toPx(), Offset(splitX, cy))
+                }
+                "TACTILE_RULER" -> {
+                    val tickCount = (size.width / 5.dp.toPx()).toInt().coerceAtLeast(1)
+                    drawLine(trackColor.copy(alpha = 0.55f), Offset(0f, cy), Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
+                    for (i in 0..tickCount) {
+                        val x = size.width * i / tickCount
+                        val major = i % 5 == 0
+                        val medium = i % 5 == 2
+                        val tickHeight = when {
+                            major -> 10.dp.toPx()
+                            medium -> 7.dp.toPx()
+                            else -> 4.dp.toPx()
+                        }
+                        drawLine(
+                            color = if (x <= splitX) activeColor else trackColor,
+                            start = Offset(x, cy - tickHeight / 2f),
+                            end = Offset(x, cy + tickHeight / 2f),
+                            strokeWidth = if (major) 1.4.dp.toPx() else 0.8.dp.toPx(),
+                        )
+                    }
+                    drawRoundRect(
+                        color = Color.Black.copy(alpha = 0.3f),
+                        topLeft = Offset(splitX - 4.dp.toPx() * thumbScale, cy - 8.dp.toPx() * thumbScale + 1.dp.toPx()),
+                        size = Size(8.dp.toPx() * thumbScale, 16.dp.toPx() * thumbScale),
+                        cornerRadius = CornerRadius(3.dp.toPx()),
+                    )
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            listOf(Color.White, activeColor.copy(alpha = 0.85f), activeColor.copy(alpha = 0.55f)),
+                            startY = cy - 8.dp.toPx() * thumbScale,
+                            endY = cy + 8.dp.toPx() * thumbScale,
+                        ),
+                        topLeft = Offset(splitX - 3.dp.toPx() * thumbScale, cy - 8.dp.toPx() * thumbScale),
+                        size = Size(6.dp.toPx() * thumbScale, 16.dp.toPx() * thumbScale),
+                        cornerRadius = CornerRadius(2.dp.toPx()),
+                    )
+                    drawLine(
+                        Color.White.copy(alpha = 0.8f),
+                        Offset(splitX, cy - 5.dp.toPx() * thumbScale),
+                        Offset(splitX, cy + 5.dp.toPx() * thumbScale),
+                        strokeWidth = 0.7.dp.toPx(),
+                    )
+                }
             }
         }
     }

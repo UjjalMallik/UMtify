@@ -14,6 +14,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -76,6 +78,8 @@ import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.dsd.DsdFilter
 import com.music.bitchord.playback.dsd.DsdFormat
+import com.music.bitchord.playback.audio.TransportType
+import com.music.bitchord.playback.audio.signalPerfection
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
@@ -106,11 +110,9 @@ private val PIPELINE_ICON_TINT = Color.White.copy(alpha = 0.6f)
  *    can carry. [outputExact] is the sink's own verdict on that; see
  *    `PrecisionAudioSink.publishOutputExactness`.
  *
- * This used to be gated behind a Bit-perfect mode that turned the DSP stages
- * off for you. The mode is gone — with every stage already idle the samples
- * were bit-exact without it, so the toggle mostly duplicated the Output
- * precision preference — but the readout is not, because "is it exact right
- * now" is worth answering whether or not there is a switch that forces it.
+ * Bit-Perfect Mode now turns off DSP and transitions when enabled, but the
+ * verdict remains grounded in the live route and negotiated output: a setting
+ * cannot claim bit transparency when Android is mixing or resampling.
  */
 private fun bitExactVerdict(
     dsd: Boolean,
@@ -121,6 +123,7 @@ private fun bitExactVerdict(
     spatialActive: Boolean,
     gainActive: Boolean,
     resamplerPassthrough: Boolean,
+    directTransport: TransportType?,
 ): String = when {
     // Not a fault to fix: there is no DSD output path (native DSD or DoP)
     // here, so the PCM conversion is a deviation every DSD track carries,
@@ -131,7 +134,11 @@ private fun bitExactVerdict(
     spatialActive -> "No — spatial audio"
     gainActive -> "No — gain active"
     !resamplerPassthrough -> "No — resampled"
-    outputExact -> "Yes (Float32 → Float32)"
+    directTransport == null -> "No — Android AudioFlinger Mixer"
+    outputExact -> when {
+        directTransport == TransportType.DIRECT_USB -> "Yes — Direct USB Bit-Perfect"
+        else -> "Yes — Direct AudioTrack Bit-Transparent"
+    }
     else -> "No — ${outputExactDetail ?: "converted downstream"}"
 }
 
@@ -166,6 +173,11 @@ fun AudioPipelineDialog(
     val loudnessNormalization by AppSettings.loudnessNormalization.collectAsStateWithLifecycle()
     val bitPerfectMode by AppSettings.bitPerfectMode.collectAsStateWithLifecycle()
     val studioMasterClarity by AppSettings.studioMasterClarity.collectAsStateWithLifecycle()
+    val skipSilence by AppSettings.skipSilence.collectAsStateWithLifecycle()
+    val smartFade by AppSettings.smartFadeEnabled.collectAsStateWithLifecycle()
+    val crossfadeSeconds by AppSettings.crossfadeSeconds.collectAsStateWithLifecycle()
+    val disableDspOnPhoneSpeaker by AppSettings.disableDspOnPhoneSpeaker.collectAsStateWithLifecycle()
+    val audioSessionId by AppSettings.audioSessionId.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -184,6 +196,17 @@ fun AudioPipelineDialog(
     }
 
     val isSignalActive = isPlaying && !isReducedMotion
+    val speakerBypass = disableDspOnPhoneSpeaker && outputStatus.isBuiltInSpeaker
+    val effectiveDspActive = !bitPerfectMode && !speakerBypass && outputStatus.dspAvailable && (
+        eqEnabled || spatialAudio || surround3d || loudnessNormalization || studioMasterClarity ||
+            skipSilence || smartFade || crossfadeSeconds > 0
+        )
+    val perfection = signalPerfection(
+        source = nerdStats,
+        output = outputStatus,
+        bitPerfectRequested = bitPerfectMode && !speakerBypass,
+        dspActive = effectiveDspActive,
+    )
 
     val flowAlpha by animateFloatAsState(
         targetValue = if (isSignalActive) 1f else 0f,
@@ -238,7 +261,7 @@ fun AudioPipelineDialog(
         modifier = modifier,
         fullHeight = true,
         badgeText = when {
-            !bitPerfectMode && (
+            !bitPerfectMode && !speakerBypass && (
                 loudnessNormalization || eqEnabled || spatialAudio ||
                     surround3d || studioMasterClarity
             ) -> "DSP ACTIVE"
@@ -247,6 +270,7 @@ fun AudioPipelineDialog(
             else -> null
         },
     ) {
+        SignalPerfectionCard(perfection)
         // The signal flow redraws every frame while playing. On its own
         // layer, each frame re-records just these lines rather than every
         // stage row and the frosted card they sit on.
@@ -269,33 +293,58 @@ fun AudioPipelineDialog(
             if (trackTitle != null || trackArtist != null) {
                 PipelineTrackCard(trackTitle.orEmpty(), trackArtist.orEmpty())
             }
-            val sourceName = nerdStats?.sourceName ?: "—"
+            val sourceName = nerdStats?.sourceName?.takeIf { it.isNotBlank() }
+                ?: if (nerdStats?.locationUri?.startsWith("file:", ignoreCase = true) == true ||
+                    nerdStats?.locationUri?.startsWith("content:", ignoreCase = true) == true ||
+                    nerdStats?.locationUri?.startsWith("umtify://local", ignoreCase = true) == true
+                ) "Local File" else "Not reported"
             // DSD is the one source whose own rate is not the rate the
             // rest of the pipeline runs at: DsdExtractor hands the
             // renderer 176.4 kHz PCM, so every stage after this one has
             // to be told that rate instead of the DSD bit rate.
             val dsdRateHz = nerdStats?.takeIf { it.mimeType?.startsWith("audio/dsd") == true }?.sampleRateHz
             val pcmRateHz = if (dsdRateHz != null) DsdFormat.PCM_RATE else nerdStats?.sampleRateHz
-            val codec = NerdStats.codecLabel(nerdStats?.mimeType) ?: nerdStats?.mimeType ?: "—"
+            val codec = NerdStats.codecLabel(nerdStats?.mimeType) ?: "Not reported"
             val format = nerdStats?.container?.let { "$codec ($it)" } ?: codec
             // A lossy codec has no bit depth of its own; the decoder's PCM
             // depth is not the source's, so it is only shown for lossless.
             val bitDepth = if (nerdStats?.isLossless == true) {
-                nerdStats?.bitDepth?.let { "$it-bit" }
-                    ?: nerdStats?.claimed?.bitDepth?.let { "$it-bit" }
-                    ?: "—"
+                nerdStats?.bitDepth?.let { "$it-bit" } ?: "Not reported"
             } else {
-                "—"
+                val decodedDepth = when {
+                    outputStatus.decoderOutputEncoding?.startsWith("Float32") == true -> "32-bit float"
+                    outputStatus.decoderOutputEncoding?.startsWith("24-bit") == true -> "24-bit"
+                    outputStatus.decoderOutputEncoding?.startsWith("32-bit") == true -> "32-bit"
+                    else -> nerdStats?.bitDepth?.let { "$it-bit" } ?: "Not reported"
+                }
+                "$decodedDepth (Decoded)"
             }
-            val sampleRate = nerdStats?.sampleRateHz?.let(::rateText)
-                ?: nerdStats?.claimed?.sampleRateHz?.let(::rateText)
-                ?: "—"
-            val bitrate = nerdStats?.bitrateKbps?.let { "$it kbps" } ?: "—"
-            val pcmDataRate = nerdStats?.pcmDataRateKbps?.let { "$it kbps" } ?: "—"
+            val sampleRate = nerdStats?.sampleRateHz?.let(::rateText) ?: "Not reported"
+            val sourceClaim = buildList {
+                nerdStats?.claimed?.bitDepth?.let { add("$it-bit") }
+                nerdStats?.claimed?.sampleRateHz?.let { add(rateText(it)) }
+            }.takeIf { it.isNotEmpty() }?.joinToString(" / ")
+            val bitrate = nerdStats?.bitrateKbps?.let { "$it kbps" } ?: "Not reported"
+            val decodedDepthForRate = when {
+                outputStatus.decoderOutputEncoding?.startsWith("Float32") == true -> 32
+                outputStatus.decoderOutputEncoding?.startsWith("24-bit") == true -> 24
+                outputStatus.decoderOutputEncoding?.startsWith("32-bit") == true -> 32
+                else -> nerdStats?.bitDepth
+            }
+            val pcmRate = nerdStats?.pcmDataRateKbps ?: run {
+                val rate = nerdStats?.sampleRateHz
+                val channels = nerdStats?.channels
+                if (rate != null && decodedDepthForRate != null && channels != null) {
+                    (rate.toLong() * decodedDepthForRate * channels / 1_000L).toInt()
+                } else {
+                    null
+                }
+            }
+            val pcmDataRate = pcmRate?.let { "$it kbps" } ?: "Not reported"
             val channels = when (nerdStats?.channels) {
                 1 -> stringResource(R.string.mono)
                 2 -> stringResource(R.string.stereo)
-                null -> "—"
+                null -> "Not reported"
                 else -> "${nerdStats?.channels} (Surround)"
             }
 
@@ -312,19 +361,23 @@ fun AudioPipelineDialog(
                 PipelineRow(stringResource(R.string.pipeline_format), format)
                 PipelineRow(stringResource(R.string.pipeline_bit_depth), bitDepth)
                 PipelineRow(stringResource(R.string.pipeline_sample_rate), sampleRate)
+                sourceClaim?.let { PipelineRow("Source Claim (unverified)", it) }
                 PipelineRow(stringResource(R.string.pipeline_bitrate), bitrate)
                 PipelineRow(stringResource(R.string.pipeline_pcm_data_rate), pcmDataRate)
                 PipelineRow(stringResource(R.string.pipeline_channels), channels)
                 nerdStats?.fileSizeBytes?.takeIf { it > 0L }?.let {
                     PipelineRow("File Size", formatFileSize(it))
                 }
-                nerdStats?.locationUri?.takeIf { it.isNotBlank() }?.let { rawUri ->
-                    val displayUri = if (rawUri.startsWith("bitchord://", ignoreCase = true)) {
+                val locationUri = nerdStats?.locationUri?.takeIf { it.isNotBlank() }
+                val displayUri = locationUri?.let { rawUri ->
+                    if (rawUri.startsWith("bitchord://", ignoreCase = true)) {
                         "umtify://" + rawUri.substring("bitchord://".length)
                     } else {
                         rawUri
                     }
-                    PipelineRow("Location", displayUri)
+                } ?: "Not reported"
+                PipelineRow("Location", displayUri)
+                if (locationUri != null) {
                     IconButton(
                         onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -347,7 +400,7 @@ fun AudioPipelineDialog(
             val decoderName = if (dsdRateHz != null) {
                 "DSD to PCM (native FIR decimator)"
             } else {
-                outputStatus.decoderName ?: "—"
+                outputStatus.decoderName ?: "Not reported"
             }
 
             PipelineRule()
@@ -360,10 +413,9 @@ fun AudioPipelineDialog(
                 onStageIconPositioned = onStageIconPositioned,
             ) {
                 PipelineRow(stringResource(R.string.pipeline_decoder_name), decoderName)
-                outputStatus.decoderOutputEncoding?.let {
-                    val withRate = if (dsdRateHz != null) "$it / ${rateText(DsdFormat.PCM_RATE)}" else it
-                    PipelineRow(stringResource(R.string.pipeline_format), withRate)
-                }
+                val decoderFormat = outputStatus.decoderOutputEncoding ?: "Not reported"
+                val withRate = if (dsdRateHz != null) "$decoderFormat / ${rateText(DsdFormat.PCM_RATE)}" else decoderFormat
+                PipelineRow(stringResource(R.string.pipeline_format), withRate)
             }
 
             // 3. Resampler Stage
@@ -377,23 +429,23 @@ fun AudioPipelineDialog(
             val ioRateText = if (inRate != null && outRate != null) {
                 "${rateText(inRate)} → ${rateText(outRate)}"
             } else if (inRate != null) {
-                "${rateText(inRate)} → —"
+                "${rateText(inRate)} → Not reported"
             } else if (outRate != null) {
-                "— → ${rateText(outRate)}"
+                "Not reported → ${rateText(outRate)}"
             } else {
-                "—"
+                "Not reported"
             }
             val resamplerType = when {
                 dsdRateHz != null ->
                     "FIR decimation ×${dsdRateHz / DsdFormat.PCM_RATE}, ${DsdFormat.tapsFor(dsdRateHz)} taps"
-                inRate == null || outRate == null -> "—"
+                inRate == null || outRate == null -> "Not reported (rate unavailable)"
                 isPassthrough -> "None"
                 else -> "Resampler"
             }
-            val cutoffText = if (dsdRateHz != null) rateText(DsdFilter.CUTOFF_HZ) else "—"
+            val cutoffText = if (dsdRateHz != null) rateText(DsdFilter.CUTOFF_HZ) else "Not applicable"
             val qualityText = when {
                 dsdRateHz != null -> "DSD to PCM, full band below the cutoff"
-                inRate == null || outRate == null -> "—"
+                inRate == null || outRate == null -> "Not reported (rate unavailable)"
                 isPassthrough -> "Passthrough"
                 else -> "Resampled"
             }
@@ -416,7 +468,7 @@ fun AudioPipelineDialog(
             // 4. DSP Stage
             val pcmFormat = outputStatus.dspFormat
             val dspRate = outputStatus.actualSampleRateHz ?: pcmRateHz
-            val dspRateText = dspRate?.let(::rateText) ?: "—"
+            val dspRateText = dspRate?.let(::rateText) ?: "Not reported"
             val eqPresetText = if (eqEnabled) {
                 eqPreset.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
             } else {
@@ -437,17 +489,18 @@ fun AudioPipelineDialog(
                     val ms = (frames * 1000L) / rate
                     "2x (${ms}ms, $frames frames)"
                 } else {
-                    "—"
+                    "Not reported"
                 }
-            } ?: "—"
+            } ?: "Not reported"
 
             // Loudness reads before the rest of the DSP stage because
             // that is the order the samples meet them in — see
             // [DspChain] on why the level correction goes first.
             val loudnessGainText = when {
+                speakerBypass -> "Temporarily bypassed on phone speaker"
                 bitPerfectMode -> "Bypassed (0.0 dB)"
                 !loudnessNormalization -> stringResource(R.string.off)
-                outputStatus.loudnessGainDb == null -> "—"
+                outputStatus.loudnessGainDb == null -> "Not reported for this track"
                 else -> stringResource(
                     R.string.loudness_gain_db,
                     "%+.1f".format(Locale.ROOT, outputStatus.loudnessGainDb),
@@ -455,7 +508,7 @@ fun AudioPipelineDialog(
             }
             val loudnessMeasuredText = outputStatus.loudnessLufs?.let {
                 stringResource(R.string.loudness_lufs, "%+.1f".format(Locale.ROOT, it))
-            } ?: "—"
+            } ?: "Not reported"
 
             PipelineRule()
             PipelineSection(
@@ -468,10 +521,19 @@ fun AudioPipelineDialog(
             ) {
                 PipelineRow(stringResource(R.string.pipeline_pcm_format), pcmFormat)
                 PipelineRow(stringResource(R.string.pipeline_sample_rate), dspRateText)
+                PipelineRow(
+                    "Runtime DSP",
+                    when {
+                        speakerBypass -> "Bypassed on built-in speaker; saved preferences retained"
+                        bitPerfectMode -> "Bit-Perfect bypass active"
+                        effectiveDspActive -> "Active"
+                        else -> "Idle",
+                    },
+                )
                 PipelineRow(stringResource(R.string.pipeline_loudness_gain), loudnessGainText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_measured), loudnessMeasuredText)
-                PipelineRow(stringResource(R.string.pipeline_eq_preset), if (bitPerfectMode) "Bypassed" else if (studioMasterClarity) "Studio Master Clarity (Active)" else eqPresetText)
-                PipelineRow(stringResource(R.string.pipeline_stereo_expand), if (bitPerfectMode) "Bypassed" else stereoExpandText)
+                PipelineRow(stringResource(R.string.pipeline_eq_preset), if (bitPerfectMode || speakerBypass) "Bypassed" else if (studioMasterClarity) "Studio Master Clarity (Active)" else eqPresetText)
+                PipelineRow(stringResource(R.string.pipeline_stereo_expand), if (bitPerfectMode || speakerBypass) "Bypassed" else stereoExpandText)
                 PipelineRow(stringResource(R.string.pipeline_buffers), buffersText)
                 PipelineRow(stringResource(R.string.pipeline_output_api), outputStatus.sink.ifBlank { "AAudio" })
                 // The verdict, rather than the settings. Names whichever
@@ -485,12 +547,18 @@ fun AudioPipelineDialog(
                         dsd = dsdRateHz != null,
                         outputExact = outputStatus.outputExact,
                         outputExactDetail = outputStatus.outputExactDetail,
-                        loudnessActive = !bitPerfectMode && loudnessNormalization && outputStatus.loudnessGainDb != null,
-                        eqActive = !bitPerfectMode && (eqEnabled || studioMasterClarity),
-                        spatialActive = !bitPerfectMode && (spatialAudio || surround3d),
-                        gainActive = !bitPerfectMode && loudnessNormalization &&
+                        loudnessActive = effectiveDspActive && loudnessNormalization &&
+                            outputStatus.loudnessGainDb != null,
+                        eqActive = effectiveDspActive && (eqEnabled || studioMasterClarity),
+                        spatialActive = effectiveDspActive && (spatialAudio || surround3d),
+                        gainActive = effectiveDspActive && loudnessNormalization &&
                             outputStatus.loudnessGainDb != null,
                         resamplerPassthrough = isPassthrough,
+                        directTransport = when {
+                            outputStatus.transportType == TransportType.DIRECT_USB -> TransportType.DIRECT_USB
+                            outputStatus.directPlaybackActual -> outputStatus.transportType
+                            else -> null
+                        },
                     ),
                 )
             }
@@ -510,15 +578,23 @@ fun AudioPipelineDialog(
                     "$audioTrackEncoding / ${rateText(audioTrackRate)}"
                 audioTrackEncoding != null -> audioTrackEncoding
                 audioTrackRate != null -> rateText(audioTrackRate)
-                else -> "—"
+                else -> "Not reported"
             }
             // What the track itself is, independent of how it is delivered.
             val sourceFormatText = buildString {
                 val depth = nerdStats?.bitDepth
-                    ?: nerdStats?.claimed?.bitDepth
                 val sourceRate = dsdRateHz ?: nerdStats?.sampleRateHz
-                    ?: nerdStats?.claimed?.sampleRateHz
                 if (depth != null) append("$depth-bit")
+                else if (nerdStats?.isLossless != true) {
+                    append(
+                        when {
+                            outputStatus.decoderOutputEncoding?.startsWith("Float32") == true -> "32-bit float (Decoded)"
+                            outputStatus.decoderOutputEncoding?.startsWith("24-bit") == true -> "24-bit (Decoded)"
+                            outputStatus.decoderOutputEncoding?.startsWith("32-bit") == true -> "32-bit (Decoded)"
+                            else -> "16-bit (Decoded)"
+                        },
+                    )
+                }
                 if (sourceRate != null) {
                     if (isNotEmpty()) append(" / ")
                     append(rateText(sourceRate))
@@ -536,7 +612,19 @@ fun AudioPipelineDialog(
                 onStageIconPositioned = onStageIconPositioned,
             ) {
                 PipelineRow(stringResource(R.string.pipeline_device_name), deviceName)
-                PipelineRow("Route", outputStatus.routeKind.name)
+                PipelineRow(
+                    "Route",
+                    when (outputStatus.routeKind) {
+                        com.music.bitchord.playback.AudioRouting.Kind.USB -> "USB Audio"
+                        com.music.bitchord.playback.AudioRouting.Kind.BLUETOOTH ->
+                            outputStatus.bluetoothProfile ?: "Bluetooth"
+                        com.music.bitchord.playback.AudioRouting.Kind.WIRED -> "Wired Audio"
+                        com.music.bitchord.playback.AudioRouting.Kind.PHONE ->
+                            if (outputStatus.isBuiltInSpeaker) "Built-in Speaker" else "Phone Route"
+                        com.music.bitchord.playback.AudioRouting.Kind.HDMI -> "HDMI Audio"
+                        com.music.bitchord.playback.AudioRouting.Kind.OTHER -> "Other Output"
+                    },
+                )
                 PipelineRow("Transport", outputStatus.transportType.label)
                 val hiFiModeText = when {
                     outputStatus.directPlaybackActual &&
@@ -568,7 +656,9 @@ fun AudioPipelineDialog(
                 // "format" claim: what the track itself is, what the hardware
                 // can accept, and what Android is actually delivering now.
                 PipelineRow("Source Format", sourceFormatText)
-                PipelineRow("Active Output", audioTrackText)
+                PipelineRow("Active AudioTrack", audioTrackText)
+                PipelineRow("Audio Session ID", if (audioSessionId > 0) audioSessionId.toString() else "Not reported")
+                outputStatus.bufferSize?.let { PipelineRow("Buffer Size", "$it bytes") }
 
                 // Hardware DAC Capability — only facts Android actually
                 // reports. A DAC that advertises nothing shows "Not reported"
@@ -602,6 +692,24 @@ fun AudioPipelineDialog(
                             "Source Format is the track. Active Output is the format being " +
                             "delivered right now — they can differ when the system mixer resamples.",
                     )
+                } else {
+                    val depths = outputStatus.encodings.mapNotNull { encoding ->
+                        when (encoding) {
+                            AudioFormat.ENCODING_PCM_16BIT -> 16
+                            AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
+                            AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
+                            else -> null
+                        }
+                    }.distinct().sorted()
+                    val rates = outputStatus.sampleRatesHz.filter { it > 0 }.distinct().sorted()
+                    val capability = buildString {
+                        if (depths.isNotEmpty()) append(depths.joinToString("/") { "$it-bit" })
+                        if (rates.isNotEmpty()) {
+                            if (isNotEmpty()) append(" · ")
+                            append("up to ${rateText(rates.last())}")
+                        }
+                    }.ifEmpty { "Not reported by Android" }
+                    PipelineRow("Hardware Capability", capability)
                 }
 
                 val mixerText = when {
@@ -649,6 +757,58 @@ fun AudioPipelineDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SignalPerfectionCard(score: com.music.bitchord.playback.audio.SignalPerfection) {
+    val animatedScore by animateFloatAsState(
+        targetValue = score.percentage.toFloat(),
+        animationSpec = tween(420),
+        label = "signalPerfection",
+    )
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .background(
+                Brush.linearGradient(listOf(Color(0xFF17362F), Color(0xFF17242C), Color(0xFF242331))),
+                shape,
+            )
+            .border(1.dp, Color(0xFF79D9B3).copy(alpha = 0.3f), shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Text(
+            "SIGNAL PERFECTION",
+            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
+            color = Color.White.copy(alpha = 0.72f),
+        )
+        Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 4.dp)) {
+            Text(
+                "${animatedScore.toInt()}%",
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.W700),
+                color = Color(0xFF9CF0CA),
+            )
+            Text(
+                score.descriptor,
+                modifier = Modifier.padding(start = 10.dp, bottom = 5.dp),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W700),
+                color = Color.White,
+            )
+        }
+        Text(
+            score.breakdown,
+            modifier = Modifier.padding(top = 5.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.White.copy(alpha = 0.76f),
+        )
+        Text(
+            "Estimated from reported source, output format, rate, processing and route; not a standardized measurement.",
+            modifier = Modifier.padding(top = 5.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.56f),
+        )
     }
 }
 

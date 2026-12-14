@@ -1,6 +1,5 @@
 package com.music.bitchord.playback
 
-import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -48,7 +47,6 @@ import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -58,8 +56,6 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
-import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -170,7 +166,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1177,11 +1172,21 @@ class PlaybackService : MediaLibraryService() {
             val song = exoPlayer.currentMediaItem?.toSong()
             val durationMs = exoPlayer.duration.takeIf { it > 0 }
 
-            // The listening record has to be told a pause happened, not merely
-            // stop being told about play: its sampler measures the gap between
-            // ticks, and an unclosed one across a pause is an afternoon on the
-            // lock screen arriving as an afternoon of listening.
-            if (!isPlaying) ListeningRecorder.onStopped()
+            if (isPlaying && song != null) {
+                ListeningRecorder.onStarted(song, durationMs ?: 0L)
+            }
+
+            // Preserve accumulated listening across pauses and buffering, but
+            // anchor the next sampler tick so the gap cannot count as audio.
+            if (!isPlaying) {
+                if (exoPlayer.playbackState == Player.STATE_IDLE ||
+                    exoPlayer.playbackState == Player.STATE_ENDED
+                ) {
+                    ListeningRecorder.onStopped()
+                } else {
+                    ListeningRecorder.onPaused()
+                }
+            }
 
             // ListenBrainz: "now playing" on play/resume too, not just on
             // transition — a track started from idle or resumed from pause
@@ -4325,6 +4330,9 @@ class PlaybackService : MediaLibraryService() {
         ListeningRecorder.onStopped()
         val newSong = mediaItem?.toSong()
         val durationMs = exoPlayer.duration.takeIf { it > 0 }
+        if (newSong != null && exoPlayer.isPlaying) {
+            ListeningRecorder.onStarted(newSong, durationMs ?: 0L)
+        }
 
         // ListenBrainz: submit finished for old song, playing_now for new song.
         // The finished listen only counts when the track actually ended —
@@ -7853,7 +7861,7 @@ class PlaybackService : MediaLibraryService() {
         if (device == null) return
         val supported = UsbDacManager.querySupportedMixerFormats(manager, device)
         if (supported.isEmpty()) return
-        val bitPerfect = AppSettings.bitPerfectMode.value
+        val bitPerfect = isBitPerfectEffective()
         // `supported` is sorted highest-rate/highest-depth first, so the first
         // entry that satisfies the constraints is the best honest choice.
         val preferred = supported.firstOrNull {
@@ -8115,7 +8123,7 @@ class PlaybackService : MediaLibraryService() {
      * whenever a custom processor or route requires one.
      */
     private fun shouldEnableOffload(): Boolean {
-        if (AppSettings.bitPerfectMode.value) return false
+        if (isBitPerfectEffective()) return false
         if (AppSettings.equalizerEnabled.value) return false
         if (AppSettings.spatialAudio.value || AppSettings.surround3d.value) return false
         if (AppSettings.loudnessNormalization.value) return false
@@ -8124,6 +8132,11 @@ class PlaybackService : MediaLibraryService() {
         if (AppSettings.crossfadeSeconds.value > 0) return false
         return AppSettings.playbackSpeed.value == 1f
     }
+
+    private fun isBitPerfectEffective(): Boolean =
+        AppSettings.bitPerfectMode.value &&
+            !(AppSettings.disableDspOnPhoneSpeaker.value &&
+                AudioOutputStatus.current.value.isBuiltInSpeaker)
 
     /** Runs [body] against both players, in whichever roles they currently hold. */
     private inline fun eachPlayer(body: (ExoPlayer) -> Unit) {
@@ -8209,8 +8222,11 @@ class PlaybackService : MediaLibraryService() {
             AppSettings.preferUsbDac.drop(1).collect { requestOutputReconfiguration() }
         }
         scope.launch {
+            AppSettings.disableDspOnPhoneSpeaker.drop(1).collect { requestOutputReconfiguration() }
+        }
+        scope.launch {
             AppSettings.bitPerfectMode.drop(1).collect { bitPerfect ->
-                if (bitPerfect) {
+                if (bitPerfect && isBitPerfectEffective()) {
                     UsbDacManager.requestPermissionIfNeeded(this@PlaybackService)
                     com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
                     eachPlayer { it.setPlaybackSpeed(1.0f) }
@@ -8235,7 +8251,7 @@ class PlaybackService : MediaLibraryService() {
             // tempo halfway through a blend. The controller re-reads the setting
             // when it restores the rate, so the change still lands.
             AppSettings.playbackSpeed.collect { speed ->
-                if (AppSettings.bitPerfectMode.value) {
+                if (isBitPerfectEffective()) {
                     eachPlayer { it.setPlaybackSpeed(1.0f) }
                     requestOutputReconfiguration()
                     return@collect
@@ -8321,6 +8337,7 @@ class PlaybackService : MediaLibraryService() {
                 AppSettings.equalizerToneY,
                 AppSettings.equalizerFocused,
                 AppSettings.equalizerBalance,
+                AppSettings.equalizerPreampDb,
                 AppSettings.equalizerBands,
             ) { }.collect {
                 applyEqualizer()
@@ -8358,8 +8375,9 @@ class PlaybackService : MediaLibraryService() {
             EqualizerMode.MANUAL -> manualCurve(AppSettings.equalizerBands.value)
         }
         val balance = AppSettings.equalizerBalance.value
-        equalizerProcessorA.setTuning(enabled, curve, balance)
-        equalizerProcessorB.setTuning(enabled, curve, balance)
+        val preampDb = AppSettings.equalizerPreampDb.value
+        equalizerProcessorA.setTuning(enabled, curve, balance, preampDb)
+        equalizerProcessorB.setTuning(enabled, curve, balance, preampDb)
     }
 
     /**
@@ -8380,7 +8398,8 @@ class PlaybackService : MediaLibraryService() {
         val atmosFallback = activeTrackIsDolbyAtmos &&
             !DeviceCodecs.playsDolbyAtmos &&
             AppSettings.dolbyAtmos.value
-        val enabled = ((AppSettings.spatialAudio.value || AppSettings.surround3d.value) && !activeTrackIsDolbyAtmos) || atmosFallback
+        val enabled = ((AppSettings.spatialAudio.value && !AppSettings.surround3d.value) &&
+            !activeTrackIsDolbyAtmos) || atmosFallback
         spatialAudioProcessorA.enabled = enabled
         spatialAudioProcessorB.enabled = enabled
     }

@@ -204,6 +204,13 @@ data class Song(
     )
 }
 
+/** A track in the Library's all-time most-played chart. */
+data class MostPlayedSong(
+    val song: Song,
+    val playCount: Int,
+    val lastPlayedAt: Long,
+)
+
 /**
  * Artwork at a given pixel size.
  *

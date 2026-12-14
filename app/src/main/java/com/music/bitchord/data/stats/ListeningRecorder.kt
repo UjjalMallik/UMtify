@@ -1,15 +1,14 @@
 package com.music.bitchord.data.stats
 
+import android.os.SystemClock
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.durationMillis
-import com.music.bitchord.data.model.QueueTier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.min
 
 /**
  * Turns the player's ticking into the numbers [ListeningStats] keeps.
@@ -31,16 +30,14 @@ import kotlin.math.min
  * lock screen from arriving as an hour of listening on the first tick after
  * resume.
  *
- * The cost is that the few seconds before the first tick of each track are not
- * counted. That is a systematic undercount of at most one sample interval per
- * track, and it is the right way to be wrong: every alternative overcounts, and
- * a Replay that flatters is worth less than one that is a little shy.
+ * The service anchors each audible segment at playback start, pause and
+ * transition boundaries, so the first and final partial sample intervals count
+ * without including the time spent paused or buffering.
  *
  * ## Minutes and plays are different questions
  *
- * Minutes accumulate continuously. A *play* is counted once, when enough of the
- * track has gone by to call it listened to — the same half-or-four-minutes rule
- * the scrobbler uses, so the two never disagree about what a play is.
+ * Minutes accumulate continuously. A *play* is counted once after thirty
+ * audible seconds, or after the full runtime for a shorter track.
  */
 object ListeningRecorder {
 
@@ -51,7 +48,6 @@ object ListeningRecorder {
     private var playedThisTrack: Long = 0L
     private var playCounted = false
     private var recorded30s = false
-    private var recentRecorded = false
     private var samplesSinceFlush = 0
 
     /**
@@ -63,46 +59,63 @@ object ListeningRecorder {
      */
     @Synchronized
     fun onSample(song: Song, durationMs: Long) {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         if (song.videoId != currentId) {
-            // A new track anchors the clock and contributes nothing yet — see
-            // the class note on undercounting.
-            currentId = song.videoId
-            currentSong = song
-            currentDurationMs = durationMs.takeIf { it > 0L } ?: song.durationMillis()
+            closeActiveSegment(now)
+            if (currentId != null) finishCurrent()
+            beginTrack(song, durationMs, now)
+            return
+        }
+        if (lastSampleAt == 0L) {
             lastSampleAt = now
-            playedThisTrack = 0L
-            playCounted = false
-            recorded30s = false
-            recentRecorded = false
             return
         }
         val step = (now - lastSampleAt).coerceIn(0L, MAX_STEP_MS)
         lastSampleAt = now
         if (step <= 0L) return
-        playedThisTrack += step
+        recordStep(song, durationMs, step)
 
-        if (durationMs > 0L) currentDurationMs = durationMs
-
-        // A Recents entry is earned after three seconds of audible playback.
-        // Duration is deliberately not part of the test: a live stream or a row
-        // with no runtime still has a "last played" moment.
-        if (playedThisTrack >= RECENT_FLOOR_MS && !recentRecorded) {
-            recentRecorded = true
-            RecentPlays.markPlayed(enriched(song))
+        if (++samplesSinceFlush >= FLUSH_EVERY) {
+            samplesSinceFlush = 0
+            ListeningStats.flush()
         }
+    }
 
+    @Synchronized
+    fun onStarted(song: Song, durationMs: Long) {
+        if (song.videoId.isBlank()) return
+        val now = SystemClock.elapsedRealtime()
+        if (song.videoId != currentId) {
+            closeActiveSegment(now)
+            if (currentId != null) finishCurrent()
+            beginTrack(song, durationMs, now)
+        } else {
+            currentSong = song
+            if (durationMs > 0L) currentDurationMs = durationMs
+            lastSampleAt = now
+        }
+    }
+
+    private fun beginTrack(song: Song, durationMs: Long, now: Long) {
+        currentId = song.videoId
+        currentSong = song
+        currentDurationMs = durationMs.takeIf { it > 0L } ?: song.durationMillis()
+        lastSampleAt = now
+        playedThisTrack = 0L
+        playCounted = false
+        recorded30s = false
+    }
+
+    private fun recordStep(song: Song, durationMs: Long, step: Long) {
+        playedThisTrack += step
+        if (durationMs > 0L) currentDurationMs = durationMs
         if (playedThisTrack >= 30_000L && !recorded30s) {
             recorded30s = true
             com.music.bitchord.playback.smart.RecommendationEngine.record30SecondPlay(enriched(song))
         }
 
-        val length = durationMs.takeIf { it > 0 } ?: song.durationMillis()
-        val threshold = if (length > 0) {
-            min(length / 2, PLAY_CEILING_MS).coerceAtLeast(PLAY_FLOOR_MS)
-        } else {
-            PLAY_FLOOR_MS
-        }
+        val length = currentDurationMs.takeIf { it > 0 } ?: song.durationMillis()
+        val threshold = playQualificationThresholdMs(length)
         val counts = !playCounted && playedThisTrack >= threshold
         if (counts) {
             playCounted = true
@@ -112,22 +125,37 @@ object ListeningRecorder {
         }
 
         ListeningStats.record(enriched(song), step, counts)
+    }
 
-        if (++samplesSinceFlush >= FLUSH_EVERY) {
-            samplesSinceFlush = 0
-            ListeningStats.flush()
-        }
+    /** Pause or buffering: retain this track's accumulated audible time. */
+    @Synchronized
+    fun onPaused() {
+        closeActiveSegment(SystemClock.elapsedRealtime())
+        ListeningStats.flush()
     }
 
     /**
-     * Playback stopped, paused, or moved on.
+     * Playback stopped or moved on.
      *
-     * Forgetting the current track is what makes the *next* tick anchor rather
-     * than contribute: without it, a player paused for an afternoon would hand
-     * [MAX_STEP_MS] of listening to whatever was on screen when it resumed.
+     * Forgetting the current track is what makes the *next* track start from
+     * zero rather than carrying this session's listening into it.
      */
     @Synchronized
     fun onStopped() {
+        closeActiveSegment(SystemClock.elapsedRealtime())
+        finishCurrent()
+        currentId = null
+        currentSong = null
+        currentDurationMs = 0L
+        lastSampleAt = 0L
+        playedThisTrack = 0L
+        playCounted = false
+        recorded30s = false
+        samplesSinceFlush = 0
+        ListeningStats.flush()
+    }
+
+    private fun finishCurrent() {
         currentSong?.let { song ->
             val duration = currentDurationMs.takeIf { it > 0L } ?: song.durationMillis()
             UserTasteEngine.recordListening(
@@ -140,15 +168,13 @@ object ListeningRecorder {
         if (playedThisTrack in 1..19_999L && currentId != null) {
             com.music.bitchord.playback.smart.RecommendationEngine.recordSkip(currentId!!)
         }
-        currentId = null
-        currentSong = null
-        currentDurationMs = 0L
-        playedThisTrack = 0L
-        playCounted = false
-        recorded30s = false
-        recentRecorded = false
-        samplesSinceFlush = 0
-        ListeningStats.flush()
+    }
+
+    private fun closeActiveSegment(now: Long) {
+        if (lastSampleAt == 0L) return
+        val step = (now - lastSampleAt).coerceIn(0L, MAX_STEP_MS)
+        lastSampleAt = 0L
+        if (step > 0L) currentSong?.let { recordStep(it, currentDurationMs, step) }
     }
 
     // ── Filling in what the queue didn't carry ──────────────────────────────
@@ -219,18 +245,12 @@ object ListeningRecorder {
      */
     private const val MAX_STEP_MS = 8_000L
 
-    /** Three audible seconds put the track in the local Recents shelf. */
-    private const val RECENT_FLOOR_MS = 3_000L
-
-    /** Under half a minute is not a listen, however it ended. */
-    private const val PLAY_FLOOR_MS = 30_000L
-
-    /** Past four minutes, half a track is more listening than anyone disputes. */
-    private const val PLAY_CEILING_MS = 4 * 60 * 1000L
-
     /** Six ticks — about half a minute of listening between disk writes. */
     private const val FLUSH_EVERY = 6
 
     /** What a YouTube video id looks like, and nothing else this app plays does. */
     private const val YOUTUBE_ID_LENGTH = 11
 }
+
+internal fun playQualificationThresholdMs(durationMs: Long): Long =
+    if (durationMs in 1L..29_999L) durationMs else 30_000L

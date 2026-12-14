@@ -198,7 +198,7 @@ class LoudnessProcessor {
 
     companion object {
         /** Just under full scale, so float and 16-bit outputs round the same way. */
-        private const val LIMIT = 0.985f
+        private const val LIMIT = 0.9660509f
 
         /** Never let a trim request take more than 6 dB off a track. */
         private const val MIN_TRIM = 0.5f

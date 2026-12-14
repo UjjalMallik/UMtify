@@ -43,10 +43,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.padding
@@ -61,7 +59,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.automirrored.rounded.Notes
@@ -77,7 +74,6 @@ import androidx.compose.material.icons.rounded.Brightness4
 import androidx.compose.material.icons.rounded.Cached
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import com.music.bitchord.ui.components.longPressMenuClickable
@@ -89,16 +85,9 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Gradient
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Repeat
@@ -106,7 +95,6 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MusicOff
 import androidx.compose.material.icons.rounded.MotionPhotosOff
 import androidx.compose.material.icons.rounded.Extension
@@ -117,7 +105,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.SmartDisplay
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material.icons.rounded.TextFields
@@ -177,17 +164,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import com.music.bitchord.AppIcon
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
@@ -200,6 +180,7 @@ import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.ui.performance.resolvePerformanceRefreshRate
 import com.music.bitchord.ui.performance.supportedPerformanceRefreshRates
 import com.music.bitchord.data.model.Account
+import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.listentogether.ListenTogether
@@ -215,7 +196,6 @@ import com.music.bitchord.data.settings.DownloadQuality
 import com.music.bitchord.data.settings.ThemeMode
 import com.music.bitchord.data.stats.Backup
 import com.music.bitchord.playback.AudioCache
-import com.music.bitchord.ui.player.PlayerColorVariant
 import com.music.bitchord.ui.player.PlayerInterfaceStyle
 import com.music.bitchord.ui.player.fullBleedArtworkAvailable
 import kotlinx.coroutines.Dispatchers
@@ -237,6 +217,7 @@ import java.util.Locale
 fun SettingsScreen(
     /** The window's width, for the gates that depend on it. */
     windowWidth: Dp,
+    previewSong: Song?,
     signedIn: Boolean,
     account: Account?,
     onSignIn: () -> Unit,
@@ -308,6 +289,7 @@ fun SettingsScreen(
     val bitPerfectMode by AppSettings.bitPerfectMode.collectAsStateWithLifecycle()
     val loudnessNormalization by AppSettings.loudnessNormalization.collectAsStateWithLifecycle()
     val loudnessOffOnSpeaker by AppSettings.loudnessOffOnSpeaker.collectAsStateWithLifecycle()
+    val disableDspOnPhoneSpeaker by AppSettings.disableDspOnPhoneSpeaker.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
     val playingFormat by NerdStats.current.collectAsStateWithLifecycle()
     val playingDolbyAtmos = playingFormat?.isDolbyAtmos == true
@@ -740,6 +722,11 @@ fun SettingsScreen(
                     checked = bitPerfectMode,
                     onCheckedChange = AppSettings::setBitPerfectMode,
                     badge = "Zero-DSP".takeIf { bitPerfectMode },
+                    subtitle = if (bitPerfectMode) {
+                        "Bypassing all DSP for bit-transparent output"
+                    } else {
+                        "Automatically disables DSP and transitions"
+                    },
                 )
             }
             val loudnessTitle = stringResource(R.string.loudness_normalization)
@@ -771,6 +758,14 @@ fun SettingsScreen(
                     title = loudnessSpeakerTitle,
                     checked = loudnessOffOnSpeaker,
                     onCheckedChange = AppSettings::setLoudnessOffOnSpeaker,
+                )
+            }
+            row("Disable DSP on Phone Speaker", "speaker", "dsp", "bypass") {
+                SettingsSubRow(
+                    title = "Disable DSP on Phone Speaker",
+                    checked = disableDspOnPhoneSpeaker,
+                    onCheckedChange = AppSettings::setDisableDspOnPhoneSpeaker,
+                    subtitle = "Temporarily bypass processing on the built-in speaker; settings return on other routes",
                 )
             }
             // Automix decides its own length from each pair of tracks —
@@ -1186,7 +1181,11 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Rounded.Palette,
                     title = "Player Interface",
-                    subtitle = "${playerInterfaceStyle.displayName} · ${playerColorVariant.displayName}",
+                    subtitle = if (playerInterfaceStyle == PlayerInterfaceStyle.UMTIFY_DEFAULT) {
+                        "${playerInterfaceStyle.displayName} · Colors off"
+                    } else {
+                        "${playerInterfaceStyle.displayName} · ${playerColorVariant.displayName}"
+                    },
                     onClick = { showPlayerInterfaceDialog = true },
                 )
             }
@@ -2330,191 +2329,18 @@ fun SettingsScreen(
     }
 
     if (showPlayerInterfaceDialog) {
-        var pendingInterface by remember { mutableStateOf(playerInterfaceStyle) }
-        var pendingColor by remember { mutableStateOf(playerColorVariant) }
-        AlertDialog(
-            onDismissRequest = { showPlayerInterfaceDialog = false },
-            title = {
-                Text(
-                    text = "Player Interface & Colors",
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = "Player Style",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 310.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        PlayerInterfaceStyle.entries.chunked(2).forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                pair.forEach { style ->
-                                    val isSelected = pendingInterface == style
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(
-                                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                            )
-                                            .border(
-                                                width = if (isSelected) 2.dp else 1.dp,
-                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-                                                shape = RoundedCornerShape(16.dp),
-                                            )
-                                            .clickable { pendingInterface = style }
-                                            .padding(10.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(60.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(pendingColor.previewSecondary),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            val accent = pendingColor.previewPrimary
-                                            when (style) {
-                                                PlayerInterfaceStyle.UMTIFY_DEFAULT -> {
-                                                    Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(accent.copy(alpha = 0.85f)))
-                                                }
-                                                PlayerInterfaceStyle.ARCH_DROP -> {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .height(40.dp)
-                                                            .align(Alignment.TopCenter)
-                                                            .clip(RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp))
-                                                            .background(accent.copy(alpha = 0.35f)),
-                                                        contentAlignment = Alignment.BottomCenter,
-                                                    ) {
-                                                        Box(Modifier.padding(bottom = 4.dp).size(20.dp).clip(CircleShape).background(accent))
-                                                    }
-                                                }
-                                                PlayerInterfaceStyle.EDITORIAL_GLASS -> {
-                                                    Column(Modifier.fillMaxSize()) {
-                                                        Box(Modifier.fillMaxWidth().weight(1f).background(accent.copy(alpha = 0.75f)))
-                                                        Box(Modifier.fillMaxWidth().weight(1f).background(Color.White.copy(alpha = 0.16f)))
-                                                    }
-                                                }
-                                                PlayerInterfaceStyle.CASSETTE_DECK -> {
-                                                    Box(Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)).border(1.5.dp, accent, RoundedCornerShape(6.dp)).background(accent.copy(alpha = 0.25f)))
-                                                }
-                                                PlayerInterfaceStyle.PHANTOM_TURNTABLE -> {
-                                                    Box(Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.8f)).border(1.5.dp, accent, CircleShape), contentAlignment = Alignment.Center) {
-                                                        Box(Modifier.size(16.dp).clip(CircleShape).background(accent))
-                                                    }
-                                                }
-                                                PlayerInterfaceStyle.SYNTH_VINYL -> {
-                                                    Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xFF0E1016)).border(2.5.dp, accent, CircleShape), contentAlignment = Alignment.Center) {
-                                                        Box(Modifier.size(20.dp).clip(CircleShape).background(accent.copy(alpha = 0.85f)))
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        Text(
-                                            text = style.displayName,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                if (pair.size == 1) {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = "Color Theme · ${pendingColor.displayName}",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        PlayerColorVariant.entries.forEach { variant ->
-                            val isSelected = pendingColor == variant
-                            Column(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { pendingColor = variant }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(variant.previewSecondary, variant.previewPrimary),
-                                            ),
-                                        )
-                                        .border(
-                                            width = if (isSelected) 2.5.dp else 1.dp,
-                                            color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.25f),
-                                            shape = CircleShape,
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (isSelected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = variant.displayName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
+        PlayerInterfaceLivePreviewSheet(
+            selectedStyle = playerInterfaceStyle,
+            selectedColor = playerColorVariant,
+            previewSong = previewSong,
+            seekbarStyle = seekbarStyle,
+            onDismiss = { showPlayerInterfaceDialog = false },
+            onApply = { style, color ->
+                AppSettings.setPlayerInterfaceStyle(style)
+                if (style != PlayerInterfaceStyle.UMTIFY_DEFAULT) {
+                    AppSettings.setPlayerColorVariant(color)
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        AppSettings.setPlayerInterfaceStyle(pendingInterface)
-                        AppSettings.setPlayerColorVariant(pendingColor)
-                        showPlayerInterfaceDialog = false
-                    },
-                ) {
-                    Text("Apply")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPlayerInterfaceDialog = false }) {
-                    Text("Cancel")
-                }
+                showPlayerInterfaceDialog = false
             },
         )
     }
@@ -2669,7 +2495,83 @@ fun SettingsScreen(
                                                     }
                                                     drawCircle(primary, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
                                                 }
-
+                                                com.music.bitchord.data.settings.SeekbarStyle.SPECTRUM_EQUALIZER -> {
+                                                    val bars = 24
+                                                    val step = size.width / bars
+                                                    for (i in 0 until bars) {
+                                                        val x = i * step + step / 2f
+                                                        val h = (4f + kotlin.math.abs(kotlin.math.sin(i * 0.8f)) * 13f).dp.toPx()
+                                                        drawLine(
+                                                            if (x <= splitX) primary else track,
+                                                            androidx.compose.ui.geometry.Offset(x, cy - h / 2f),
+                                                            androidx.compose.ui.geometry.Offset(x, cy + h / 2f),
+                                                            strokeWidth = 2.dp.toPx(),
+                                                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                                        )
+                                                    }
+                                                    drawLine(primary.copy(alpha = 0.35f), androidx.compose.ui.geometry.Offset(splitX, cy - 9.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, cy + 9.dp.toPx()), strokeWidth = 6.dp.toPx())
+                                                    drawLine(primary, androidx.compose.ui.geometry.Offset(splitX, cy - 8.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, cy + 8.dp.toPx()), strokeWidth = 2.dp.toPx())
+                                                }
+                                                com.music.bitchord.data.settings.SeekbarStyle.LASER_COMET -> {
+                                                    drawLine(track.copy(alpha = 0.6f), androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 2.dp.toPx())
+                                                    drawLine(primary.copy(alpha = 0.3f), androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(splitX, cy), strokeWidth = 7.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                                    drawLine(primary, androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(splitX, cy), strokeWidth = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                                    drawCircle(primary.copy(alpha = 0.35f), 7.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, cy))
+                                                    drawCircle(Color.White, 2.5.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, cy))
+                                                }
+                                                com.music.bitchord.data.settings.SeekbarStyle.VINYL_GROOVE -> {
+                                                    drawLine(track, androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
+                                                    val ticks = 36
+                                                    for (i in 0..ticks) {
+                                                        val x = size.width * i / ticks
+                                                        val h = if (i % 4 == 0) 6.dp.toPx() else 3.dp.toPx()
+                                                        drawLine(if (x <= splitX) primary else track, androidx.compose.ui.geometry.Offset(x, cy - h / 2f), androidx.compose.ui.geometry.Offset(x, cy + h / 2f), strokeWidth = 0.8.dp.toPx())
+                                                    }
+                                                    val r = 4.dp.toPx()
+                                                    val stylus = androidx.compose.ui.graphics.Path().apply {
+                                                        moveTo(splitX, cy - r)
+                                                        lineTo(splitX + r, cy)
+                                                        lineTo(splitX, cy + r)
+                                                        lineTo(splitX - r, cy)
+                                                        close()
+                                                    }
+                                                    drawPath(stylus, Color.White)
+                                                }
+                                                com.music.bitchord.data.settings.SeekbarStyle.NEON_ZIGZAG -> {
+                                                    val path = androidx.compose.ui.graphics.Path().apply {
+                                                        moveTo(0f, cy)
+                                                        repeat(12) { i ->
+                                                            val x = splitX * (i + 1) / 12f
+                                                            lineTo(x - splitX / 24f, cy + if (i % 2 == 0) -5.dp.toPx() else 5.dp.toPx())
+                                                            lineTo(x, cy)
+                                                        }
+                                                    }
+                                                    drawPath(path, primary.copy(alpha = 0.3f), style = androidx.compose.ui.graphics.drawscope.Stroke(6.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                                                    drawPath(path, primary, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                                                    drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
+                                                    drawCircle(primary, 4.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, cy))
+                                                }
+                                                com.music.bitchord.data.settings.SeekbarStyle.ORBITAL_BEADS -> {
+                                                    val beads = 28
+                                                    for (i in 0..beads) {
+                                                        val x = size.width * i / beads
+                                                        val elapsed = x <= splitX
+                                                        val r = if (elapsed) 2.5.dp.toPx() else 1.4.dp.toPx()
+                                                        drawCircle(if (elapsed) primary else track, r, androidx.compose.ui.geometry.Offset(x, cy))
+                                                    }
+                                                    drawCircle(primary.copy(alpha = 0.24f), 7.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, cy))
+                                                    drawCircle(Color.White, 4.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, cy), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
+                                                }
+                                                com.music.bitchord.data.settings.SeekbarStyle.TACTILE_RULER -> {
+                                                    drawLine(track.copy(alpha = 0.65f), androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
+                                                    val ticks = 32
+                                                    for (i in 0..ticks) {
+                                                        val x = size.width * i / ticks
+                                                        val h = if (i % 4 == 0) 9.dp.toPx() else 4.dp.toPx()
+                                                        drawLine(if (x <= splitX) primary else track, androidx.compose.ui.geometry.Offset(x, cy - h / 2f), androidx.compose.ui.geometry.Offset(x, cy + h / 2f), strokeWidth = if (i % 4 == 0) 1.3.dp.toPx() else 0.8.dp.toPx())
+                                                    }
+                                                    drawRoundRect(Color.White, topLeft = androidx.compose.ui.geometry.Offset(splitX - 2.dp.toPx(), cy - 8.dp.toPx()), size = androidx.compose.ui.geometry.Size(4.dp.toPx(), 16.dp.toPx()), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
+                                                }
 
                                             }
                                         }

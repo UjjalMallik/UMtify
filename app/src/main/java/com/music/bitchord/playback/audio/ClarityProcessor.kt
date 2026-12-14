@@ -270,16 +270,15 @@ class ClarityProcessor : FloatAudioProcessor {
     }
 
     /**
-     * Gentle tanh safety soft-clipper above [LIMITER_CEILING] (0.985) so peaks
-     * never hard-clip or crackle even at 100% volume.
+     * Smoothly approaches [LIMITER_CEILING] (−0.3 dBFS) so peaks never hard-clip.
      */
     private fun softClip(x: Double): Double {
         val ax = abs(x)
-        if (ax <= LIMITER_CEILING) return x
+        if (ax <= LIMITER_THRESHOLD) return x
         val sign = if (x >= 0.0) 1.0 else -1.0
-        val excess = ax - LIMITER_CEILING
-        val headroom = 1.0 - LIMITER_CEILING
-        return sign * (LIMITER_CEILING + headroom * tanh(excess / headroom))
+        val headroom = LIMITER_CEILING - LIMITER_THRESHOLD
+        val excess = ax - LIMITER_THRESHOLD
+        return sign * (LIMITER_THRESHOLD + headroom * tanh(excess / headroom))
     }
 
     private fun rebuildFilters() {
@@ -387,6 +386,6 @@ class ClarityProcessor : FloatAudioProcessor {
     private companion object {
         val HEADROOM_GAIN = 10.0.pow(2.2 / 20.0)
         const val LIMITER_THRESHOLD = 0.91
-        const val LIMITER_CEILING = 0.985
+        const val LIMITER_CEILING = 0.9660509
     }
 }

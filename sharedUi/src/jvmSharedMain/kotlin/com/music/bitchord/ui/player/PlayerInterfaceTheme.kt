@@ -28,7 +28,11 @@ enum class PlayerInterfaceStyle(
     EDITORIAL_GLASS("Editorial Glass", ActionDockStyle.GLASS_RIBBON),
     CASSETTE_DECK("Cassette Deck", ActionDockStyle.DECK_SEGMENTED),
     PHANTOM_TURNTABLE("Phantom Turntable", ActionDockStyle.SCULPTED_NEUMORPHIC),
-    SYNTH_VINYL("Synth Vinyl", ActionDockStyle.GLASS_RIBBON);
+    SYNTH_VINYL("Synth Vinyl", ActionDockStyle.GLASS_RIBBON),
+    HALO_ARCH("Halo Arch", ActionDockStyle.GLASS_RIBBON),
+    CHRONO_PILLAR("Chrono Pillar", ActionDockStyle.SOFT_CAPSULE_PILL),
+    ORBIT_GROOVE("Orbit Groove", ActionDockStyle.SCULPTED_NEUMORPHIC),
+    MASTER_TURNTABLE("Master Turntable", ActionDockStyle.DECK_SEGMENTED);
 
     companion object {
         fun fromName(name: String?): PlayerInterfaceStyle = when (name) {
@@ -48,7 +52,7 @@ enum class PlayerColorVariant(
     OBSIDIAN_DARK("Dark", Color(0xFFF2F4F8), Color(0xFF000000)),
     OLIVE_MOSS("Olive", Color(0xFFDFC79A), Color(0xFF262F24)),
     TERRACOTTA_BRONZE("Terracotta", Color(0xFFF3CFA0), Color(0xFF7A462B)),
-    OCEAN_SLATE("Ocean Slate", Color(0xFF8ADCE6), Color(0xFF25444D)),
+    OCEAN_SLATE("Ocean", Color(0xFF8ADCE6), Color(0xFF25444D)),
     MIDNIGHT_INDIGO("Midnight", Color(0xFF9AB2FF), Color(0xFF171F3A)),
     BURGUNDY_VELVET("Velvet", Color(0xFFF2A8BE), Color(0xFF441A28)),
     ESPRESSO_GOLD("Espresso", Color(0xFFE5BC7A), Color(0xFF2E221B)),

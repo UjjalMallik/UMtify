@@ -161,6 +161,12 @@ enum class SeekbarStyle(val displayName: String) {
     NEON_DASH("Segmented Dash"),
     HEARTBEAT_MONITOR("Heartbeat Monitor"),
     LIQUID_CAPSULE("Minimal Capsule"),
+    SPECTRUM_EQUALIZER("Spectrum Equalizer"),
+    LASER_COMET("Laser Comet"),
+    VINYL_GROOVE("Vinyl Groove"),
+    NEON_ZIGZAG("Neon Zigzag"),
+    ORBITAL_BEADS("Orbital Beads"),
+    TACTILE_RULER("Tactile Ruler"),
 }
 
 object AppSettings {
@@ -309,6 +315,8 @@ object AppSettings {
 
     /** Bypass all software DSP, EQ, ReplayGain, and mixer resampling when possible. */
     val bitPerfectMode = MutableStateFlow(false)
+    /** Preserve the selected DSP settings while bypassing them on the built-in speaker route. */
+    val disableDspOnPhoneSpeaker = MutableStateFlow(true)
 
     /**
      * Level every track to the same loudness, using YouTube's own
@@ -406,6 +414,9 @@ object AppSettings {
     /** Left/right trim, -1 hard left to +1 hard right. Applies to both tabs. */
     val equalizerBalance = MutableStateFlow(0f)
 
+    /** User headroom trim, applied after the EQ curve's automatic anti-clip attenuation. */
+    val equalizerPreampDb = MutableStateFlow(0f)
+
     /** The manual tab's seven gains, in decibels, low to high. */
     val equalizerBands = MutableStateFlow(EqualizerPreset.FLAT.bands)
 
@@ -417,6 +428,8 @@ object AppSettings {
      * makes the row say that preset's name again instead of "Custom" forever.
      */
     val equalizerPreset = MutableStateFlow(EqualizerPreset.FLAT)
+    /** One locally saved custom curve, independent of the built-in presets. */
+    val savedEqualizerPreset = MutableStateFlow<List<Float>?>(null)
 
     val playbackSpeed = MutableStateFlow(1.0f)
     val themeMode = MutableStateFlow(ThemeMode.DARK)
@@ -1021,6 +1034,7 @@ object AppSettings {
         }.getOrDefault(OutputPcmMode.FLOAT_32)
         preferUsbDac.value = prefs.getBoolean(KEY_PREFER_USB_DAC, true)
         bitPerfectMode.value = prefs.getBoolean(KEY_BIT_PERFECT_MODE, false)
+        disableDspOnPhoneSpeaker.value = prefs.getBoolean(KEY_DISABLE_DSP_ON_PHONE_SPEAKER, true)
         loudnessNormalization.value = prefs.getBoolean(KEY_LOUDNESS_NORMALIZATION, false)
         loudnessOffOnSpeaker.value = prefs.getBoolean(KEY_LOUDNESS_OFF_ON_SPEAKER, true)
         dolbyAtmos.value = prefs.getBoolean(KEY_DOLBY_ATMOS, true)
@@ -1055,8 +1069,48 @@ object AppSettings {
         equalizerToneY.value = prefs.getInt(KEY_EQ_TONE_Y, 0).coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS)
         equalizerFocused.value = prefs.getBoolean(KEY_EQ_FOCUSED, false)
         equalizerBalance.value = prefs.getFloat(KEY_EQ_BALANCE, 0f).coerceIn(-1f, 1f)
+        equalizerPreampDb.value = prefs.getFloat(KEY_EQ_PREAMP_DB, 0f).coerceIn(-12f, 12f)
         equalizerBands.value = readEqualizerBands()
         equalizerPreset.value = EqualizerPreset.matching(equalizerBands.value)
+        savedEqualizerPreset.value = readSavedEqualizerPreset()
+        if (bitPerfectMode.value) {
+            equalizerEnabled.value = false
+            studioMasterClarity.value = false
+            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
+            spatialAudio.value = false
+            surround3d.value = false
+            dolbyAtmos.value = false
+            loudnessNormalization.value = false
+            skipSilence.value = false
+            crossfadeSeconds.value = 0
+            smartFadeEnabled.value = false
+            prefs.edit()
+                .putBoolean(KEY_EQ_ENABLED, false)
+                .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
+                .putBoolean(KEY_SPATIAL_AUDIO, false)
+                .putBoolean(KEY_SURROUND_3D, false)
+                .putBoolean(KEY_DOLBY_ATMOS, false)
+                .putBoolean(KEY_LOUDNESS_NORMALIZATION, false)
+                .putBoolean(KEY_SKIP_SILENCE, false)
+                .putInt(KEY_CROSSFADE, 0)
+                .putBoolean(KEY_SMART_FADE, false)
+                .apply()
+        } else if (dolbyAtmos.value && (spatialAudio.value || surround3d.value)) {
+            spatialAudio.value = false
+            surround3d.value = false
+            prefs.edit()
+                .putBoolean(KEY_SPATIAL_AUDIO, false)
+                .putBoolean(KEY_SURROUND_3D, false)
+                .apply()
+        } else if (spatialAudio.value != surround3d.value) {
+            val spatialEnabled = spatialAudio.value || surround3d.value
+            spatialAudio.value = spatialEnabled
+            surround3d.value = spatialEnabled
+            prefs.edit()
+                .putBoolean(KEY_SPATIAL_AUDIO, spatialEnabled)
+                .putBoolean(KEY_SURROUND_3D, spatialEnabled)
+                .apply()
+        }
         playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
         allowLightTheme.value = prefs.getBoolean(KEY_ALLOW_LIGHT_THEME, false)
         showTimeOfDayMixes.value = prefs.getBoolean(KEY_SHOW_TIME_OF_DAY_MIXES, true)
@@ -1436,13 +1490,30 @@ object AppSettings {
     }
 
     fun setCrossfadeSeconds(value: Int) {
-        crossfadeSeconds.value = value
-        prefs.edit().putInt(KEY_CROSSFADE, value).apply()
+        val normalized = value.coerceAtLeast(0)
+        if (normalized > 0) {
+            disableBitPerfectForProcessing()
+            smartFadeEnabled.value = false
+        }
+        crossfadeSeconds.value = normalized
+        prefs.edit()
+            .putInt(KEY_CROSSFADE, normalized)
+            .putBoolean(KEY_SMART_FADE, smartFadeEnabled.value)
+            .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
+            .apply()
     }
 
     fun setSmartFadeEnabled(value: Boolean) {
+        if (value) {
+            disableBitPerfectForProcessing()
+            crossfadeSeconds.value = 0
+        }
         smartFadeEnabled.value = value
-        prefs.edit().putBoolean(KEY_SMART_FADE, value).apply()
+        prefs.edit()
+            .putBoolean(KEY_SMART_FADE, value)
+            .putInt(KEY_CROSSFADE, crossfadeSeconds.value)
+            .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
+            .apply()
     }
 
     fun setAutomixPerformanceMode(value: AutomixPerformanceMode) {
@@ -1451,96 +1522,74 @@ object AppSettings {
     }
 
     fun setSkipSilence(value: Boolean) {
+        if (value) disableBitPerfectForProcessing()
         skipSilence.value = value
-        prefs.edit().putBoolean(KEY_SKIP_SILENCE, value).apply()
+        prefs.edit()
+            .putBoolean(KEY_SKIP_SILENCE, value)
+            .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
+            .apply()
+    }
+
+    private fun disableBitPerfectForProcessing() {
+        if (!bitPerfectMode.value) return
+        bitPerfectMode.value = false
+        prefs.edit().putBoolean(KEY_BIT_PERFECT_MODE, false).apply()
     }
 
     fun setDolbyAtmos(value: Boolean) {
-        if (value && studioMasterClarity.value) {
-            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
-            studioMasterClarity.value = false
-            prefs.edit()
-                .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
-                .putBoolean("clarity_snapshot_active", false)
-                .apply()
+        if (value) {
+            disableBitPerfectForProcessing()
+            spatialAudio.value = false
+            surround3d.value = false
         }
         dolbyAtmos.value = value
-        prefs.edit().putBoolean(KEY_DOLBY_ATMOS, value).apply()
+        prefs.edit()
+            .putBoolean(KEY_DOLBY_ATMOS, value)
+            .putBoolean(KEY_SPATIAL_AUDIO, spatialAudio.value)
+            .putBoolean(KEY_SURROUND_3D, surround3d.value)
+            .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
+            .apply()
     }
 
     fun setSpatialAudio(value: Boolean) {
-        if (value && studioMasterClarity.value) {
-            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
-            studioMasterClarity.value = false
-            prefs.edit()
-                .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
-                .putBoolean("clarity_snapshot_active", false)
-                .apply()
+        if (value) {
+            disableBitPerfectForProcessing()
+            dolbyAtmos.value = false
         }
         spatialAudio.value = value
-        prefs.edit().putBoolean(KEY_SPATIAL_AUDIO, value).apply()
+        surround3d.value = value
+        prefs.edit()
+            .putBoolean(KEY_SPATIAL_AUDIO, value)
+            .putBoolean(KEY_SURROUND_3D, value)
+            .putBoolean(KEY_DOLBY_ATMOS, dolbyAtmos.value)
+            .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
+            .apply()
     }
 
     fun setStudioMasterClarity(value: Boolean) {
-        if (value) {
-            val prevAtmos = dolbyAtmos.value
-            val prevSpatial = spatialAudio.value
-            val prevLoudness = loudnessNormalization.value
-            val prevSkip = skipSilence.value
-            val prevEq = equalizerEnabled.value
-            prefs.edit()
-                .putBoolean("clarity_snapshot_active", true)
-                .putBoolean("clarity_snap_dolby_atmos", prevAtmos)
-                .putBoolean("clarity_snap_spatial_audio", prevSpatial)
-                .putBoolean("clarity_snap_loudness_norm", prevLoudness)
-                .putBoolean("clarity_snap_skip_silence", prevSkip)
-                .putBoolean("clarity_snap_eq_enabled", prevEq)
-                .putBoolean(KEY_DOLBY_ATMOS, false)
-                .putBoolean(KEY_SPATIAL_AUDIO, false)
-                .putBoolean(KEY_LOUDNESS_NORMALIZATION, false)
-                .putBoolean(KEY_SKIP_SILENCE, false)
-                .putBoolean(KEY_EQ_ENABLED, false)
-                .putBoolean(KEY_BIT_PERFECT_MODE, false)
-                .putBoolean(KEY_STUDIO_MASTER_CLARITY, true)
-                .apply()
-            bitPerfectMode.value = false
-            dolbyAtmos.value = false
-            spatialAudio.value = false
-            loudnessNormalization.value = false
-            skipSilence.value = false
-            equalizerEnabled.value = false
-            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = true
-            studioMasterClarity.value = true
-        } else {
-            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
-            studioMasterClarity.value = false
-            val editor = prefs.edit().putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
-            if (prefs.getBoolean("clarity_snapshot_active", false)) {
-                val restoreAtmos = prefs.getBoolean("clarity_snap_dolby_atmos", false)
-                val restoreSpatial = prefs.getBoolean("clarity_snap_spatial_audio", false)
-                val restoreLoudness = prefs.getBoolean("clarity_snap_loudness_norm", false)
-                val restoreSkip = prefs.getBoolean("clarity_snap_skip_silence", false)
-                val restoreEq = prefs.getBoolean("clarity_snap_eq_enabled", false)
-                editor
-                    .putBoolean("clarity_snapshot_active", false)
-                    .putBoolean(KEY_DOLBY_ATMOS, restoreAtmos)
-                    .putBoolean(KEY_SPATIAL_AUDIO, restoreSpatial)
-                    .putBoolean(KEY_LOUDNESS_NORMALIZATION, restoreLoudness)
-                    .putBoolean(KEY_SKIP_SILENCE, restoreSkip)
-                    .putBoolean(KEY_EQ_ENABLED, restoreEq)
-                dolbyAtmos.value = restoreAtmos
-                spatialAudio.value = restoreSpatial
-                loudnessNormalization.value = restoreLoudness
-                skipSilence.value = restoreSkip
-                equalizerEnabled.value = restoreEq
-            }
-            editor.apply()
-        }
+        if (value) disableBitPerfectForProcessing()
+        com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = value
+        studioMasterClarity.value = value
+        prefs.edit()
+            .putBoolean(KEY_STUDIO_MASTER_CLARITY, value)
+            .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
+            .putBoolean("clarity_snapshot_active", false)
+            .apply()
     }
 
     fun setSurround3d(value: Boolean) {
+        if (value) {
+            disableBitPerfectForProcessing()
+            dolbyAtmos.value = false
+        }
         surround3d.value = value
-        prefs.edit().putBoolean(KEY_SURROUND_3D, value).apply()
+        spatialAudio.value = value
+        prefs.edit()
+            .putBoolean(KEY_SURROUND_3D, value)
+            .putBoolean(KEY_SPATIAL_AUDIO, value)
+            .putBoolean(KEY_DOLBY_ATMOS, dolbyAtmos.value)
+            .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
+            .apply()
     }
 
     fun setSurround3dStrength(value: Int) {
@@ -1550,16 +1599,12 @@ object AppSettings {
     }
 
     fun setEqualizerEnabled(value: Boolean) {
-        if (value && studioMasterClarity.value) {
-            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
-            studioMasterClarity.value = false
-            prefs.edit()
-                .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
-                .putBoolean("clarity_snapshot_active", false)
-                .apply()
-        }
+        if (value) disableBitPerfectForProcessing()
         equalizerEnabled.value = value
-        prefs.edit().putBoolean(KEY_EQ_ENABLED, value).apply()
+        prefs.edit()
+            .putBoolean(KEY_EQ_ENABLED, value)
+            .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
+            .apply()
     }
 
     fun setEqualizerMode(value: EqualizerMode) {
@@ -1587,6 +1632,30 @@ object AppSettings {
         prefs.edit().putFloat(KEY_EQ_BALANCE, clamped).apply()
     }
 
+    fun setEqualizerPreampDb(value: Float) {
+        val clamped = value.coerceIn(-12f, 12f)
+        if (clamped != 0f) disableBitPerfectForProcessing()
+        equalizerPreampDb.value = clamped
+        prefs.edit()
+            .putFloat(KEY_EQ_PREAMP_DB, clamped)
+            .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
+            .apply()
+    }
+
+    fun saveEqualizerCustomPreset() {
+        val bands = equalizerBands.value.toList()
+        savedEqualizerPreset.value = bands
+        prefs.edit().putString(KEY_EQ_CUSTOM_BANDS, bands.joinToString(",")).apply()
+    }
+
+    fun applySavedEqualizerPreset() {
+        savedEqualizerPreset.value?.let {
+            equalizerMode.value = EqualizerMode.MANUAL
+            setEqualizerBands(it)
+            prefs.edit().putString(KEY_EQ_MODE, EqualizerMode.MANUAL.name).apply()
+        }
+    }
+
     /**
      * Writes the manual tab's seven gains, and renames the preset row to suit.
      *
@@ -1606,7 +1675,9 @@ object AppSettings {
     /** Applies a preset's curve. [EqualizerPreset.CUSTOM] carries none, so it does nothing. */
     fun setEqualizerPreset(preset: EqualizerPreset) {
         if (preset == EqualizerPreset.CUSTOM) return
+        equalizerMode.value = EqualizerMode.MANUAL
         setEqualizerBands(preset.bands)
+        prefs.edit().putString(KEY_EQ_MODE, EqualizerMode.MANUAL.name).apply()
     }
 
     private fun readEqualizerBands(): List<Float> {
@@ -1619,6 +1690,15 @@ object AppSettings {
         return List(EqLayout.MANUAL_COUNT) {
             stored.getOrElse(it) { 0f }.coerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB)
         }
+    }
+
+    private fun readSavedEqualizerPreset(): List<Float>? {
+        val stored = prefs.getString(KEY_EQ_CUSTOM_BANDS, null)
+            ?.split(",")
+            ?.mapNotNull { it.trim().toFloatOrNull() }
+            ?: return null
+        if (stored.size != EqLayout.MANUAL_COUNT) return null
+        return stored.map { it.coerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB) }
     }
 
     fun setPlaybackSpeed(value: Float) {
@@ -2305,13 +2385,37 @@ object AppSettings {
     }
 
     fun setBitPerfectMode(value: Boolean) {
-        if (value && studioMasterClarity.value) {
-            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
+        if (value) {
+            equalizerEnabled.value = false
             studioMasterClarity.value = false
-            prefs.edit().putBoolean(KEY_STUDIO_MASTER_CLARITY, false).apply()
+            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
+            spatialAudio.value = false
+            surround3d.value = false
+            dolbyAtmos.value = false
+            loudnessNormalization.value = false
+            skipSilence.value = false
+            crossfadeSeconds.value = 0
+            smartFadeEnabled.value = false
         }
         bitPerfectMode.value = value
-        prefs.edit().putBoolean(KEY_BIT_PERFECT_MODE, value).apply()
+        prefs.edit()
+            .putBoolean(KEY_BIT_PERFECT_MODE, value)
+            .putBoolean(KEY_EQ_ENABLED, equalizerEnabled.value)
+            .putBoolean(KEY_STUDIO_MASTER_CLARITY, studioMasterClarity.value)
+            .putBoolean(KEY_SPATIAL_AUDIO, spatialAudio.value)
+            .putBoolean(KEY_SURROUND_3D, surround3d.value)
+            .putBoolean(KEY_DOLBY_ATMOS, dolbyAtmos.value)
+            .putBoolean(KEY_LOUDNESS_NORMALIZATION, loudnessNormalization.value)
+            .putBoolean(KEY_SKIP_SILENCE, skipSilence.value)
+            .putInt(KEY_CROSSFADE, crossfadeSeconds.value)
+            .putBoolean(KEY_SMART_FADE, smartFadeEnabled.value)
+            .putBoolean("clarity_snapshot_active", false)
+            .apply()
+    }
+
+    fun setDisableDspOnPhoneSpeaker(value: Boolean) {
+        disableDspOnPhoneSpeaker.value = value
+        prefs.edit().putBoolean(KEY_DISABLE_DSP_ON_PHONE_SPEAKER, value).apply()
     }
 
     fun setLoudnessOffOnSpeaker(value: Boolean) {
@@ -2320,16 +2424,12 @@ object AppSettings {
     }
 
     fun setLoudnessNormalization(value: Boolean) {
-        if (value && studioMasterClarity.value) {
-            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
-            studioMasterClarity.value = false
-            prefs.edit()
-                .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
-                .putBoolean("clarity_snapshot_active", false)
-                .apply()
-        }
+        if (value) disableBitPerfectForProcessing()
         loudnessNormalization.value = value
-        prefs.edit().putBoolean(KEY_LOUDNESS_NORMALIZATION, value).apply()
+        prefs.edit()
+            .putBoolean(KEY_LOUDNESS_NORMALIZATION, value)
+            .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
+            .apply()
     }
 
     fun setExportDownloads(value: Boolean) {
@@ -2965,7 +3065,10 @@ object AppSettings {
     private const val KEY_EQ_TONE_Y = "equalizer_tone_y"
     private const val KEY_EQ_FOCUSED = "equalizer_focused"
     private const val KEY_EQ_BALANCE = "equalizer_balance"
+    private const val KEY_EQ_PREAMP_DB = "equalizer_preamp_db"
     private const val KEY_EQ_BANDS = "equalizer_bands"
+    private const val KEY_EQ_CUSTOM_BANDS = "equalizer_custom_bands"
+    private const val KEY_DISABLE_DSP_ON_PHONE_SPEAKER = "disable_dsp_on_phone_speaker"
     private const val KEY_SPEED = "playback_speed"
     private const val KEY_THEME = "theme_mode"
     private const val KEY_AMOLED_BLACK = "amoled_black"

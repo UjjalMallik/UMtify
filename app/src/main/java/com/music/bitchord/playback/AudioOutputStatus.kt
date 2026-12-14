@@ -48,6 +48,7 @@ object AudioOutputStatus {
          * which is what let the two disagree.
          */
         val activeDeviceId: Int? = null,
+        val isBuiltInSpeaker: Boolean = false,
         val sampleRatesHz: IntArray = IntArray(0),
         val encodings: IntArray = IntArray(0),
         val isUsb: Boolean = false,
@@ -125,6 +126,7 @@ object AudioOutputStatus {
                 requestedPcmMode == other.requestedPcmMode &&
                 deviceName == other.deviceName &&
                 activeDeviceId == other.activeDeviceId &&
+                isBuiltInSpeaker == other.isBuiltInSpeaker &&
                 sampleRatesHz.contentEquals(other.sampleRatesHz) &&
                 encodings.contentEquals(other.encodings) &&
                 isUsb == other.isUsb &&
@@ -166,6 +168,7 @@ object AudioOutputStatus {
             result = 31 * result + requestedPcmMode.hashCode()
             result = 31 * result + deviceName.hashCode()
             result = 31 * result + (activeDeviceId ?: 0)
+            result = 31 * result + isBuiltInSpeaker.hashCode()
             result = 31 * result + sampleRatesHz.contentHashCode()
             result = 31 * result + encodings.contentHashCode()
             result = 31 * result + isUsb.hashCode()
@@ -288,6 +291,7 @@ object AudioOutputStatus {
             requestedPcmMode = requestedPcmMode,
             deviceName = device?.productName?.toString()?.ifBlank { null } ?: "System default",
             activeDeviceId = device?.id,
+            isBuiltInSpeaker = device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
             sampleRatesHz = device?.sampleRates ?: IntArray(0),
             encodings = device?.encodings ?: IntArray(0),
             isUsb = isUsbDevice,

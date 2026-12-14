@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.MostPlayedSong
 import com.music.bitchord.download.Downloads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -114,6 +115,9 @@ object ListeningStats {
     private val _summaryFlow = MutableStateFlow<ReplaySummary?>(null)
     val summaryFlow: StateFlow<ReplaySummary?> = _summaryFlow.asStateFlow()
 
+    private val _mostPlayedFlow = MutableStateFlow<List<MostPlayedSong>>(emptyList())
+    val mostPlayedFlow: StateFlow<List<MostPlayedSong>> = _mostPlayedFlow.asStateFlow()
+
     private lateinit var appContext: Context
 
     fun init(context: Context) {
@@ -128,6 +132,7 @@ object ListeningStats {
             runCatching {
                 val prewarmed = summary(ReplayPeriod.THIS_YEAR)
                 _summaryFlow.value = prewarmed
+                _mostPlayedFlow.value = mostPlayedSongs()
             }
         }
     }
@@ -236,8 +241,8 @@ object ListeningStats {
      * [countsAsPlay] separates the two things a listener means by "played". The
      * minutes are what actually came out of the speaker and are added on every
      * sample; a *play* is a whole listen and is counted once, by whoever is
-     * watching the track rather than here — see [ListeningRecorder], which holds
-     * the same threshold the scrobbler uses.
+     * watching the track rather than here — see [ListeningRecorder], which
+     * qualifies 30 seconds of playback or the full runtime of a shorter track.
      */
     fun record(song: Song, playedMs: Long, countsAsPlay: Boolean) {
         if (!ready) return
@@ -354,6 +359,9 @@ object ListeningStats {
             bucket.days[day] = (bucket.days[day] ?: 0L) + playedMs
             dirty = true
         }
+        if (countsAsPlay) {
+            writer.launch { _mostPlayedFlow.value = mostPlayedSongs() }
+        }
     }
 
     /**
@@ -452,6 +460,7 @@ object ListeningStats {
             if (period == ReplayPeriod.THIS_YEAR && _summaryFlow.value == null) {
                 _summaryFlow.value = it.summary
             }
+
             return@withContext it.summary
         }
 
@@ -477,6 +486,23 @@ object ListeningStats {
                 _summaryFlow.value = it
             }
         }
+    }
+
+    /**
+     * The persisted Library chart: only qualified tracks with at least two
+     * plays, ordered by count and then the most recent listen.
+     */
+    suspend fun mostPlayedSongs(limit: Int = MOST_PLAYED_LIMIT): List<MostPlayedSong> {
+        if (limit <= 0) return emptyList()
+        return summary(ReplayPeriod.ALL_TIME).songs.asSequence()
+            .filter { it.plays >= MOST_PLAYED_MIN_PLAYS }
+            .sortedWith(
+                compareByDescending<RankedSong> { it.plays }
+                    .thenByDescending { it.lastPlayedAt },
+            )
+            .take(limit.coerceAtMost(MOST_PLAYED_LIMIT))
+            .map { MostPlayedSong(it.song, it.plays, it.lastPlayedAt) }
+            .toList()
     }
 
     /** Every month with a file, oldest first. */
@@ -764,6 +790,7 @@ object ListeningStats {
                             ),
                             ms = ms,
                             plays = plays,
+                            lastPlayedAt = entry.last,
                         )
                     }
             } else {
@@ -782,6 +809,7 @@ object ListeningStats {
                             ),
                             ms = it.ms,
                             plays = it.plays,
+                            lastPlayedAt = it.last,
                         )
                     }
             }
@@ -937,6 +965,8 @@ object ListeningStats {
 
     private const val TAG = "BitChordListening"
     private const val DIRECTORY = "listening"
+    private const val MOST_PLAYED_LIMIT = 100
+    private const val MOST_PLAYED_MIN_PLAYS = 2
 
     /** How far down the artist chart a page opening will send lookups for. */
     private const val ARTISTS_TO_RESOLVE = 15
@@ -1106,7 +1136,12 @@ data class RankedEntry(
 )
 
 /** A song row, which keeps the whole [Song] so tapping it can play it. */
-data class RankedSong(val song: Song, val ms: Long, val plays: Int)
+data class RankedSong(
+    val song: Song,
+    val ms: Long,
+    val plays: Int,
+    val lastPlayedAt: Long = 0L,
+)
 
 /** How far back a Replay reaches. */
 enum class ReplayPeriod(val chip: String) {

@@ -59,9 +59,9 @@ import kotlin.math.tan
 class EqualizerProcessor : BaseAudioProcessor() {
 
     /** What the processor is aiming at. Swapped whole, never mutated in place. */
-    private class Tuning(val curve: EqCurve, val balance: Float) {
+    private class Tuning(val curve: EqCurve, val balance: Float, val preampDb: Float) {
         companion object {
-            val OFF = Tuning(EqCurve.FLAT, 0f)
+            val OFF = Tuning(EqCurve.FLAT, 0f, 0f)
         }
     }
 
@@ -74,6 +74,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
     private val currentGainDb = FloatArray(EqLayout.SLOTS)
     private val currentQ = FloatArray(EqLayout.SLOTS) { 0.707f }
     private var currentPreampDb = 0f
+    private var currentUserPreampDb = 0f
     private var currentBalance = 0f
 
     private val coeffA1 = FloatArray(EqLayout.SLOTS)
@@ -115,8 +116,12 @@ class EqualizerProcessor : BaseAudioProcessor() {
      * every other change instead of cutting the current curve out from under a
      * playing track.
      */
-    fun setTuning(enabled: Boolean, curve: EqCurve, balance: Float) {
-        target = if (enabled) Tuning(curve, balance.coerceIn(-1f, 1f)) else Tuning.OFF
+    fun setTuning(enabled: Boolean, curve: EqCurve, balance: Float, preampDb: Float = 0f) {
+        target = if (enabled) {
+            Tuning(curve, balance.coerceIn(-1f, 1f), preampDb.coerceIn(-12f, 12f))
+        } else {
+            Tuning.OFF
+        }
     }
 
     val isEnabled: Boolean
@@ -272,6 +277,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
         tuning.curve.gainsDb.copyInto(currentGainDb)
         tuning.curve.qs.copyInto(currentQ)
         currentPreampDb = tuning.curve.preampDb
+        currentUserPreampDb = tuning.preampDb
         currentBalance = tuning.balance
     }
 
@@ -281,6 +287,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
             currentQ[slot] = geometricGlide(currentQ[slot], tuning.curve.qs[slot])
         }
         currentPreampDb = linearGlide(currentPreampDb, tuning.curve.preampDb)
+        currentUserPreampDb = linearGlide(currentUserPreampDb, tuning.preampDb)
         currentBalance = linearGlide(currentBalance, tuning.balance)
     }
 
@@ -295,12 +302,13 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     private fun isFlat(tuning: Tuning): Boolean =
         abs(tuning.balance) < SETTLED_BALANCE &&
-            abs(tuning.curve.preampDb) < SETTLED_DB &&
+        abs(tuning.curve.preampDb + tuning.preampDb) < SETTLED_DB &&
             tuning.curve.gainsDb.all { abs(it) < SETTLED_DB }
 
     private fun isSettled(tuning: Tuning): Boolean {
         if (abs(currentBalance - tuning.balance) >= SETTLED_BALANCE) return false
         if (abs(currentPreampDb - tuning.curve.preampDb) >= SETTLED_DB) return false
+        if (abs(currentUserPreampDb - tuning.preampDb) >= SETTLED_DB) return false
         for (slot in 0 until EqLayout.SLOTS) {
             if (abs(currentGainDb[slot] - tuning.curve.gainsDb[slot]) >= SETTLED_DB) return false
         }
@@ -365,7 +373,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
         hz.coerceIn(MIN_HZ, sampleRate * MAX_FREQUENCY_FRACTION)
 
     private fun prepareChannelGains() {
-        val preamp = 10f.pow(currentPreampDb / 20f)
+        val preamp = 10f.pow((currentPreampDb + currentUserPreampDb) / 20f)
         if (channelCount == 2) {
             channelGain[0] = preamp * min(1f, 1f - currentBalance)
             channelGain[1] = preamp * min(1f, 1f + currentBalance)

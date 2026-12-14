@@ -3,6 +3,7 @@ package com.music.bitchord.playback.audio
 import android.util.Log
 import com.music.bitchord.BuildConfig
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.EqualizerProcessor
 import com.music.bitchord.playback.LoudnessProcessor
 import com.music.bitchord.playback.SpatialAudioProcessor
@@ -67,9 +68,10 @@ class DspChain(
 
     override fun process(block: AudioBlock) {
         if (block.frameCount == 0) return
-        if (AppSettings.bitPerfectMode.value) {
-            // Bit-Perfect Mode bypasses every tone/level stage, but the visual
-            // beat tap is not audio processing and should keep running.
+        val speakerBypass = AppSettings.disableDspOnPhoneSpeaker.value &&
+            AudioOutputStatus.current.value.isBuiltInSpeaker
+        if (AppSettings.bitPerfectMode.value || speakerBypass) {
+            // These runtime bypasses leave the listener's saved DSP choices intact.
             clarity.tapTelemetryOnly(block)
             return
         }
@@ -98,9 +100,9 @@ class DspChain(
         spatial.process(block)
         equalizer.process(block)
         transition.process(block)
-        // The equaliser leaves its overs in place for the stages after it to
-        // see; the loudness stage's limiter is what catches whatever survives.
-        loudness.holdLimiter = equalizer.isShaping
+        // The equaliser and stereo widener can both raise peaks. Keep the
+        // linked limiter engaged after either stage has shaped the block.
+        loudness.holdLimiter = equalizer.isShaping || spatial.enabled
         loudness.process(block)
         clarity.process(block)
     }

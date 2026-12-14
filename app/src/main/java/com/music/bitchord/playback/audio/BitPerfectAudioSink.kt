@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.playback.AudioOutputStatus
+import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.audio.usb.UsbDacManager
 import java.nio.ByteBuffer
 
@@ -61,7 +62,7 @@ class BitPerfectAudioSink(
         currentSampleRateHz = inputFormat.sampleRate
         currentChannelCount = inputFormat.channelCount.coerceAtLeast(1)
 
-        val bitPerfect = AppSettings.bitPerfectMode.value
+        val bitPerfect = isBitPerfectEffective()
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val activeDevice = resolveActiveDevice(audioManager)
         val directSupport = if (currentSampleRateHz > 0) {
@@ -88,7 +89,7 @@ class BitPerfectAudioSink(
     }
 
     override fun setVolume(volume: Float) {
-        if (AppSettings.bitPerfectMode.value && UsbDacManager.state.value.hardwareVolumeSupported) {
+        if (isBitPerfectEffective() && UsbDacManager.state.value.hardwareVolumeSupported) {
             // Unity gain in Bit-Perfect USB DAC mode
             delegate.setVolume(1.0f)
         } else {
@@ -108,7 +109,10 @@ class BitPerfectAudioSink(
         if (audioManager == null) return null
         val devices = runCatching { audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
             ?: return null
-        if (AppSettings.preferUsbDac.value || AppSettings.bitPerfectMode.value) {
+        AudioOutputStatus.current.value.activeDeviceId?.let { activeId ->
+            devices.firstOrNull { it.id == activeId }?.let { return it }
+        }
+        if (AppSettings.preferUsbDac.value || (isBitPerfectEffective() && !AudioOutputStatus.current.value.isBuiltInSpeaker)) {
             devices.firstOrNull {
                 it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
                     it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
@@ -117,6 +121,10 @@ class BitPerfectAudioSink(
         }
         return devices.firstOrNull()
     }
+
+    private fun isBitPerfectEffective(): Boolean =
+        AppSettings.bitPerfectMode.value &&
+            !(AppSettings.disableDspOnPhoneSpeaker.value && AudioOutputStatus.current.value.isBuiltInSpeaker)
 
     companion object {
         /**
