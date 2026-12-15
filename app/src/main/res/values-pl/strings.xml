@@ -1441,4 +1441,16 @@
     <string name="cache_used_of_limit">Used: %1$s / %2$s</string>
     <string name="cache_used">Used: %1$s</string>
     <string name="cache_free_amount">Free %1$s</string>
+    <string name="allow_light_theme">Allow light theme</string>
+    <string name="allow_light_theme_subtitle">Adds Light to the theme choices above</string>
+    <string name="amoled_black">AMOLED black</string>
+    <string name="amoled_black_subtitle">Pure black background in the Dark theme</string>
+    <string name="lossless_streaming">Lossless streaming</string>
+    <string name="lossless_streaming_subtitle">Prefer FLAC sources when a lossless quality is chosen</string>
+    <string name="lossless_quality_tier">Lossless quality</string>
+    <string name="lossless_quality_tier_subtitle">Highest tier to request from lossless sources</string>
+    <string name="custom_lossless_endpoint">Custom lossless endpoint</string>
+    <string name="custom_lossless_endpoint_subtitle">Your own lossless API server. Empty uses the built-in pool</string>
+    <string name="jamendo_client_id">Jamendo client ID</string>
+    <string name="jamendo_client_id_subtitle">Optional. Empty uses the built-in public ID</string>
 </resources>

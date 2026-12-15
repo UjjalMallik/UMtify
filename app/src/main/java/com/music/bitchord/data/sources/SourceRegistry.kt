@@ -158,6 +158,7 @@ object SourceRegistry {
 
         // Publish state and the migration marker in one preferences edit.
         publish(after, persist = false)
+        syncBuiltInLosslessFlags(after)
         val storedUnified = prefs.getString(KEY_UNIFIED_ORDER, null)?.let { raw ->
             runCatching { json.decodeFromString(ListSerializer(String.serializer()), raw) }.getOrNull()
         }
@@ -388,6 +389,25 @@ object SourceRegistry {
         // Legacy built-in UMtify HQ addon removed; no-op.
     }
 
+    /**
+     * The built-in lossless providers gate on AppSettings flags, while their
+     * switches live here as source configs. Keep the two in step: enabling
+     * Jamendo/Archive in Sources used to flip the config while the provider
+     * still read its own flag as off, so the source never answered.
+     */
+    private fun syncBuiltInLosslessFlags(configs: List<SourceConfig>) {
+        configs.firstOrNull { it.kind == SourceKind.JAMENDO }?.let {
+            if (AppSettings.enableJamendoLossless.value != it.enabled) {
+                AppSettings.setEnableJamendoLossless(it.enabled)
+            }
+        }
+        configs.firstOrNull { it.kind == SourceKind.INTERNET_ARCHIVE }?.let {
+            if (AppSettings.enableInternetArchiveLossless.value != it.enabled) {
+                AppSettings.setEnableInternetArchiveLossless(it.enabled)
+            }
+        }
+    }
+
     fun syncLosslessSource(enabled: Boolean) {
         if (!enabled) {
             com.music.bitchord.data.LosslessAudioProvider.clearMemoryCache()
@@ -516,6 +536,7 @@ object SourceRegistry {
                 }
             },
         )
+        syncBuiltInLosslessFlags(configs.value)
     }
 
     /** Toggles whether [configId] is used by Group 2 (`DOWNLOAD PROVIDERS`) and syncs non-YouTube streaming toggle. */
@@ -543,6 +564,7 @@ object SourceRegistry {
                 }
             },
         )
+        syncBuiltInLosslessFlags(configs.value)
     }
 
     /**

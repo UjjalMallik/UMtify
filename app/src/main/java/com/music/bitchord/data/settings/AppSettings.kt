@@ -225,13 +225,8 @@ object AppSettings {
      */
     val wifiOnlyDownloads = MutableStateFlow(true)
 
-    /**
-     * Keep ordinary downloads in Music/BitChord where other music apps can see
-     * them. Off (the default) keeps downloads in this app's private storage.
-     * HLS downloads always stay private because they are a playlist package,
-     * not one portable audio file.
-     */
-    val exportDownloads = MutableStateFlow(true)
+    // Downloads always land in the canonical Music/UMtify folder now; the
+    // old export/private toggle is gone rather than left as a no-op.
 
     /** Whether the active network charges for data. `null` while offline. */
     val meteredConnection = MutableStateFlow<Boolean?>(null)
@@ -454,9 +449,6 @@ object AppSettings {
 
     /** Stream 16-bit/24-bit FLAC when available, auto-fallback to standard. */
     val enableLosslessStreaming = MutableStateFlow(false)
-
-    /** Save offline downloads as lossless FLAC files. */
-    val enableLosslessDownloads = MutableStateFlow(false)
 
     /** Quality tier for lossless requests: "LOSSLESS" (16-bit) or "HI_RES_LOSSLESS" (24-bit). */
     val losslessQualityTier = MutableStateFlow("HI_RES_LOSSLESS")
@@ -1018,11 +1010,9 @@ object AppSettings {
         migrateDownloadQuality()
         downloadQuality.value = readDownloadQuality()
         enableLosslessStreaming.value = prefs.getBoolean(KEY_ENABLE_LOSSLESS_STREAMING, false)
-        enableLosslessDownloads.value = prefs.getBoolean(KEY_ENABLE_LOSSLESS_DOWNLOADS, false)
         losslessQualityTier.value = prefs.getString(KEY_LOSSLESS_QUALITY_TIER, "HI_RES_LOSSLESS") ?: "HI_RES_LOSSLESS"
         customLosslessEndpoint.value = prefs.getString(KEY_CUSTOM_LOSSLESS_ENDPOINT, "") ?: ""
         wifiOnlyDownloads.value = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, true)
-        exportDownloads.value = prefs.getBoolean(KEY_EXPORT_DOWNLOADS, true)
         crossfadeSeconds.value = prefs.getInt(KEY_CROSSFADE, 0)
         smartFadeEnabled.value = prefs.getBoolean(KEY_SMART_FADE, false)
         automixPerformanceMode.value = runCatching {
@@ -1058,11 +1048,22 @@ object AppSettings {
         studioMasterClarity.value = prefs.getBoolean(KEY_STUDIO_MASTER_CLARITY, true)
         com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = studioMasterClarity.value
         if (studioMasterClarity.value) {
+            // Clarity is exclusive with these processors. Persist the
+            // exclusion: forcing the flows off in memory only meant the
+            // switches silently flipped back on the next restart (and the
+            // stored values disagreed with what was playing).
             dolbyAtmos.value = false
             spatialAudio.value = false
             loudnessNormalization.value = false
             skipSilence.value = false
             equalizerEnabled.value = false
+            prefs.edit()
+                .putBoolean(KEY_DOLBY_ATMOS, false)
+                .putBoolean(KEY_SPATIAL_AUDIO, false)
+                .putBoolean(KEY_LOUDNESS_NORMALIZATION, false)
+                .putBoolean(KEY_SKIP_SILENCE, false)
+                .putBoolean(KEY_EQ_ENABLED, false)
+                .apply()
         }
         surround3d.value = prefs.getBoolean(KEY_SURROUND_3D, false)
         surround3dStrength.value = prefs.getInt(KEY_SURROUND_3D_STRENGTH, 800).coerceIn(0, 1000)
@@ -1150,7 +1151,7 @@ object AppSettings {
         } else {
             loadedTheme
         }
-        amoledBlack.value = prefs.getBoolean(KEY_AMOLED_BLACK, false)
+        amoledBlack.value = prefs.getBoolean(KEY_AMOLED_BLACK, true)
         val savedDynamicVariant = prefs.getString(KEY_DYNAMIC_THEME_VARIANT, null)
         dynamicThemeVariant.value = if (savedDynamicVariant.isNullOrBlank() || savedDynamicVariant == "COVER_ART") {
             "EMERALD_GLASS"
@@ -1527,10 +1528,14 @@ object AppSettings {
     }
 
     fun setSkipSilence(value: Boolean) {
-        if (value) disableBitPerfectForProcessing()
+        if (value) {
+            disableBitPerfectForProcessing()
+            disableClarityForProcessing()
+        }
         skipSilence.value = value
         prefs.edit()
             .putBoolean(KEY_SKIP_SILENCE, value)
+            .putBoolean(KEY_STUDIO_MASTER_CLARITY, studioMasterClarity.value)
             .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
             .apply()
     }
@@ -1542,6 +1547,19 @@ object AppSettings {
         // triggered this then applies the listener's explicit change on top.
         restoreDspSnapshot()
         prefs.edit().putBoolean(KEY_BIT_PERFECT_MODE, false).apply()
+    }
+
+    /**
+     * Turns Clarity off because the listener just enabled a processor it is
+     * exclusive with. The exclusion is symmetric and persisted: enabling
+     * Clarity turns those processors off, and enabling any of them turns
+     * Clarity off — neither direction is a silent in-memory override that
+     * a restart undoes.
+     */
+    private fun disableClarityForProcessing() {
+        if (!studioMasterClarity.value) return
+        studioMasterClarity.value = false
+        com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
     }
 
     /** Saves the current DSP choices so Bit-Perfect can restore them later. */
@@ -1579,6 +1597,16 @@ object AppSettings {
         skipSilence.value = prefs.getBoolean(KEY_BP_SNAPSHOT_SKIP_SILENCE, false)
         crossfadeSeconds.value = prefs.getInt(KEY_BP_SNAPSHOT_CROSSFADE, 0)
         smartFadeEnabled.value = prefs.getBoolean(KEY_BP_SNAPSHOT_SMART_FADE, false)
+        if (studioMasterClarity.value) {
+            // A snapshot taken before the exclusion was symmetric can hold
+            // Clarity and its conflicts together; Clarity wins, as at load.
+            equalizerEnabled.value = false
+            spatialAudio.value = false
+            surround3d.value = false
+            dolbyAtmos.value = false
+            loudnessNormalization.value = false
+            skipSilence.value = false
+        }
         prefs.edit()
             .putBoolean(KEY_BP_SNAPSHOT_PRESENT, false)
             .putBoolean(KEY_EQ_ENABLED, equalizerEnabled.value)
@@ -1611,12 +1639,14 @@ object AppSettings {
     fun setDolbyAtmos(value: Boolean) {
         if (value) {
             disableBitPerfectForProcessing()
+            disableClarityForProcessing()
             spatialAudio.value = false
             surround3d.value = false
         }
         dolbyAtmos.value = value
         prefs.edit()
             .putBoolean(KEY_DOLBY_ATMOS, value)
+            .putBoolean(KEY_STUDIO_MASTER_CLARITY, studioMasterClarity.value)
             .putBoolean(KEY_SPATIAL_AUDIO, spatialAudio.value)
             .putBoolean(KEY_SURROUND_3D, surround3d.value)
             .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
@@ -1626,12 +1656,14 @@ object AppSettings {
     fun setSpatialAudio(value: Boolean) {
         if (value) {
             disableBitPerfectForProcessing()
+            disableClarityForProcessing()
             dolbyAtmos.value = false
         }
         spatialAudio.value = value
         surround3d.value = value
         prefs.edit()
             .putBoolean(KEY_SPATIAL_AUDIO, value)
+            .putBoolean(KEY_STUDIO_MASTER_CLARITY, studioMasterClarity.value)
             .putBoolean(KEY_SURROUND_3D, value)
             .putBoolean(KEY_DOLBY_ATMOS, dolbyAtmos.value)
             .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
@@ -1639,11 +1671,27 @@ object AppSettings {
     }
 
     fun setStudioMasterClarity(value: Boolean) {
-        if (value) disableBitPerfectForProcessing()
+        if (value) {
+            disableBitPerfectForProcessing()
+            // Exclusive with these processors; say so by turning their
+            // switches off (persisted), not by overriding them silently.
+            dolbyAtmos.value = false
+            spatialAudio.value = false
+            surround3d.value = false
+            loudnessNormalization.value = false
+            skipSilence.value = false
+            equalizerEnabled.value = false
+        }
         com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = value
         studioMasterClarity.value = value
         prefs.edit()
             .putBoolean(KEY_STUDIO_MASTER_CLARITY, value)
+            .putBoolean(KEY_DOLBY_ATMOS, dolbyAtmos.value)
+            .putBoolean(KEY_SPATIAL_AUDIO, spatialAudio.value)
+            .putBoolean(KEY_SURROUND_3D, surround3d.value)
+            .putBoolean(KEY_LOUDNESS_NORMALIZATION, loudnessNormalization.value)
+            .putBoolean(KEY_SKIP_SILENCE, skipSilence.value)
+            .putBoolean(KEY_EQ_ENABLED, equalizerEnabled.value)
             .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
             .putBoolean("clarity_snapshot_active", false)
             .apply()
@@ -1652,12 +1700,14 @@ object AppSettings {
     fun setSurround3d(value: Boolean) {
         if (value) {
             disableBitPerfectForProcessing()
+            disableClarityForProcessing()
             dolbyAtmos.value = false
         }
         surround3d.value = value
         spatialAudio.value = value
         prefs.edit()
             .putBoolean(KEY_SURROUND_3D, value)
+            .putBoolean(KEY_STUDIO_MASTER_CLARITY, studioMasterClarity.value)
             .putBoolean(KEY_SPATIAL_AUDIO, value)
             .putBoolean(KEY_DOLBY_ATMOS, dolbyAtmos.value)
             .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
@@ -1671,10 +1721,14 @@ object AppSettings {
     }
 
     fun setEqualizerEnabled(value: Boolean) {
-        if (value) disableBitPerfectForProcessing()
+        if (value) {
+            disableBitPerfectForProcessing()
+            disableClarityForProcessing()
+        }
         equalizerEnabled.value = value
         prefs.edit()
             .putBoolean(KEY_EQ_ENABLED, value)
+            .putBoolean(KEY_STUDIO_MASTER_CLARITY, studioMasterClarity.value)
             .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
             .apply()
     }
@@ -1791,10 +1845,6 @@ object AppSettings {
         }
     }
 
-    fun setEnableLosslessDownloads(value: Boolean) {
-        enableLosslessDownloads.value = value
-        prefs.edit().putBoolean(KEY_ENABLE_LOSSLESS_DOWNLOADS, value).apply()
-    }
 
     fun setLosslessQualityTier(value: String) {
         losslessQualityTier.value = value
@@ -2495,18 +2545,18 @@ object AppSettings {
     }
 
     fun setLoudnessNormalization(value: Boolean) {
-        if (value) disableBitPerfectForProcessing()
+        if (value) {
+            disableBitPerfectForProcessing()
+            disableClarityForProcessing()
+        }
         loudnessNormalization.value = value
         prefs.edit()
             .putBoolean(KEY_LOUDNESS_NORMALIZATION, value)
+            .putBoolean(KEY_STUDIO_MASTER_CLARITY, studioMasterClarity.value)
             .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
             .apply()
     }
 
-    fun setExportDownloads(value: Boolean) {
-        exportDownloads.value = value
-        prefs.edit().putBoolean(KEY_EXPORT_DOWNLOADS, value).apply()
-    }
 
     fun setListenBrainzEnabled(value: Boolean) {
         listenBrainzEnabled.value = value
@@ -3116,7 +3166,6 @@ object AppSettings {
     private const val KEY_STREAM_SEARCH_TIMEOUT_SECONDS = "stream_search_timeout_seconds"
     private const val KEY_QUALITY_DOWNLOAD = "audio_quality_download"
     private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
-    private const val KEY_EXPORT_DOWNLOADS = "export_downloads"
     private const val KEY_LOSSLESS = "lossless_audio"
     private const val KEY_CROSSFADE = "crossfade_seconds"
     private const val KEY_SMART_FADE = "smart_fade_enabled"
@@ -3280,7 +3329,6 @@ object AppSettings {
     private const val KEY_JAMENDO_CLIENT_ID = "jamendo_client_id"
 
     private const val KEY_ENABLE_LOSSLESS_STREAMING = "enable_lossless_streaming"
-    private const val KEY_ENABLE_LOSSLESS_DOWNLOADS = "enable_lossless_downloads"
     private const val KEY_LOSSLESS_QUALITY_TIER = "lossless_quality_tier"
     private const val KEY_CUSTOM_LOSSLESS_ENDPOINT = "custom_lossless_endpoint"
 }

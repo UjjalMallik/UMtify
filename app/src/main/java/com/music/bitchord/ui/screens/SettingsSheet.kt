@@ -15,12 +15,14 @@ import androidx.compose.ui.platform.LocalUriHandler
 import com.music.bitchord.ui.components.UmifyWordmark
 
 import com.music.bitchord.wear.WatchInstaller
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.media.AudioFormat
 import android.media.audiofx.AudioEffect
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -72,6 +74,7 @@ import androidx.compose.material.icons.rounded.BlurOff
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Brightness4
 import androidx.compose.material.icons.rounded.Cached
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
@@ -298,7 +301,6 @@ fun SettingsScreen(
     val showCacheFolder by AppSettings.showCacheFolder.collectAsStateWithLifecycle()
     val downloadQuality by AppSettings.downloadQuality.collectAsStateWithLifecycle()
     val wifiOnlyDownloads by AppSettings.wifiOnlyDownloads.collectAsStateWithLifecycle()
-    val exportDownloads by AppSettings.exportDownloads.collectAsStateWithLifecycle()
     val stopOnTaskRemoved by AppSettings.stopOnTaskRemoved.collectAsStateWithLifecycle()
     val hideVolumeBar by AppSettings.hideVolumeBar.collectAsStateWithLifecycle()
     val showPlayerBottomToolbar by AppSettings.showPlayerBottomToolbar.collectAsStateWithLifecycle()
@@ -339,9 +341,6 @@ fun SettingsScreen(
             AppSettings.setPerformanceRefreshRate(selectedPerformanceRefreshRate)
         }
     }
-
-    // Scrobbling states
-    val listenBrainzToken by AppSettings.listenBrainzToken.collectAsStateWithLifecycle()
 
     // Read here so the row can say "In a party · ABC123" rather than making
     // somebody open the screen to find out whether they are still in one.
@@ -387,12 +386,26 @@ fun SettingsScreen(
     ) { folder ->
         if (folder == null) return@rememberLauncherForActivityResult
         try {
+            // Write as well as read: multi-select delete in Local Music
+            // removes files from picked folders, which a read-only grant
+            // refuses.
             context.contentResolver.takePersistableUriPermission(
                 folder,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
         } catch (_: SecurityException) { /* fallback if already granted */ }
         AppSettings.addLocalMusicCustomFolder(folder.toString())
+        backupScope.launch(Dispatchers.IO) {
+            LocalMediaRepository.refreshLocalMusic(context)
+        }
+    }
+
+    // "Use all audio folders" needs the media permission before a rescan
+    // can see anything; granted or not, refresh so counts settle either way.
+    val allAudioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
         backupScope.launch(Dispatchers.IO) {
             LocalMediaRepository.refreshLocalMusic(context)
         }
@@ -460,7 +473,8 @@ fun SettingsScreen(
         }
     }
 
-    var showListenBrainzTokenDialog by remember { mutableStateOf(false) }
+    var showCustomLosslessEndpointDialog by remember { mutableStateOf(false) }
+    var showJamendoClientIdDialog by remember { mutableStateOf(false) }
 
     val version = remember(context) {
         runCatching {
@@ -499,8 +513,17 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            // Top padding outside the scroll: the viewport itself starts
+            // below the floating top bar, so cards clip there instead of
+            // scrolling underneath the "Settings" title. Side/bottom
+            // padding stays inside, as before.
+            .padding(top = clampedContentPadding.calculateTopPadding())
             .verticalScroll(scrollState)
-            .padding(clampedContentPadding),
+            .padding(
+                start = clampedContentPadding.calculateStartPadding(layoutDirection),
+                end = clampedContentPadding.calculateEndPadding(layoutDirection),
+                bottom = clampedContentPadding.calculateBottomPadding(),
+            ),
     ) {
         SearchField(
             query = searchQuery,
@@ -510,6 +533,46 @@ fun SettingsScreen(
             modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
             containerModifier = Modifier.liquidGlassCard(RoundedCornerShape(22.dp)),
         )
+
+        // Account and party entry points. These callbacks were threaded into
+        // Settings for a long time without any row invoking them, so sign-in,
+        // integrations and Listen Together were only reachable by accident
+        // elsewhere; the rows below are their Settings home.
+        SearchableSettingsGroup(
+            search,
+            header = stringResource(R.string.account_integrations),
+            topSpacing = 12.dp,
+        ) {
+            val accountTitle = stringResource(R.string.account_integrations)
+            row(accountTitle, "account", "sign in", "google", "spotify", "discord", "listenbrainz", "scrobbling") {
+                AccountCard(
+                    signedIn = signedIn,
+                    account = account,
+                    onSignIn = onSignIn,
+                    onClick = onAccountScrobbling,
+                    grouped = true,
+                )
+            }
+            val listenTogetherTitle = stringResource(R.string.listen_together)
+            row(listenTogetherTitle, "party", "jam", "friends", "together") {
+                SettingsRow(
+                    icon = Icons.Rounded.QueueMusic,
+                    title = listenTogetherTitle,
+                    subtitle = party.code?.let {
+                        stringResource(R.string.listen_together_in_party, it)
+                    } ?: stringResource(R.string.listen_together_subtitle),
+                    onClick = onListenTogether,
+                )
+            }
+            if (signedIn) {
+                row(stringResource(R.string.sign_out), "account", "logout") {
+                    DestructiveRow(
+                        label = stringResource(R.string.sign_out),
+                        onClick = onSignOut,
+                    )
+                }
+            }
+        }
 
         // The row that used to sit at the top of this group was called
         // "Lossless / HQ Audio" and toggled `SourceRegistry.setModuleEnabled` —
@@ -595,6 +658,75 @@ fun SettingsScreen(
                 )
             }
 
+            // Lossless source controls. These AppSettings values were read by
+            // the providers but no UI could set them, so the custom endpoint,
+            // quality tier and Jamendo ID were unreachable and the streaming
+            // switch could never be turned on.
+            val enableLosslessStreaming by AppSettings.enableLosslessStreaming.collectAsStateWithLifecycle()
+            val losslessQualityTier by AppSettings.losslessQualityTier.collectAsStateWithLifecycle()
+            val customLosslessEndpoint by AppSettings.customLosslessEndpoint.collectAsStateWithLifecycle()
+            val jamendoClientId by AppSettings.jamendoClientId.collectAsStateWithLifecycle()
+            val losslessStreamingTitle = stringResource(R.string.lossless_streaming)
+            row(losslessStreamingTitle, "flac", "lossless", "hi-res") {
+                SettingsRow(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = losslessStreamingTitle,
+                    subtitle = stringResource(R.string.lossless_streaming_subtitle),
+                    trailing = {
+                        Switch(
+                            checked = enableLosslessStreaming,
+                            onCheckedChange = AppSettings::setEnableLosslessStreaming,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                    },
+                    onClick = { AppSettings.setEnableLosslessStreaming(!enableLosslessStreaming) },
+                )
+            }
+            val losslessTierTitle = stringResource(R.string.lossless_quality_tier)
+            row(losslessTierTitle, "flac", "hi-res", "24-bit", "16-bit") {
+                SettingsRow(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = losslessTierTitle,
+                    subtitle = stringResource(R.string.lossless_quality_tier_subtitle),
+                )
+                SegmentedControl(
+                    options = listOf("Lossless", "Hi-Res Lossless"),
+                    selectedIndex = if (losslessQualityTier == "LOSSLESS") 0 else 1,
+                    onSelect = {
+                        AppSettings.setLosslessQualityTier(
+                            if (it == 0) "LOSSLESS" else "HI_RES_LOSSLESS",
+                        )
+                    },
+                    modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
+                )
+            }
+            val customEndpointTitle = stringResource(R.string.custom_lossless_endpoint)
+            row(customEndpointTitle, "flac", "server", "api", "endpoint") {
+                SettingsRow(
+                    icon = Icons.Rounded.Extension,
+                    title = customEndpointTitle,
+                    subtitle = customLosslessEndpoint.ifBlank {
+                        stringResource(R.string.custom_lossless_endpoint_subtitle)
+                    },
+                    onClick = { showCustomLosslessEndpointDialog = true },
+                )
+            }
+            val jamendoIdTitle = stringResource(R.string.jamendo_client_id)
+            row(jamendoIdTitle, "jamendo", "api", "client") {
+                SettingsRow(
+                    icon = Icons.Rounded.Extension,
+                    title = jamendoIdTitle,
+                    subtitle = if (jamendoClientId.isBlank()) {
+                        stringResource(R.string.jamendo_client_id_subtitle)
+                    } else {
+                        "••••" + jamendoClientId.takeLast(4)
+                    },
+                    onClick = { showJamendoClientIdDialog = true },
+                )
+            }
         }
 
         // Its own group rather than rows bolted onto the two above, because a
@@ -633,13 +765,26 @@ fun SettingsScreen(
                     badge = stringResource(R.string.blocking).takeIf { wifiOnlyDownloads && metered == true },
                 )
             }
-            val exportDownloadsTitle = stringResource(R.string.export_compatible_downloads)
-            row(exportDownloadsTitle, "music folder", divided = false) {
-                SettingsSubRow(
-                    title = exportDownloadsTitle,
-                    checked = exportDownloads,
-                    onCheckedChange = AppSettings::setExportDownloads,
-                    subtitle = "Music folder".takeIf { exportDownloads },
+            // Playback already refuses to stream in offline mode and its
+            // toast tells the listener to turn it off in Settings — this is
+            // that switch; it was collected here but never rendered.
+            val offlineModeTitle = stringResource(R.string.offline_mode)
+            row(offlineModeTitle, "offline", "no internet", "downloaded only") {
+                SettingsRow(
+                    icon = Icons.Rounded.CloudOff,
+                    title = offlineModeTitle,
+                    subtitle = stringResource(R.string.offline_mode_subtitle),
+                    trailing = {
+                        Switch(
+                            checked = offlineMode,
+                            onCheckedChange = AppSettings::setOfflineModeEnabled,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                    },
+                    onClick = { AppSettings.setOfflineModeEnabled(!offlineMode) },
                 )
             }
         }
@@ -941,7 +1086,17 @@ fun SettingsScreen(
         ) {
             val themeTitle = stringResource(R.string.theme)
             val allowLightTheme by AppSettings.allowLightTheme.collectAsStateWithLifecycle()
-            val visibleThemeModes = listOf(ThemeMode.DARK, ThemeMode.DYNAMIC)
+            val amoledBlack by AppSettings.amoledBlack.collectAsStateWithLifecycle()
+            // Light exists in the theme engine but was unreachable: the
+            // segmented control only ever offered Dark/Dynamic and nothing
+            // could flip allowLightTheme. The toggle below is that switch;
+            // turning it on adds Light here (and selects it, per
+            // AppSettings.setAllowLightTheme).
+            val visibleThemeModes = if (allowLightTheme) {
+                listOf(ThemeMode.LIGHT, ThemeMode.DARK, ThemeMode.DYNAMIC)
+            } else {
+                listOf(ThemeMode.DARK, ThemeMode.DYNAMIC)
+            }
             row(themeTitle, "dark mode", "amoled", "pure black", "light mode", "dynamic theme", "cover art") {
                 SettingsRow(icon = Icons.Rounded.Brightness4, title = themeTitle)
                 SegmentedControl(
@@ -964,6 +1119,38 @@ fun SettingsScreen(
                         modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
                     )
                 }
+                SettingsRow(
+                    icon = Icons.Rounded.Brightness4,
+                    title = stringResource(R.string.allow_light_theme),
+                    subtitle = stringResource(R.string.allow_light_theme_subtitle),
+                    trailing = {
+                        Switch(
+                            checked = allowLightTheme,
+                            onCheckedChange = AppSettings::setAllowLightTheme,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                    },
+                    onClick = { AppSettings.setAllowLightTheme(!allowLightTheme) },
+                )
+                SettingsRow(
+                    icon = Icons.Rounded.Brightness4,
+                    title = stringResource(R.string.amoled_black),
+                    subtitle = stringResource(R.string.amoled_black_subtitle),
+                    trailing = {
+                        Switch(
+                            checked = amoledBlack,
+                            onCheckedChange = AppSettings::setAmoledBlack,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                    },
+                    onClick = { AppSettings.setAmoledBlack(!amoledBlack) },
+                )
                 val showTimeOfDayMixes by AppSettings.showTimeOfDayMixes.collectAsStateWithLifecycle()
                 SettingsRow(
                     icon = Icons.Rounded.Schedule,
@@ -1689,7 +1876,25 @@ fun SettingsScreen(
                         title = useAllAudioFoldersTitle,
                         subtitle = stringResource(R.string.use_all_audio_folders_subtitle),
                         onClick = {
+                            // Same as the manager dialog's master switch:
+                            // clear exclusions, ask for the media permission
+                            // if missing, and rescan now. Setting the flag
+                            // alone left Library counts stale until resume.
                             AppSettings.setScanAllAudioFolders(true)
+                            AppSettings.setRemovedAudioFolders(emptySet())
+                            AppSettings.setLocalMusicExcludedFolders(emptySet())
+                            if (!LocalMediaRepository.hasStoragePermission(context)) {
+                                allAudioPermissionLauncher.launch(
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        Manifest.permission.READ_MEDIA_AUDIO
+                                    } else {
+                                        Manifest.permission.READ_EXTERNAL_STORAGE
+                                    },
+                                )
+                            }
+                            backupScope.launch(Dispatchers.IO) {
+                                LocalMediaRepository.refreshLocalMusic(context)
+                            }
                         },
                     )
                 }
@@ -1703,14 +1908,26 @@ fun SettingsScreen(
                     trailing = {
                         Switch(
                             checked = filterNonMusicAudio,
-                            onCheckedChange = AppSettings::setFilterNonMusicAudio,
+                            onCheckedChange = { value ->
+                                AppSettings.setFilterNonMusicAudio(value)
+                                backupScope.launch(Dispatchers.IO) {
+                                    LocalMediaRepository.refreshLocalMusic(context)
+                                }
+                            },
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
                             ),
                         )
                     },
-                    onClick = { AppSettings.setFilterNonMusicAudio(!filterNonMusicAudio) },
+                    onClick = {
+                        AppSettings.setFilterNonMusicAudio(!filterNonMusicAudio)
+                        // The filter applies during the scan, so Library and
+                        // Local Music counts only move after a rescan.
+                        backupScope.launch(Dispatchers.IO) {
+                            LocalMediaRepository.refreshLocalMusic(context)
+                        }
+                    },
                 )
             }
             // The same card, because a folder on the device and the space its
@@ -2734,15 +2951,47 @@ fun SettingsScreen(
         )
     }
 
-    if (showListenBrainzTokenDialog) {
-        var tokenInput by remember { mutableStateOf(listenBrainzToken) }
+    if (showCustomLosslessEndpointDialog) {
+        val currentEndpoint by AppSettings.customLosslessEndpoint.collectAsStateWithLifecycle()
+        var endpointInput by remember { mutableStateOf(currentEndpoint) }
         AlertDialog(
-            onDismissRequest = { showListenBrainzTokenDialog = false },
-            title = { Text(stringResource(R.string.listenbrainz_token)) },
+            onDismissRequest = { showCustomLosslessEndpointDialog = false },
+            title = { Text(stringResource(R.string.custom_lossless_endpoint)) },
             text = {
                 OutlinedTextField(
-                    value = tokenInput,
-                    onValueChange = { tokenInput = it },
+                    value = endpointInput,
+                    onValueChange = { endpointInput = it },
+                    label = { Text("https://…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    AppSettings.setCustomLosslessEndpoint(endpointInput.trim())
+                    showCustomLosslessEndpointDialog = false
+                }) {
+                    Text(stringResource(R.string.save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomLosslessEndpointDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showJamendoClientIdDialog) {
+        val currentJamendoId by AppSettings.jamendoClientId.collectAsStateWithLifecycle()
+        var jamendoInput by remember { mutableStateOf(currentJamendoId) }
+        AlertDialog(
+            onDismissRequest = { showJamendoClientIdDialog = false },
+            title = { Text(stringResource(R.string.jamendo_client_id)) },
+            text = {
+                OutlinedTextField(
+                    value = jamendoInput,
+                    onValueChange = { jamendoInput = it },
                     label = { Text(stringResource(R.string.api_token)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -2750,20 +2999,19 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    AppSettings.setListenBrainzToken(tokenInput.trim())
-                    showListenBrainzTokenDialog = false
+                    AppSettings.setJamendoClientId(jamendoInput.trim())
+                    showJamendoClientIdDialog = false
                 }) {
                     Text(stringResource(R.string.save))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showListenBrainzTokenDialog = false }) {
+                TextButton(onClick = { showJamendoClientIdDialog = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             },
         )
     }
-
 
     if (showCustomColorPicker) {
         CustomColorPickerDialog(
@@ -3593,76 +3841,6 @@ private fun SettingsCategoryCard(
                     entry.content()
                 }
             }
-        }
-    }
-}
-
-/**
- * The card at the head of the page: a place to go, or a mode the app can be
- * in, shown as a block rather than a row because neither is a setting to nudge.
- * [trailing] is for the one that is a switch and so has nowhere to go.
- */
-@Composable
-private fun SettingsFeatureCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    badge: String? = null,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    Column(
-        modifier = modifier
-            .liquidGlassCard(GroupShape)
-            .clickable(onClick = onClick)
-            .padding(16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.20f))
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            if (trailing != null) {
-                // The switch is asked for directly, and consumes its own tap —
-                // so it flips once here rather than twice through the card.
-                Spacer(Modifier.weight(1f))
-                trailing()
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (badge != null) {
-            Spacer(Modifier.height(6.dp))
-            Badge(badge)
-        }
-        if (subtitle != null) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

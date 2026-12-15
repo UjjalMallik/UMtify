@@ -1402,4 +1402,16 @@
     <string name="cache_used_of_limit">Used: %1$s / %2$s</string>
     <string name="cache_used">Used: %1$s</string>
     <string name="cache_free_amount">Free %1$s</string>
+    <string name="allow_light_theme">हल्की थीम की अनुमति दें</string>
+    <string name="allow_light_theme_subtitle">ऊपर थीम विकल्पों में हल्की जोड़ता है</string>
+    <string name="amoled_black">AMOLED काला</string>
+    <string name="amoled_black_subtitle">डार्क थीम में शुद्ध काली पृष्ठभूमि</string>
+    <string name="lossless_streaming">लॉसलेस स्ट्रीमिंग</string>
+    <string name="lossless_streaming_subtitle">लॉसलेस गुणवत्ता चुनने पर FLAC स्रोतों को प्राथमिकता दें</string>
+    <string name="lossless_quality_tier">लॉसलेस गुणवत्ता</string>
+    <string name="lossless_quality_tier_subtitle">लॉसलेस स्रोतों से मांगने का उच्चतम स्तर</string>
+    <string name="custom_lossless_endpoint">कस्टम लॉसलेस एंडपॉइंट</string>
+    <string name="custom_lossless_endpoint_subtitle">आपका अपना लॉसलेस API सर्वर। खाली होने पर बिल्ट-इन पूल उपयोग होता है</string>
+    <string name="jamendo_client_id">Jamendo क्लाइंट आईडी</string>
+    <string name="jamendo_client_id_subtitle">वैकल्पिक। खाली होने पर बिल्ट-इन सार्वजनिक आईडी उपयोग होती है</string>
 </resources>

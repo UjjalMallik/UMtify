@@ -1197,4 +1197,16 @@
     <string name="cache_used_of_limit">ব্যবহৃত: %1$s / %2$s</string>
     <string name="cache_used">ব্যবহৃত: %1$s</string>
     <string name="cache_free_amount">%1$s খালি হবে</string>
+    <string name="allow_light_theme">হালকা থিম অনুমতি দিন</string>
+    <string name="allow_light_theme_subtitle">উপরের থিম পছন্দে হালকা যোগ করে</string>
+    <string name="amoled_black">AMOLED কালো</string>
+    <string name="amoled_black_subtitle">ডার্ক থিমে খাঁটি কালো পটভূমি</string>
+    <string name="lossless_streaming">লসলেস স্ট্রিমিং</string>
+    <string name="lossless_streaming_subtitle">লসলেস মান বেছে নিলে FLAC উৎসকে অগ্রাধিকার দিন</string>
+    <string name="lossless_quality_tier">লসলেস মান</string>
+    <string name="lossless_quality_tier_subtitle">লসলেস উৎস থেকে চাওয়ার সর্বোচ্চ স্তর</string>
+    <string name="custom_lossless_endpoint">কাস্টম লসলেস এন্ডপয়েন্ট</string>
+    <string name="custom_lossless_endpoint_subtitle">আপনার নিজের লসলেস API সার্ভার। খালি থাকলে বিল্ট-ইন পুল ব্যবহৃত হয়</string>
+    <string name="jamendo_client_id">Jamendo ক্লায়েন্ট আইডি</string>
+    <string name="jamendo_client_id_subtitle">ঐচ্ছিক। খালি থাকলে বিল্ট-ইন পাবলিক আইডি ব্যবহৃত হয়</string>
 </resources>

@@ -492,7 +492,10 @@ class MainActivity : AppCompatActivity() {
             val amoledBlack by AppSettings.amoledBlack.collectAsState()
             BitChordTheme(
                 darkTheme = darkTheme,
-                amoledBlack = theme == ThemeMode.DARK || amoledBlack,
+                // The AMOLED toggle decides; Dark no longer forces pure
+                // black over it (the pref defaults on, preserving the
+                // previous Dark appearance until changed).
+                amoledBlack = amoledBlack,
                 colorScheme = dynamicScheme,
                 typography = typography,
             ) {

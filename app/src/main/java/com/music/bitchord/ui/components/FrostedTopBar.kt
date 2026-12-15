@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -301,6 +302,10 @@ fun FrostedTopBar(
                         }
                     }
                     if (scrolled && title.isNotBlank() && accessory == null) {
+                        // Same floating surface as the back button. Bare text
+                        // here let scrolled cards (Settings' Downloads card
+                        // was the reported case) run straight through the
+                        // title, because the bar itself is transparent.
                         Text(
                             text = title,
                             style = MaterialTheme.typography.titleLarge,
@@ -308,6 +313,14 @@ fun FrostedTopBar(
                             color = MaterialTheme.colorScheme.onBackground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .then(
+                                    artworkPageSurface(
+                                        shape = RoundedCornerShape(percent = 50),
+                                        hazeState = backButtonHazeState,
+                                    ),
+                                )
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
                 }
