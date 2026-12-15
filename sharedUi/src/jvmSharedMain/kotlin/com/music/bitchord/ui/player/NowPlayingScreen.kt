@@ -1338,6 +1338,21 @@ fun NowPlayingScreen(
     val fullBleedArt by PlayerSettings.fullBleedArtwork.collectAsStateWithLifecycle()
     val playerInterfaceStyle by PlayerSettings.playerInterfaceStyle.collectAsStateWithLifecycle()
     val playerColorVariant by PlayerSettings.playerColorVariant.collectAsStateWithLifecycle()
+    val dynamicArtworkPalette = if (
+        playerInterfaceStyle != PlayerInterfaceStyle.UMTIFY_DEFAULT &&
+        playerColorVariant == PlayerColorVariant.DYNAMIC_COVER
+    ) {
+        rememberArtworkColors(remoteArt, canvasFrame).colors
+    } else {
+        emptyList()
+    }
+    val customInterfaceColors = remember(playerColorVariant, dynamicArtworkPalette) {
+        resolvePlayerColors(
+            variant = playerColorVariant,
+            dynamicPalette = dynamicArtworkPalette,
+        )
+    }
+    val customInterfaceActive = playerInterfaceStyle != PlayerInterfaceStyle.UMTIFY_DEFAULT
     val heroMode = fullBleedArt && playerFillsWindow(windowWidth) && playerInterfaceStyle == PlayerInterfaceStyle.UMTIFY_DEFAULT
     // Spotify's Canvas still never claims the whole screen here. The clip
     // plays inside whichever sleeve is up; the full-screen Canvas deck below
@@ -1619,9 +1634,11 @@ fun NowPlayingScreen(
     // track menu, with the output and party line just beneath them. Hidden
     // outright when the master switch is off or every key was switched off —
     // an empty row would only cost the player a band of dead space.
-    val playerActions: @Composable () -> Unit = {
+    val playerActions: @Composable (PlayerInterfaceStyle) -> Unit = { style ->
         if (showPlayerBottomToolbar && actionVisibility.showsAnything) {
             PlayerActionBar(
+                interfaceStyle = style,
+                playerColors = customInterfaceColors.takeIf { style != PlayerInterfaceStyle.UMTIFY_DEFAULT },
                 lyricsOpen = lyricsOpen,
                 queueOpen = queueOpen,
                 shuffleEnabled = shuffleEnabled,
@@ -1647,7 +1664,10 @@ fun NowPlayingScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .navigationBarsPadding()
+                .then(
+                    if (style == PlayerInterfaceStyle.UMTIFY_DEFAULT) Modifier.navigationBarsPadding()
+                    else Modifier,
+                )
                 .padding(bottom = 12.dp)
                 .zIndex(12f),
             contentAlignment = Alignment.Center,
@@ -1657,6 +1677,8 @@ fun NowPlayingScreen(
                 onOpenAudioOutput = openAudioOutput,
                 onOpenMembers = openListenTogetherMembers,
                 onListenTogether = onListenTogether,
+                interfaceStyle = style,
+                playerColors = customInterfaceColors.takeIf { style != PlayerInterfaceStyle.UMTIFY_DEFAULT },
             )
         }
     }
@@ -1882,19 +1904,37 @@ fun NowPlayingScreen(
         Surface(
             modifier = modifier
                 .fillMaxSize()
-                .background(Color.Black),
-            color = Color.Black,
+                .then(
+                    if (customInterfaceActive) {
+                        Modifier.playerInterfaceBackground(customInterfaceColors)
+                    } else {
+                        Modifier.background(Color.Black)
+                    },
+                ),
+            color = if (customInterfaceActive) customInterfaceColors.bgBottom else Color.Black,
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black),
+                    .then(
+                        if (customInterfaceActive) {
+                            Modifier.playerInterfaceBackground(customInterfaceColors)
+                        } else {
+                            Modifier.background(Color.Black)
+                        },
+                    ),
             ) {
-                // Outermost solid opaque black base behind entire expanded player view
+                // Theme-aware floor behind the entire expanded player view.
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black),
+                        .then(
+                            if (customInterfaceActive) {
+                                Modifier.playerInterfaceBackground(customInterfaceColors)
+                            } else {
+                                Modifier.background(Color.Black)
+                            },
+                        ),
                 )
                 if (landscape) {
             // Paused always wins outright over a scrub in progress — see
@@ -2212,13 +2252,25 @@ fun NowPlayingScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .onSizeChanged { playerBounds = it }
-                    .background(Color.Black),
+                    .then(
+                        if (customInterfaceActive) {
+                            Modifier.playerInterfaceBackground(customInterfaceColors)
+                        } else {
+                            Modifier.background(Color.Black)
+                        },
+                    ),
             ) {
-                // Completely solid, fully opaque black floor sitting behind the cover art and mesh
+                // Full-screen theme floor behind the cover art and player content.
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black),
+                        .then(
+                            if (customInterfaceActive) {
+                                Modifier.playerInterfaceBackground(customInterfaceColors)
+                            } else {
+                                Modifier.background(Color.Black)
+                            },
+                        ),
                 )
 
                 // Dock host layer for transition animation and mini player docking
@@ -2228,21 +2280,6 @@ fun NowPlayingScreen(
                         .then(dockHost),
                 ) {
                     if (playerInterfaceStyle != PlayerInterfaceStyle.UMTIFY_DEFAULT && !lyricsOpen && !queueOpen) {
-                        val isAmoled = MaterialTheme.colorScheme.background == Color.Black
-                        val baseColors = resolvePlayerColors(
-                            variant = playerColorVariant,
-                        )
-                        val resolvedColors = if (isAmoled) {
-                            baseColors.copy(
-                                bgTop = Color.Black,
-                                bgMid = Color.Black,
-                                bgBottom = Color.Black,
-                                cardSurface = Color(0xFF101014).copy(alpha = 0.68f),
-                                cardBorder = Color.White.copy(alpha = 0.14f),
-                            )
-                        } else {
-                            baseColors
-                        }
                         val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
                         val queueSubtitle = song.artist.takeIf { it.isNotBlank() }?.let { "Playing from $it" }
                             ?: "Playing from UMtify"
@@ -2251,7 +2288,7 @@ fun NowPlayingScreen(
                         val realStatsForNerdsText = if (showNerdStats && !song.isVideo) nerdStats?.describe() else null
                         CustomPlayerInterfaceLayout(
                             style = playerInterfaceStyle,
-                            colors = resolvedColors,
+                            colors = customInterfaceColors,
                             song = song,
                             queueSubtitle = queueSubtitle,
                             realStatsForNerdsText = realStatsForNerdsText,
@@ -2344,10 +2381,11 @@ fun NowPlayingScreen(
                 // The tablet has no mirrored main-player treatment to crossfade from.
                 // Legacy mesh is the whole backdrop on every page, so the lyrics and
                 // queue panels must not crossfade the blurred artwork over it.
-                val legacyMeshBackdrop = !tabletArtworkBackdrop && !spotifyCanvasPresentation &&
+                val legacyMeshBackdrop = !customInterfaceActive && !tabletArtworkBackdrop && !spotifyCanvasPresentation &&
                     legacyMesh && !canvasFirstPortrait
                 val fullArtworkBackdropAlpha by animateFloatAsState(
                     targetValue = if (
+                        !customInterfaceActive &&
                         !legacyMeshBackdrop &&
                         (tabletArtworkBackdrop || lyricsOpen || queueOpen) &&
                         (tabletArtworkBackdrop || fullArtworkBlurImage != null)
@@ -2368,7 +2406,7 @@ fun NowPlayingScreen(
                         trackKey = song.videoId,
                         modifier = Modifier.graphicsLayer { alpha = 1f - fullArtworkBackdropAlpha },
                     )
-                } else if (!tabletArtworkBackdrop && !spotifyCanvasPresentation) {
+                } else if (!customInterfaceActive && !tabletArtworkBackdrop && !spotifyCanvasPresentation) {
                     ArtworkMeshBackdrop(
                         mesh = artMesh,
                         seam = if (canvasFirstPortrait) renderedCanvasBottom else if (heroMode) heroHeight else 0.dp,
@@ -4174,7 +4212,7 @@ fun NowPlayingScreen(
                     }
                     val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
                     if (lyricsOpen && playerInterfaceStyle != PlayerInterfaceStyle.UMTIFY_DEFAULT) {
-                        val lyricsColors = resolvePlayerColors(variant = playerColorVariant)
+                        val lyricsColors = customInterfaceColors
                         CustomLyricsControlsFooter(
                             style = playerInterfaceStyle,
                             colors = lyricsColors,
@@ -4295,7 +4333,7 @@ fun NowPlayingScreen(
                         )
                     }
 
-                    playerActions()
+                    playerActions(PlayerInterfaceStyle.UMTIFY_DEFAULT)
                     Spacer(
                         Modifier.height(
                             (8.dp * uiScale).coerceAtLeast(4.dp),

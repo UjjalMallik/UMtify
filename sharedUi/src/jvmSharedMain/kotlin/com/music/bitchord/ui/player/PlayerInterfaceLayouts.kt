@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,7 +55,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -92,7 +93,7 @@ fun CustomPlayerInterfaceLayout(
     lyricsPreview: @Composable () -> Unit,
     seekbar: @Composable (Modifier) -> Unit,
     volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
+    playerActions: @Composable (PlayerInterfaceStyle) -> Unit,
     onToggleLike: () -> Unit,
     onShare: () -> Unit,
     onPlayPause: () -> Unit,
@@ -534,7 +535,7 @@ fun CustomLyricsControlsFooter(
     isLoading: Boolean,
     seekbar: @Composable (Modifier) -> Unit,
     volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
+    playerActions: @Composable (PlayerInterfaceStyle) -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -592,78 +593,145 @@ fun CustomLyricsControlsFooter(
             }
         }
         volumeBar(Modifier.fillMaxWidth())
-        AdaptivePlayerActionDock(style.dockStyle, colors) { playerActions() }
+        BespokePlayerUtilityDock(style, colors) { playerActions(style) }
         Spacer(Modifier.height(6.dp))
     }
 }
 
 @Composable
-private fun AdaptivePlayerActionDock(
-    dockStyle: ActionDockStyle,
+private fun BespokePlayerUtilityDock(
+    style: PlayerInterfaceStyle,
     colors: PlayerResolvedColors,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    val horizontalPadding = when (style) {
+        PlayerInterfaceStyle.PHANTOM_TURNTABLE -> 4.dp
+        PlayerInterfaceStyle.HALO_ARCH -> 12.dp
+        else -> 10.dp
+    }
+    val verticalPadding = when (style) {
+        PlayerInterfaceStyle.CASSETTE_DECK -> 7.dp
+        PlayerInterfaceStyle.HALO_ARCH -> 8.dp
+        else -> 6.dp
+    }
+    val dockModifier = modifier
+        .fillMaxWidth()
+        .wrapContentHeight()
+        .navigationBarsPadding()
+        .padding(horizontal = horizontalPadding, vertical = verticalPadding)
+
     CompositionLocalProvider(LocalContentColor provides colors.onDockSurface) {
-        when (dockStyle) {
-            ActionDockStyle.BORDERLESS_MINIMAL -> {
+        when (style) {
+            PlayerInterfaceStyle.UMTIFY_DEFAULT -> content()
+            PlayerInterfaceStyle.ARCH_DROP -> {
+                val archShape = RoundedCornerShape(50)
                 Column(
-                    modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = dockModifier
+                        .clip(archShape)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    colors.primaryAccent.copy(alpha = 0.18f),
+                                    colors.dockSurface.copy(alpha = 0.94f),
+                                ),
+                            ),
+                        )
+                        .border(
+                            1.dp,
+                            Brush.horizontalGradient(
+                                listOf(colors.primaryAccent.copy(alpha = 0.56f), colors.secondaryAccent.copy(alpha = 0.38f)),
+                            ),
+                            archShape,
+                        )
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) { content() }
             }
-            ActionDockStyle.SOFT_CAPSULE_PILL -> {
+            PlayerInterfaceStyle.EDITORIAL_GLASS -> {
+                val glassShape = RoundedCornerShape(18.dp)
                 Column(
-                    modifier = modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(colors.dockSurface)
-                        .border(1.dp, colors.cardBorder, RoundedCornerShape(28.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = dockModifier
+                        .clip(glassShape)
+                        .background(colors.cardSurface.copy(alpha = 0.62f))
+                        .border(
+                            1.dp,
+                            Brush.linearGradient(
+                                listOf(Color.White.copy(alpha = 0.42f), colors.primaryAccent.copy(alpha = 0.42f)),
+                            ),
+                            glassShape,
+                        )
+                        .padding(horizontal = 9.dp, vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) { content() }
             }
-            ActionDockStyle.SCULPTED_NEUMORPHIC -> {
+            PlayerInterfaceStyle.CASSETTE_DECK -> {
+                val deckShape = RoundedCornerShape(12.dp)
                 Column(
-                    modifier = modifier
-                        .fillMaxWidth()
-                        .shadow(8.dp, RoundedCornerShape(26.dp), clip = false)
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(colors.dockSurface)
-                        .border(1.5.dp, colors.cardBorder, RoundedCornerShape(26.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = dockModifier
+                        .clip(deckShape)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.16f),
+                                    colors.dockSurface,
+                                    colors.dockSurface.copy(alpha = 0.96f),
+                                ),
+                            ),
+                        )
+                        .border(1.dp, colors.primaryAccent.copy(alpha = 0.46f), deckShape)
+                        .drawBehind {
+                            drawLine(
+                                Color.White.copy(alpha = 0.32f),
+                                start = Offset(10.dp.toPx(), 1.dp.toPx()),
+                                end = Offset(size.width - 10.dp.toPx(), 1.dp.toPx()),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                        }
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) { content() }
             }
-            ActionDockStyle.HAIRLINE_OUTLINE -> {
+            PlayerInterfaceStyle.PHANTOM_TURNTABLE -> {
                 Column(
-                    modifier = modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .border(1.dp, colors.textSecondary.copy(alpha = 0.24f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = dockModifier,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) { content() }
             }
-            ActionDockStyle.DECK_SEGMENTED -> {
+            PlayerInterfaceStyle.SYNTH_VINYL -> {
+                val neonShape = RoundedCornerShape(18.dp)
                 Column(
-                    modifier = modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(colors.dockSurface)
-                        .border(1.dp, colors.primaryAccent.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = dockModifier
+                        .clip(neonShape)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(colors.dockSurface.copy(alpha = 0.96f), colors.pillSurface.copy(alpha = 0.86f)),
+                            ),
+                        )
+                        .border(
+                            1.5.dp,
+                            Brush.horizontalGradient(
+                                listOf(colors.primaryAccent.copy(alpha = 0.88f), colors.secondaryAccent.copy(alpha = 0.72f)),
+                            ),
+                            neonShape,
+                        )
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) { content() }
             }
-            ActionDockStyle.GLASS_RIBBON -> {
+            PlayerInterfaceStyle.HALO_ARCH -> {
                 Column(
-                    modifier = modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(colors.dockSurface.copy(alpha = 0.78f))
-                        .border(1.dp, colors.cardBorder, RoundedCornerShape(22.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = dockModifier
+                        .clip(CircleShape)
+                        .background(colors.dockSurface.copy(alpha = 0.72f))
+                        .border(
+                            1.dp,
+                            Brush.horizontalGradient(
+                                listOf(colors.primaryAccent.copy(alpha = 0.46f), colors.secondaryAccent.copy(alpha = 0.34f)),
+                            ),
+                            CircleShape,
+                        )
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) { content() }
             }
@@ -899,7 +967,7 @@ private fun ArchDropPlayerLayout(
     lyricsPreview: @Composable () -> Unit,
     seekbar: @Composable (Modifier) -> Unit,
     volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
+    playerActions: @Composable (PlayerInterfaceStyle) -> Unit,
     onToggleLike: () -> Unit,
     onShare: () -> Unit,
     onPlayPause: () -> Unit,
@@ -910,7 +978,7 @@ private fun ArchDropPlayerLayout(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgMid, colors.bgBottom))),
+            .playerInterfaceBackground(colors),
     ) {
         val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
         val artSize = (275.dp * uiScale).coerceIn(210.dp, 285.dp)
@@ -980,7 +1048,9 @@ private fun ArchDropPlayerLayout(
                     )
                 }
                 volumeBar(Modifier.fillMaxWidth())
-                AdaptivePlayerActionDock(ActionDockStyle.SOFT_CAPSULE_PILL, colors) { playerActions() }
+                BespokePlayerUtilityDock(PlayerInterfaceStyle.ARCH_DROP, colors) {
+                    playerActions(PlayerInterfaceStyle.ARCH_DROP)
+                }
                 Spacer(Modifier.height(6.dp))
             }
         }
@@ -1005,7 +1075,7 @@ private fun EditorialGlassPlayerLayout(
     lyricsPreview: @Composable () -> Unit,
     seekbar: @Composable (Modifier) -> Unit,
     volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
+    playerActions: @Composable (PlayerInterfaceStyle) -> Unit,
     onToggleLike: () -> Unit,
     onShare: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1016,13 +1086,13 @@ private fun EditorialGlassPlayerLayout(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgMid, colors.bgBottom)))
+            .playerInterfaceBackground(colors)
             .statusBarsPadding(),
     ) {
         val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
-                modifier = Modifier.fillMaxWidth().weight(0.54f),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 PlayerDragHandle(colors)
@@ -1038,7 +1108,7 @@ private fun EditorialGlassPlayerLayout(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.46f)
+                    .wrapContentHeight()
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                     .background(colors.cardSurface)
                     .border(1.dp, colors.cardBorder, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
@@ -1067,7 +1137,9 @@ private fun EditorialGlassPlayerLayout(
                     onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
                 )
                 volumeBar(Modifier.fillMaxWidth())
-                AdaptivePlayerActionDock(ActionDockStyle.GLASS_RIBBON, colors) { playerActions() }
+                BespokePlayerUtilityDock(PlayerInterfaceStyle.EDITORIAL_GLASS, colors) {
+                    playerActions(PlayerInterfaceStyle.EDITORIAL_GLASS)
+                }
             }
         }
     }
@@ -1091,7 +1163,7 @@ private fun CassetteDeckPlayerLayout(
     lyricsPreview: @Composable () -> Unit,
     seekbar: @Composable (Modifier) -> Unit,
     volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
+    playerActions: @Composable (PlayerInterfaceStyle) -> Unit,
     onToggleLike: () -> Unit,
     onShare: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1102,7 +1174,7 @@ private fun CassetteDeckPlayerLayout(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgMid, colors.bgBottom)))
+            .playerInterfaceBackground(colors)
             .statusBarsPadding()
             .padding(horizontal = 16.dp),
     ) {
@@ -1157,7 +1229,9 @@ private fun CassetteDeckPlayerLayout(
                     onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
                 )
                 volumeBar(Modifier.fillMaxWidth())
-                AdaptivePlayerActionDock(ActionDockStyle.DECK_SEGMENTED, colors) { playerActions() }
+                BespokePlayerUtilityDock(PlayerInterfaceStyle.CASSETTE_DECK, colors) {
+                    playerActions(PlayerInterfaceStyle.CASSETTE_DECK)
+                }
                 Spacer(Modifier.height(6.dp))
             }
         }
@@ -1183,7 +1257,7 @@ private fun PhantomTurntablePlayerLayout(
     lyricsPreview: @Composable () -> Unit,
     seekbar: @Composable (Modifier) -> Unit,
     volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
+    playerActions: @Composable (PlayerInterfaceStyle) -> Unit,
     onToggleLike: () -> Unit,
     onShare: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1195,7 +1269,7 @@ private fun PhantomTurntablePlayerLayout(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgMid, colors.bgBottom)))
+            .playerInterfaceBackground(colors)
             .statusBarsPadding()
             .padding(horizontal = 12.dp),
     ) {
@@ -1306,7 +1380,9 @@ private fun PhantomTurntablePlayerLayout(
                     }
                 }
                 volumeBar(Modifier.fillMaxWidth())
-                AdaptivePlayerActionDock(ActionDockStyle.SCULPTED_NEUMORPHIC, colors) { playerActions() }
+                BespokePlayerUtilityDock(PlayerInterfaceStyle.PHANTOM_TURNTABLE, colors) {
+                    playerActions(PlayerInterfaceStyle.PHANTOM_TURNTABLE)
+                }
                 Spacer(Modifier.height(6.dp))
             }
         }
@@ -1332,7 +1408,7 @@ private fun SynthVinylPlayerLayout(
     lyricsPreview: @Composable () -> Unit,
     seekbar: @Composable (Modifier) -> Unit,
     volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
+    playerActions: @Composable (PlayerInterfaceStyle) -> Unit,
     onToggleLike: () -> Unit,
     onShare: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1346,7 +1422,7 @@ private fun SynthVinylPlayerLayout(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgMid, colors.bgBottom)))
+            .playerInterfaceBackground(colors)
             .statusBarsPadding(),
     ) {
         val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
@@ -1476,7 +1552,9 @@ private fun SynthVinylPlayerLayout(
                     .background(Brush.horizontalGradient(listOf(colors.primaryAccent.copy(alpha = 0.20f), colors.secondaryAccent.copy(alpha = 0.14f))))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) { playerActions() }
+                BespokePlayerUtilityDock(PlayerInterfaceStyle.SYNTH_VINYL, colors) {
+                    playerActions(PlayerInterfaceStyle.SYNTH_VINYL)
+                }
             }
         }
     }
@@ -1502,7 +1580,7 @@ private fun HaloArchPlayerLayout(
     lyricsPreview: @Composable () -> Unit,
     seekbar: @Composable (Modifier) -> Unit,
     volumeBar: @Composable (Modifier) -> Unit,
-    playerActions: @Composable () -> Unit,
+    playerActions: @Composable (PlayerInterfaceStyle) -> Unit,
     onToggleLike: () -> Unit,
     onShare: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1515,7 +1593,7 @@ private fun HaloArchPlayerLayout(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgMid, colors.bgBottom)))
+            .playerInterfaceBackground(colors)
             .statusBarsPadding()
             .padding(horizontal = 18.dp),
     ) {
@@ -1532,7 +1610,7 @@ private fun HaloArchPlayerLayout(
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().weight(0.48f),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 PlayerDragHandle(colors)
@@ -1557,7 +1635,7 @@ private fun HaloArchPlayerLayout(
                 }
             }
             Column(
-                modifier = Modifier.fillMaxWidth().weight(0.52f),
+                modifier = Modifier.fillMaxWidth().wrapContentHeight(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(7.dp * uiScale),
             ) {
@@ -1574,7 +1652,9 @@ private fun HaloArchPlayerLayout(
                 )
                 lyricsPreview()
                 volumeBar(Modifier.fillMaxWidth())
-                AdaptivePlayerActionDock(ActionDockStyle.GLASS_RIBBON, colors) { playerActions() }
+                BespokePlayerUtilityDock(PlayerInterfaceStyle.HALO_ARCH, colors) {
+                    playerActions(PlayerInterfaceStyle.HALO_ARCH)
+                }
             }
         }
     }

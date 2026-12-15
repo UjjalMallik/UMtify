@@ -73,6 +73,7 @@ import com.music.bitchord.ui.player.PlayerColorVariant
 import com.music.bitchord.ui.player.PlayerInterfaceStyle
 import com.music.bitchord.ui.player.PlayerPlatform
 import com.music.bitchord.ui.player.PlayerResolvedColors
+import com.music.bitchord.ui.player.rememberArtworkColors
 import com.music.bitchord.ui.player.rememberEditedSong
 import com.music.bitchord.ui.player.resolvePlayerColors
 import kotlin.math.abs
@@ -105,6 +106,7 @@ internal fun PlayerInterfaceLivePreviewSheet(
                 .build()
         }
     }
+    val dynamicArtworkPalette = rememberArtworkColors(artworkUrl).colors
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -172,6 +174,7 @@ internal fun PlayerInterfaceLivePreviewSheet(
                         } else {
                             pendingColor
                         },
+                        dynamicPalette = dynamicArtworkPalette,
                     )
                     Surface(
                         modifier = Modifier
@@ -365,7 +368,7 @@ private fun LivePlayerStylePreview(
             )
         },
         volumeBar = {},
-        playerActions = { PreviewUtilityActions() },
+        playerActions = { _ -> PreviewUtilityActions() },
         onToggleLike = {},
         onShare = {},
         onPlayPause = {},

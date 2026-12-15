@@ -2337,9 +2337,7 @@ fun SettingsScreen(
             onDismiss = { showPlayerInterfaceDialog = false },
             onApply = { style, color ->
                 AppSettings.setPlayerInterfaceStyle(style)
-                if (style != PlayerInterfaceStyle.UMTIFY_DEFAULT) {
-                    AppSettings.setPlayerColorVariant(color)
-                }
+                AppSettings.setPlayerColorVariant(color)
                 showPlayerInterfaceDialog = false
             },
         )

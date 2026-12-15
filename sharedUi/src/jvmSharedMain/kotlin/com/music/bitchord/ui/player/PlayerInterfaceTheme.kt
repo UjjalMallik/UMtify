@@ -1,6 +1,11 @@
 package com.music.bitchord.ui.player
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.foundation.background
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 
@@ -10,26 +15,14 @@ fun Color.autoContrastForeground(): Color =
 fun Color.autoContrastSecondary(): Color =
     if (this.luminance() > 0.44f) Color(0xFF4A4F5E) else Color(0xFFB8BDC9)
 
-enum class ActionDockStyle {
-    BORDERLESS_MINIMAL,
-    SOFT_CAPSULE_PILL,
-    SCULPTED_NEUMORPHIC,
-    HAIRLINE_OUTLINE,
-    DECK_SEGMENTED,
-    GLASS_RIBBON,
-}
-
-enum class PlayerInterfaceStyle(
-    val displayName: String,
-    val dockStyle: ActionDockStyle,
-) {
-    UMTIFY_DEFAULT("UMtify (Default)", ActionDockStyle.SOFT_CAPSULE_PILL),
-    ARCH_DROP("Arch Drop", ActionDockStyle.SOFT_CAPSULE_PILL),
-    EDITORIAL_GLASS("Editorial Glass", ActionDockStyle.GLASS_RIBBON),
-    CASSETTE_DECK("Cassette Deck", ActionDockStyle.DECK_SEGMENTED),
-    PHANTOM_TURNTABLE("Phantom Turntable", ActionDockStyle.SCULPTED_NEUMORPHIC),
-    SYNTH_VINYL("Synth Vinyl", ActionDockStyle.GLASS_RIBBON),
-    HALO_ARCH("Halo Arch", ActionDockStyle.GLASS_RIBBON);
+enum class PlayerInterfaceStyle(val displayName: String) {
+    UMTIFY_DEFAULT("UMtify (Default)"),
+    ARCH_DROP("Arch Drop"),
+    EDITORIAL_GLASS("Editorial Glass"),
+    CASSETTE_DECK("Cassette Deck"),
+    PHANTOM_TURNTABLE("Phantom Turntable"),
+    SYNTH_VINYL("Synth Vinyl"),
+    HALO_ARCH("Halo Arch");
 
     companion object {
         fun fromName(name: String?): PlayerInterfaceStyle = when (name) {
@@ -46,7 +39,7 @@ enum class PlayerColorVariant(
     val previewSecondary: Color,
 ) {
     DYNAMIC_COVER("Dynamic", Color(0xFF8FB8DE), Color(0xFF1A222E)),
-    OBSIDIAN_DARK("Dark", Color(0xFFF2F4F8), Color(0xFF000000)),
+    OBSIDIAN_DARK("Dark", Color(0xFFF2F4F8), Color(0xFF171B22)),
     OLIVE_MOSS("Olive", Color(0xFFDFC79A), Color(0xFF262F24)),
     TERRACOTTA_BRONZE("Terracotta", Color(0xFFF3CFA0), Color(0xFF7A462B)),
     OCEAN_SLATE("Ocean", Color(0xFF8ADCE6), Color(0xFF25444D)),
@@ -84,6 +77,21 @@ data class PlayerResolvedColors(
     val iconTint: Color,
     val isLightSurface: Boolean,
 )
+
+fun Modifier.playerInterfaceBackground(colors: PlayerResolvedColors): Modifier =
+    background(Brush.verticalGradient(listOf(colors.bgTop, colors.bgMid, colors.bgBottom)))
+        .drawBehind {
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(colors.primaryAccent.copy(alpha = 0.14f), Color.Transparent),
+                    center = Offset(size.width * 0.5f, size.height * 0.28f),
+                    radius = maxOf(size.width, size.height) * 0.82f,
+                ),
+            )
+        }
+
+private fun Color.darkenForPlayer(factor: Float): Color =
+    Color(red * factor, green * factor, blue * factor)
 
 private fun buildResolvedColors(
     bgTop: Color,
@@ -130,25 +138,26 @@ fun resolvePlayerColors(
     dynamicBgTop: Color = Color(0xFF1E2632),
     dynamicBgMid: Color = Color(0xFF131820),
     dynamicBgBottom: Color = Color(0xFF0A0D12),
+    dynamicPalette: List<Color> = emptyList(),
 ): PlayerResolvedColors = when (variant) {
     PlayerColorVariant.DYNAMIC_COVER -> buildResolvedColors(
-        bgTop = dynamicBgTop,
-        bgMid = dynamicBgMid,
-        bgBottom = dynamicBgBottom,
+        bgTop = dynamicPalette.getOrNull(0)?.darkenForPlayer(0.34f) ?: dynamicBgTop,
+        bgMid = dynamicPalette.getOrNull(1)?.darkenForPlayer(0.24f) ?: dynamicBgMid,
+        bgBottom = dynamicPalette.getOrNull(2)?.darkenForPlayer(0.16f) ?: dynamicBgBottom,
         cardSurface = Color(0xFF181C24).copy(alpha = 0.86f),
         cardBorder = Color.White.copy(alpha = 0.14f),
         controlSurface = Color(0xFF232834),
         dockSurface = Color(0xFF161A22).copy(alpha = 0.92f),
         pillSurface = Color(0xFF1B202A),
-        primaryAccent = dynamicPrimary,
-        secondaryAccent = dynamicSecondary,
+        primaryAccent = dynamicPalette.getOrNull(0) ?: dynamicPrimary,
+        secondaryAccent = dynamicPalette.getOrNull(1) ?: dynamicSecondary,
         isLightSurface = false,
     )
 
     PlayerColorVariant.OBSIDIAN_DARK -> buildResolvedColors(
-        bgTop = Color(0xFF000000),
-        bgMid = Color(0xFF000000),
-        bgBottom = Color(0xFF000000),
+        bgTop = Color(0xFF20242B),
+        bgMid = Color(0xFF12151B),
+        bgBottom = Color(0xFF080A0F),
         cardSurface = Color(0xFF101014).copy(alpha = 0.68f),
         cardBorder = Color.White.copy(alpha = 0.14f),
         controlSurface = Color(0xFF14141A).copy(alpha = 0.72f),
@@ -174,9 +183,9 @@ fun resolvePlayerColors(
     )
 
     PlayerColorVariant.TERRACOTTA_BRONZE -> buildResolvedColors(
-        bgTop = Color(0xFF7A462B),
-        bgMid = Color(0xFF4E2B19),
-        bgBottom = Color(0xFF26150D),
+        bgTop = Color(0xFF5C3820),
+        bgMid = Color(0xFF392314),
+        bgBottom = Color(0xFF1D110A),
         cardSurface = Color(0xFF5D341F).copy(alpha = 0.90f),
         cardBorder = Color(0xFFF3CFA0).copy(alpha = 0.24f),
         controlSurface = Color(0xFF6F3F26),
