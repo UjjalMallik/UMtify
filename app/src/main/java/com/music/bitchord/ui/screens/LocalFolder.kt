@@ -122,8 +122,9 @@ class LocalFolder(
     /** Downloads only: the releases those files were asked for as — see [LocalGroups.albumsOf]. */
     val collections: List<DownloadedCollection> = emptyList(),
     /**
-     * Downloads only: holding a song or an album selects it, for [onDelete] and
-     * [onUpload] to act on, and the row's ⋮ carries the actions sheet instead.
+     * Downloads and Local Music: holding a song or an album selects it, for
+     * [onDelete] and [onUpload] to act on, and the row's ⋮ carries the
+     * actions sheet instead.
      */
     val selectable: Boolean = false,
     val onOpenGroup: (LocalGroup) -> Unit,
@@ -310,6 +311,7 @@ internal fun LazyListScope.localFolderItems(
                 SongRow(
                     song = song,
                     selected = song.videoId in state.selectedIds,
+                    selectionMode = state.selecting,
                     isCurrent = isCurrentRow(song),
                     isPlaying = isCurrentRow(song) && isPlaying,
                     searchPlayingStyle = true,
@@ -786,6 +788,7 @@ internal fun LocalFolderSelectionBar(
     val count = state.selectedIds.size
     val allSelected = songs.isNotEmpty() && songs.all { it.videoId in state.selectedIds }
     fun chosen() = songs.filter { it.videoId in state.selectedIds }.also { state.clear() }
+    var confirmDelete by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
     val dark = isSystemInDarkTheme()
     Row(
@@ -797,12 +800,20 @@ internal fun LocalFolderSelectionBar(
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = { state.selectAll(songs) }, enabled = !allSelected) {
+        TextButton(
+            onClick = { if (allSelected) state.clear() else state.selectAll(songs) },
+            enabled = songs.isNotEmpty(),
+        ) {
             Icon(
                 Icons.Rounded.Check,
-                contentDescription = stringResource(R.string.select_all),
+                contentDescription = null,
                 tint = if (dark) Color.White else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                stringResource(R.string.select_all),
+                color = if (dark) Color.White else MaterialTheme.colorScheme.primary,
             )
         }
         Text(
@@ -820,16 +831,45 @@ internal fun LocalFolderSelectionBar(
                 onClick = { upload(chosen()) },
             )
         }
-        folder.onDelete?.let { delete ->
+        folder.onDelete?.let {
             SelectionAction(
                 icon = Icons.Rounded.Delete,
                 label = stringResource(R.string.delete),
                 color = DESTRUCTIVE,
                 enabled = count > 0,
-                onClick = { delete(chosen()) },
+                onClick = { confirmDelete = true },
             )
         }
         TextButton(onClick = state::clear) { Text(stringResource(R.string.cancel)) }
+    }
+
+    if (confirmDelete) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = {
+                Text(
+                    pluralStringResource(
+                        R.plurals.delete_selected_tracks_title, count, count,
+                    ),
+                )
+            },
+            text = { Text(stringResource(R.string.delete_selected_tracks_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        folder.onDelete?.invoke(chosen())
+                    },
+                ) {
+                    Text(stringResource(R.string.delete), color = DESTRUCTIVE)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 }
 

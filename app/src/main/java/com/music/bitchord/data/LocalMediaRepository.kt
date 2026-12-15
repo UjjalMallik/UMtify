@@ -285,6 +285,157 @@ object LocalMediaRepository {
         removeSongFromCache(context, song.videoId, song.localUri ?: song.localPath)
     }
 
+    /** Outcome of a batch local delete. [consentUris] are MediaStore rows
+     *  another app owns: on API 30+ one `MediaStore.createDeleteRequest`
+     *  dialog covers them all, after which [forgetDeletedLocalSongs] cleans
+     *  the index. [recoverableSender] is the API 29 equivalent. */
+    data class LocalDeleteResult(
+        val deleted: List<Song>,
+        val consentUris: List<Uri>,
+        val consentSongs: List<Song>,
+        val recoverableSender: android.content.IntentSender?,
+        val failed: List<Song>,
+    )
+
+    private fun localUriOf(song: Song): String? =
+        song.localUri ?: song.localPath
+            ?: song.videoId.takeIf { it.startsWith("content://") || it.startsWith("file://") || it.startsWith("/") }
+
+    /**
+     * Delete local tracks from device storage and from the app's index.
+     * Routes by uri kind: MediaStore rows through the content resolver
+     * (consent flow when another app owns the row), SAF documents through
+     * DocumentsContract, plain paths through File. Deleted tracks leave the
+     * in-memory index, the persisted index, and the selected/excluded sets
+     * immediately, so lists and Library counts refresh without a rescan.
+     */
+    suspend fun deleteLocalSongs(context: Context, songs: List<Song>): LocalDeleteResult =
+        withContext(Dispatchers.IO) {
+            val deleted = mutableListOf<Song>()
+            val consentUris = mutableListOf<Uri>()
+            val consentSongs = mutableListOf<Song>()
+            val failed = mutableListOf<Song>()
+            var recoverableSender: android.content.IntentSender? = null
+
+            for (song in songs.distinctBy { it.videoId }) {
+                val uriString = localUriOf(song)
+                if (uriString == null) {
+                    failed += song
+                    continue
+                }
+                val uri = Uri.parse(uriString)
+                val gone = runCatching {
+                    when {
+                        uri.scheme == "content" &&
+                            uri.authority == MediaStore.AUTHORITY -> {
+                            context.contentResolver.delete(uri, null, null) > 0 ||
+                                !mediaRowExists(context, uri)
+                        }
+                        uri.scheme == "content" -> {
+                            // SAF document (custom folder / picked file).
+                            val docDeleted = runCatching {
+                                DocumentsContract.deleteDocument(context.contentResolver, uri)
+                            }.getOrDefault(false)
+                            docDeleted || runCatching {
+                                DocumentFile.fromSingleUri(context, uri)?.delete() == true
+                            }.getOrDefault(false)
+                        }
+                        else -> {
+                            val path = if (uri.scheme == "file") uri.path else uriString
+                            val file = path?.let(::File)
+                            when {
+                                file == null -> false
+                                !file.exists() -> true
+                                file.delete() -> true
+                                else -> {
+                                    // Scoped storage refused the direct delete;
+                                    // find the MediaStore row and ask consent.
+                                    val row = mediaRowForPath(context, file)
+                                    if (row != null &&
+                                        runCatching {
+                                            context.contentResolver.delete(row, null, null) > 0
+                                        }.getOrDefault(false)
+                                    ) {
+                                        true
+                                    } else if (row != null &&
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                                    ) {
+                                        consentUris += row
+                                        consentSongs += song
+                                        false
+                                    } else {
+                                        false
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
+                        error is android.app.RecoverableSecurityException
+                    ) {
+                        recoverableSender = error.userAction.actionIntent.intentSender
+                        consentSongs += song
+                    } else {
+                        Log.w(TAG, "local delete failed for $uriString: ${error.message}")
+                    }
+                }.getOrDefault(false)
+
+                when {
+                    gone -> deleted += song
+                    song in consentSongs -> Unit // awaiting consent
+                    else -> failed += song
+                }
+            }
+
+            if (deleted.isNotEmpty()) forgetDeletedLocalSongs(context, deleted)
+            LocalDeleteResult(deleted, consentUris, consentSongs, recoverableSender, failed)
+        }
+
+    private fun mediaRowExists(context: Context, uri: Uri): Boolean = runCatching {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { true } == true
+    }.getOrDefault(false)
+
+    /** The MediaStore row for a plain path, matched on name + relative path. */
+    private fun mediaRowForPath(context: Context, file: File): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val parent = file.parentFile?.name ?: return null
+        val grandParent = file.parentFile?.parentFile?.name
+        val relative = listOfNotNull(grandParent, parent).joinToString("/")
+        return runCatching {
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Audio.Media._ID),
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (" +
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ?)",
+                arrayOf(file.name, relative, "$relative/"),
+                null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) null
+                else ContentUris.withAppendedId(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0),
+                )
+            }
+        }.getOrNull()
+    }
+
+    /** Drop deleted tracks from the index and the selected/excluded sets. */
+    fun forgetDeletedLocalSongs(context: Context, songs: List<Song>) {
+        songs.forEach { removeSong(context, it) }
+        val keys = songs.flatMap {
+            listOfNotNull(it.videoId, it.localUri, it.localPath)
+        }.toSet()
+        val selected = AppSettings.localMusicSelectedSongs.value
+        if (selected.any { it in keys }) {
+            AppSettings.setLocalMusicSelectedSongs(selected - keys)
+        }
+        val excluded = AppSettings.localMusicExcludedSongs.value
+        if (excluded.any { it in keys }) {
+            AppSettings.setLocalMusicExcludedSongs(excluded - keys)
+        }
+    }
+
     fun saveCachedIndex(context: Context, songs: List<Song>) {
         runCatching {
             val file = getIndexFile(context)

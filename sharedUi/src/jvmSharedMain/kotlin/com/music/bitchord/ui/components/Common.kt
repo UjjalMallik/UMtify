@@ -31,6 +31,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -401,8 +402,14 @@ fun SongRow(
     activeTint: Color = MaterialTheme.colorScheme.primary,
     /** Search results use artwork bars instead of the usual current-song icon. */
     searchPlayingStyle: Boolean = false,
-    /** True while a Downloads row belongs to the current multi-selection. */
+    /** True while a row belongs to the current multi-selection. */
     selected: Boolean = false,
+    /**
+     * True while the list is in multi-selection mode: every row carries a
+     * checkbox (empty circle, or a check when [selected]) so the mode reads
+     * at a glance, not only on the rows already picked.
+     */
+    selectionMode: Boolean = false,
     /**
      * Leads the artist line with the tier the row's source offered — Lossless,
      * Hi-Res Lossless, Dolby Atmos, High quality — for lists where rows from
@@ -447,6 +454,7 @@ fun SongRow(
             activeTint = activeTint,
             searchPlayingStyle = searchPlayingStyle,
             selected = selected,
+            selectionMode = selectionMode,
             showSourceQuality = showSourceQuality,
         )
         return
@@ -495,6 +503,7 @@ fun SongRow(
             activeTint = activeTint,
             searchPlayingStyle = searchPlayingStyle,
             selected = selected,
+            selectionMode = selectionMode,
             showSourceQuality = showSourceQuality,
         )
     }
@@ -565,6 +574,7 @@ private fun SongRowContent(
     activeTint: Color = MaterialTheme.colorScheme.primary,
     searchPlayingStyle: Boolean = false,
     selected: Boolean = false,
+    selectionMode: Boolean = false,
     showSourceQuality: Boolean = false,
 ) {
     val titleColor by animateColorAsState(
@@ -722,12 +732,12 @@ private fun SongRowContent(
         if (downloadedTint != null) {
             DownloadedBadge(song.videoId, downloadedTint)
         }
-        if (selected) {
+        if (selectionMode || selected) {
             Spacer(Modifier.width(8.dp))
             Icon(
-                Icons.Rounded.CheckCircle,
-                contentDescription = stringResource(Res.string.selected),
-                tint = activeTint,
+                if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = if (selected) stringResource(Res.string.selected) else null,
+                tint = if (selected) activeTint else subtitleColor,
                 modifier = Modifier.size(20.dp),
             )
         }

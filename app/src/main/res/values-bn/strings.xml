@@ -1165,4 +1165,17 @@
     <string name="show_speed_controller_button">স্পিড কন্ট্রোলার বোতাম</string>
     <string name="stream_search_timeout">স্ট্রিম খোঁজার সময়সীমা</string>
     <string name="stream_search_timeout_subtitle">থামার আগে লসলেস FLAC স্ট্রিম খোঁজার সর্বোচ্চ সময়</string>
+    <plurals name="delete_selected_tracks_title">
+        <item quantity="one">%1$dটি গান মুছবেন?</item>
+        <item quantity="other">%1$dটি গান মুছবেন?</item>
+    </plurals>
+    <string name="delete_selected_tracks_message">নির্বাচিত ফাইলগুলো এই ডিভাইস থেকে মুছে ফেলা হবে। এটি ফেরানো যাবে না।</string>
+    <plurals name="tracks_deleted">
+        <item quantity="one">%1$dটি গান মোছা হয়েছে</item>
+        <item quantity="other">%1$dটি গান মোছা হয়েছে</item>
+    </plurals>
+    <plurals name="tracks_delete_failed">
+        <item quantity="one">%1$dটি গান মোছা যায়নি</item>
+        <item quantity="other">%1$dটি গান মোছা যায়নি</item>
+    </plurals>
 </resources>

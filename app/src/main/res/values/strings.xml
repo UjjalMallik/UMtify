@@ -1236,4 +1236,17 @@
     <string name="settings_group_misc_subtitle">Everything without a better home</string>
     <string name="settings_group_expand">Expand %1$s</string>
     <string name="settings_group_collapse">Collapse %1$s</string>
+    <plurals name="delete_selected_tracks_title">
+        <item quantity="one">Delete %1$d track?</item>
+        <item quantity="other">Delete %1$d tracks?</item>
+    </plurals>
+    <string name="delete_selected_tracks_message">The selected files will be deleted from this device. This cannot be undone.</string>
+    <plurals name="tracks_deleted">
+        <item quantity="one">%1$d track deleted</item>
+        <item quantity="other">%1$d tracks deleted</item>
+    </plurals>
+    <plurals name="tracks_delete_failed">
+        <item quantity="one">Could not delete %1$d track</item>
+        <item quantity="other">Could not delete %1$d tracks</item>
+    </plurals>
 </resources>

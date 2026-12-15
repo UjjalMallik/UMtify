@@ -1402,4 +1402,17 @@
     <string name="stream_search_timeout">Тайм-аут поиска потока</string>
     <string name="stream_search_timeout_subtitle">Максимальное время поиска FLAC-потоков без потерь перед остановкой</string>
     <string name="share_code">Поделиться кодом</string>
+    <plurals name="delete_selected_tracks_title">
+        <item quantity="one">Delete %1$d track?</item>
+        <item quantity="other">Delete %1$d tracks?</item>
+    </plurals>
+    <string name="delete_selected_tracks_message">The selected files will be deleted from this device. This cannot be undone.</string>
+    <plurals name="tracks_deleted">
+        <item quantity="one">%1$d track deleted</item>
+        <item quantity="other">%1$d tracks deleted</item>
+    </plurals>
+    <plurals name="tracks_delete_failed">
+        <item quantity="one">Could not delete %1$d track</item>
+        <item quantity="other">Could not delete %1$d tracks</item>
+    </plurals>
 </resources>

@@ -2200,6 +2200,123 @@ private fun BitChordApp(
             Toast.makeText(context, context.getString(R.string.storage_required_read), Toast.LENGTH_SHORT).show()
         }
     }
+    // ---- Multi-select delete (Downloads + Local Music) ----
+    // Files this app owns delete directly. A MediaStore row another app owns
+    // (a local track, or a download adopted after a reinstall) needs the
+    // system consent dialog: one createDeleteRequest for the whole batch on
+    // API 30+, the RecoverableSecurityException sender on API 29. The songs
+    // awaiting consent are held here so the index cleanup can finish when
+    // the dialog answers.
+    var consentDeleteSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var consentDeleteUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    var consentDeleteIsDownloads by remember { mutableStateOf(false) }
+    val deleteConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val songs = consentDeleteSongs
+        val uris = consentDeleteUris
+        val isDownloads = consentDeleteIsDownloads
+        consentDeleteSongs = emptyList()
+        consentDeleteUris = emptyList()
+        if (result.resultCode == android.app.Activity.RESULT_OK && songs.isNotEmpty()) {
+            scope.launch {
+                if (isDownloads) {
+                    Downloads.forgetUris(uris)
+                    viewModel.reloadLocalDetail("local:downloads")
+                } else {
+                    LocalMediaRepository.forgetDeletedLocalSongs(context, songs)
+                    viewModel.reloadLocalDetail("local:all")
+                }
+                Toast.makeText(
+                    context,
+                    context.resources.getQuantityString(
+                        R.plurals.tracks_deleted, songs.size, songs.size,
+                    ),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+    fun deleteSelectedTracks(selected: List<Song>, isDownloads: Boolean) {
+        if (selected.isEmpty()) return
+        scope.launch {
+            var deletedCount = 0
+            var failedCount = 0
+            if (isDownloads) {
+                val result = Downloads.deleteMany(context, selected.map { it.videoId })
+                deletedCount = result.deletedIds.size
+                failedCount = result.failedIds.size
+                if (result.consentUris.isNotEmpty() &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ) {
+                    consentDeleteSongs = selected.filter {
+                        Downloads.saved.value[it.videoId]?.let(android.net.Uri::parse) in result.consentUris
+                    }
+                    consentDeleteUris = result.consentUris
+                    consentDeleteIsDownloads = true
+                    val pendingIntent = android.provider.MediaStore.createDeleteRequest(
+                        context.contentResolver, result.consentUris,
+                    )
+                    deleteConsentLauncher.launch(
+                        androidx.activity.result.IntentSenderRequest.Builder(
+                            pendingIntent.intentSender,
+                        ).build(),
+                    )
+                }
+                viewModel.reloadLocalDetail("local:downloads")
+            } else {
+                val result = LocalMediaRepository.deleteLocalSongs(context, selected)
+                deletedCount = result.deleted.size
+                failedCount = result.failed.size
+                when {
+                    result.consentUris.isNotEmpty() &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                        consentDeleteSongs = result.consentSongs
+                        consentDeleteUris = result.consentUris
+                        consentDeleteIsDownloads = false
+                        val pendingIntent = android.provider.MediaStore.createDeleteRequest(
+                            context.contentResolver, result.consentUris,
+                        )
+                        deleteConsentLauncher.launch(
+                            androidx.activity.result.IntentSenderRequest.Builder(
+                                pendingIntent.intentSender,
+                            ).build(),
+                        )
+                    }
+                    result.recoverableSender != null -> {
+                        consentDeleteSongs = result.consentSongs
+                        consentDeleteUris = emptyList()
+                        consentDeleteIsDownloads = false
+                        deleteConsentLauncher.launch(
+                            androidx.activity.result.IntentSenderRequest.Builder(
+                                result.recoverableSender,
+                            ).build(),
+                        )
+                    }
+                }
+                viewModel.reloadLocalDetail("local:all")
+            }
+            if (deletedCount > 0) {
+                Toast.makeText(
+                    context,
+                    context.resources.getQuantityString(
+                        R.plurals.tracks_deleted, deletedCount, deletedCount,
+                    ),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            if (failedCount > 0) {
+                Toast.makeText(
+                    context,
+                    context.resources.getQuantityString(
+                        R.plurals.tracks_delete_failed, failedCount, failedCount,
+                    ),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
     val mediaPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
     } else {
@@ -3179,6 +3296,7 @@ private fun BitChordApp(
                         // picked there opens as a page of its own — see LocalGroups.
                         val folder = if (page.browseId.isDeviceFolder()) {
                             val isDownloads = page.browseId == "local:downloads"
+                            val isLocalMusic = page.browseId == "local:all"
                             val folderSongs = (page.songs as? UiState.Success)?.data.orEmpty()
                             // Only the Downloads folder has releases behind it: Local
                             // Music is files this app never asked for, so there is
@@ -3194,7 +3312,7 @@ private fun BitChordApp(
                                 sort = folderSortOf(page.browseId),
                                 viewType = folderViewTypeOf(page.browseId),
                                 collections = downloadCollections,
-                                selectable = isDownloads,
+                                selectable = isDownloads || isLocalMusic,
                                 onOpenGroup = viewModel::openLocalGroup,
                                 onGroupLongPress = { group ->
                                     openBrowseMenu(
@@ -3209,12 +3327,8 @@ private fun BitChordApp(
                                         ),
                                     )
                                 },
-                                onDelete = if (isDownloads) {
-                                    { selected ->
-                                        scope.launch {
-                                            selected.forEach { song -> Downloads.delete(context, song.videoId) }
-                                        }
-                                    }
+                                onDelete = if (isDownloads || isLocalMusic) {
+                                    { selected -> deleteSelectedTracks(selected, isDownloads) }
                                 } else {
                                     null
                                 },
