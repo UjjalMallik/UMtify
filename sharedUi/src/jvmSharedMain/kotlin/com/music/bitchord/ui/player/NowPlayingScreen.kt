@@ -1634,7 +1634,8 @@ fun NowPlayingScreen(
     // track menu, with the output and party line just beneath them. Hidden
     // outright when the master switch is off or every key was switched off —
     // an empty row would only cost the player a band of dead space.
-    val playerActions: @Composable (PlayerInterfaceStyle) -> Unit = { style ->
+    val playerActions: @Composable () -> Unit = {
+        val style = playerInterfaceStyle
         if (showPlayerBottomToolbar && actionVisibility.showsAnything) {
             PlayerActionBar(
                 interfaceStyle = style,
@@ -2350,7 +2351,7 @@ fun NowPlayingScreen(
                                     }
                                 }
                             },
-                            playerActions = playerActions,
+                            playerActions = { _ -> playerActions() },
                             onToggleLike = onToggleLike,
                             onShare = onShare,
                             onPlayPause = onPlayPause,
@@ -4239,7 +4240,7 @@ fun NowPlayingScreen(
                                     Box(modifier = volMod) { PlayerVolumeBar() }
                                 }
                             },
-                            playerActions = playerActions,
+                            playerActions = { _ -> playerActions() },
                             onPlayPause = onPlayPause,
                             onNext = onNext,
                             onPrevious = onPrevious,
@@ -4333,7 +4334,7 @@ fun NowPlayingScreen(
                         )
                     }
 
-                    playerActions(PlayerInterfaceStyle.UMTIFY_DEFAULT)
+                    playerActions()
                     Spacer(
                         Modifier.height(
                             (8.dp * uiScale).coerceAtLeast(4.dp),
