@@ -4119,14 +4119,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Downloads.recordIdOf(browseId) != null ->
                 nonEmpty(downloadedPlaylist(browseId)) { text(R.string.downloaded_playlist_empty) }
             browseId == "local:downloads" -> {
-                val songs = runCatching { Downloads.getDownloadedSongs(context) }.getOrDefault(emptyList())
-                    .filterValidDuration()
-                    .distinctBy { song ->
-                        val tKey = (song.title.orEmpty().trim().lowercase() + "|" + song.artist.orEmpty().trim().lowercase()).takeIf { it != "|" }
-                        val fName = song.localUri?.substringAfterLast('/')?.substringAfterLast('%')?.lowercase()
-                        val realId = song.videoId.takeUnless { it.startsWith("content://") || it.startsWith("file://") }
-                        realId ?: (tKey ?: (fName ?: song.videoId))
-                    }
+                // Opening Downloads reconciles the registry against
+                // Music/UMtify first, and the list is that reconciled set
+                // as-is — no duration filter or title dedup on top, or the
+                // list and the Library count (and the folder) disagree.
+                val songs = runCatching {
+                    Downloads.reconcileIfStale(context)
+                }.getOrDefault(emptyList())
                 nonEmpty(songs) { "No downloaded tracks" }
             }
             browseId == CACHE_FOLDER_BROWSE_ID -> cachedSongsState()

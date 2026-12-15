@@ -57,12 +57,17 @@ fun libraryLinks(): List<LibraryLink> {
     val showCacheFolder by AppSettings.showCacheFolder.collectAsStateWithLifecycle()
     val spotifyConnected by AppSettings.spotifySpdcToken.collectAsStateWithLifecycle()
 
-    // Live saved downloads count
+    // Live Downloads count: exactly the playable files in Music/UMtify.
+    // Never seeded from Downloads.saved.size — that map holds alias ids and,
+    // before reconciliation, records pointing outside the folder, which is
+    // how the badge read 49 over a 16-file folder. Loading the count is one
+    // of the moments reconciliation runs.
     val savedDownloads by Downloads.saved.collectAsStateWithLifecycle()
-    var downloadsCount by remember { mutableStateOf<Int?>(savedDownloads.size) }
+    var downloadsCount by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(savedDownloads) {
-        val count = runCatching { Downloads.getDownloadedSongs(context).size }.getOrDefault(savedDownloads.size)
-        downloadsCount = count
+        downloadsCount = runCatching {
+            Downloads.reconcileIfStale(context).size
+        }.getOrNull() ?: downloadsCount
     }
 
     // Live local music count

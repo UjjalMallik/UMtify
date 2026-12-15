@@ -17,7 +17,6 @@ import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.playback.AudioCache
 import com.music.bitchord.playback.StreamChoice
 import com.music.bitchord.data.model.Song
-import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.DownloadQuality
@@ -36,6 +35,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -191,6 +191,16 @@ object Downloads {
                 .putString(KEY_SAVED_METADATA, json.encodeToString(metadataSerializer, cleanedMeta))
                 .apply()
         }
+
+        // Startup reconciliation: prune ghosts and migrate anything recorded
+        // outside Music/UMtify before the Library badge is first read, so the
+        // count starts out matching the folder. Async — first frame does not
+        // wait on a folder scan; the saved flows update when it lands.
+        val appContext = context.applicationContext
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching { reconcileIfStale(appContext, force = true) }
+                .onFailure { Log.w(TAG, "startup reconciliation failed: ${it.message}") }
+        }
     }
 
     // ---- Asking -------------------------------------------------------------
@@ -344,12 +354,80 @@ object Downloads {
         return null
     }
 
-    /** Delete the file saved for [videoId] and forget it. */
+    /**
+     * Delete the file saved for [videoId] and forget it — every id filed
+     * under that file, not just this one, or the alias keeps the badge and
+     * the menus claiming a download that is gone.
+     *
+     * The record is only forgotten when the file is actually deleted or was
+     * already missing. Forgetting unconditionally (the old behaviour) left
+     * the file in Music/UMtify for the next reconciliation to re-adopt, so
+     * delete appeared to undo itself.
+     */
     suspend fun delete(context: Context, videoId: String): Boolean = withContext(Dispatchers.IO) {
-        val uri = _saved.value[videoId]?.toUri() ?: return@withContext false
-        val deleted = DownloadStore.delete(context, uri)
-        forget(videoId)
+        val uriString = _saved.value[videoId] ?: return@withContext false
+        val uri = uriString.toUri()
+        val deleted = DownloadStore.delete(context, uri) || !DownloadStore.exists(context, uri)
+        if (deleted) forgetUri(uriString)
         deleted
+    }
+
+    /** Forget every id recorded against [uriString]. */
+    fun forgetUri(uriString: String) {
+        val ids = _saved.value.filterValues { it == uriString }.keys +
+            _savedMetadata.value.filterValues { it.uri == uriString }.keys
+        if (ids.isEmpty()) return
+        record(
+            saved = { it - ids },
+            meta = { it - ids },
+        )
+    }
+
+    /** Outcome of a batch delete: what went, what needs the system consent
+     *  dialog (`MediaStore.createDeleteRequest`, API 30+), what failed. */
+    data class BatchDeleteResult(
+        val deletedIds: List<String>,
+        val consentUris: List<Uri>,
+        val failedIds: List<String>,
+    )
+
+    /**
+     * Delete the downloads for [videoIds] in one pass. Files the app owns
+     * delete directly; a row another app owns (adopted from the folder, or
+     * written before a reinstall) refuses on API 30+ and is handed back in
+     * [BatchDeleteResult.consentUris] for one system consent dialog covering
+     * the whole batch — after consent, call [forgetUris].
+     */
+    suspend fun deleteMany(context: Context, videoIds: Collection<String>): BatchDeleteResult =
+        withContext(Dispatchers.IO) {
+            val deleted = mutableListOf<String>()
+            val consent = mutableListOf<Uri>()
+            val failed = mutableListOf<String>()
+            val byUri = videoIds.distinct().groupBy { _saved.value[it] }
+            for ((uriString, ids) in byUri) {
+                if (uriString == null) {
+                    failed += ids
+                    continue
+                }
+                val uri = uriString.toUri()
+                val gone = DownloadStore.delete(context, uri) ||
+                    !DownloadStore.exists(context, uri)
+                when {
+                    gone -> {
+                        forgetUri(uriString)
+                        deleted += ids
+                    }
+                    uri.scheme == "content" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                        consent += uri
+                    else -> failed += ids
+                }
+            }
+            BatchDeleteResult(deleted, consent, failed)
+        }
+
+    /** Forget the records for [uris] after a consent delete succeeded. */
+    fun forgetUris(uris: Collection<Uri>) {
+        uris.forEach { forgetUri(it.toString()) }
     }
 
     private fun forget(videoId: String) {
@@ -674,17 +752,23 @@ object Downloads {
 
     private val recordLock = Any()
 
-    private fun canonicalNameFromUri(uriStr: String): String {
+    /**
+     * The bare filename a record's file carries, lower-cased. For a
+     * MediaStore uri the last path segment is a row id ("123"), not a name —
+     * deriving the filename from the uri string, as this used to, made every
+     * filename dedup below silently never fire for content uris, so the same
+     * file recorded as `file://…/x.m4a` and re-adopted as `content://…/123`
+     * counted twice. Ask MediaStore for the display name instead.
+     */
+    private fun canonicalNameFromUri(context: Context, uriStr: String): String {
         if (uriStr.isBlank()) return ""
         val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return ""
-        val p = uri.path ?: uriStr
-        return File(p).name.trim().lowercase(Locale.ROOT)
-    }
-
-    private fun normalizedTrackKey(title: String?, artist: String?): String {
-        val t = title?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        val a = artist?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        return if (t.isEmpty()) "" else "$t|$a"
+        return when (uri.scheme) {
+            "file" -> uri.path?.let { File(it).name }?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            "content" -> DownloadStore.mediaStoreNameAndPath(context, uri).first
+                ?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            else -> ""
+        }
     }
 
     private fun deduplicateMetadataMap(
@@ -697,6 +781,9 @@ object Downloads {
             var s = 0
             val uri = runCatching { Uri.parse(meta.uri) }.getOrNull()
             if (uri != null && DownloadStore.exists(context, uri)) s += 100
+            // A canonical copy outranks a hidden copy of the same filename:
+            // the hidden one is reconciliation's duplicate to delete.
+            if (uri != null && DownloadStore.isCanonical(context, uri)) s += 60
             if (!meta.videoId.startsWith("content://") && !meta.videoId.startsWith("file://")) s += 20
             if (!meta.thumbnailUrl.isNullOrBlank()) s += 10
             if (!meta.durationText.isNullOrBlank()) s += 5
@@ -707,21 +794,20 @@ object Downloads {
         val result = mutableMapOf<String, SavedSongMetadata>()
         val seenUris = mutableSetOf<String>()
         val seenFileNames = mutableSetOf<String>()
-        val seenTrackKeys = mutableSetOf<String>()
         val seenVideoIds = mutableSetOf<String>()
 
         val sorted = rawMeta.entries.sortedByDescending { score(it.value) }
 
         for ((key, meta) in sorted) {
             val uriStr = meta.uri
-            val canonName = canonicalNameFromUri(uriStr)
-            val trackKey = normalizedTrackKey(meta.title, meta.artist)
+            val canonName = canonicalNameFromUri(context, uriStr)
             val vId = meta.videoId
 
+            // No title|artist dedup: two files in the folder can legitimately
+            // share a title and artist, and the count must be files.
             val isDup = (uriStr in seenUris) ||
                 (!vId.startsWith("content://") && !vId.startsWith("file://") && vId in seenVideoIds) ||
-                (canonName.isNotEmpty() && canonName.contains('.') && canonName in seenFileNames) ||
-                (trackKey.isNotEmpty() && trackKey in seenTrackKeys)
+                (canonName.isNotEmpty() && canonName.contains('.') && canonName in seenFileNames)
 
             if (isDup) continue
 
@@ -729,7 +815,6 @@ object Downloads {
             seenUris.add(uriStr)
             if (!vId.startsWith("content://") && !vId.startsWith("file://")) seenVideoIds.add(vId)
             if (canonName.isNotEmpty() && canonName.contains('.')) seenFileNames.add(canonName)
-            if (trackKey.isNotEmpty()) seenTrackKeys.add(trackKey)
         }
 
         return result
@@ -743,23 +828,71 @@ object Downloads {
             lower.endsWith(".aac") || lower.endsWith(".webm")
     }
 
-    /**
-     * Synchronizes the public `Music/UMtify` folder into the app's Downloads database.
-     * Discovers external additions or restored downloads after clear data / reinstall,
-     * and auto-prunes ghost tracks whose files no longer exist on storage.
-     */
-    suspend fun syncPublicDownloadsFolder(context: Context): List<Song> = withContext(Dispatchers.IO) {
-        if (!::prefs.isInitialized) {
-            init(context)
-        }
-        val currentMeta = _savedMetadata.value
-        val existingUris = currentMeta.values.map { it.uri }.toMutableSet()
-        val existingFileNames = currentMeta.values.mapNotNull { canonicalNameFromUri(it.uri).takeIf { n -> n.contains('.') } }.toMutableSet()
-        val existingTrackKeys = currentMeta.values.mapNotNull { normalizedTrackKey(it.title, it.artist).takeIf { k -> k.isNotEmpty() } }.toMutableSet()
-        val existingVideoIds = currentMeta.values.map { it.videoId }.filterNot { it.startsWith("content://") || it.startsWith("file://") }.toMutableSet()
-        val discoveredNew = mutableMapOf<String, SavedSongMetadata>()
+    // ---- Reconciliation -----------------------------------------------------
+    //
+    // Music/UMtify is the single canonical download folder, and the Downloads
+    // list/count must be exactly the playable files in it. That was not true:
+    // the registry also held app-private fallback files, offline HLS/DASH
+    // packages, legacy Music/BitChord files and anything whose path merely
+    // contained "UMtify", alias ids inflated the seeded badge, and the
+    // filename dedup silently never fired for MediaStore uris (their last
+    // path segment is a row id, not a name) — so the badge could read 49
+    // over a folder holding 16 files. Reconciliation is the fix: prune
+    // ghosts, migrate hidden files into the folder, delete hidden duplicates
+    // of files already there, adopt canonical files no record names.
 
-        // 1. Scan MediaStore on Android 10+ (Q+)
+    private val reconcileLock = Any()
+    @Volatile private var lastReconcileMillis = 0L
+    @Volatile private var reconciling = false
+
+    /**
+     * Reconcile if the last pass is older than [minIntervalMillis]. Called on
+     * app startup (forced), whenever the Downloads screen or the Library
+     * Downloads count loads, and on resume. The throttle exists because the
+     * record changes reconciliation makes re-trigger those very loads.
+     */
+    suspend fun reconcileIfStale(
+        context: Context,
+        force: Boolean = false,
+        minIntervalMillis: Long = 10_000L,
+    ): List<Song> {
+        val now = System.currentTimeMillis()
+        val shouldRun = synchronized(reconcileLock) {
+            if (reconciling || (!force && now - lastReconcileMillis < minIntervalMillis)) {
+                false
+            } else {
+                reconciling = true
+                true
+            }
+        }
+        if (!shouldRun) return getDownloadedSongs(context)
+        try {
+            val songs = syncPublicDownloadsFolder(context)
+            lastReconcileMillis = System.currentTimeMillis()
+            return songs
+        } finally {
+            synchronized(reconcileLock) { reconciling = false }
+        }
+    }
+
+    /** One playable file found in the canonical folder, with scanner tags. */
+    private data class CanonicalScan(
+        val uri: String,
+        val displayName: String,
+        val title: String?,
+        val artist: String?,
+        val album: String?,
+        val durationMs: Long,
+        val dateAddedSeconds: Long,
+    )
+
+    /** Every playable audio file in exactly `Music/UMtify`. */
+    private fun scanCanonicalFolder(context: Context): List<CanonicalScan> {
+        val found = LinkedHashMap<String, CanonicalScan>()
+        // MediaStore, exact relative path only. Without READ_MEDIA_AUDIO this
+        // returns only this app's own rows, which is still positive evidence
+        // for adoption; pruning below never relies on a file being *absent*
+        // from this scan, only on its recorded uri failing to open.
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val projection = arrayOf(
@@ -770,16 +903,13 @@ object Downloads {
                     MediaStore.Audio.Media.ALBUM,
                     MediaStore.Audio.Media.DURATION,
                     MediaStore.Audio.Media.DATE_ADDED,
-                    MediaStore.Audio.Media.DATE_MODIFIED,
                 )
-                val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
-                val selectionArgs = arrayOf("%${DownloadStore.FOLDER}%", "%BitChord%")
-
                 context.contentResolver.query(
                     MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                     projection,
-                    selection,
-                    selectionArgs,
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
+                        "${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+                    arrayOf(DownloadStore.RELATIVE_PATH, "${DownloadStore.RELATIVE_PATH}/"),
                     null,
                 )?.use { cursor ->
                     val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
@@ -789,202 +919,357 @@ object Downloads {
                     val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
                     val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                     val dateAddedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
-
                     while (cursor.moveToNext()) {
-                        val id = cursor.getLong(idCol)
                         val name = cursor.getString(nameCol) ?: continue
-                        val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()
-
-                        val rawTitle = cursor.getString(titleCol)
-                        val rawArtist = cursor.getString(artistCol)
-                        val rawAlbum = cursor.getString(albumCol)
-                        val durationMs = cursor.getLong(durationCol)
-
-                        val (title, artist) = LocalMediaRepository.resolveTitleAndArtist(rawTitle, rawArtist, name)
-                        val canonName = canonicalNameFromUri(contentUri).ifEmpty { name.trim().lowercase(Locale.ROOT) }
-                        val trackKey = normalizedTrackKey(title, artist)
-
-                        if (contentUri in existingUris ||
-                            contentUri in discoveredNew ||
-                            (canonName.isNotEmpty() && canonName.contains('.') && canonName in existingFileNames) ||
-                            (trackKey.isNotEmpty() && trackKey in existingTrackKeys)
-                        ) {
-                            continue
-                        }
-                        val album = rawAlbum?.takeUnless { it.isBlank() || it == "<unknown>" }
-                        val durationText = durationMs.takeIf { it > 0 }?.let { ms ->
-                            val totalSecs = ms / 1000
-                            val mins = totalSecs / 60
-                            val secs = totalSecs % 60
-                            String.format(Locale.ROOT, "%d:%02d", mins, secs)
-                        }
-
-                        val cachedArt = LocalMediaRepository.getCachedLocalArtThumbUri(context, contentUri)
-                            ?: LocalMediaRepository.getCachedLocalArtUri(context, contentUri)
-                            ?: LocalMediaRepository.extractAndCacheLocalArt(context, contentUri, contentUri)
-
-                        val dateAdded = cursor.getLong(dateAddedCol).takeIf { it > 0 }
-                            ?: (System.currentTimeMillis() / 1000L)
-
-                        discoveredNew[contentUri] = SavedSongMetadata(
-                            videoId = contentUri,
-                            title = title,
-                            artist = artist,
-                            thumbnailUrl = cachedArt,
-                            durationText = durationText,
-                            albumName = album,
-                            uri = contentUri,
-                            downloadFormat = "OFFLINE",
-                            dateAddedSeconds = dateAdded,
+                        if (!isAudioFileName(name)) continue
+                        val uri = ContentUris.withAppendedId(
+                            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(idCol),
+                        ).toString()
+                        found[DownloadReconciliation.canonicalIdentity(name)] = CanonicalScan(
+                            uri = uri,
+                            displayName = name,
+                            title = cursor.getString(titleCol),
+                            artist = cursor.getString(artistCol),
+                            album = cursor.getString(albumCol),
+                            durationMs = cursor.getLong(durationCol),
+                            dateAddedSeconds = cursor.getLong(dateAddedCol)
+                                .takeIf { it > 0 } ?: (System.currentTimeMillis() / 1000L),
                         )
-                        existingUris.add(contentUri)
-                        if (canonName.isNotEmpty() && canonName.contains('.')) existingFileNames.add(canonName)
-                        if (trackKey.isNotEmpty()) existingTrackKeys.add(trackKey)
                     }
                 }
             }
-        }.onFailure { Log.w(TAG, "MediaStore scan in syncPublicDownloadsFolder failed: ${it.message}") }
+        }.onFailure { Log.w(TAG, "canonical MediaStore scan failed: ${it.message}") }
 
-        // 2. Scan public Music/UMtify directory for legacy/direct file access
+        // Direct folder listing: the only route before API 29, and a second
+        // witness after it when the permission allows. Identity-keyed, so a
+        // file seen both ways is still one file.
         runCatching {
-            val musicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
-            listOf(File(musicDir, DownloadStore.FOLDER), File(musicDir, "BitChord")).forEach { folder ->
-                if (folder.exists() && folder.isDirectory) {
-                    folder.listFiles()?.forEach { file ->
-                        if (file.isFile && file.length() > 0 && isAudioFileName(file.name)) {
-                            val fileUri = Uri.fromFile(file).toString()
-                            val meta = LocalMediaRepository.extractMetadataAndArt(context, Uri.fromFile(file), fileUri)
-                            val (title, artist) = LocalMediaRepository.resolveTitleAndArtist(meta?.title, meta?.artist, file.name)
-                            val canonName = file.name.trim().lowercase(Locale.ROOT)
-                            val trackKey = normalizedTrackKey(title, artist)
+            val folder = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                DownloadStore.FOLDER,
+            )
+            folder.listFiles()?.forEach { file ->
+                if (!file.isFile || file.length() <= 0 || !isAudioFileName(file.name)) return@forEach
+                val identity = DownloadReconciliation.canonicalIdentity(file.name)
+                if (identity in found) return@forEach
+                val meta = LocalMediaRepository.extractMetadataAndArt(
+                    context, Uri.fromFile(file), Uri.fromFile(file).toString(),
+                )
+                found[identity] = CanonicalScan(
+                    uri = Uri.fromFile(file).toString(),
+                    displayName = file.name,
+                    title = meta?.title,
+                    artist = meta?.artist,
+                    album = meta?.album,
+                    durationMs = meta?.durationMs ?: 0L,
+                    dateAddedSeconds = file.lastModified().takeIf { it > 0 }?.div(1000L)
+                        ?: (System.currentTimeMillis() / 1000L),
+                )
+            }
+        }.onFailure { Log.w(TAG, "canonical folder scan failed: ${it.message}") }
 
-                            if (fileUri in existingUris ||
-                                fileUri in discoveredNew ||
-                                (canonName.isNotEmpty() && canonName.contains('.') && canonName in existingFileNames) ||
-                                (trackKey.isNotEmpty() && trackKey in existingTrackKeys)
-                            ) {
-                                return@forEach
-                            }
-                            val durationText = meta?.durationMs?.takeIf { it > 0 }?.let { ms ->
-                                val totalSecs = ms / 1000
-                                val mins = totalSecs / 60
-                                val secs = totalSecs % 60
-                                String.format(Locale.ROOT, "%d:%02d", mins, secs)
-                            }
-                            val dateAdded = file.lastModified().takeIf { it > 0 }?.div(1000L)
-                                ?: (System.currentTimeMillis() / 1000L)
+        return found.values.toList()
+    }
 
-                            discoveredNew[fileUri] = SavedSongMetadata(
-                                videoId = fileUri,
-                                title = title,
-                                artist = artist,
-                                thumbnailUrl = meta?.artworkUri,
-                                durationText = durationText,
-                                albumName = meta?.album,
-                                uri = fileUri,
-                                downloadFormat = "OFFLINE",
-                                dateAddedSeconds = dateAdded,
-                            )
-                            existingUris.add(fileUri)
-                            if (canonName.isNotEmpty() && canonName.contains('.')) existingFileNames.add(canonName)
-                            if (trackKey.isNotEmpty()) existingTrackKeys.add(trackKey)
-                        }
+    /** The filename a record's file will carry in the canonical folder. */
+    private fun migrationName(meta: SavedSongMetadata, location: DownloadReconciliation.Location): String {
+        if (location == DownloadReconciliation.Location.PACKAGED) {
+            val extension = if (meta.downloadFormat?.contains("FLAC", ignoreCase = true) == true) {
+                "flac"
+            } else {
+                "m4a"
+            }
+            return DownloadStore.fileNameFor(
+                Song(videoId = meta.videoId, title = meta.title, artist = meta.artist, thumbnailUrl = meta.thumbnailUrl),
+                extension,
+            )
+        }
+        val uri = meta.uri.toUri()
+        val existingName = when (uri.scheme) {
+            "file" -> uri.path?.let { File(it).name }
+            else -> null
+        }
+        return existingName?.takeIf { isAudioFileName(it) }
+            ?: DownloadStore.fileNameFor(
+                Song(videoId = meta.videoId, title = meta.title, artist = meta.artist, thumbnailUrl = meta.thumbnailUrl),
+                "m4a",
+            )
+    }
+
+    /**
+     * Move one non-canonical download into `Music/UMtify`, returning the new
+     * uri, or null when it could not be moved (the record then stays, hidden
+     * from the count/list, rather than the download being destroyed).
+     */
+    private fun migrateIntoCanonicalFolder(
+        context: Context,
+        meta: SavedSongMetadata,
+        location: DownloadReconciliation.Location,
+    ): Uri? = runCatching {
+        val song = Song(
+            videoId = meta.videoId, title = meta.title, artist = meta.artist,
+            thumbnailUrl = meta.thumbnailUrl, albumName = meta.albumName,
+        )
+        val name = migrationName(meta, location)
+        val sourceUri = meta.uri.toUri()
+        val newUri = when (location) {
+            DownloadReconciliation.Location.PACKAGED -> {
+                val playlist = File(sourceUri.path ?: error("package has no path"))
+                val root = playlist.parentFile ?: error("package has no folder")
+                val segments = root.listFiles()
+                    ?.filter { it.name.startsWith("segment-") && it.name.endsWith(".m4s") }
+                    ?.sortedBy { it.name }
+                    .orEmpty()
+                if (segments.size < 2) error("package has no segments to assemble")
+                val extension = name.substringAfterLast('.')
+                val pending = DownloadStore.begin(
+                    context, name, DownloadStore.mimeForExtension(extension), song,
+                )
+                try {
+                    pending.openStream().use { sink ->
+                        ManifestFile.assemble(
+                            context.cacheDir, extension,
+                            segments.first().readBytes(),
+                            segments.drop(1).asSequence().map { it.readBytes() },
+                            sink,
+                        )
                     }
+                    pending.commit()
+                } catch (e: Throwable) {
+                    pending.abort()
+                    throw e
                 }
             }
-        }.onFailure { Log.w(TAG, "Directory scan in syncPublicDownloadsFolder failed: ${it.message}") }
-
-        // 3. Prune ghost downloads whose files no longer exist
-        val toRemove = mutableSetOf<String>()
-        for ((id, meta) in currentMeta) {
-            val uri = runCatching { Uri.parse(meta.uri) }.getOrNull()
-            if (uri == null || !DownloadStore.exists(context, uri)) {
-                toRemove.add(id)
+            DownloadReconciliation.Location.MIGRATABLE_FILE -> {
+                val source = File(sourceUri.path ?: error("file has no path"))
+                // A legacy file already named for the folder but sitting in
+                // Music/BitChord still copies: MediaStore owns the canonical
+                // row, and the source is deleted by the caller afterwards.
+                DownloadStore.importFile(context, source, name, song)
             }
+            DownloadReconciliation.Location.OTHER_CONTENT -> {
+                val displayName = DownloadStore.mediaStoreNameAndPath(context, sourceUri).first
+                DownloadStore.importUri(
+                    context, sourceUri,
+                    displayName?.takeIf { isAudioFileName(it) } ?: name, song,
+                )
+            }
+            DownloadReconciliation.Location.CANONICAL -> sourceUri
+        }
+        // The copy is recorded before the hidden original goes, so a crash
+        // between the two leaves a duplicate reconciliation will clean, not
+        // a lost download.
+        if (location == DownloadReconciliation.Location.PACKAGED ||
+            location == DownloadReconciliation.Location.MIGRATABLE_FILE
+        ) {
+            DownloadStore.delete(context, sourceUri)
+        }
+        newUri
+    }.onFailure {
+        Log.w(TAG, "could not migrate ${meta.uri} into ${DownloadStore.RELATIVE_PATH}: ${it.message}")
+    }.getOrNull()
+
+    /**
+     * Reconcile the Downloads registry against `Music/UMtify`, the single
+     * canonical download folder, and return the reconciled list.
+     *
+     * Ghost records (file gone) are pruned, hidden files (private fallback,
+     * offline packages, legacy folder) are migrated in, hidden duplicates of
+     * files already there are deleted, and canonical files no record names
+     * (restored after clear-data, added by hand) are adopted. Afterwards the
+     * Downloads count and list are exactly the playable files in the folder.
+     */
+    suspend fun syncPublicDownloadsFolder(context: Context): List<Song> = withContext(Dispatchers.IO) {
+        if (!::prefs.isInitialized) init(context)
+
+        val canonical = scanCanonicalFolder(context)
+        val metaMap = _savedMetadata.value
+        val savedMap = _saved.value
+
+        // Group every id by the file it claims; aliases reconcile as one.
+        val idsByUri = LinkedHashMap<String, MutableList<String>>()
+        savedMap.forEach { (id, uri) -> idsByUri.getOrPut(uri) { mutableListOf() } += id }
+        metaMap.forEach { (id, meta) ->
+            val ids = idsByUri.getOrPut(meta.uri) { mutableListOf() }
+            if (id !in ids) ids += id
         }
 
-        // 4. Atomically persist additions and pruning if any change occurred
-        if (discoveredNew.isNotEmpty() || toRemove.isNotEmpty()) {
+        val groups = idsByUri.map { (uriString, ids) ->
+            val uri = uriString.toUri()
+            val location = DownloadStore.classify(context, uri)
+            val meta = ids.firstNotNullOfOrNull { metaMap[it] }
+            val identity = when (location) {
+                DownloadReconciliation.Location.CANONICAL -> when (uri.scheme) {
+                    "file" -> DownloadReconciliation.identityKeyForPath(uri.path.orEmpty())
+                    else -> DownloadStore.mediaStoreNameAndPath(context, uri).first
+                        ?.let { DownloadReconciliation.canonicalIdentity(it) }
+                        ?: uriString.lowercase(Locale.ROOT)
+                }
+                else -> meta?.let {
+                    DownloadReconciliation.identityKeyForName(migrationName(it, location))
+                } ?: uriString.lowercase(Locale.ROOT)
+            }
+            DownloadReconciliation.RecordGroup(
+                ids = ids,
+                uri = uriString,
+                identityKey = identity,
+                location = location,
+                exists = DownloadStore.exists(context, uri),
+            )
+        }
+
+        val plan = DownloadReconciliation.plan(
+            groups,
+            canonical.map { DownloadReconciliation.CanonicalFile(it.uri, DownloadReconciliation.canonicalIdentity(it.displayName)) },
+        )
+
+        // Apply: prune ghosts and duplicate records, delete hidden duplicate
+        // files (never another app's content row), migrate the rest.
+        if (plan.pruneIds.isNotEmpty()) {
+            val prune = plan.pruneIds.toSet()
+            record(saved = { it - prune }, meta = { it - prune })
+        }
+        plan.duplicateHidden.forEach { group ->
+            if (group.location != DownloadReconciliation.Location.OTHER_CONTENT) {
+                DownloadStore.delete(context, group.uri.toUri())
+            }
+            forgetUri(group.uri)
+        }
+        plan.migrate.forEach { group ->
+            val meta = group.ids.firstNotNullOfOrNull { _savedMetadata.value[it] } ?: return@forEach
+            val newUri = migrateIntoCanonicalFolder(context, meta, group.location)
+                ?: return@forEach // stays recorded, hidden from count/list
             record(
-                saved = { current ->
-                    (current - toRemove) + discoveredNew.mapValues { (_, meta) -> meta.uri }
-                },
+                saved = { current -> current + group.ids.associateWith { newUri.toString() } },
                 meta = { current ->
-                    (current - toRemove) + discoveredNew
+                    current + group.ids.mapNotNull { id ->
+                        current[id]?.copy(uri = newUri.toString())?.let { id to it }
+                    }.toMap()
                 },
             )
         }
 
+        // Adopt canonical files no surviving record names.
+        val scanByIdentity = canonical.associateBy {
+            DownloadReconciliation.canonicalIdentity(it.displayName)
+        }
+        val adopted = plan.adopt.mapNotNull { file ->
+            val scan = scanByIdentity[file.identityKey] ?: return@mapNotNull null
+            val (title, artist) = LocalMediaRepository.resolveTitleAndArtist(
+                scan.title, scan.artist, scan.displayName,
+            )
+            val durationText = scan.durationMs.takeIf { it > 0 }?.let { ms ->
+                String.format(Locale.ROOT, "%d:%02d", ms / 60_000, (ms / 1000) % 60)
+            }
+            val artwork = LocalMediaRepository.getCachedLocalArtThumbUri(context, scan.uri)
+                ?: LocalMediaRepository.getCachedLocalArtUri(context, scan.uri)
+                ?: LocalMediaRepository.extractAndCacheLocalArt(context, scan.uri, scan.uri)
+            scan.uri to SavedSongMetadata(
+                videoId = scan.uri,
+                title = title,
+                artist = artist,
+                thumbnailUrl = artwork,
+                durationText = durationText,
+                albumName = scan.album?.takeUnless { it.isBlank() || it == "<unknown>" },
+                uri = scan.uri,
+                downloadFormat = "OFFLINE",
+                dateAddedSeconds = scan.dateAddedSeconds,
+            )
+        }.toMap()
+        if (adopted.isNotEmpty()) {
+            record(
+                saved = { it + adopted.mapValues { (_, meta) -> meta.uri } },
+                meta = { it + adopted },
+            )
+        }
+
+        sweepHiddenOrphans(context, canonical.map { it.displayName.lowercase(Locale.ROOT) }.toSet())
         getDownloadedSongs(context)
     }
 
-    /** Returns all downloaded songs whose files still exist on disk. */
+    /**
+     * Delete hidden leftovers no record names: private-fallback files whose
+     * name already sits in the canonical folder, and offline packages no
+     * record points at. Skipped while a download is in flight, since a
+     * package being written is not yet recorded.
+     */
+    private fun sweepHiddenOrphans(context: Context, canonicalNames: Set<String>) {
+        if (_active.value.values.any { it is DownloadState.Running || it is DownloadState.Queued }) return
+        runCatching {
+            val recordedUris = _saved.value.values.toSet()
+            DownloadStore.legacyPrivateDir(context).listFiles()?.forEach { file ->
+                if (file.isFile && file.name.lowercase(Locale.ROOT) in canonicalNames &&
+                    Uri.fromFile(file).toString() !in recordedUris
+                ) {
+                    file.delete()
+                }
+            }
+            DownloadStore.offlinePackageDir(context).listFiles()?.forEach { root ->
+                val playlist = File(root, "playlist.m3u8")
+                if (root.isDirectory && Uri.fromFile(playlist).toString() !in recordedUris) {
+                    root.deleteRecursively()
+                }
+            }
+        }.onFailure { Log.w(TAG, "hidden-orphan sweep failed: ${it.message}") }
+    }
+
+    /**
+     * All downloaded songs: exactly the playable files in `Music/UMtify`
+     * that the registry names, one row per file. Records pointing elsewhere
+     * are reconciliation's to migrate and are not listed (or counted) here;
+     * records whose file is gone are pruned on the way past.
+     */
     suspend fun getDownloadedSongs(context: Context): List<Song> = withContext(Dispatchers.IO) {
         val metaMap = _savedMetadata.value
         val result = mutableListOf<Song>()
-        val seenUris = mutableSetOf<String>()
-        val seenFileNames = mutableSetOf<String>()
-        val seenTrackKeys = mutableSetOf<String>()
-        val seenVideoIds = mutableSetOf<String>()
+        val seenIdentities = mutableSetOf<String>()
         val migratedAddedByUri = mutableMapOf<String, Long>()
         val migratedFormatByUri = mutableMapOf<String, String>()
 
-        for ((_, meta) in metaMap) {
-            // A downloaded music video and the catalogue track it resolved to
-            // are deliberately recorded as two ids for one file. Verify and
-            // materialise that file once, not once per alias.
-            val uriStr = meta.uri
-            val canonName = canonicalNameFromUri(uriStr)
-            val trackKey = normalizedTrackKey(meta.title, meta.artist)
-            val vId = meta.videoId
-
-            if (!seenUris.add(uriStr)) continue
-            if (!vId.startsWith("content://") && !vId.startsWith("file://") && !seenVideoIds.add(vId)) continue
-            if (canonName.isNotEmpty() && canonName.contains('.') && !seenFileNames.add(canonName)) continue
-            if (trackKey.isNotEmpty() && !seenTrackKeys.add(trackKey)) continue
-
-            val uri = meta.uri.toUri()
-            if (DownloadStore.exists(context, uri)) {
-                val durMs = meta.durationText.durationMillis()
-                if (SongContentFilter.isBlockedShortOrTeaser(meta.title, meta.durationText, durMs)) {
-                    continue
-                }
-                val fileModifiedMillis = uri.takeIf { it.scheme == "file" }
-                    ?.path
-                    ?.let(::File)
-                    ?.lastModified()
-                    ?.takeIf { it > 0 }
-                val (dateAddedSeconds, dateModifiedSeconds) = resolvedDownloadDates(
-                    persistedAddedSeconds = meta.dateAddedSeconds,
-                    fileModifiedMillis = fileModifiedMillis,
-                )
-                if (meta.dateAddedSeconds == null && dateAddedSeconds != null) {
-                    migratedAddedByUri[meta.uri] = dateAddedSeconds
-                }
-                val downloadFormat = meta.downloadFormat
-                    ?: legacyYoutubeDownloadBadge(context, uri)?.also {
-                        migratedFormatByUri[meta.uri] = it
-                    }
-                result.add(
-                    Song(
-                        videoId = meta.videoId,
-                        title = meta.title,
-                        artist = meta.artist,
-                        thumbnailUrl = meta.thumbnailUrl,
-                        durationText = meta.durationText,
-                        albumName = meta.albumName,
-                        localUri = meta.uri,
-                        downloadFormat = downloadFormat,
-                        localDateAddedSeconds = dateAddedSeconds,
-                        localDateModifiedSeconds = dateModifiedSeconds,
-                    )
-                )
-            } else {
-                // Clear every id for the shared file. Leaving its second alias
-                // behind would make a later menu claim the missing download
-                // still exists.
-                metaMap.filterValues { it.uri == meta.uri }.keys.forEach(::forget)
+        // One row per distinct file; alias ids share a uri.
+        for ((uriString, metas) in metaMap.values.groupBy { it.uri }) {
+            val meta = metas.first()
+            val uri = uriString.toUri()
+            if (!DownloadStore.exists(context, uri)) {
+                forgetUri(uriString)
+                continue
             }
+            if (!DownloadStore.isCanonical(context, uri)) continue
+            val identity = when (uri.scheme) {
+                "file" -> DownloadReconciliation.identityKeyForPath(uri.path.orEmpty())
+                else -> DownloadStore.mediaStoreNameAndPath(context, uri).first
+                    ?.let { DownloadReconciliation.canonicalIdentity(it) }
+                    ?: uriString.lowercase(Locale.ROOT)
+            }
+            if (!seenIdentities.add(identity)) continue
+
+            val fileModifiedMillis = uri.takeIf { it.scheme == "file" }
+                ?.path?.let(::File)?.lastModified()?.takeIf { it > 0 }
+            val (dateAddedSeconds, dateModifiedSeconds) = resolvedDownloadDates(
+                persistedAddedSeconds = meta.dateAddedSeconds,
+                fileModifiedMillis = fileModifiedMillis,
+            )
+            if (meta.dateAddedSeconds == null && dateAddedSeconds != null) {
+                migratedAddedByUri[meta.uri] = dateAddedSeconds
+            }
+            val downloadFormat = meta.downloadFormat
+                ?: legacyYoutubeDownloadBadge(context, uri)?.also {
+                    migratedFormatByUri[meta.uri] = it
+                }
+            result.add(
+                Song(
+                    videoId = meta.videoId,
+                    title = meta.title,
+                    artist = meta.artist,
+                    thumbnailUrl = meta.thumbnailUrl,
+                    durationText = meta.durationText,
+                    albumName = meta.albumName,
+                    localUri = meta.uri,
+                    downloadFormat = downloadFormat,
+                    localDateAddedSeconds = dateAddedSeconds,
+                    localDateModifiedSeconds = dateModifiedSeconds,
+                )
+            )
         }
         if (migratedAddedByUri.isNotEmpty() || migratedFormatByUri.isNotEmpty()) {
             record(
@@ -1001,12 +1286,7 @@ object Downloads {
                 },
             )
         }
-        result.distinctBy { song ->
-            val tKey = normalizedTrackKey(song.title, song.artist)
-            val fName = canonicalNameFromUri(song.localUri.orEmpty())
-            val realId = song.videoId.takeUnless { it.startsWith("content://") || it.startsWith("file://") }
-            realId ?: (if (tKey.isNotEmpty()) tKey else fName)
-        }
+        result
     }
 
     /**
@@ -1062,12 +1342,7 @@ object Downloads {
                     localDateAddedSeconds = dateAddedSeconds,
                     localDateModifiedSeconds = dateModifiedSeconds,
                 )
-            }.distinctBy { song ->
-                val tKey = normalizedTrackKey(song.title, song.artist)
-                val fName = canonicalNameFromUri(song.localUri.orEmpty())
-                val realId = song.videoId.takeUnless { it.startsWith("content://") || it.startsWith("file://") }
-                realId ?: (if (tKey.isNotEmpty()) tKey else fName)
-            }
+            }.distinctBy { it.localUri ?: it.videoId }
         }
 
     private fun String.toUri(): Uri = Uri.parse(this)
@@ -1475,7 +1750,7 @@ object Downloads {
                 // download it was only meant to decorate.
                 // HLS has no tag container, but its private offline package has
                 // sidecars for exactly the same lyrics and full-resolution cover.
-                if (route.taggable && (route.offlineHls != null || MediaTagger.carriesTags(route.extension))) {
+                if (route.taggable && MediaTagger.carriesTags(route.extension)) {
                     lyrics = async { LyricsTag.forTrack(track) }
                     artwork = async { MediaTagger.artworkFor(context, track) }
                 }
@@ -1490,41 +1765,6 @@ object Downloads {
                     }
                     DownloadSession.done(id)
                     clear(id)
-                    return@coroutineScope
-                }
-
-                val manifest = route.offlineHls
-                if (manifest != null) {
-                    val onSegment: (Long, Long) -> Unit = { written, total ->
-                        val fraction = written.toFloat() / total
-                        _active.update { it + (id to DownloadState.Running(fraction)) }
-                        DownloadSession.running(id, fraction)
-                    }
-                    val savedUri = if (manifest.dash) {
-                        OfflineDash.save(
-                            context = context,
-                            id = id,
-                            url = manifest.url,
-                            headers = manifest.headers,
-                            onProgress = onSegment,
-                            lyrics = lyrics?.await(),
-                            artwork = artwork?.await(),
-                        )
-                    } else {
-                        OfflineHls.save(
-                            context = context,
-                            id = id,
-                            url = manifest.url,
-                            headers = manifest.headers,
-                            onProgress = onSegment,
-                            lyrics = lyrics?.await(),
-                            artwork = artwork?.await(),
-                        )
-                    }
-                    remember(song, track, savedUri, route.downloadFormat)
-                    DownloadSession.done(id)
-                    clear(id)
-                    Log.d(TAG, "saved offline ${if (manifest.dash) "DASH" else "HLS"} package for $name")
                     return@coroutineScope
                 }
 
@@ -1613,21 +1853,9 @@ object Downloads {
         /** Short premium-rendition badge shown only in UMtify's Downloads list. */
         val downloadFormat: String? = null,
         val taggable: Boolean = true,
-        val offlineHls: Manifest? = null,
         val directUrl: String? = null,
         val directHeaders: Map<String, String> = emptyMap(),
         val write: suspend (OutputStream, (written: Long, total: Long) -> Unit) -> Unit,
-    )
-
-    /**
-     * A stream that arrived as an index rather than as audio, and which of the
-     * two index formats it is. Both are saved into the same offline package —
-     * see [OfflineDash] — so [dash] only decides who does the parsing.
-     */
-    internal class Manifest(
-        val url: String,
-        val headers: Map<String, String>,
-        val dash: Boolean = false,
     )
 
     /**
@@ -1676,16 +1904,22 @@ object Downloads {
                     },
                 )
             }
-            if (!(packaged && AppSettings.exportDownloads.value)) {
+            if (packaged) {
+                // Music/UMtify is the only destination, and a manifest whose
+                // codec the assembler can't file has no single-file form to
+                // put there. Decline it and let the routes below answer,
+                // rather than saving a private package the folder (and the
+                // Downloads count) would never see.
+                Log.d(TAG, "can't file a .${storable.extension} manifest in ${DownloadStore.RELATIVE_PATH}; falling through for ${track.videoId}")
+            } else {
                 return Route(
-                    extension = if (packaged) "m3u8" else storable.extension,
-                    mimeType = if (packaged) "application/vnd.apple.mpegurl" else storable.mimeType,
+                    extension = storable.extension,
+                    mimeType = storable.mimeType,
                     describe = stream.format.summary,
                     downloadFormat = stream.format.downloadBadge(),
                     taggable = true,
-                    offlineHls = Manifest(stream.url, stream.headers, dash = dash).takeIf { packaged },
-                    directUrl = if (packaged) null else stream.url,
-                    directHeaders = if (packaged) emptyMap() else stream.headers,
+                    directUrl = stream.url,
+                    directHeaders = stream.headers,
                     write = { sink, onProgress ->
                         Downloader.fetchDirect(stream.url, stream.headers, sink, onProgress)
                     },
@@ -1841,8 +2075,9 @@ object Downloads {
             // a `.flac` wherever it lands. Exports used to decline manifests
             // instead, which meant YouTube: Tidal serves every lossless tier
             // as a manifest, so an exporting user heard FLAC and saved 131kbps
-            // AAC. Only a codec the assembler can't file falls through to the
-            // package (in-app) or YouTube (export) below.
+            // AAC. Only a codec the assembler can't file falls through to
+            // YouTube below: Music/UMtify is the only destination, and a
+            // private package is not a file in it.
             if (packaged && storable.extension in ManifestFile.EXTENSIONS) {
                 return Route(
                     extension = storable.extension,
@@ -1857,22 +2092,18 @@ object Downloads {
                     },
                 )
             }
-            if (packaged && AppSettings.exportDownloads.value) {
-                Log.d(TAG, "can't export a .${storable.extension} manifest; taking YouTube for ${track.videoId}")
+            if (packaged) {
+                Log.d(TAG, "can't file a .${storable.extension} manifest in ${DownloadStore.RELATIVE_PATH}; taking YouTube for ${track.videoId}")
                 return@let
             }
             return Route(
-                // DASH is saved *as* HLS — see [OfflineDash] for why — so both
-                // kinds land as the same package and are named for what was
-                // written rather than for what was fetched.
-                extension = if (packaged) "m3u8" else storable.extension,
-                mimeType = if (packaged) "application/vnd.apple.mpegurl" else storable.mimeType,
+                extension = storable.extension,
+                mimeType = storable.mimeType,
                 describe = stream.format.summary,
                 downloadFormat = stream.format.downloadBadge(),
                 taggable = true,
-                offlineHls = Manifest(stream.url, stream.headers, dash = dash).takeIf { packaged },
-                directUrl = if (packaged) null else stream.url,
-                directHeaders = if (packaged) emptyMap() else stream.headers,
+                directUrl = stream.url,
+                directHeaders = stream.headers,
                 write = { sink, onProgress ->
                     Downloader.fetchDirect(stream.url, stream.headers, sink, onProgress)
                 },

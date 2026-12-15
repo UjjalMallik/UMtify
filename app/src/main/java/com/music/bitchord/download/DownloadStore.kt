@@ -37,6 +37,11 @@ object DownloadStore {
     /** The subfolder of Music that everything lands in. */
     const val FOLDER = "UMtify"
 
+    /** `Music/UMtify` — the single canonical download folder. Every
+     *  download lands here and nowhere else; reconciliation migrates or
+     *  prunes anything recorded elsewhere. */
+    const val RELATIVE_PATH = "Music/$FOLDER"
+
     private val relativePath = "${Environment.DIRECTORY_MUSIC}/$FOLDER"
 
     fun needsLegacyPermission(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
@@ -111,8 +116,9 @@ object DownloadStore {
         }
         val legacy = legacyFile(name)
         if (legacy.exists() && legacy.length() > 0) return Uri.fromFile(legacy)
-        val priv = privateFile(context, name)
-        if (priv.exists() && priv.length() > 0) return Uri.fromFile(priv)
+        // Deliberately no app-private fallback: a hidden copy in
+        // files/downloads is not a download in Music/UMtify, and adopting it
+        // is how the Downloads count drifted away from the folder.
         return null
     }
 
@@ -121,9 +127,10 @@ object DownloadStore {
         context.contentResolver.query(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
             arrayOf(MediaStore.MediaColumns._ID),
-            "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND " +
-                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
-            arrayOf(name, "%$FOLDER%"),
+            "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (" +
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ?)",
+            arrayOf(name, RELATIVE_PATH, "$RELATIVE_PATH/"),
             null,
         )?.use { cursor ->
             if (!cursor.moveToFirst()) return@use null
@@ -185,7 +192,7 @@ object DownloadStore {
                 val inserted = runCatching {
                     context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
                 }.onFailure { cause ->
-                    Log.w(TAG, "MediaStore refused $mimeType for $name: ${cause.message}; falling back to private storage")
+                    Log.w(TAG, "MediaStore refused $mimeType for $name: ${cause.message}")
                 }.getOrNull()
 
                 if (inserted != null) {
@@ -220,9 +227,11 @@ object DownloadStore {
                     }
                 }
             }
-            val privTarget = privateFile(context, name)
-            movePartToTarget(partFile, privTarget)
-            return Uri.fromFile(privTarget)
+            // No private-storage fallback. Music/UMtify is the only
+            // destination; a download that cannot land there fails (and the
+            // queue retries it) instead of silently becoming a hidden file
+            // the Downloads count includes but the folder does not.
+            throw java.io.IOException("Could not save $name to $RELATIVE_PATH")
         }
 
         private fun movePartToTarget(src: File, dest: File) {
@@ -299,6 +308,93 @@ object DownloadStore {
         name,
     )
 
-    private fun privateFile(context: Context, name: String) =
-        File(File(context.filesDir, "downloads"), name)
+    /** The app-private folder older builds fell back to. Read only by
+     *  reconciliation, which migrates its files into [RELATIVE_PATH] and
+     *  deletes hidden duplicates; nothing writes here any more. */
+    fun legacyPrivateDir(context: Context): File = File(context.filesDir, "downloads")
+
+    /** The private offline-package root older builds wrote HLS/DASH into. */
+    fun offlinePackageDir(context: Context): File = File(context.filesDir, "offline-hls")
+
+    fun mimeForExtension(extension: String): String = when (extension.lowercase(Locale.ROOT)) {
+        "flac" -> "audio/flac"
+        "mp3" -> "audio/mpeg"
+        "ogg", "opus" -> "audio/ogg"
+        "wav" -> "audio/x-wav"
+        "aac" -> "audio/aac"
+        else -> "audio/mp4"
+    }
+
+    /**
+     * Copy an existing file (a private fallback, a legacy `Music/BitChord`
+     * file, an assembled package) into the canonical folder, returning its
+     * public uri. The source is left for the caller to delete once the copy
+     * is recorded.
+     */
+    fun importFile(context: Context, source: File, name: String, song: Song? = null): Uri {
+        val extension = name.substringAfterLast('.', "m4a")
+        val pending = begin(context, name, mimeForExtension(extension), song)
+        try {
+            pending.openStream().use { sink ->
+                source.inputStream().use { it.copyTo(sink, 64 * 1024) }
+            }
+            return pending.commit()
+        } catch (e: Throwable) {
+            pending.abort()
+            throw e
+        }
+    }
+
+    /** As [importFile], for a `content://` row outside the canonical folder. */
+    fun importUri(context: Context, source: Uri, name: String, song: Song? = null): Uri {
+        val extension = name.substringAfterLast('.', "m4a")
+        val pending = begin(context, name, mimeForExtension(extension), song)
+        try {
+            val input = context.contentResolver.openInputStream(source)
+                ?: throw java.io.IOException("Could not open $source")
+            pending.openStream().use { sink -> input.use { it.copyTo(sink, 64 * 1024) } }
+            return pending.commit()
+        } catch (e: Throwable) {
+            pending.abort()
+            throw e
+        }
+    }
+
+    /** Display name + relative path of a MediaStore row, or nulls when the
+     *  row cannot be read (no permission, row gone). */
+    fun mediaStoreNameAndPath(context: Context, uri: Uri): Pair<String?, String?> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null to null
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                ),
+                null, null, null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null to null
+                cursor.getString(0) to cursor.getString(1)
+            } ?: (null to null)
+        }.getOrDefault(null to null)
+    }
+
+    /** Where [uri] lives, for reconciliation. */
+    internal fun classify(context: Context, uri: Uri): DownloadReconciliation.Location = when (uri.scheme) {
+        "file" -> DownloadReconciliation.classifyFilePath(
+            uri.path.orEmpty(), context.filesDir.absolutePath,
+        )
+        "content" -> {
+            val (_, relativePath) = mediaStoreNameAndPath(context, uri)
+            if (DownloadReconciliation.isCanonicalRelativePath(relativePath)) {
+                DownloadReconciliation.Location.CANONICAL
+            } else {
+                DownloadReconciliation.Location.OTHER_CONTENT
+            }
+        }
+        else -> DownloadReconciliation.Location.OTHER_CONTENT
+    }
+
+    fun isCanonical(context: Context, uri: Uri): Boolean =
+        classify(context, uri) == DownloadReconciliation.Location.CANONICAL
 }

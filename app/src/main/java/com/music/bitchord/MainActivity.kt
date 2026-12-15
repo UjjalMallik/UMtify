@@ -627,7 +627,7 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch(Dispatchers.IO) {
                 delay(1200L)
                 runCatching {
-                    Downloads.syncPublicDownloadsFolder(appContext)
+                    Downloads.reconcileIfStale(appContext)
                     LocalMediaRepository.refreshLocalMusic(appContext)
                 }
             }
