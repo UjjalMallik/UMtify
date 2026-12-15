@@ -355,7 +355,24 @@ private fun LivePlayerStylePreview(
                 DefaultCoverTile(modifier = artModifier, title = song.title)
             }
         },
-        qualityPill = {},
+        qualityPill = {
+            if (style == PlayerInterfaceStyle.HALF_DISC_VINYL) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.pillSurface)
+                        .border(1.dp, colors.cardBorder, RoundedCornerShape(50))
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "FLAC · 24-bit · 48.0 kHz · Lossless",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onPillSurface,
+                        maxLines = 1,
+                    )
+                }
+            }
+        },
         lyricsPreview = {},
         seekbar = { seekModifier ->
             SeekbarStyleMiniature(

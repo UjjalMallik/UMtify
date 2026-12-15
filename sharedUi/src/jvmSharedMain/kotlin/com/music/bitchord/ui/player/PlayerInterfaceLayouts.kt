@@ -52,9 +52,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -72,6 +75,9 @@ import androidx.compose.ui.unit.sp
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
 import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 @Composable
@@ -129,7 +135,7 @@ fun CustomPlayerInterfaceLayout(
             onCycleRepeat, modifier,
         )
         PlayerInterfaceStyle.HALF_DISC_VINYL -> HalfDiscVinylPlayerLayout(
-            colors, song, queueSubtitle, isPlaying, isLoading, likeStatus,
+            colors, song, queueSubtitle, realStatsForNerdsText, isPlaying, isLoading, likeStatus,
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
             onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
         )
@@ -988,6 +994,7 @@ private fun HalfDiscVinylPlayerLayout(
     colors: PlayerResolvedColors,
     song: Song,
     queueSubtitle: String,
+    realStatsForNerdsText: String?,
     isPlaying: Boolean,
     isLoading: Boolean,
     likeStatus: LikeStatus,
@@ -1012,8 +1019,11 @@ private fun HalfDiscVinylPlayerLayout(
             .statusBarsPadding(),
     ) {
         val uiScale = (maxHeight / 780.dp).coerceIn(0.76f, 1.08f)
-        val discSize = (350.dp * uiScale).coerceAtMost(maxWidth * 1.05f)
-        val discCanvasHeight = discSize * 0.85f
+        val discCanvasHeight = (365.dp * uiScale).coerceAtMost(maxHeight * 0.47f)
+        val discRadius = maxWidth * 0.56f
+        val discDiameter = discRadius * 2f
+        val discCenterX = maxWidth * 0.13f
+        val discCenterY = discCanvasHeight * 0.45f
 
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -1036,22 +1046,30 @@ private fun HalfDiscVinylPlayerLayout(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(discCanvasHeight),
+                    .height(discCanvasHeight)
+                    .clipToBounds(),
             ) {
                 Box(
                     modifier = Modifier
-                        .offset(x = -discSize * 0.44f, y = (discCanvasHeight - discSize) / 2f)
-                        .size(discSize)
+                        .offset(x = discCenterX - discRadius, y = discCenterY - discRadius)
+                        .size(discDiameter)
                         .graphicsLayer { rotationZ = spinAngle.value }
                         .clip(CircleShape)
-                        .background(Brush.radialGradient(listOf(Color(0xFF24262A), Color(0xFF08090B))))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape),
+                        .background(
+                            Brush.radialGradient(
+                                0f to Color(0xFF19191D),
+                                0.68f to Color(0xFF0D0D0F),
+                                0.94f to Color(0xFF17171B),
+                                1f to Color(0xFF08080A),
+                            ),
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    VinylGrooves(colors, Modifier.fillMaxSize(), accentRing = false)
+                    HalfDiscVinylDetails(Modifier.fillMaxSize())
                     Box(
                         modifier = Modifier
-                            .size(discSize * 0.46f)
+                            .size(discDiameter * 0.48f)
                             .clip(CircleShape)
                             .background(colors.pillSurface)
                             .border(2.dp, Color.White.copy(alpha = 0.55f), CircleShape),
@@ -1060,19 +1078,25 @@ private fun HalfDiscVinylPlayerLayout(
                         artwork(Modifier.fillMaxSize())
                         Box(
                             Modifier
-                                .size(9.dp)
+                                .size(12.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFFE7E9ED))
-                                .border(1.dp, Color(0xFF343840), CircleShape),
+                                .background(
+                                    Brush.radialGradient(
+                                        listOf(Color(0xFF858A92), Color(0xFF17181B), Color(0xFF050506)),
+                                    ),
+                                )
+                                .border(1.dp, Color(0xFFB8BBC1), CircleShape),
                         )
                     }
                 }
 
-                PrecisionTonearm(
+                HalfDiscPrecisionTonearm(
                     colors = colors,
                     isPlaying = isPlaying,
                     modifier = Modifier.fillMaxSize(),
-                    halfDiscSize = discSize,
+                    discCenterX = discCenterX,
+                    discCenterY = discCenterY,
+                    discRadius = discRadius,
                 )
             }
 
@@ -1082,44 +1106,61 @@ private fun HalfDiscVinylPlayerLayout(
                     .weight(1f)
                     .padding(horizontal = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp * uiScale),
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                qualityPill()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp * uiScale),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            song.title,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            song.artist,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    BespokeStatsPill(
+                        realStatsForNerdsText,
+                        PlayerInterfaceStyle.HALF_DISC_VINYL,
+                        colors,
+                    )
+                    qualityPill()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                song.title,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                song.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
                     }
-                    ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
+                    lyricsPreview()
                 }
-                lyricsPreview()
-                seekbar(Modifier.fillMaxWidth())
-                TransportButtonsRow(
-                    colors = colors,
-                    isPlaying = isPlaying,
-                    isLoading = isLoading,
-                    playButtonSize = 62.dp * uiScale,
-                    sideButtonSize = 44.dp * uiScale,
-                    outlinedSides = true,
-                    onPrevious = onPrevious,
-                    onPlayPause = onPlayPause,
-                    onNext = onNext,
-                )
+                Spacer(Modifier.weight(1f))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp * uiScale),
+                ) {
+                    seekbar(Modifier.fillMaxWidth())
+                    TransportButtonsRow(
+                        colors = colors,
+                        isPlaying = isPlaying,
+                        isLoading = isLoading,
+                        playButtonSize = 62.dp * uiScale,
+                        sideButtonSize = 44.dp * uiScale,
+                        outlinedSides = true,
+                        onPrevious = onPrevious,
+                        onPlayPause = onPlayPause,
+                        onNext = onNext,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
                 volumeBar(Modifier.fillMaxWidth())
             }
 
@@ -1356,35 +1397,17 @@ private fun PrecisionTonearm(
     colors: PlayerResolvedColors,
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
-    halfDiscSize: Dp? = null,
 ) {
     val armAngleDegrees by animateFloatAsState(
-        targetValue = if (isPlaying) {
-            if (halfDiscSize == null) 20f else 45f
-        } else {
-            if (halfDiscSize == null) 90f else 12f
-        },
+        targetValue = if (isPlaying) 20f else 90f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 190f),
         label = "rigid-tonearm-angle",
     )
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val radius = halfDiscSize?.let { it.toPx() / 2f } ?: size.minDimension * 0.47f
-        val discCenter = if (halfDiscSize == null) {
-            Offset(w * 0.5f, h * 0.5f)
-        } else {
-            Offset(halfDiscSize.toPx() * 0.06f, h * 0.5f)
-        }
-        val pivot = if (halfDiscSize == null) {
-            Offset(w * 0.94f, h * 0.08f)
-        } else {
-            Offset(w - 20.dp.toPx(), 12.dp.toPx())
-        }
-        check(pivot.x > discCenter.x + radius * 0.92f)
-        check(pivot.y < discCenter.y - radius * 0.65f)
-
-        val armLength = size.minDimension * (if (halfDiscSize == null) 0.87f else 0.95f)
+        val pivot = Offset(w * 0.94f, h * 0.08f)
+        val armLength = size.minDimension * 0.87f
         val armEnd = Offset(pivot.x, pivot.y + armLength)
         val metal = Brush.linearGradient(
             listOf(Color(0xFF555C66), Color(0xFFF0F2F5), Color(0xFF7A828D), colors.secondaryAccent, Color(0xFF414750)),
@@ -1445,6 +1468,220 @@ private fun PrecisionTonearm(
         drawCircle(Color(0xFFB9C0CA), 16.dp.toPx(), pivot, style = Stroke(1.2.dp.toPx()))
         drawCircle(colors.secondaryAccent.copy(alpha = 0.72f), 10.dp.toPx(), pivot, style = Stroke(0.9.dp.toPx()))
         drawCircle(Color(0xFFE0E4E9), 4.dp.toPx(), pivot)
+    }
+}
+
+@Composable
+private fun HalfDiscVinylDetails(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val radius = size.minDimension / 2f
+        drawCircle(
+            Color(0xFF26262B),
+            radius = radius * 0.985f,
+            style = Stroke(1.2.dp.toPx()),
+        )
+        drawCircle(
+            Color.Black.copy(alpha = 0.78f),
+            radius = radius * 0.965f,
+            style = Stroke(1.4.dp.toPx()),
+        )
+        for (groove in 0 until 22) {
+            val grooveRadius = radius * (0.51f + groove * 0.0205f)
+            val grooveColor = if (groove % 2 == 0) {
+                Color.White.copy(alpha = 0.09f)
+            } else {
+                Color.Black.copy(alpha = 0.62f)
+            }
+            drawCircle(
+                grooveColor,
+                radius = grooveRadius,
+                style = Stroke(if (groove % 4 == 0) 0.8.dp.toPx() else 0.45.dp.toPx()),
+            )
+        }
+        drawRect(
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    Color.White.copy(alpha = 0.12f),
+                    Color.White.copy(alpha = 0.025f),
+                    Color.Transparent,
+                ),
+                start = Offset(size.width * 0.10f, size.height * 0.10f),
+                end = Offset(size.width * 0.92f, size.height * 0.76f),
+            ),
+        )
+    }
+}
+
+@Composable
+private fun HalfDiscPrecisionTonearm(
+    colors: PlayerResolvedColors,
+    isPlaying: Boolean,
+    discCenterX: Dp,
+    discCenterY: Dp,
+    discRadius: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val armOffsetDegrees by animateFloatAsState(
+        targetValue = if (isPlaying) 0f else -26f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 190f),
+        label = "half-disc-tonearm-angle",
+    )
+    Canvas(modifier) {
+        val pivot = Offset(size.width - 36.dp.toPx(), 52.dp.toPx())
+        val center = Offset(discCenterX.toPx(), discCenterY.toPx())
+        val targetRadius = discRadius.toPx() * 0.74f
+        val targetAngle = 36f * PI.toFloat() / 180f
+        val target = Offset(
+            center.x + targetRadius * cos(targetAngle),
+            center.y + targetRadius * sin(targetAngle),
+        )
+        val armLength = hypot(target.x - pivot.x, target.y - pivot.y)
+        val playingAngle = atan2(target.y - pivot.y, target.x - pivot.x) * 180f / PI.toFloat()
+        val armAngle = playingAngle + armOffsetDegrees
+        val chrome = Brush.linearGradient(
+            listOf(Color(0xFF555B64), Color(0xFFF4F5F7), Color(0xFF8A9099), Color(0xFF464B53)),
+            start = pivot,
+            end = target,
+        )
+        val housingTop = Offset(pivot.x - 23.dp.toPx(), pivot.y - 47.dp.toPx())
+        val housingSize = Size(46.dp.toPx(), 94.dp.toPx())
+        val housingRadius = CornerRadius(23.dp.toPx())
+
+        drawRoundRect(
+            Color.Black.copy(alpha = 0.38f),
+            topLeft = housingTop + Offset(2.dp.toPx(), 4.dp.toPx()),
+            size = housingSize,
+            cornerRadius = housingRadius,
+        )
+
+        withTransform({ rotate(degrees = armAngle, pivot = pivot) }) {
+            val armStart = pivot + Offset(5.dp.toPx(), 0f)
+            val tubeEnd = pivot + Offset(armLength - 39.dp.toPx(), 0f)
+            drawLine(
+                Color.Black.copy(alpha = 0.5f),
+                armStart + Offset(1.5.dp.toPx(), 2.dp.toPx()),
+                tubeEnd + Offset(1.5.dp.toPx(), 2.dp.toPx()),
+                8.dp.toPx(),
+                StrokeCap.Round,
+            )
+            drawLine(chrome, armStart, tubeEnd, 6.5.dp.toPx(), StrokeCap.Round)
+            drawLine(
+                Color.White.copy(alpha = 0.88f),
+                armStart + Offset(0f, -1.5.dp.toPx()),
+                tubeEnd + Offset(0f, -1.5.dp.toPx()),
+                0.8.dp.toPx(),
+                StrokeCap.Round,
+            )
+
+            val jBend = Path().apply {
+                moveTo(tubeEnd.x, tubeEnd.y)
+                cubicTo(
+                    pivot.x + armLength - 31.dp.toPx(),
+                    pivot.y + 2.dp.toPx(),
+                    pivot.x + armLength - 31.dp.toPx(),
+                    pivot.y + 12.dp.toPx(),
+                    pivot.x + armLength - 23.dp.toPx(),
+                    pivot.y + 5.dp.toPx(),
+                )
+            }
+            drawPath(jBend, chrome, style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
+
+            val headshellTop = pivot + Offset(armLength - 30.dp.toPx(), -7.dp.toPx())
+            drawRoundRect(
+                Color.Black.copy(alpha = 0.55f),
+                topLeft = headshellTop + Offset(1.dp.toPx(), 2.dp.toPx()),
+                size = Size(30.dp.toPx(), 14.dp.toPx()),
+                cornerRadius = CornerRadius(2.dp.toPx()),
+            )
+            drawRoundRect(
+                Brush.linearGradient(
+                    listOf(Color(0xFF27292D), Color(0xFF08090B), Color(0xFF1E2024)),
+                    start = headshellTop,
+                    end = headshellTop + Offset(30.dp.toPx(), 14.dp.toPx()),
+                ),
+                topLeft = headshellTop,
+                size = Size(30.dp.toPx(), 14.dp.toPx()),
+                cornerRadius = CornerRadius(2.dp.toPx()),
+            )
+            drawRoundRect(
+                Color.White.copy(alpha = 0.28f),
+                topLeft = headshellTop,
+                size = Size(30.dp.toPx(), 14.dp.toPx()),
+                cornerRadius = CornerRadius(2.dp.toPx()),
+                style = Stroke(0.7.dp.toPx()),
+            )
+            drawCircle(Color(0xFFDCE0E5), 1.1.dp.toPx(), pivot + Offset(armLength - 24.dp.toPx(), -3.dp.toPx()))
+            drawCircle(Color(0xFFDCE0E5), 1.1.dp.toPx(), pivot + Offset(armLength - 10.dp.toPx(), 3.dp.toPx()))
+
+            drawLine(
+                Color(0xFFBFC4CB),
+                pivot + Offset(armLength - 2.dp.toPx(), 4.dp.toPx()),
+                pivot + Offset(armLength, 0f),
+                1.2.dp.toPx(),
+                StrokeCap.Round,
+            )
+            drawCircle(Color.White, 1.7.dp.toPx(), pivot + Offset(armLength, 0f))
+            if (isPlaying) {
+                drawArc(
+                    color = Color.White.copy(alpha = 0.75f),
+                    startAngle = 205f,
+                    sweepAngle = 82f,
+                    useCenter = false,
+                    topLeft = pivot + Offset(armLength - 10.dp.toPx(), -10.dp.toPx()),
+                    size = Size(20.dp.toPx(), 20.dp.toPx()),
+                    style = Stroke(0.8.dp.toPx()),
+                )
+            }
+        }
+
+        drawRoundRect(
+            Brush.linearGradient(
+                listOf(Color(0xFF0B0B0D), Color(0xFF222226), Color(0xFF111114)),
+                start = housingTop,
+                end = housingTop + Offset(housingSize.width, housingSize.height),
+            ),
+            topLeft = housingTop,
+            size = housingSize,
+            cornerRadius = housingRadius,
+        )
+        drawRoundRect(
+            Color.White.copy(alpha = 0.17f),
+            topLeft = housingTop,
+            size = housingSize,
+            cornerRadius = housingRadius,
+            style = Stroke(1.dp.toPx()),
+        )
+
+        drawLine(
+            Brush.linearGradient(listOf(Color(0xFF555B64), Color(0xFFE8EBEF), Color(0xFF737982))),
+            Offset(pivot.x + 7.dp.toPx(), pivot.y - 35.dp.toPx()),
+            Offset(pivot.x + 32.dp.toPx(), pivot.y - 42.dp.toPx()),
+            8.dp.toPx(),
+            StrokeCap.Round,
+        )
+        drawLine(
+            Color.White.copy(alpha = 0.7f),
+            Offset(pivot.x + 9.dp.toPx(), pivot.y - 37.dp.toPx()),
+            Offset(pivot.x + 30.dp.toPx(), pivot.y - 43.dp.toPx()),
+            0.9.dp.toPx(),
+            StrokeCap.Round,
+        )
+
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(Color(0xFFE3E6EA), Color(0xFF858B94), Color(0xFF343941)),
+                center = pivot,
+                radius = 16.dp.toPx(),
+            ),
+            radius = 16.dp.toPx(),
+            center = pivot,
+        )
+        drawCircle(Color(0xFFD6DAE0), 16.dp.toPx(), pivot, style = Stroke(1.dp.toPx()))
+        drawCircle(Color(0xFF17191D), 9.dp.toPx(), pivot)
+        drawCircle(Color(0xFF656B74), 8.dp.toPx(), pivot, style = Stroke(0.8.dp.toPx()))
+        drawCircle(Color(0xFFB9BEC6), 1.5.dp.toPx(), pivot + Offset(-13.dp.toPx(), -29.dp.toPx()))
+        drawCircle(Color(0xFFB9BEC6), 1.5.dp.toPx(), pivot + Offset(13.dp.toPx(), 29.dp.toPx()))
     }
 }
 
