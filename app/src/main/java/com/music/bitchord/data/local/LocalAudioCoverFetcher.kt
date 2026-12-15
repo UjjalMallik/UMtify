@@ -187,7 +187,7 @@ class LocalAudioCoverFetcher(
                     }
                 }
 
-                if (pic.isNullOrEmpty()) {
+                if (pic == null || pic.isEmpty()) {
                     pic = readLegacyAlbumArt(context, uri)
                 }
                 pic
