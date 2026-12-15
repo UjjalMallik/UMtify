@@ -1376,4 +1376,7 @@
     <string name="batch_download_partial">%1$d of %2$d tracks • %3$s total • rest at your download quality</string>
     <string name="batch_download_no_formats">No downloadable formats found for these tracks.</string>
     <string name="select_audio_format_size">Select Audio Format &amp; Size</string>
+    <string name="cache_used_of_limit">Used: %1$s / %2$s</string>
+    <string name="cache_used">Used: %1$s</string>
+    <string name="cache_free_amount">Free %1$s</string>
 </resources>

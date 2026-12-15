@@ -63,6 +63,16 @@ object CanvasCache {
      * plain streaming rather than surfacing as a playback error, the same
      * choice [com.music.bitchord.playback.AudioCache] makes for audio.
      */
+    /** Bytes held; 0 before init. Counted in Settings' image-cache usage. */
+    fun sizeBytes(): Long =
+        cache?.let { runCatching { it.cacheSpace }.getOrDefault(0L) } ?: 0L
+
+    /** Drop every cached clip. Call off the main thread. */
+    fun clear() {
+        val opened = cache ?: return
+        opened.keys.toList().forEach { runCatching { opened.removeResource(it) } }
+    }
+
     fun dataSourceFactory(upstream: DataSource.Factory): DataSource.Factory {
         val opened = cache ?: return upstream
         return CacheDataSource.Factory()

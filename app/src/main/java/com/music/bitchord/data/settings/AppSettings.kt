@@ -2387,8 +2387,10 @@ object AppSettings {
     }
 
     /**
-     * Clamped to [DEFAULT_CACHE_LIMIT_BYTES]..[MAX_CACHE_LIMIT_BYTES] — the floor is the default, not zero.
+     * Clamped to [MIN_CACHE_LIMIT_BYTES]..[MAX_CACHE_LIMIT_BYTES].
      * Anything past [MAX_CACHE_LIMIT_BYTES] is [UNLIMITED_CACHE_LIMIT_BYTES].
+     * The new limit reaches the evictor through [audioCacheLimitBytes], which
+     * trims the cache down to it live — see AudioCache.init.
      */
     fun setAudioCacheLimitBytes(value: Long) {
         val clamped = clampCacheLimit(value)
@@ -2396,9 +2398,9 @@ object AppSettings {
         prefs.edit().putLong(KEY_CACHE_LIMIT, clamped).apply()
     }
 
-    private fun clampCacheLimit(value: Long): Long =
+    internal fun clampCacheLimit(value: Long): Long =
         if (value > MAX_CACHE_LIMIT_BYTES) UNLIMITED_CACHE_LIMIT_BYTES
-        else value.coerceAtLeast(DEFAULT_CACHE_LIMIT_BYTES)
+        else value.coerceAtLeast(MIN_CACHE_LIMIT_BYTES)
 
     fun setShowCacheFolder(value: Boolean) {
         showCacheFolder.value = value
@@ -3066,11 +3068,13 @@ object AppSettings {
     )
 
     /**
-     * The cache's floor, its starting size and the smallest rung the slider
-     * offers: 200MB, small enough that a first install is not quietly claiming
-     * half a gigabyte for audio it may never play.
+     * The cache's starting size: 200MB, small enough that a first install is
+     * not quietly claiming half a gigabyte for audio it may never play. The
+     * floor is lower — a listener who wants a 50MB cache gets one, and the
+     * evictor trims down to it immediately.
      */
     const val DEFAULT_CACHE_LIMIT_BYTES = 200L * 1024 * 1024
+    const val MIN_CACHE_LIMIT_BYTES = 50L * 1024 * 1024
     const val MAX_CACHE_LIMIT_BYTES = 10L * 1024 * 1024 * 1024
 
     /** The cache limit with no ceiling: only free storage bounds it. */

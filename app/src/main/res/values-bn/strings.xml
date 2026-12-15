@@ -1194,4 +1194,7 @@
     <string name="batch_download_partial">%2$dটির মধ্যে %1$dটি গান • মোট %3$s • বাকিগুলো আপনার ডাউনলোড কোয়ালিটিতে</string>
     <string name="batch_download_no_formats">এই গানগুলোর জন্য ডাউনলোডযোগ্য ফরম্যাট পাওয়া যায়নি।</string>
     <string name="select_audio_format_size">অডিও ফরম্যাট ও সাইজ বেছে নিন</string>
+    <string name="cache_used_of_limit">ব্যবহৃত: %1$s / %2$s</string>
+    <string name="cache_used">ব্যবহৃত: %1$s</string>
+    <string name="cache_free_amount">%1$s খালি হবে</string>
 </resources>

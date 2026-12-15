@@ -75,9 +75,8 @@ object AudioCache {
     /**
      * The disk budget, straight from [AppSettings] — 200MB by default, a
      * couple of dozen full tracks, adjustable up to 10GB — or unlimited —
-     * from Settings. Least-recently-used entries are dropped past it and the
-     * whole cache is reset when the directory reaches it (see
-     * [resetIfOversize]), so it is a budget rather than something the listener
+     * from Settings. Least-recently-used entries are dropped past it (see
+     * [trimIfOversize]), so it is a budget rather than something the listener
      * has to manage day to day.
      */
     private val evictor = DynamicLruCacheEvictor(AppSettings.DEFAULT_CACHE_LIMIT_BYTES)
@@ -195,24 +194,12 @@ object AudioCache {
     const val QUEUE_DEPTH = QUEUE_LOOKAHEAD + 1
 
     /**
-     * How often the cache checks whether it has reached the listener's ceiling.
-     *
-     * The evictor keeps growth under the limit as it writes; this is the
-     * automatic reset the setting promises. It runs at startup, on a track
-     * change and on this tick, and empties the cache down to whatever is
-     * playing once the directory reaches the ceiling.
+     * How often the cache checks whether it is past the listener's ceiling.
+     * The evictor trims as it writes and the moment the limit drops; this
+     * tick is the backstop for a cache carried over a restart already past
+     * a lowered limit.
      */
-    private const val CACHE_RESET_CHECK_MS = 60_000L
-
-    /**
-     * How close to the ceiling counts as having reached it.
-     *
-     * The evictor trims span by span, so a full cache settles a little *under*
-     * the limit rather than exactly on it; waiting for byte-for-byte equality
-     * would mean the reset never ran at all. A couple of megabytes at the
-     * default size is the last chunk's worth of headroom.
-     */
-    private const val CACHE_RESET_MARGIN_BYTES = 4L * 1024 * 1024
+    private const val CACHE_TRIM_CHECK_MS = 60_000L
 
     private lateinit var cache: SimpleCache
 
@@ -229,8 +216,8 @@ object AudioCache {
     @Volatile private var playingKey: String? = null
     @Volatile private var playingMediaId: String? = null
 
-    /** Keeps the periodic and track-change checks from resetting at once. */
-    private val resetting = AtomicBoolean(false)
+    /** Keeps the periodic and track-change checks from trimming at once. */
+    private val trimming = AtomicBoolean(false)
 
     /**
      * Kept in the app's cache directory: this is disposable by definition, and
@@ -267,8 +254,11 @@ object AudioCache {
         // see [DynamicLruCacheEvictor].
         scope.launch {
             AppSettings.audioCacheLimitBytes.collect { maxBytes ->
+                // Live enforcement: a lowered limit trims excess spans now,
+                // not at the next write.
                 evictor.maxBytes = maxBytes
                 evictor.applyNow(cache)
+                _contentsChanged.value++
             }
         }
         // A cache carried over from a previous session can already be at or
@@ -277,63 +267,56 @@ object AudioCache {
         // startup, then once a minute, so a session that stops playing near
         // the ceiling still gets cleaned up.
         scope.launch {
-            resetIfOversize()
+            trimIfOversize()
             while (true) {
-                delay(CACHE_RESET_CHECK_MS)
-                resetIfOversize()
+                delay(CACHE_TRIM_CHECK_MS)
+                trimIfOversize()
             }
         }
     }
 
     /**
-     * Empties the cache when it has reached the listener's ceiling, keeping
-     * the entry playback is reading.
+     * Trims the cache back to the listener's ceiling, least-recently-used
+     * first, when it is past it.
      *
-     * [DynamicLruCacheEvictor] already keeps the cache from growing past the
-     * limit; this is the reset half of the setting rather than the eviction
-     * path. It runs at startup, on every track change and once a minute. The
-     * explicit playing-track skip matters twice over: [SimpleCache.removeResource]
-     * would throw on the live entry's lock anyway, and a track whose bytes
-     * vanish mid-crossfade is worse than a cache that briefly stays full.
-     * Locked entries the reset knows nothing about — the outgoing side of a
-     * crossfade, an analysis read — are left in place by that same throw, so
-     * a reset never tears bytes out from under a reader.
+     * This used to *empty* the cache whenever it came within a few MB of
+     * the limit — at the 200MB default a normally-full cache periodically
+     * wiped itself (startup, every minute, every track change), Cached
+     * songs folder and all, which read as the limit being broken rather
+     * than enforced. The limit is a ceiling, not a tripwire: enforcement
+     * is LRU eviction down to it, which [DynamicLruCacheEvictor.applyNow]
+     * already does the moment the slider moves; this is the backstop for
+     * a cache that starts a session already past a lowered limit.
      */
-    private fun resetIfOversize() {
+    private fun trimIfOversize() {
         if (!::cache.isInitialized) return
         val limit = evictor.maxBytes
         if (limit == Long.MAX_VALUE || limit <= 0L) return
-        if (!resetting.compareAndSet(false, true)) return
+        if (!trimming.compareAndSet(false, true)) return
         try {
-            val space = cache.cacheSpace
-            if (space < limit && limit - space > CACHE_RESET_MARGIN_BYTES) return
-            val keepKey = playingKey
-            val keepId = playingMediaId
-            var removed = 0
-            for (key in cache.keys.toList()) {
-                val playing = key == keepKey ||
-                    (keepId != null && (key == keepId || key.startsWith("$keepId#")))
-                if (playing) continue
-                runCatching { cache.removeResource(key) }.onSuccess { removed++ }
+            val before = cache.cacheSpace
+            if (before <= limit) return
+            evictor.applyNow(cache)
+            val after = cache.cacheSpace
+            if (after < before) {
+                _contentsChanged.value++
+                TrackLog.d(
+                    TAG,
+                    "cache trimmed ${before / (1024 * 1024)}MB -> " +
+                        "${after / (1024 * 1024)}MB (limit ${limit / (1024 * 1024)}MB)",
+                )
             }
-            if (removed == 0) return
-            // The bookkeeping describes bytes that no longer exist; see
-            // [clear], which resets the same four for the same reason.
-            analysisHeads.clear()
-            analysisHeadsInFlight.clear()
-            analysisHeadWant.clear()
-            renditionKeys.clear()
-            _contentsChanged.value++
-            TrackLog.d(
-                TAG,
-                "cache reached ${limit / (1024 * 1024)}MB; reset $removed entries" +
-                    (keepId?.let { ", kept the playing track" } ?: ""),
-                about = keepId,
-            )
         } finally {
-            resetting.set(false)
+            trimming.set(false)
         }
     }
+
+    /** Bytes currently held in the song cache; 0 before init lands. */
+    fun sizeBytes(): Long =
+        if (::cache.isInitialized) runCatching { cache.cacheSpace }.getOrDefault(0L) else 0L
+
+    /** The ceiling currently enforced, for the Settings usage line. */
+    fun limitBytes(): Long = evictor.maxBytes
 
     /** Drops everything on disk. The listener asked; no grace period. */
     fun clear(onComplete: () -> Unit = {}) {
@@ -350,7 +333,11 @@ object AudioCache {
         analysisHeadWant.clear()
         renditionKeys.clear()
         scope.launch {
-            cache.keys.toList().forEach { runCatching { cache.removeResource(it) } }
+            // Clear can be tapped before deferred init lands; there is
+            // nothing to drop then, and the toast still owes an answer.
+            if (::cache.isInitialized) {
+                cache.keys.toList().forEach { runCatching { cache.removeResource(it) } }
+            }
             _contentsChanged.value++
             withContext(Dispatchers.Main) { onComplete() }
         }
@@ -646,7 +633,7 @@ object AudioCache {
      * counted. If the entry doesn't exist yet, [recordServed] marks it as its
      * first bytes arrive.
      *
-     * Also records this entry as the one [resetIfOversize] must keep, and
+     * Also records this entry as the one [trimIfOversize] must keep, and
      * checks the ceiling again — a track change is the natural moment the
      * cache may have just crossed it.
      */
@@ -676,7 +663,7 @@ object AudioCache {
                     )
                 }
             }
-            resetIfOversize()
+            trimIfOversize()
         }
     }
 

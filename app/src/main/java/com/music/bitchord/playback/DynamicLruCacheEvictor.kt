@@ -78,8 +78,21 @@ class DynamicLruCacheEvictor(
         }
     }
 
+    /**
+     * The head budget that actually applies at the current ceiling: the
+     * fixed budget, but never more than a quarter of a small limit — at the
+     * old fixed 96MB, nearly half of a 200MB cache was exempt from ordinary
+     * LRU and trimming skewed around it.
+     */
+    private val effectiveHeadBudgetBytes: Long
+        get() = if (maxBytes == Long.MAX_VALUE) headBudgetBytes
+        else minOf(headBudgetBytes, maxBytes / 4)
+
+    /** Bytes the evictor believes are cached; for tests and diagnostics. */
+    internal val trackedSizeBytes: Long get() = currentSize
+
     override fun onSpanAdded(cache: Cache, span: CacheSpan) {
-        if (isHead(span) && protectedSize + span.length <= headBudgetBytes) {
+        if (isHead(span) && protectedSize + span.length <= effectiveHeadBudgetBytes) {
             protectedHeads.add(span)
             protectedSize += span.length
         } else {

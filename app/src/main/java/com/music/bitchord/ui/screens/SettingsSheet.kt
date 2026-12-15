@@ -199,6 +199,7 @@ import com.music.bitchord.playback.AudioCache
 import com.music.bitchord.ui.player.PlayerInterfaceStyle
 import com.music.bitchord.ui.player.fullBleedArtworkAvailable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -1714,6 +1715,23 @@ fun SettingsScreen(
             }
             // The same card, because a folder on the device and the space its
             // cache may take are one question: what is here, locally.
+            // Live usage, polled while the card is open: the song cache moves
+            // as tracks play and as the limit slider trims it, and a stale
+            // number under the slider would read as the limit not working.
+            var songCacheUsedBytes by remember { mutableStateOf(AudioCache.sizeBytes()) }
+            var imageCacheUsedBytes by remember { mutableStateOf(0L) }
+            val cacheContentsChanged by AudioCache.contentsChanged.collectAsStateWithLifecycle()
+            LaunchedEffect(storageOpen, searchQuery, cacheContentsChanged, cacheLimitBytes) {
+                while (true) {
+                    songCacheUsedBytes = withContext(Dispatchers.IO) { AudioCache.sizeBytes() }
+                    imageCacheUsedBytes = withContext(Dispatchers.IO) {
+                        val loader = SingletonImageLoader.get(context)
+                        (loader.diskCache?.size ?: 0L) + (loader.memoryCache?.size ?: 0L) +
+                            com.music.bitchord.data.canvas.CanvasCache.sizeBytes()
+                    }
+                    delay(1_000L)
+                }
+            }
             val cacheUnlimited = cacheLimitBytes == AppSettings.UNLIMITED_CACHE_LIMIT_BYTES
             // The slider's last stop, one step past the largest fixed size, is
             // "Unlimited" — see [AppSettings.setAudioCacheLimitBytes].
@@ -1744,12 +1762,24 @@ fun SettingsScreen(
                 SliderRow(
                     icon = Icons.Rounded.Storage,
                     title = songCacheLimitTitle,
-                    subtitle = when {
-                        cacheUnlimited -> stringResource(R.string.song_cache_unlimited_subtitle)
-                        cacheLimitMb > CACHE_WARNING_MB ->
-                            stringResource(R.string.song_cache_large_subtitle, cacheLimitLabel)
-                        else -> stringResource(R.string.song_cache_limit_subtitle)
-                    },
+                    subtitle = listOf(
+                        if (cacheUnlimited) {
+                            stringResource(
+                                R.string.cache_used, formatCacheBytes(songCacheUsedBytes),
+                            )
+                        } else {
+                            stringResource(
+                                R.string.cache_used_of_limit,
+                                formatCacheBytes(songCacheUsedBytes), cacheLimitLabel,
+                            )
+                        },
+                        when {
+                            cacheUnlimited -> stringResource(R.string.song_cache_unlimited_subtitle)
+                            cacheLimitMb > CACHE_WARNING_MB ->
+                                stringResource(R.string.song_cache_large_subtitle, cacheLimitLabel)
+                            else -> stringResource(R.string.song_cache_limit_subtitle)
+                        },
+                    ).joinToString(" · "),
                     value = cacheLimitLabel,
                     sliderValue = cacheStopIndex(cacheLimitMb).toFloat(),
                     onSliderValue = { index ->
@@ -1773,7 +1803,9 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Rounded.DeleteSweep,
                     title = clearSongCacheTitle,
-                    subtitle = stringResource(R.string.clear_song_cache_subtitle),
+                    subtitle = stringResource(
+                        R.string.cache_free_amount, formatCacheBytes(songCacheUsedBytes),
+                    ) + " · " + stringResource(R.string.clear_song_cache_subtitle),
                     onClick = { confirmClearSongCache = true },
                 )
             }
@@ -1782,12 +1814,22 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Rounded.DeleteSweep,
                     title = clearImageCacheTitle,
-                    subtitle = stringResource(R.string.clear_image_cache_subtitle),
+                    subtitle = stringResource(
+                        R.string.cache_free_amount, formatCacheBytes(imageCacheUsedBytes),
+                    ) + " · " + stringResource(R.string.clear_image_cache_subtitle),
                     onClick = {
-                        val loader = SingletonImageLoader.get(context)
-                        loader.memoryCache?.clear()
-                        loader.diskCache?.clear()
-                        Toast.makeText(context, context.getString(R.string.image_cache_cleared), Toast.LENGTH_SHORT).show()
+                        // Disk clears are file IO; they ran on the main thread
+                        // here. Canvas clips are part of what this row frees.
+                        backupScope.launch {
+                            withContext(Dispatchers.IO) {
+                                val loader = SingletonImageLoader.get(context)
+                                loader.memoryCache?.clear()
+                                loader.diskCache?.clear()
+                                com.music.bitchord.data.canvas.CanvasCache.clear()
+                            }
+                            imageCacheUsedBytes = 0L
+                            Toast.makeText(context, context.getString(R.string.image_cache_cleared), Toast.LENGTH_SHORT).show()
+                        }
                     },
                 )
             }
@@ -2892,11 +2934,15 @@ private const val CACHE_WARNING_MB = 2048
 private const val CACHE_UNLIMITED_STOP_MB = 10 * 1024 + 512
 
 /**
- * The cache limit's selectable rungs, in MB. The first is both the floor and
- * the default; [CACHE_UNLIMITED_STOP_MB] is the last stop and means
- * "Unlimited" rather than a size.
+ * The cache limit's selectable rungs, in MB, from the 50MB floor through the
+ * 200MB default; [CACHE_UNLIMITED_STOP_MB] is the last stop and means
+ * "Unlimited" rather than a size. Lowering the rung trims the cache to it
+ * immediately (AudioCache's limit collector), it does not wait for a write.
  */
 private val CACHE_LIMIT_STOPS_MB = intArrayOf(
+    (AppSettings.MIN_CACHE_LIMIT_BYTES / (1024 * 1024)).toInt(),
+    100,
+    150,
     (AppSettings.DEFAULT_CACHE_LIMIT_BYTES / (1024 * 1024)).toInt(),
     300,
     500,
@@ -2924,6 +2970,10 @@ private fun cacheStopIndex(mb: Int): Int =
 private const val INTERFACE_SCALE_STEPS = 10
 
 /** "512 MB", "2 GB", "2.5 GB" — whichever reads more naturally at that size. */
+/** "63 MB", "1.2 GB" for a live usage reading. */
+private fun formatCacheBytes(bytes: Long): String =
+    com.music.bitchord.download.BatchDownloadOptions.formatBytes(bytes, estimated = false)
+
 private fun formatCacheSize(mb: Int): String {
     if (mb < 1024) return "$mb MB"
     val gb = mb / 1024f
