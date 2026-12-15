@@ -18,15 +18,14 @@ fun Color.autoContrastSecondary(): Color =
 enum class PlayerInterfaceStyle(val displayName: String) {
     UMTIFY_DEFAULT("UMtify (Default)"),
     ARCH_DROP("Arch Drop"),
-    EDITORIAL_GLASS("Editorial Glass"),
     CASSETTE_DECK("Cassette Deck"),
-    PHANTOM_TURNTABLE("Phantom Turntable"),
     SYNTH_VINYL("Synth Vinyl"),
-    HALO_ARCH("Halo Arch");
+    HALO_ARCH("Halo Arch"),
+    HALF_DISC_VINYL("Half-Disc Vinyl");
 
     companion object {
         fun fromName(name: String?): PlayerInterfaceStyle = when (name) {
-            "OBSIDIAN_DIAL" -> PHANTOM_TURNTABLE
+            "EDITORIAL_GLASS", "Editorial Glass", "PHANTOM_TURNTABLE", "Phantom Turntable", "OBSIDIAN_DIAL" -> UMTIFY_DEFAULT
             "VINYL_RISING", "VINYL_SLEEVE", "MINIMAL_STUDIO", "NEUMORPHIC_HALO", "TEARDROP_CARD", "AURA_ORBIT", "FLOATING_FRAME", "SPLIT_HORIZON" -> UMTIFY_DEFAULT
             else -> entries.firstOrNull { it.name == name } ?: UMTIFY_DEFAULT
         }

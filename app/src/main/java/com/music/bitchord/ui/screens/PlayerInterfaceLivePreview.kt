@@ -339,7 +339,6 @@ private fun LivePlayerStylePreview(
         realStatsForNerdsText = null,
         isPlaying = true,
         isLoading = false,
-        playbackProgress = { previewProgress },
         durationMs = 218_000L,
         shuffleEnabled = false,
         repeatMode = 0,
@@ -579,9 +578,8 @@ private val fallbackSong = Song(
 private fun styleSubtitle(style: PlayerInterfaceStyle): String = when (style) {
     PlayerInterfaceStyle.UMTIFY_DEFAULT -> "The original UMtify player"
     PlayerInterfaceStyle.ARCH_DROP -> "Sculpted arch with a circular sleeve"
-    PlayerInterfaceStyle.EDITORIAL_GLASS -> "Editorial typography and layered glass"
     PlayerInterfaceStyle.CASSETTE_DECK -> "A tactile cassette-inspired control deck"
-    PlayerInterfaceStyle.PHANTOM_TURNTABLE -> "Dark vinyl with a precision tonearm"
     PlayerInterfaceStyle.SYNTH_VINYL -> "Neon-lit synthwave turntable"
     PlayerInterfaceStyle.HALO_ARCH -> "Soft halo framing and curved progress"
+    PlayerInterfaceStyle.HALF_DISC_VINYL -> "Edge-mounted spinning vinyl platter"
 }

@@ -1832,21 +1832,29 @@ internal fun PlayerActionBar(
     val interfaceAccent = playerColors?.primaryAccent ?: MaterialTheme.colorScheme.primary
     BoxWithConstraints(modifier.fillMaxWidth().height(barHeight)) {
         val gap = when (interfaceStyle) {
-            PlayerInterfaceStyle.EDITORIAL_GLASS -> 3.dp
             PlayerInterfaceStyle.ARCH_DROP -> 8.dp
-            PlayerInterfaceStyle.PHANTOM_TURNTABLE,
             PlayerInterfaceStyle.HALO_ARCH -> 10.dp
             else -> 6.dp
         }
         // Measured first so every key below can size its own glyph.
-        val keyWidth = if (interfaceStyle == PlayerInterfaceStyle.EDITORIAL_GLASS) {
-            ((maxWidth - 36.dp) / 6).coerceIn(28.dp, 40.dp)
-        } else {
+        val measuredKeyWidth = if (interfaceStyle == PlayerInterfaceStyle.UMTIFY_DEFAULT) {
             ((maxWidth - gap * (visibility.shownCount - 1)) /
                 visibility.shownCount.coerceAtLeast(1))
                 .coerceIn(36.dp, 48.dp)
+        } else {
+            ((maxWidth - 32.dp) / visibility.shownCount.coerceAtLeast(1))
+                .coerceIn(36.dp, 44.dp)
         }
-        val keyHeight = (keyWidth * 0.88f).coerceIn(34.dp, barHeight)
+        val keyWidth = if (interfaceStyle == PlayerInterfaceStyle.UMTIFY_DEFAULT) {
+            measuredKeyWidth
+        } else {
+            measuredKeyWidth.coerceAtMost(barHeight)
+        }
+        val keyHeight = if (interfaceStyle == PlayerInterfaceStyle.UMTIFY_DEFAULT) {
+            (keyWidth * 0.88f).coerceIn(34.dp, barHeight)
+        } else {
+            keyWidth
+        }
         val iconSize = (keyWidth * 0.42f).coerceIn(16.dp, 20.dp)
         val queue: @Composable (Modifier) -> Unit = { m ->
             PlayerTonalKey(
@@ -1946,35 +1954,20 @@ internal fun PlayerActionBar(
             more.takeIf { visibility.more },
         )
         if (keys.isEmpty()) return@BoxWithConstraints
-        if (interfaceStyle == PlayerInterfaceStyle.EDITORIAL_GLASS) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                listOf(keys.take(3), keys.drop(3)).filter { it.isNotEmpty() }.forEach { cluster ->
-                    val clusterShape = RoundedCornerShape(50)
-                    Row(
-                        modifier = Modifier
-                            .clip(clusterShape)
-                            .background(Color.White.copy(alpha = 0.07f))
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), clusterShape)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(gap),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        cluster.forEach { key -> key(Modifier.size(keyWidth, keyHeight)) }
-                    }
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                keys.forEach { key -> key(Modifier.size(keyWidth, keyHeight)) }
-            }
+        Row(
+            modifier = if (interfaceStyle == PlayerInterfaceStyle.UMTIFY_DEFAULT) {
+                Modifier.fillMaxWidth()
+            } else {
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+            },
+            horizontalArrangement = if (interfaceStyle == PlayerInterfaceStyle.UMTIFY_DEFAULT) {
+                Arrangement.spacedBy(gap, Alignment.CenterHorizontally)
+            } else {
+                Arrangement.SpaceEvenly
+            },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            keys.forEach { key -> key(Modifier.size(keyWidth, keyHeight)) }
         }
     }
 }
@@ -2007,9 +2000,8 @@ private fun PlayerTonalKey(
         targetValue = when (interfaceStyle) {
             PlayerInterfaceStyle.UMTIFY_DEFAULT -> if (active) tones.secondaryContainer.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f)
             PlayerInterfaceStyle.ARCH_DROP -> if (active) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f)
-            PlayerInterfaceStyle.EDITORIAL_GLASS -> if (active) accent.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f)
             PlayerInterfaceStyle.CASSETTE_DECK -> if (active) accent.copy(alpha = 0.25f) else Color(0xFF202127)
-            PlayerInterfaceStyle.PHANTOM_TURNTABLE -> if (active) accent.copy(alpha = 0.10f) else Color.Transparent
+            PlayerInterfaceStyle.HALF_DISC_VINYL -> if (active) accent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.035f)
             PlayerInterfaceStyle.SYNTH_VINYL -> if (active) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f)
             PlayerInterfaceStyle.HALO_ARCH -> if (active) accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.07f)
         },
@@ -2023,9 +2015,9 @@ private fun PlayerTonalKey(
     )
     val edge by animateColorAsState(
         targetValue = when (interfaceStyle) {
-            PlayerInterfaceStyle.PHANTOM_TURNTABLE -> if (active) accent.copy(alpha = 0.78f) else Color.Transparent
             PlayerInterfaceStyle.CASSETTE_DECK -> if (active) accent.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.16f)
             PlayerInterfaceStyle.UMTIFY_DEFAULT -> if (active) accent.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.12f)
+            PlayerInterfaceStyle.HALF_DISC_VINYL -> if (active) accent.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.08f)
             else -> if (active) accent.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.12f)
         },
         animationSpec = tween(180),
@@ -2033,10 +2025,9 @@ private fun PlayerTonalKey(
     )
     val shape = when (interfaceStyle) {
         PlayerInterfaceStyle.ARCH_DROP,
-        PlayerInterfaceStyle.PHANTOM_TURNTABLE,
+        PlayerInterfaceStyle.HALF_DISC_VINYL,
         PlayerInterfaceStyle.HALO_ARCH -> CircleShape
         PlayerInterfaceStyle.CASSETTE_DECK -> RoundedCornerShape(8.dp)
-        PlayerInterfaceStyle.EDITORIAL_GLASS -> RoundedCornerShape(12.dp)
         PlayerInterfaceStyle.SYNTH_VINYL -> RoundedCornerShape(50)
         PlayerInterfaceStyle.UMTIFY_DEFAULT -> RoundedCornerShape(16.dp)
     }
@@ -2058,7 +2049,7 @@ private fun PlayerTonalKey(
                 },
             )
             .border(
-                width = if (interfaceStyle == PlayerInterfaceStyle.PHANTOM_TURNTABLE && active) 1.5.dp else 0.5.dp,
+                width = if (interfaceStyle == PlayerInterfaceStyle.HALF_DISC_VINYL && active) 1.dp else 0.5.dp,
                 color = edge,
                 shape = shape,
             )
@@ -2081,16 +2072,7 @@ private fun PlayerTonalKey(
         } else if (label != null) {
             Text(text = label, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = content)
         }
-        if (active && interfaceStyle == PlayerInterfaceStyle.EDITORIAL_GLASS) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 2.dp)
-                    .size(3.dp)
-                    .clip(CircleShape)
-                    .background(accent),
-            )
-        } else if (active && interfaceStyle == PlayerInterfaceStyle.CASSETTE_DECK) {
+        if (active && interfaceStyle == PlayerInterfaceStyle.CASSETTE_DECK) {
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -2236,8 +2218,6 @@ internal fun OutputCaption(
     val accent = playerColors?.primaryAccent ?: MaterialTheme.colorScheme.primary
     val badgeShape = when (interfaceStyle) {
         PlayerInterfaceStyle.CASSETTE_DECK -> RoundedCornerShape(8.dp)
-        PlayerInterfaceStyle.EDITORIAL_GLASS -> RoundedCornerShape(12.dp)
-        PlayerInterfaceStyle.PHANTOM_TURNTABLE -> RoundedCornerShape(50)
         else -> RoundedCornerShape(50)
     }
     val listenTogetherDescription = stringResource(Res.string.listen_together)
@@ -2294,7 +2274,11 @@ internal fun OutputCaption(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = if (badge.inParty) Icons.Rounded.GraphicEq else Icons.Rounded.Speaker,
+                    imageVector = when {
+                        badge.inParty -> Icons.Rounded.GraphicEq
+                        interfaceStyle == PlayerInterfaceStyle.UMTIFY_DEFAULT -> Icons.Rounded.Speaker
+                        else -> Icons.Rounded.Headphones
+                    },
                     contentDescription = null,
                     tint = if (playerColors != null) accent.copy(alpha = 0.88f)
                     else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),

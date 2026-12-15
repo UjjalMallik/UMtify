@@ -2295,7 +2295,6 @@ fun NowPlayingScreen(
                             realStatsForNerdsText = realStatsForNerdsText,
                             isPlaying = isPlaying,
                             isLoading = isLoading,
-                            playbackProgress = shown,
                             durationMs = durationMs,
                             shuffleEnabled = shuffleEnabled,
                             repeatMode = repeatMode,
