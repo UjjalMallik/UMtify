@@ -16,7 +16,7 @@ import java.io.File
  * renders instantly on app launch with zero blank shimmer / skeleton delay.
  */
 object HomeCache {
-    private const val HOME_CACHE_SCHEMA_VERSION = 3
+    private const val HOME_CACHE_SCHEMA_VERSION = 4
 
     private val json = Json {
         ignoreUnknownKeys = true

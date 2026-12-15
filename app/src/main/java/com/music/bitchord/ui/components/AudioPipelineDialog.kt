@@ -81,7 +81,6 @@ import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.dsd.DsdFilter
 import com.music.bitchord.playback.dsd.DsdFormat
 import com.music.bitchord.playback.audio.TransportType
-import com.music.bitchord.playback.audio.signalPerfection
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
@@ -203,13 +202,6 @@ fun AudioPipelineDialog(
         eqEnabled || spatialAudio || surround3d || loudnessNormalization || studioMasterClarity ||
             skipSilence || smartFade || crossfadeSeconds > 0
         )
-    val perfection = signalPerfection(
-        source = nerdStats,
-        output = outputStatus,
-        bitPerfectRequested = bitPerfectMode && !speakerBypass,
-        dspActive = effectiveDspActive,
-    )
-
     val flowAlpha by animateFloatAsState(
         targetValue = if (isSignalActive) 1f else 0f,
         animationSpec = tween(
@@ -288,16 +280,10 @@ fun AudioPipelineDialog(
                 .fillMaxWidth()
                 .onGloballyPositioned { columnCoordinates = it },
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                SignalPerfectionCard(perfection)
-                val trackTitle = nerdStats?.trackTitle?.takeIf { it.isNotBlank() }
-                val trackArtist = nerdStats?.trackArtist?.takeIf { it.isNotBlank() }
-                if (trackTitle != null || trackArtist != null) {
-                    PipelineTrackCard(trackTitle.orEmpty(), trackArtist.orEmpty())
-                }
+            val trackTitle = nerdStats?.trackTitle?.takeIf { it.isNotBlank() }
+            val trackArtist = nerdStats?.trackArtist?.takeIf { it.isNotBlank() }
+            if (trackTitle != null || trackArtist != null) {
+                PipelineTrackCard(trackTitle.orEmpty(), trackArtist.orEmpty())
             }
             Spacer(Modifier.height(14.dp))
             // 1. Track Info Stage
@@ -764,59 +750,6 @@ fun AudioPipelineDialog(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SignalPerfectionCard(score: com.music.bitchord.playback.audio.SignalPerfection) {
-    val animatedScore by animateFloatAsState(
-        targetValue = score.percentage.toFloat(),
-        animationSpec = tween(420),
-        label = "signalPerfection",
-    )
-    val shape = RoundedCornerShape(20.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .wrapContentHeight()
-            .padding(horizontal = 14.dp)
-            .background(
-                Brush.linearGradient(listOf(Color(0xFF17362F), Color(0xFF17242C), Color(0xFF242331))),
-                shape,
-            )
-            .border(1.dp, Color(0xFF79D9B3).copy(alpha = 0.3f), shape)
-            .padding(14.dp),
-    ) {
-        Text(
-            "SIGNAL PERFECTION",
-            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
-            color = Color.White.copy(alpha = 0.72f),
-        )
-        Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 4.dp)) {
-            Text(
-                "${animatedScore.toInt()}%",
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.W700),
-                color = Color(0xFF9CF0CA),
-            )
-            Text(
-                score.descriptor,
-                modifier = Modifier.padding(start = 10.dp, bottom = 5.dp),
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.W700),
-                color = Color.White,
-            )
-        }
-        Text(
-            score.breakdown,
-            modifier = Modifier.padding(top = 5.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = Color.White.copy(alpha = 0.76f),
-        )
-        Text(
-            "Estimated from reported source, output format, rate, processing and route; not a standardized measurement.",
-            modifier = Modifier.padding(top = 5.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.56f),
-        )
     }
 }
 

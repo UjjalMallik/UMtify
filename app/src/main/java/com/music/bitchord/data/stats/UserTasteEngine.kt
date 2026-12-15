@@ -362,6 +362,47 @@ object UserTasteEngine {
                 )
             }
 
+    /**
+     * Builds a history pool from repeat plays, device recents, and affinity
+     * tracks (including liked and saved-library anchors), interleaved by artist.
+     */
+    @Synchronized
+    fun recommendationHistorySongs(limit: Int = 48): List<Song> {
+        if (limit <= 0) return emptyList()
+
+        val sources = listOf(
+            topPlayedSongs(limit * 2, minPlays = 1),
+            RecentPlays.frequentSongs(limit * 2),
+            RecentPlays.songs.value,
+            topAffinitySongs(limit * 2),
+        )
+        val byArtist = LinkedHashMap<String, ArrayDeque<Song>>()
+        val seenIds = HashSet<String>()
+        val seenSignatures = HashSet<String>()
+        sources.forEach { songs ->
+            songs.forEach songLoop@{ song ->
+                if (song.videoId.isBlank() || !seenIds.add(song.videoId)) return@songLoop
+                val signature = trackSignature(song.title, song.artist)
+                if (!signature.startsWith("|") && !seenSignatures.add(signature)) return@songLoop
+                val artist = normalizePrimaryArtist(song.artist).ifBlank { "unknown:${song.videoId}" }
+                byArtist.getOrPut(artist) { ArrayDeque() }.addLast(song)
+            }
+        }
+
+        val result = ArrayList<Song>(limit)
+        while (result.size < limit) {
+            var added = false
+            byArtist.values.forEach { songs ->
+                if (result.size < limit && songs.isNotEmpty()) {
+                    result += songs.removeFirst()
+                    added = true
+                }
+            }
+            if (!added) break
+        }
+        return result
+    }
+
     @Synchronized
     fun topPlayedSongs(limit: Int, minPlays: Int = 2): List<Song> =
         profile.tracks.values
@@ -598,18 +639,24 @@ object UserTasteEngine {
     private val VIBE_TAGS = listOf(
         "acoustic" to listOf("acoustic", "unplugged"),
         "ambient" to listOf("ambient", "atmospheric"),
-        "chill" to listOf("chill", "lofi", "lo-fi", "relax"),
+        "band rock" to listOf("bengali band", "bangla band", "bangla rock", "bengali rock", "artcell", "fossils", "warfaze"),
         "classical" to listOf("classical", "orchestra", "symphony"),
         "dance" to listOf("dance", "club", "party"),
         "electronic" to listOf("electronic", "edm", "synth"),
         "folk" to listOf("folk", "baul"),
+        "ghazal" to listOf("ghazal"),
+        "hip-hop" to listOf("hip-hop", "hip hop", "rap", "rapper"),
         "instrumental" to listOf("instrumental", "karaoke"),
+        "indie" to listOf("indie", "independent"),
         "jazz" to listOf("jazz", "blues"),
+        "lo-fi" to listOf("lofi", "lo-fi", "lo fi"),
         "metal" to listOf("metal", "hard rock"),
         "pop" to listOf("pop"),
         "romantic" to listOf("romantic", "love", "duet"),
         "rock" to listOf("rock"),
         "sad" to listOf("sad", "heartbreak", "melancholy"),
+        "soulful" to listOf("soulful", "soul"),
+        "sufi" to listOf("sufi", "qawwali"),
         "upbeat" to listOf("upbeat", "happy", "energy"),
     )
 

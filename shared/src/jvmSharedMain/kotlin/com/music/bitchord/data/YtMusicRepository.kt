@@ -75,6 +75,9 @@ object YtMusicRepository {
         shelvesOf(browseId)
     }
 
+    /** YouTube Music's official latest-release shelf. */
+    suspend fun newReleases(): Result<List<HomeShelf>> = homeSupplement("FEmusic_new_releases")
+
     val HOME_SUPPLEMENT_BROWSE_IDS = listOf(
         "FEmusic_new_releases",
         "FEmusic_explore",
