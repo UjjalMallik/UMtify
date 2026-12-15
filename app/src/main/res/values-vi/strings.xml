@@ -1260,4 +1260,20 @@
     <string name="settings_group_misc_subtitle">Everything without a better home</string>
     <string name="settings_group_expand">Expand %1$s</string>
     <string name="settings_group_collapse">Collapse %1$s</string>
-    </resources>
+        <string name="widget_rewind_10">Tua lại 10 giây</string>
+    <string name="widget_forward_10">Tua tới 10 giây</string>
+    <string name="eq_preset_audiophile_flat">Phẳng audiophile</string>
+    <string name="eq_preset_deep_bass_punch">Bass sâu mạnh</string>
+    <string name="eq_preset_live_concert_3d">Hòa nhạc trực tiếp 3D</string>
+    <string name="eq_preset_vocal_clarity">Độ rõ giọng hát</string>
+    <string name="eq_preset_electronic_panning">Panning điện tử</string>
+    <string name="equalizer_3d_surround">Âm thanh vòm 3D</string>
+    <string name="equalizer_3d_surround_subtitle">Bộ ảo hóa hologram &amp; vang</string>
+    <string name="equalizer_3d_surround_on">Bộ ảo hóa không gian 3D đang bật (%d%%)</string>
+    <string name="equalizer_3d_surround_off">Đã tắt bộ tạo không gian 3D</string>
+    <string name="equalizer_3d_surround_footer">Sử dụng Virtualizer gốc của Android và vang môi trường để tạo sân khấu âm thanh hologram 360 độ.</string>
+    <string name="show_speed_controller_button">Nút điều khiển tốc độ</string>
+    <string name="stream_search_timeout">Thời gian chờ tìm luồng</string>
+    <string name="stream_search_timeout_subtitle">Thời gian tối đa tìm luồng FLAC lossless trước khi dừng</string>
+    <string name="share_code">Chia sẻ mã</string>
+</resources>

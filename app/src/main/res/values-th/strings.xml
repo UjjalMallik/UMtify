@@ -1288,4 +1288,20 @@
     <string name="settings_group_misc_subtitle">Everything without a better home</string>
     <string name="settings_group_expand">Expand %1$s</string>
     <string name="settings_group_collapse">Collapse %1$s</string>
-    </resources>
+        <string name="widget_rewind_10">ย้อนกลับ 10 วินาที</string>
+    <string name="widget_forward_10">ไปข้างหน้า 10 วินาที</string>
+    <string name="eq_preset_audiophile_flat">ออดิโอไฟล์แฟลต</string>
+    <string name="eq_preset_deep_bass_punch">เบสลึกทรงพลัง</string>
+    <string name="eq_preset_live_concert_3d">คอนเสิร์ตสด 3D</string>
+    <string name="eq_preset_vocal_clarity">ความชัดเจนของเสียงร้อง</string>
+    <string name="eq_preset_electronic_panning">แพนนิ่งอิเล็กทรอนิกส์</string>
+    <string name="equalizer_3d_surround">เซอร์ราวด์ 3D</string>
+    <string name="equalizer_3d_surround_subtitle">เวอร์ชวลไลเซอร์โฮโลแกรมและรีเวิร์บ</string>
+    <string name="equalizer_3d_surround_on">เวอร์ชวลไลเซอร์เชิงพื้นที่ 3D เปิดอยู่ (%d%%)</string>
+    <string name="equalizer_3d_surround_off">ปิดตัวสร้างมิติเสียง 3D แล้ว</string>
+    <string name="equalizer_3d_surround_footer">ใช้เวอร์ชวลไลเซอร์ดั้งเดิมของ Android และรีเวิร์บสิ่งแวดล้อมเพื่อสร้างเวทีเสียงโฮโลแกรม 360 องศา</string>
+    <string name="show_speed_controller_button">ปุ่มควบคุมความเร็ว</string>
+    <string name="stream_search_timeout">หมดเวลาค้นหาสตรีม</string>
+    <string name="stream_search_timeout_subtitle">เวลาสูงสุดในการค้นหาสตรีม FLAC แบบไม่สูญเสียก่อนหยุด</string>
+    <string name="share_code">แชร์รหัส</string>
+</resources>

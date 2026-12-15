@@ -1355,4 +1355,19 @@
     <string name="settings_group_misc_subtitle">Everything without a better home</string>
     <string name="settings_group_expand">Expand %1$s</string>
     <string name="settings_group_collapse">Collapse %1$s</string>
-    </resources>
+        <string name="widget_rewind_10">10 Sekunden zurück</string>
+    <string name="widget_forward_10">10 Sekunden vor</string>
+    <string name="eq_preset_audiophile_flat">Audiophile Flat</string>
+    <string name="eq_preset_deep_bass_punch">Deep Bass Punch</string>
+    <string name="eq_preset_live_concert_3d">Live-Konzert 3D</string>
+    <string name="eq_preset_vocal_clarity">Stimmklarheit</string>
+    <string name="eq_preset_electronic_panning">Elektronisches Panning</string>
+    <string name="equalizer_3d_surround">3D-Surround</string>
+    <string name="equalizer_3d_surround_subtitle">Holografischer Virtualizer &amp; Hall</string>
+    <string name="equalizer_3d_surround_on">Räumlicher 3D-Virtualizer aktiv (%d%%)</string>
+    <string name="equalizer_3d_surround_off">3D-Spatializer ausgeschaltet</string>
+    <string name="equalizer_3d_surround_footer">Nutzt den nativen Android-Virtualizer und Umwelthall für eine vollständige 360-Grad-Soundbühne.</string>
+    <string name="show_speed_controller_button">Geschwindigkeitsregler-Schaltfläche</string>
+    <string name="stream_search_timeout">Zeitlimit für Stream-Suche</string>
+    <string name="stream_search_timeout_subtitle">Maximale Zeit für die Suche nach verlustfreien FLAC-Streams</string>
+</resources>

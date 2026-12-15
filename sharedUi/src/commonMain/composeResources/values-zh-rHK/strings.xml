@@ -200,4 +200,24 @@
     <string name="search_library_empty">搜尋本地音樂資料夾中的歌曲。</string>
     <string name="search_library_hint">歌曲、藝人和專輯</string>
     <string name="search_library_no_results">本地音樂中沒有與「%1$s」匹配的內容。</string>
+    <string name="album_label">專輯</string>
+    <string name="artist_label">藝人</string>
+    <string name="change_cover">更換封面</string>
+    <string name="cover_art">封面圖</string>
+    <string name="cover_save_failed">無法儲存該圖片</string>
+    <string name="edit_song_info">編輯歌曲資訊</string>
+    <string name="edit_song_info_note">僅儲存在此裝置上</string>
+    <string name="reset_cover">恢復原圖</string>
+    <string name="save">儲存</string>
+    <string name="title_label">標題</string>
+    <string name="watch_output">手錶</string>
+    <string name="watch_output_subtitle">在手錶喇叭或耳機上播放</string>
+    <string name="previously_played">之前播放過</string>
+    <string name="sleep_timer">睡眠計時器</string>
+    <string name="search_addons_hint">搜尋你的外掛程式</string>
+    <string name="search_addons_empty">同時搜尋所有已啟用的外掛程式。歌曲直接從外掛程式播放。</string>
+    <string name="search_addons_no_results">沒有外掛程式包含「%1$s」。</string>
+    <string name="sign_in_with_google">使用 Google 登入</string>
+    <string name="video_quality">影片畫質</string>
+    <string name="video_quality_auto">自動</string>
 </resources>

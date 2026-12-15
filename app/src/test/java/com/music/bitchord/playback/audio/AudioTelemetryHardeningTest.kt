@@ -33,6 +33,9 @@ class AudioTelemetryHardeningTest {
             directSupport = DirectAudioProbe.DirectSupport.NONE,
             actualEncoding = AudioFormat.ENCODING_PCM_FLOAT,
             actualSampleRateHz = 176400,
+            // Measured from AudioManager, as publish() supplies it; the
+            // evaluator never invents a mixer rate of its own.
+            systemMixerRateHz = 48000,
         )
 
         val evaluated = AudioOutputStatus.evaluateActualPath(portronicsSnapshot)
@@ -43,9 +46,10 @@ class AudioTelemetryHardeningTest {
         // 2. Direct playback is rejected
         assertTrue(evaluated.directPlaybackRejected)
         assertFalse(evaluated.directPlaybackActual)
-        // 3. AudioFlinger Mixer is in the path at 48000 Hz with HAL format PCM24 packed
+        // 3. AudioFlinger Mixer is in the path at the measured 48000 Hz; the
+        // HAL label states only what the DAC advertises (PCM16), not PCM24.
         assertEquals(48000, evaluated.systemMixerRateHz)
-        assertEquals("PCM24 packed", evaluated.halFormat)
+        assertEquals("PCM16", evaluated.halFormat)
         // 4. AudioTrack requested is Float32 / 176400 Hz (not physical Float32)
         assertEquals(AudioFormat.ENCODING_PCM_FLOAT, evaluated.actualEncoding)
         assertEquals(176400, evaluated.actualSampleRateHz)
@@ -65,6 +69,7 @@ class AudioTelemetryHardeningTest {
             directSupport = DirectAudioProbe.DirectSupport.NONE,
             actualEncoding = AudioFormat.ENCODING_PCM_FLOAT,
             actualSampleRateHz = 176400,
+            systemMixerRateHz = 48000,
         )
 
         val evaluated = AudioOutputStatus.evaluateActualPath(dac24Snapshot)
@@ -75,9 +80,9 @@ class AudioTelemetryHardeningTest {
         // 2. Direct playback is rejected (AudioFlinger is still in the path)
         assertTrue(evaluated.directPlaybackRejected)
         assertFalse(evaluated.directPlaybackActual)
-        // 3. AudioFlinger mixer and HAL format
+        // 3. AudioFlinger mixer and advertised HAL encodings
         assertEquals(48000, evaluated.systemMixerRateHz)
-        assertEquals("PCM24 packed", evaluated.halFormat)
+        assertEquals("PCM16 / PCM24", evaluated.halFormat)
         // 4. Client format remains Float32
         assertEquals(AudioFormat.ENCODING_PCM_FLOAT, evaluated.actualEncoding)
         assertEquals(176400, evaluated.actualSampleRateHz)
@@ -114,7 +119,7 @@ class AudioTelemetryHardeningTest {
     }
 
     @Test
-    fun phoneSpeakerAlwaysSetsHalFormatAndNullUsbEndpoint() {
+    fun phoneSpeakerReportsAdvertisedHalFormatAndNullUsbEndpoint() {
         val speakerSnapshot = AudioOutputStatus.Snapshot(
             deviceName = "Built-in Speaker",
             routeKind = AudioRouting.Kind.PHONE,
@@ -122,6 +127,7 @@ class AudioTelemetryHardeningTest {
             sampleRatesHz = intArrayOf(48000),
             actualEncoding = AudioFormat.ENCODING_PCM_16BIT,
             actualSampleRateHz = 48000,
+            systemMixerRateHz = 48000,
         )
 
         val evaluated = AudioOutputStatus.evaluateActualPath(speakerSnapshot)
@@ -129,7 +135,7 @@ class AudioTelemetryHardeningTest {
         assertFalse(evaluated.directPlaybackActual)
         assertFalse(evaluated.directPlaybackRejected)
         assertEquals(48000, evaluated.systemMixerRateHz)
-        assertEquals("PCM24 packed", evaluated.halFormat)
+        assertEquals("PCM16", evaluated.halFormat)
         assertNull(evaluated.usbEndpointFormat)
     }
 

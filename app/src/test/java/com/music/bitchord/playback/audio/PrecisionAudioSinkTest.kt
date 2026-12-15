@@ -19,12 +19,30 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class PrecisionAudioSinkTest {
+
+    // Studio Master Clarity ships on by default, so an "idle" chain is only
+    // idle with it switched off; restore the default afterwards so other
+    // test classes see the shipping state.
+    private var clarityWasEnabled = true
+
+    @Before
+    fun disableClarity() {
+        clarityWasEnabled = StudioMasterClarityController.enabled
+        StudioMasterClarityController.enabled = false
+    }
+
+    @After
+    fun restoreClarity() {
+        StudioMasterClarityController.enabled = clarityWasEnabled
+    }
 
     private class FakeAudioSink : AudioSink {
         var configuredConfig: AudioSink.AudioSinkConfig? = null

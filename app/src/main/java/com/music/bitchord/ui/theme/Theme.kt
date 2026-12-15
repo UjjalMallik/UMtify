@@ -14,9 +14,11 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.music.bitchord.R
@@ -65,16 +67,34 @@ private val LightColors = lightColorScheme(
 )
 
 /**
- * SF Pro Display, the face Apple Music itself is set in. Only the weights the
- * type scale actually asks for are bundled; Compose synthesises nothing, so a
- * missing weight would silently fall back to the nearest one shipped.
+ * Plus Jakarta Sans, a clean geometric sans in the same spirit as the
+ * previous face, but open-source (SIL OFL 1.1) and shipped as one 173 KB
+ * variable font instead of five ~2.2 MB static cuts. Each weight the type
+ * scale asks for is a stop on the file's `wght` axis; Compose synthesises
+ * nothing, so every weight used must be declared here.
  */
-val SFProDisplay = FontFamily(
-    Font(R.font.sf_pro_display_regular, FontWeight.W400),
-    Font(R.font.sf_pro_display_medium, FontWeight.W500),
-    Font(R.font.sf_pro_display_semibold, FontWeight.W600),
-    Font(R.font.sf_pro_display_bold, FontWeight.W700),
-    Font(R.font.sf_pro_display_heavy, FontWeight.W800),
+@OptIn(ExperimentalTextApi::class)
+val JakartaSans = FontFamily(
+    Font(
+        R.font.plus_jakarta_sans, FontWeight.W400,
+        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+    ),
+    Font(
+        R.font.plus_jakarta_sans, FontWeight.W500,
+        variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+    ),
+    Font(
+        R.font.plus_jakarta_sans, FontWeight.W600,
+        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+    ),
+    Font(
+        R.font.plus_jakarta_sans, FontWeight.W700,
+        variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+    ),
+    Font(
+        R.font.plus_jakarta_sans, FontWeight.W800,
+        variationSettings = FontVariation.Settings(FontVariation.weight(800)),
+    ),
 )
 
 // Heavy, tight typography — the backbone of the Apple Music look.
@@ -88,7 +108,7 @@ internal val BitChordTypography = Typography(
     bodyMedium = TextStyle(fontWeight = FontWeight.W400, fontSize = 14.sp),
     labelMedium = TextStyle(fontWeight = FontWeight.W600, fontSize = 12.sp),
     labelSmall = TextStyle(fontWeight = FontWeight.W600, fontSize = 11.sp),
-).withFamily(SFProDisplay)
+).withFamily(JakartaSans)
 
 /**
  * The app's type scale, optionally set in [family]. Every size, weight and

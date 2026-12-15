@@ -1311,4 +1311,20 @@
     <string name="settings_group_misc_subtitle">Everything without a better home</string>
     <string name="settings_group_expand">Expand %1$s</string>
     <string name="settings_group_collapse">Collapse %1$s</string>
-    </resources>
+        <string name="widget_rewind_10">10 saniye geri</string>
+    <string name="widget_forward_10">10 saniye ileri</string>
+    <string name="eq_preset_audiophile_flat">Odyofil Düz</string>
+    <string name="eq_preset_deep_bass_punch">Derin Bas Vuruşu</string>
+    <string name="eq_preset_live_concert_3d">Canlı Konser 3D</string>
+    <string name="eq_preset_vocal_clarity">Vokal Netliği</string>
+    <string name="eq_preset_electronic_panning">Elektronik Pan</string>
+    <string name="equalizer_3d_surround">3D Çevresel Ses</string>
+    <string name="equalizer_3d_surround_subtitle">Holografik Sanallaştırıcı ve Yankı</string>
+    <string name="equalizer_3d_surround_on">Uzamsal 3D Sanallaştırıcı etkin (%d%%)</string>
+    <string name="equalizer_3d_surround_off">3D Uzamsallaştırıcı kapatıldı</string>
+    <string name="equalizer_3d_surround_footer">Tam 360 derecelik holografik bir ses sahnesi oluşturmak için Android’in yerel Sanallaştırıcısını ve Ortam Yankısını kullanır.</string>
+    <string name="show_speed_controller_button">Hız denetleyicisi düğmesi</string>
+    <string name="stream_search_timeout">Akış arama zaman aşımı</string>
+    <string name="stream_search_timeout_subtitle">Durmadan önce kayıpsız FLAC akışlarını aramak için en fazla süre</string>
+    <string name="share_code">Kodu paylaş</string>
+</resources>

@@ -566,7 +566,9 @@ class SourcesTest {
     fun `retains JioSaavn refusal when conflicting releases tie on credit coverage`() {
         val target = TrackMatcher.Target("Mere Bina", "Pritam, Nikhil D'Souza", durationSec = 290)
         val first = song("Mere Bina", "Pritam, Nikhil D'Souza", "4:49").copy(albumName = "Crook")
-        val second = song("Mere Bina", "Pritam, Nikhil D'Souza", "4:51").copy(albumName = "Sad Love Hits")
+        // Identical credits, but runtimes 7s apart: not the same-master
+        // reissue shape (tight duration agreement), so the tie still refuses.
+        val second = song("Mere Bina", "Pritam, Nikhil D'Souza", "4:56").copy(albumName = "Sad Love Hits")
 
         assertNull(TrackMatcher.uniquelyMostCreditedCloseMatch(listOf(first, second), target))
     }
@@ -793,10 +795,18 @@ class SourcesTest {
         assertEquals(albumCut, TrackMatcher.best(listOf(djEdit, albumCut), target))
         // Including when lossless is being asked for and only the wrong cut
         // claims to have it, which is the case that actually shipped broken.
-        assertEquals(
-            listOf(albumCut),
-            SourceResolver.preferred(listOf(djEdit, albumCut), target, wantsLossless = true),
-        )
+        // The length tolerance is the listener's setting (8s by default, which
+        // would accept the 5s-off edit); at a strict 3s the edit is filtered.
+        val slackWas = AppSettings.upgradeLengthSlackSeconds.value
+        AppSettings.upgradeLengthSlackSeconds.value = 3
+        try {
+            assertEquals(
+                listOf(albumCut),
+                SourceResolver.preferred(listOf(djEdit, albumCut), target, wantsLossless = true),
+            )
+        } finally {
+            AppSettings.upgradeLengthSlackSeconds.value = slackWas
+        }
     }
 
     /** With no runtime to separate them, the declared tier is the tiebreak again. */

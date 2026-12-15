@@ -200,4 +200,24 @@
     <string name="search_library_empty">Поиск треков в папке локальной музыки.</string>
     <string name="search_library_hint">Треки, исполнители и альбомы</string>
     <string name="search_library_no_results">В локальной музыке нет ничего, совпадающего с «%1$s».</string>
+    <string name="album_label">Альбом</string>
+    <string name="artist_label">Исполнитель</string>
+    <string name="change_cover">Сменить обложку</string>
+    <string name="cover_art">Обложка</string>
+    <string name="cover_save_failed">Не удалось сохранить это изображение</string>
+    <string name="edit_song_info">Изменить сведения о треке</string>
+    <string name="edit_song_info_note">Сохранено только на этом устройстве</string>
+    <string name="reset_cover">Сбросить к оригиналу</string>
+    <string name="save">Сохранить</string>
+    <string name="title_label">Название</string>
+    <string name="watch_output">Часы</string>
+    <string name="watch_output_subtitle">Воспроизводить через динамик или наушники часов</string>
+    <string name="previously_played">Воспроизводилось ранее</string>
+    <string name="sleep_timer">Таймер сна</string>
+    <string name="search_addons_hint">Поиск по дополнениям</string>
+    <string name="search_addons_empty">Поиск по всем включённым дополнениям сразу. Треки воспроизводятся напрямую из дополнения.</string>
+    <string name="search_addons_no_results">Ни в одном дополнении нет «%1$s».</string>
+    <string name="sign_in_with_google">Войти через Google</string>
+    <string name="video_quality">Качество видео</string>
+    <string name="video_quality_auto">Авто</string>
 </resources>

@@ -9,6 +9,8 @@ import com.music.bitchord.playback.TransitionFilterProcessor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import kotlin.math.PI
 import kotlin.math.abs
@@ -25,6 +27,20 @@ import kotlin.math.sqrt
 class FloatDspChainTest {
 
     private val sampleRate = 44100
+
+    // Clarity ships on; the bit-exact chain test needs every stage idle.
+    private var clarityWasEnabled = true
+
+    @Before
+    fun disableClarity() {
+        clarityWasEnabled = StudioMasterClarityController.enabled
+        StudioMasterClarityController.enabled = false
+    }
+
+    @After
+    fun restoreClarity() {
+        StudioMasterClarityController.enabled = clarityWasEnabled
+    }
 
     // ── EqualizerProcessor Float32 Tests ────────────────────────────────────
 

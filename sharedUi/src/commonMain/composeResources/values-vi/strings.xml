@@ -200,4 +200,24 @@
     <string name="search_library_empty">Tìm các bài hát trong thư mục Nhạc cục bộ của bạn.</string>
     <string name="search_library_hint">Bài hát, nghệ sĩ và album</string>
     <string name="search_library_no_results">Không có gì trong Nhạc cục bộ khớp với “%1$s”.</string>
+    <string name="album_label">Album</string>
+    <string name="artist_label">Nghệ sĩ</string>
+    <string name="change_cover">Đổi bìa</string>
+    <string name="cover_art">Ảnh bìa</string>
+    <string name="cover_save_failed">Không thể lưu hình ảnh đó</string>
+    <string name="edit_song_info">Chỉnh sửa thông tin bài hát</string>
+    <string name="edit_song_info_note">Chỉ lưu trên thiết bị này</string>
+    <string name="reset_cover">Đặt lại về gốc</string>
+    <string name="save">Lưu</string>
+    <string name="title_label">Tiêu đề</string>
+    <string name="watch_output">Đồng hồ</string>
+    <string name="watch_output_subtitle">Phát trên loa hoặc tai nghe của đồng hồ</string>
+    <string name="previously_played">Đã phát trước đây</string>
+    <string name="sleep_timer">Hẹn giờ ngủ</string>
+    <string name="search_addons_hint">Tìm trong tiện ích bổ sung</string>
+    <string name="search_addons_empty">Tìm mọi tiện ích bổ sung đang bật cùng lúc. Bài hát phát trực tiếp từ tiện ích bổ sung.</string>
+    <string name="search_addons_no_results">Không tiện ích bổ sung nào có “%1$s”.</string>
+    <string name="sign_in_with_google">Đăng nhập bằng Google</string>
+    <string name="video_quality">Chất lượng video</string>
+    <string name="video_quality_auto">Tự động</string>
 </resources>

@@ -1332,4 +1332,19 @@
     <string name="settings_group_misc_subtitle">Everything without a better home</string>
     <string name="settings_group_expand">Expand %1$s</string>
     <string name="settings_group_collapse">Collapse %1$s</string>
-    </resources>
+        <string name="widget_rewind_10">后退 10 秒</string>
+    <string name="widget_forward_10">前进 10 秒</string>
+    <string name="eq_preset_audiophile_flat">发烧友平坦</string>
+    <string name="eq_preset_deep_bass_punch">深沉低音冲击</string>
+    <string name="eq_preset_live_concert_3d">现场演唱会 3D</string>
+    <string name="eq_preset_vocal_clarity">人声清晰</string>
+    <string name="eq_preset_electronic_panning">电子声像</string>
+    <string name="equalizer_3d_surround">3D 环绕声</string>
+    <string name="equalizer_3d_surround_subtitle">全息虚拟化与混响</string>
+    <string name="equalizer_3d_surround_on">空间 3D 虚拟化已启用 (%d%%)</string>
+    <string name="equalizer_3d_surround_off">3D 空间化已关闭</string>
+    <string name="equalizer_3d_surround_footer">使用 Android 原生虚拟化器和环境混响，营造完整的 360 度全息声场。</string>
+    <string name="show_speed_controller_button">速度控制器按钮</string>
+    <string name="stream_search_timeout">串流搜索超时</string>
+    <string name="stream_search_timeout_subtitle">停止前搜索无损 FLAC 串流的最长时间</string>
+</resources>

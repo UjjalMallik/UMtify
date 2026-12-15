@@ -200,4 +200,24 @@
     <string name="search_library_empty">מחפש את השירים בתיקיית המוזיקה המקומית שלכם.</string>
     <string name="search_library_hint">שירים, אמנים ואלבומים</string>
     <string name="search_library_no_results">אין דבר במוזיקה המקומית שתואם ל-„%1$s”.</string>
+    <string name="album_label">אלבום</string>
+    <string name="artist_label">אמן</string>
+    <string name="change_cover">החלפת עטיפה</string>
+    <string name="cover_art">תמונת עטיפה</string>
+    <string name="cover_save_failed">לא ניתן לשמור את התמונה</string>
+    <string name="edit_song_info">עריכת פרטי השיר</string>
+    <string name="edit_song_info_note">נשמר במכשיר זה בלבד</string>
+    <string name="reset_cover">איפוס למקור</string>
+    <string name="save">שמירה</string>
+    <string name="title_label">כותרת</string>
+    <string name="watch_output">שעון</string>
+    <string name="watch_output_subtitle">נגן ברמקול או באוזניות של השעון</string>
+    <string name="previously_played">נוגן בעבר</string>
+    <string name="sleep_timer">טיימר שינה</string>
+    <string name="search_addons_hint">חיפוש בתוספים שלך</string>
+    <string name="search_addons_empty">חיפוש בכל התוספים הפעילים בבת אחת. הרצועות מתנגנות ישירות מהתוסף.</string>
+    <string name="search_addons_no_results">לאף תוסף אין את „%1$s“.</string>
+    <string name="sign_in_with_google">כניסה באמצעות Google</string>
+    <string name="video_quality">איכות וידאו</string>
+    <string name="video_quality_auto">אוטומטי</string>
 </resources>

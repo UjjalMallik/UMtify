@@ -727,7 +727,8 @@ class SearchPagingTest {
         assertEquals("Episode 123 - The Future of AI", ep.title)
         assertEquals("2 Cents Podcast", ep.artist)
         assertEquals("1:15:30", ep.durationText)
-        assertTrue(ep.isVideo)
+        assertTrue(ep.isPodcast)
+        assertFalse(ep.isVideo)
     }
 
     @Test

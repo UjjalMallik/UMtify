@@ -200,4 +200,24 @@
     <string name="search_library_empty">Busca las canciones de tu carpeta de Música local.</string>
     <string name="search_library_hint">Canciones, artistas y álbumes</string>
     <string name="search_library_no_results">Nada en Música local coincide con “%1$s”.</string>
+    <string name="album_label">Álbum</string>
+    <string name="artist_label">Artista</string>
+    <string name="change_cover">Cambiar portada</string>
+    <string name="cover_art">Portada</string>
+    <string name="cover_save_failed">No se pudo guardar esa imagen</string>
+    <string name="edit_song_info">Editar información de la canción</string>
+    <string name="edit_song_info_note">Guardado solo en este dispositivo</string>
+    <string name="reset_cover">Restablecer original</string>
+    <string name="save">Guardar</string>
+    <string name="title_label">Título</string>
+    <string name="watch_output">Reloj</string>
+    <string name="watch_output_subtitle">Reproducir en el altavoz o los auriculares de tu reloj</string>
+    <string name="previously_played">Reproducido antes</string>
+    <string name="sleep_timer">Temporizador de apagado</string>
+    <string name="search_addons_hint">Busca en tus complementos</string>
+    <string name="search_addons_empty">Busca en todos los complementos activados a la vez. Las pistas se reproducen directamente desde el complemento.</string>
+    <string name="search_addons_no_results">Ningún complemento tiene «%1$s».</string>
+    <string name="sign_in_with_google">Iniciar sesión con Google</string>
+    <string name="video_quality">Calidad de vídeo</string>
+    <string name="video_quality_auto">Automática</string>
 </resources>

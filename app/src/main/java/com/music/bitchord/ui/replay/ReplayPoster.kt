@@ -1351,21 +1351,22 @@ internal fun ellipsised(text: String, paint: Paint, width: Float): String {
  * share button.
  */
 internal class Fonts(context: Context) {
-    private val heavy = font(context, R.font.sf_pro_display_heavy) ?: Typeface.DEFAULT_BOLD
-    private val semibold = font(context, R.font.sf_pro_display_semibold) ?: Typeface.DEFAULT_BOLD
-    private val regular = font(context, R.font.sf_pro_display_regular) ?: Typeface.DEFAULT
+    // One variable-font file; each weight is a stop on its wght axis, applied
+    // per-Paint below. Falls back to the platform sans if it can't be loaded.
+    private val face = font(context, R.font.plus_jakarta_sans) ?: Typeface.DEFAULT
 
-    fun heading(size: Float, color: Int) = paint(heavy, size, color)
+    fun heading(size: Float, color: Int) = paint(800, size, color)
 
     fun body(size: Float, color: Int, bold: Boolean = false) =
-        paint(if (bold) semibold else regular, size, color)
+        paint(if (bold) 600 else 400, size, color)
 
     fun label(size: Float, color: Int, tracking: Float = 0.10f) =
-        paint(semibold, size, color).apply { letterSpacing = tracking }
+        paint(600, size, color).apply { letterSpacing = tracking }
 
-    private fun paint(face: Typeface, size: Float, color: Int) =
+    private fun paint(weight: Int, size: Float, color: Int) =
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = face
+            fontVariationSettings = "'wght' $weight"
             textSize = size
             this.color = color
         }

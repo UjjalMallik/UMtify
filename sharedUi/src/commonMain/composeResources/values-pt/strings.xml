@@ -200,4 +200,24 @@
     <string name="search_library_empty">Pesquise as músicas da sua pasta de Música local.</string>
     <string name="search_library_hint">Músicas, artistas e álbuns</string>
     <string name="search_library_no_results">Nada na Música local corresponde a “%1$s”.</string>
+    <string name="album_label">Álbum</string>
+    <string name="artist_label">Artista</string>
+    <string name="change_cover">Alterar capa</string>
+    <string name="cover_art">Capa</string>
+    <string name="cover_save_failed">Não foi possível guardar essa imagem</string>
+    <string name="edit_song_info">Editar informações da música</string>
+    <string name="edit_song_info_note">Guardado apenas neste dispositivo</string>
+    <string name="reset_cover">Repor original</string>
+    <string name="save">Guardar</string>
+    <string name="title_label">Título</string>
+    <string name="watch_output">Relógio</string>
+    <string name="watch_output_subtitle">Reproduzir no altifalante ou auscultadores do relógio</string>
+    <string name="previously_played">Reproduzido anteriormente</string>
+    <string name="sleep_timer">Temporizador de suspensão</string>
+    <string name="search_addons_hint">Pesquisar nos seus extras</string>
+    <string name="search_addons_empty">Pesquise todos os extras ativados de uma só vez. As faixas são reproduzidas diretamente do extra.</string>
+    <string name="search_addons_no_results">Nenhum extra tem «%1$s».</string>
+    <string name="sign_in_with_google">Iniciar sessão com Google</string>
+    <string name="video_quality">Qualidade de vídeo</string>
+    <string name="video_quality_auto">Automática</string>
 </resources>

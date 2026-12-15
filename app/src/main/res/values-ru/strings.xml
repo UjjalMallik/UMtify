@@ -1386,4 +1386,20 @@
     <string name="settings_group_misc_subtitle">Everything without a better home</string>
     <string name="settings_group_expand">Expand %1$s</string>
     <string name="settings_group_collapse">Collapse %1$s</string>
-    </resources>
+        <string name="widget_rewind_10">Назад на 10 секунд</string>
+    <string name="widget_forward_10">Вперёд на 10 секунд</string>
+    <string name="eq_preset_audiophile_flat">Аудиофильская ровная</string>
+    <string name="eq_preset_deep_bass_punch">Глубокий бас</string>
+    <string name="eq_preset_live_concert_3d">Живой концерт 3D</string>
+    <string name="eq_preset_vocal_clarity">Чистота вокала</string>
+    <string name="eq_preset_electronic_panning">Электронное панорамирование</string>
+    <string name="equalizer_3d_surround">Объёмный звук 3D</string>
+    <string name="equalizer_3d_surround_subtitle">Голографический виртуализатор и реверберация</string>
+    <string name="equalizer_3d_surround_on">Пространственный 3D-виртуализатор активен (%d%%)</string>
+    <string name="equalizer_3d_surround_off">3D-пространственный звук выключен</string>
+    <string name="equalizer_3d_surround_footer">Использует встроенный виртуализатор Android и окружающую реверберацию для создания полной голографической звуковой сцены на 360 градусов.</string>
+    <string name="show_speed_controller_button">Кнопка управления скоростью</string>
+    <string name="stream_search_timeout">Тайм-аут поиска потока</string>
+    <string name="stream_search_timeout_subtitle">Максимальное время поиска FLAC-потоков без потерь перед остановкой</string>
+    <string name="share_code">Поделиться кодом</string>
+</resources>

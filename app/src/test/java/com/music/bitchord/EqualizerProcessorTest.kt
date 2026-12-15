@@ -134,7 +134,7 @@ class EqualizerProcessorTest {
     }
 
     /**
-     * The make-up only takes back half of a boost, so every band up as far as
+     * The make-up only takes back three quarters of a boost, so every band up
      * it goes on a loud tone runs well past the top of a 16-bit sample. The
      * limiter has to hold it under its ceiling rather than leave the clamp to
      * square it off.
@@ -152,12 +152,12 @@ class EqualizerProcessorTest {
         assertTrue("output peaked at $peak, past the limiter's $ceiling", peak <= ceiling + 1)
     }
 
-    /** Half the peak boost, not all of it: a lone +12 dB band costs the rest of the mix 6 dB. */
+    /** Three quarters of the peak boost, not all of it: a lone +12 dB band costs the rest 9 dB. */
     @Test
-    fun `the make-up takes back half of the boost`() {
+    fun `the make-up takes back three quarters of the boost`() {
         val bands = MutableList(EqLayout.MANUAL_COUNT) { 0f }
         bands[3] = EqLayout.MANUAL_RANGE_DB
-        assertEquals(-EqLayout.MANUAL_RANGE_DB / 2, manualCurve(bands).preampDb, 0.1f)
+        assertEquals(-EqLayout.MANUAL_RANGE_DB * 0.75f, manualCurve(bands).preampDb, 0.1f)
     }
 
     @Test

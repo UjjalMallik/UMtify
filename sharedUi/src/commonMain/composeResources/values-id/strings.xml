@@ -200,4 +200,24 @@
     <string name="search_library_empty">Cari lagu di folder Musik Lokal Anda.</string>
     <string name="search_library_hint">Lagu, Artis, dan Album</string>
     <string name="search_library_no_results">Tidak ada di Musik Lokal yang cocok dengan “%1$s”.</string>
+    <string name="album_label">Album</string>
+    <string name="artist_label">Artis</string>
+    <string name="change_cover">Ganti sampul</string>
+    <string name="cover_art">Gambar sampul</string>
+    <string name="cover_save_failed">Tidak dapat menyimpan gambar itu</string>
+    <string name="edit_song_info">Edit info lagu</string>
+    <string name="edit_song_info_note">Disimpan hanya di perangkat ini</string>
+    <string name="reset_cover">Atur ulang ke asli</string>
+    <string name="save">Simpan</string>
+    <string name="title_label">Judul</string>
+    <string name="watch_output">Jam tangan</string>
+    <string name="watch_output_subtitle">Putar di speaker atau headphone jam tangan Anda</string>
+    <string name="previously_played">Sebelumnya diputar</string>
+    <string name="sleep_timer">Timer tidur</string>
+    <string name="search_addons_hint">Cari add-on Anda</string>
+    <string name="search_addons_empty">Cari semua add-on aktif sekaligus. Lagu diputar langsung dari add-on.</string>
+    <string name="search_addons_no_results">Tidak ada add-on yang memiliki “%1$s”.</string>
+    <string name="sign_in_with_google">Masuk dengan Google</string>
+    <string name="video_quality">Kualitas video</string>
+    <string name="video_quality_auto">Otomatis</string>
 </resources>

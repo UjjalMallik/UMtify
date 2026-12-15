@@ -93,16 +93,16 @@ android {
      * locales: English, Bengali and Hindi.
      */
     androidResources {
-        localeFilters += listOf("en", "bn", "hi")
     }
 
-    // ABI splits are the APK packaging filter; Gradle rejects combining them
-    // with ndk.abiFilters. Keep only the supported ARM APKs and omit x86.
+    // arm64-v8a only, no universal APK: matches the README's platform claim,
+    // the single jniLibs ABI shipped, and what CI publishes. (AGP rejects
+    // combining this with ndk.abiFilters, so splits alone is the filter.)
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a")
+            include("arm64-v8a")
             isUniversalApk = false
         }
     }

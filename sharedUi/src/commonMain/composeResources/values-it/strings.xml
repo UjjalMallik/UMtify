@@ -200,4 +200,24 @@
     <string name="search_library_empty">Cerca i brani nella cartella Musica locale.</string>
     <string name="search_library_hint">Brani, artisti e album</string>
     <string name="search_library_no_results">Nulla in Musica locale corrisponde a «%1$s».</string>
+    <string name="album_label">Album</string>
+    <string name="artist_label">Artista</string>
+    <string name="change_cover">Cambia copertina</string>
+    <string name="cover_art">Copertina</string>
+    <string name="cover_save_failed">Impossibile salvare quell’immagine</string>
+    <string name="edit_song_info">Modifica info brano</string>
+    <string name="edit_song_info_note">Salvato solo su questo dispositivo</string>
+    <string name="reset_cover">Ripristina originale</string>
+    <string name="save">Salva</string>
+    <string name="title_label">Titolo</string>
+    <string name="watch_output">Orologio</string>
+    <string name="watch_output_subtitle">Riproduci sull’altoparlante o sulle cuffie dell’orologio</string>
+    <string name="previously_played">Riprodotto in precedenza</string>
+    <string name="sleep_timer">Timer di spegnimento</string>
+    <string name="search_addons_hint">Cerca nei tuoi componenti aggiuntivi</string>
+    <string name="search_addons_empty">Cerca in tutti i componenti aggiuntivi attivi contemporaneamente. I brani vengono riprodotti direttamente dal componente aggiuntivo.</string>
+    <string name="search_addons_no_results">Nessun componente aggiuntivo ha «%1$s».</string>
+    <string name="sign_in_with_google">Accedi con Google</string>
+    <string name="video_quality">Qualità video</string>
+    <string name="video_quality_auto">Automatica</string>
 </resources>

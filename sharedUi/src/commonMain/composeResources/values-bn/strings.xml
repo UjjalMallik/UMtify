@@ -218,4 +218,6 @@
         <item>লিরিক্স প্রস্তুত করা হচ্ছে…</item>
         <item>আর কিছুক্ষণ অপেক্ষা করুন…</item>
     </string-array>
+    <string name="video_quality">ভিডিওর মান</string>
+    <string name="video_quality_auto">অটো</string>
 </resources>

@@ -200,4 +200,24 @@
     <string name="search_library_empty">ค้นหาเพลงในโฟลเดอร์เพลงในเครื่องของคุณ</string>
     <string name="search_library_hint">เพลง ศิลปิน และอัลบั้ม</string>
     <string name="search_library_no_results">ไม่มีอะไรในเพลงในเครื่องตรงกับ “%1$s”</string>
+    <string name="album_label">อัลบั้ม</string>
+    <string name="artist_label">ศิลปิน</string>
+    <string name="change_cover">เปลี่ยนภาพปก</string>
+    <string name="cover_art">ภาพปก</string>
+    <string name="cover_save_failed">บันทึกภาพนั้นไม่ได้</string>
+    <string name="edit_song_info">แก้ไขข้อมูลเพลง</string>
+    <string name="edit_song_info_note">บันทึกไว้ในอุปกรณ์นี้เท่านั้น</string>
+    <string name="reset_cover">รีเซ็ตเป็นต้นฉบับ</string>
+    <string name="save">บันทึก</string>
+    <string name="title_label">ชื่อเพลง</string>
+    <string name="watch_output">นาฬิกา</string>
+    <string name="watch_output_subtitle">เล่นผ่านลำโพงหรือหูฟังของนาฬิกา</string>
+    <string name="previously_played">เล่นก่อนหน้านี้</string>
+    <string name="sleep_timer">ตั้งเวลาปิดเพลง</string>
+    <string name="search_addons_hint">ค้นหาแอดออนของคุณ</string>
+    <string name="search_addons_empty">ค้นหาแอดออนที่เปิดใช้ทั้งหมดพร้อมกัน เพลงจะเล่นจากแอดออนโดยตรง</string>
+    <string name="search_addons_no_results">ไม่มีแอดออนใดมี “%1$s”</string>
+    <string name="sign_in_with_google">ลงชื่อเข้าใช้ด้วย Google</string>
+    <string name="video_quality">คุณภาพวิดีโอ</string>
+    <string name="video_quality_auto">อัตโนมัติ</string>
 </resources>

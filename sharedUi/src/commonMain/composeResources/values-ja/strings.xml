@@ -200,4 +200,24 @@
     <string name="search_library_empty">ローカル音楽フォルダ内の曲を検索します。</string>
     <string name="search_library_hint">曲・アーティスト・アルバム</string>
     <string name="search_library_no_results">ローカル音楽に「%1$s」に一致するものはありません。</string>
+    <string name="album_label">アルバム</string>
+    <string name="artist_label">アーティスト</string>
+    <string name="change_cover">カバーを変更</string>
+    <string name="cover_art">カバーアート</string>
+    <string name="cover_save_failed">その画像を保存できませんでした</string>
+    <string name="edit_song_info">曲情報を編集</string>
+    <string name="edit_song_info_note">このデバイスにのみ保存</string>
+    <string name="reset_cover">元の画像に戻す</string>
+    <string name="save">保存</string>
+    <string name="title_label">タイトル</string>
+    <string name="watch_output">ウォッチ</string>
+    <string name="watch_output_subtitle">ウォッチのスピーカーやヘッドホンで再生</string>
+    <string name="previously_played">以前再生した曲</string>
+    <string name="sleep_timer">スリープタイマー</string>
+    <string name="search_addons_hint">アドオンを検索</string>
+    <string name="search_addons_empty">有効なすべてのアドオンを一度に検索します。曲はアドオンから直接再生されます。</string>
+    <string name="search_addons_no_results">「%1$s」を持つアドオンはありません。</string>
+    <string name="sign_in_with_google">Googleでログイン</string>
+    <string name="video_quality">動画の画質</string>
+    <string name="video_quality_auto">自動</string>
 </resources>

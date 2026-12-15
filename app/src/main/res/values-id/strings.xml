@@ -1331,4 +1331,20 @@
     <string name="settings_group_misc_subtitle">Everything without a better home</string>
     <string name="settings_group_expand">Expand %1$s</string>
     <string name="settings_group_collapse">Collapse %1$s</string>
-    </resources>
+        <string name="widget_rewind_10">Mundur 10 detik</string>
+    <string name="widget_forward_10">Maju 10 detik</string>
+    <string name="eq_preset_audiophile_flat">Audiophile Flat</string>
+    <string name="eq_preset_deep_bass_punch">Deep Bass Punch</string>
+    <string name="eq_preset_live_concert_3d">Konser Live 3D</string>
+    <string name="eq_preset_vocal_clarity">Kejernihan Vokal</string>
+    <string name="eq_preset_electronic_panning">Panning Elektronik</string>
+    <string name="equalizer_3d_surround">Surround 3D</string>
+    <string name="equalizer_3d_surround_subtitle">Virtualizer Holografik &amp; Reverb</string>
+    <string name="equalizer_3d_surround_on">Virtualizer Spasial 3D aktif (%d%%)</string>
+    <string name="equalizer_3d_surround_off">Spasializer 3D dimatikan</string>
+    <string name="equalizer_3d_surround_footer">Menggunakan Virtualizer bawaan Android dan Reverb Lingkungan untuk menciptakan panggung suara holografik 360 derajat.</string>
+    <string name="show_speed_controller_button">Tombol pengontrol kecepatan</string>
+    <string name="stream_search_timeout">Batas waktu pencarian stream</string>
+    <string name="stream_search_timeout_subtitle">Waktu maksimum mencari stream FLAC lossless sebelum berhenti</string>
+    <string name="share_code">Bagikan kode</string>
+</resources>

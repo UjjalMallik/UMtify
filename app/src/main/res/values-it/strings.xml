@@ -1295,4 +1295,20 @@
     <string name="settings_group_misc_subtitle">Everything without a better home</string>
     <string name="settings_group_expand">Expand %1$s</string>
     <string name="settings_group_collapse">Collapse %1$s</string>
-    </resources>
+        <string name="widget_rewind_10">Indietro di 10 secondi</string>
+    <string name="widget_forward_10">Avanti di 10 secondi</string>
+    <string name="eq_preset_audiophile_flat">Piatto da audiofilo</string>
+    <string name="eq_preset_deep_bass_punch">Bassi profondi potenti</string>
+    <string name="eq_preset_live_concert_3d">Concerto dal vivo 3D</string>
+    <string name="eq_preset_vocal_clarity">Chiarezza vocale</string>
+    <string name="eq_preset_electronic_panning">Panning elettronico</string>
+    <string name="equalizer_3d_surround">Surround 3D</string>
+    <string name="equalizer_3d_surround_subtitle">Virtualizzatore olografico e riverbero</string>
+    <string name="equalizer_3d_surround_on">Virtualizzatore spaziale 3D attivo (%d%%)</string>
+    <string name="equalizer_3d_surround_off">Spazializzatore 3D disattivato</string>
+    <string name="equalizer_3d_surround_footer">Usa il virtualizzatore nativo di Android e il riverbero ambientale per creare un palcoscenico sonoro olografico a 360 gradi.</string>
+    <string name="show_speed_controller_button">Pulsante di controllo velocità</string>
+    <string name="stream_search_timeout">Timeout ricerca stream</string>
+    <string name="stream_search_timeout_subtitle">Tempo massimo per cercare stream FLAC lossless prima di fermarsi</string>
+    <string name="share_code">Condividi codice</string>
+</resources>

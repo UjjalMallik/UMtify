@@ -200,4 +200,24 @@
     <string name="search_library_empty">Durchsuche die Songs in deinem Ordner für lokale Musik.</string>
     <string name="search_library_hint">Songs, Künstler und Alben</string>
     <string name="search_library_no_results">Nichts in der lokalen Musik passt zu „%1$s“.</string>
+    <string name="album_label">Album</string>
+    <string name="artist_label">Künstler</string>
+    <string name="change_cover">Cover ändern</string>
+    <string name="cover_art">Coverbild</string>
+    <string name="cover_save_failed">Dieses Bild konnte nicht gespeichert werden</string>
+    <string name="edit_song_info">Songinfos bearbeiten</string>
+    <string name="edit_song_info_note">Nur auf diesem Gerät gespeichert</string>
+    <string name="reset_cover">Auf Original zurücksetzen</string>
+    <string name="save">Speichern</string>
+    <string name="title_label">Titel</string>
+    <string name="watch_output">Uhr</string>
+    <string name="watch_output_subtitle">Auf dem Lautsprecher oder den Kopfhörern deiner Uhr abspielen</string>
+    <string name="previously_played">Zuvor gespielt</string>
+    <string name="sleep_timer">Schlaf-Timer</string>
+    <string name="search_addons_hint">Deine Add-ons durchsuchen</string>
+    <string name="search_addons_empty">Alle aktivierten Add-ons gleichzeitig durchsuchen. Titel werden direkt aus dem Add-on abgespielt.</string>
+    <string name="search_addons_no_results">Kein Add-on hat „%1$s“.</string>
+    <string name="sign_in_with_google">Mit Google anmelden</string>
+    <string name="video_quality">Videoqualität</string>
+    <string name="video_quality_auto">Automatisch</string>
 </resources>

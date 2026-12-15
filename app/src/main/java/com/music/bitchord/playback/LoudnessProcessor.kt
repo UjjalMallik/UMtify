@@ -37,7 +37,7 @@ import kotlin.math.exp
  *
  * Only engages when a positive normalization gain could push a track past
  * full scale, or while [holdLimiter] says an earlier stage — the equaliser,
- * whose make-up only takes back half of a boost — could have. Instant attack,
+ * whose make-up only takes back three quarters of a boost — could have. Instant attack,
  * a smooth release, no lookahead — a peak catcher for the odd over, not a
  * mastering limiter, and never asked to do more than that.
  *

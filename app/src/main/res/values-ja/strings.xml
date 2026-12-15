@@ -1331,4 +1331,20 @@
     <string name="settings_group_misc_subtitle">Everything without a better home</string>
     <string name="settings_group_expand">Expand %1$s</string>
     <string name="settings_group_collapse">Collapse %1$s</string>
-    </resources>
+        <string name="widget_rewind_10">10秒戻る</string>
+    <string name="widget_forward_10">10秒進む</string>
+    <string name="eq_preset_audiophile_flat">オーディオファイル・フラット</string>
+    <string name="eq_preset_deep_bass_punch">ディープベース・パンチ</string>
+    <string name="eq_preset_live_concert_3d">ライブコンサート 3D</string>
+    <string name="eq_preset_vocal_clarity">ボーカルの明瞭さ</string>
+    <string name="eq_preset_electronic_panning">エレクトロニック・パンニング</string>
+    <string name="equalizer_3d_surround">3Dサラウンド</string>
+    <string name="equalizer_3d_surround_subtitle">ホログラフィック・バーチャライザーとリバーブ</string>
+    <string name="equalizer_3d_surround_on">空間3Dバーチャライザー有効 (%d%%)</string>
+    <string name="equalizer_3d_surround_off">3Dスペーシャライザーはオフ</string>
+    <string name="equalizer_3d_surround_footer">Android標準のバーチャライザーと環境リバーブで360度のホログラフィックな音場を作ります。</string>
+    <string name="show_speed_controller_button">速度コントローラーボタン</string>
+    <string name="stream_search_timeout">ストリーム検索タイムアウト</string>
+    <string name="stream_search_timeout_subtitle">停止するまでにロスレスFLACストリームを探す最大時間</string>
+    <string name="share_code">コードを共有</string>
+</resources>

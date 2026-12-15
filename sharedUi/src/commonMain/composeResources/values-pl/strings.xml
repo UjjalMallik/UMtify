@@ -200,4 +200,24 @@
     <string name="search_library_empty">Szukaj utworów w folderze muzyki lokalnej.</string>
     <string name="search_library_hint">Utwory, wykonawcy i albumy</string>
     <string name="search_library_no_results">NIC w muzyce lokalnej nie pasuje do „%1$s”.</string>
+    <string name="album_label">Album</string>
+    <string name="artist_label">Wykonawca</string>
+    <string name="change_cover">Zmień okładkę</string>
+    <string name="cover_art">Okładka</string>
+    <string name="cover_save_failed">Nie udało się zapisać tego obrazu</string>
+    <string name="edit_song_info">Edytuj informacje o utworze</string>
+    <string name="edit_song_info_note">Zapisano tylko na tym urządzeniu</string>
+    <string name="reset_cover">Przywróć oryginał</string>
+    <string name="save">Zapisz</string>
+    <string name="title_label">Tytuł</string>
+    <string name="watch_output">Zegarek</string>
+    <string name="watch_output_subtitle">Odtwarzaj na głośniku lub słuchawkach zegarka</string>
+    <string name="previously_played">Odtwarzane wcześniej</string>
+    <string name="sleep_timer">Wyłącznik czasowy</string>
+    <string name="search_addons_hint">Szukaj w dodatkach</string>
+    <string name="search_addons_empty">Przeszukaj wszystkie włączone dodatki naraz. Utwory odtwarzane są bezpośrednio z dodatku.</string>
+    <string name="search_addons_no_results">Żaden dodatek nie ma „%1$s”.</string>
+    <string name="sign_in_with_google">Zaloguj się przez Google</string>
+    <string name="video_quality">Jakość wideo</string>
+    <string name="video_quality_auto">Automatyczna</string>
 </resources>

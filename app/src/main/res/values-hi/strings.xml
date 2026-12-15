@@ -1355,4 +1355,19 @@
     <string name="settings_group_misc_subtitle">Everything without a better home</string>
     <string name="settings_group_expand">Expand %1$s</string>
     <string name="settings_group_collapse">Collapse %1$s</string>
-    </resources>
+        <string name="widget_rewind_10">10 सेकंड पीछे</string>
+    <string name="widget_forward_10">10 सेकंड आगे</string>
+    <string name="eq_preset_audiophile_flat">ऑडियोफाइल फ्लैट</string>
+    <string name="eq_preset_deep_bass_punch">डीप बेस पंच</string>
+    <string name="eq_preset_live_concert_3d">लाइव कॉन्सर्ट 3D</string>
+    <string name="eq_preset_vocal_clarity">वोकल क्लैरिटी</string>
+    <string name="eq_preset_electronic_panning">इलेक्ट्रॉनिक पैनिंग</string>
+    <string name="equalizer_3d_surround">3D सराउंड</string>
+    <string name="equalizer_3d_surround_subtitle">होलोग्राफिक वर्चुअलाइज़र और रिवर्ब</string>
+    <string name="equalizer_3d_surround_on">स्पेशियल 3D वर्चुअलाइज़र चालू (%d%%)</string>
+    <string name="equalizer_3d_surround_off">3D स्पेशियलाइज़र बंद</string>
+    <string name="equalizer_3d_surround_footer">पूरी 360-डिग्री होलोग्राफिक साउंड स्टेज बनाने के लिए नेटिव Android वर्चुअलाइज़र और एनवायरनमेंटल रिवर्ब का उपयोग करता है।</string>
+    <string name="show_speed_controller_button">स्पीड कंट्रोलर बटन</string>
+    <string name="stream_search_timeout">स्ट्रीम खोज समय-सीमा</string>
+    <string name="stream_search_timeout_subtitle">रुकने से पहले लॉसलेस FLAC स्ट्रीम खोजने का अधिकतम समय</string>
+</resources>

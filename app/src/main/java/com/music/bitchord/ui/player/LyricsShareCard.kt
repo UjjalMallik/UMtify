@@ -217,7 +217,7 @@ private fun fittestPlan(
 /**
  * The rows at one [size], set in the face the lyrics panel draws with.
  *
- * SF Pro Display Heavy with the panel's tight tracking and its line advance,
+ * Jakarta Sans ExtraBold with the panel's tight tracking and its line advance,
  * carried over as the same ratios the panel's 34sp headline uses.
  */
 private fun planAt(

@@ -1358,4 +1358,20 @@
     <string name="settings_group_misc_subtitle">Everything without a better home</string>
     <string name="settings_group_expand">Expand %1$s</string>
     <string name="settings_group_collapse">Collapse %1$s</string>
-    </resources>
+        <string name="widget_rewind_10">חזרה 10 שניות</string>
+    <string name="widget_forward_10">קדימה 10 שניות</string>
+    <string name="eq_preset_audiophile_flat">שטוח לאודיופילים</string>
+    <string name="eq_preset_deep_bass_punch">באס עמוק ועוצמתי</string>
+    <string name="eq_preset_live_concert_3d">הופעה חיה 3D</string>
+    <string name="eq_preset_vocal_clarity">בהירות קולית</string>
+    <string name="eq_preset_electronic_panning">פאנינג אלקטרוני</string>
+    <string name="equalizer_3d_surround">סראונד 3D</string>
+    <string name="equalizer_3d_surround_subtitle">וירטואליזר הולוגרפי והדהוד</string>
+    <string name="equalizer_3d_surround_on">וירטואליזר מרחבי 3D פעיל (%d%%)</string>
+    <string name="equalizer_3d_surround_off">המרחביות התלת־ממדית כבויה</string>
+    <string name="equalizer_3d_surround_footer">משתמש בוירטואליזר המובנה של Android ובהדהוד סביבתי ליצירת במה קולית הולוגרפית מלאה של 360 מעלות.</string>
+    <string name="show_speed_controller_button">כפתור בקרת מהירות</string>
+    <string name="stream_search_timeout">פסק זמן לחיפוש סטרים</string>
+    <string name="stream_search_timeout_subtitle">הזמן המרבי לחיפוש סטרימים FLAC ללא אובדן לפני עצירה</string>
+    <string name="share_code">שתף קוד</string>
+</resources>

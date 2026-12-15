@@ -200,4 +200,24 @@
     <string name="search_library_empty">Yerel Müzik klasörünüzdeki şarkıları arar.</string>
     <string name="search_library_hint">Şarkılar, Sanatçılar ve Albümler</string>
     <string name="search_library_no_results">Yerel Müzik’te “%1$s” ile eşleşen bir şey yok.</string>
+    <string name="album_label">Albüm</string>
+    <string name="artist_label">Sanatçı</string>
+    <string name="change_cover">Kapağı değiştir</string>
+    <string name="cover_art">Kapak resmi</string>
+    <string name="cover_save_failed">Bu resim kaydedilemedi</string>
+    <string name="edit_song_info">Şarkı bilgilerini düzenle</string>
+    <string name="edit_song_info_note">Yalnızca bu cihazda kaydedildi</string>
+    <string name="reset_cover">Özgününe sıfırla</string>
+    <string name="save">Kaydet</string>
+    <string name="title_label">Başlık</string>
+    <string name="watch_output">Saat</string>
+    <string name="watch_output_subtitle">Saatinizin hoparlöründe veya kulaklığında çal</string>
+    <string name="previously_played">Daha önce çalındı</string>
+    <string name="sleep_timer">Uyku zamanlayıcısı</string>
+    <string name="search_addons_hint">Eklentilerinizde ara</string>
+    <string name="search_addons_empty">Etkin tüm eklentilerde aynı anda ara. Parçalar doğrudan eklentiden çalınır.</string>
+    <string name="search_addons_no_results">Hiçbir eklentide “%1$s” yok.</string>
+    <string name="sign_in_with_google">Google ile oturum aç</string>
+    <string name="video_quality">Video kalitesi</string>
+    <string name="video_quality_auto">Otomatik</string>
 </resources>

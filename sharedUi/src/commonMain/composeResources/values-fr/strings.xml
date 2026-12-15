@@ -200,4 +200,24 @@
     <string name="search_library_empty">Recherche les titres de votre dossier Musique locale.</string>
     <string name="search_library_hint">Titres, artistes et albums</string>
     <string name="search_library_no_results">Rien dans Musique locale ne correspond à « %1$s ».</string>
+    <string name="album_label">Album</string>
+    <string name="artist_label">Artiste</string>
+    <string name="change_cover">Changer la pochette</string>
+    <string name="cover_art">Pochette</string>
+    <string name="cover_save_failed">Impossible d’enregistrer cette image</string>
+    <string name="edit_song_info">Modifier les infos du morceau</string>
+    <string name="edit_song_info_note">Enregistré uniquement sur cet appareil</string>
+    <string name="reset_cover">Rétablir l’original</string>
+    <string name="save">Enregistrer</string>
+    <string name="title_label">Titre</string>
+    <string name="watch_output">Montre</string>
+    <string name="watch_output_subtitle">Lire sur le haut-parleur ou les écouteurs de votre montre</string>
+    <string name="previously_played">Écouté précédemment</string>
+    <string name="sleep_timer">Minuterie de veille</string>
+    <string name="search_addons_hint">Rechercher dans vos extensions</string>
+    <string name="search_addons_empty">Recherchez dans toutes les extensions activées à la fois. Les titres sont lus directement depuis l’extension.</string>
+    <string name="search_addons_no_results">Aucune extension ne contient « %1$s ».</string>
+    <string name="sign_in_with_google">Se connecter avec Google</string>
+    <string name="video_quality">Qualité vidéo</string>
+    <string name="video_quality_auto">Auto</string>
 </resources>

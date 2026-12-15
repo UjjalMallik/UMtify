@@ -31,13 +31,13 @@ import com.music.bitchord.playback.TransitionFilterProcessor
  * the shaping stages because its limiter has to see the signal every other
  * stage has finished shaping. That limiter is also the equaliser's:
  * [EqualizerProcessor] only takes back
- * half of a boost, and while it is shaping the signal the limiter stays on.
+ * three quarters of a boost, and while it is shaping the signal the limiter stays on.
  *
  * ## Staying out of the way
  *
  * Every stage here self-bypasses when its own setting is off, returning before
- * it reads a single sample rather than multiplying through by unity. With all
- * three idle the block leaves this class byte-identical to how it arrived,
+ * it reads a single sample rather than multiplying through by unity. With every
+ * stage idle (Clarity included — it ships on) the block leaves byte-identical,
  * which is what lets [PcmBoundary]'s power-of-two scaling round-trip 16- and
  * 24-bit integers unchanged — see `PrecisionAudioSink.publishOutputExactness`.
  */
