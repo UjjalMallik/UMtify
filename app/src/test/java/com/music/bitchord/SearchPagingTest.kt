@@ -3,6 +3,7 @@ package com.music.bitchord
 import com.music.bitchord.data.innertube.InnertubeParser
 import com.music.bitchord.data.model.ArtistNameIndex
 import com.music.bitchord.data.model.BrowseType
+import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
 import kotlinx.serialization.json.Json
@@ -14,6 +15,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SearchPagingTest {
+
+    @Test
+    fun `podcast search drops ordinary music rows`() {
+        fun row(videoId: String, title: String, subtitle: String) = """
+          {
+            "musicResponsiveListItemRenderer": {
+              "playlistItemData": { "videoId": "$videoId" },
+              "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": {
+                  "text": { "runs": [{ "text": "$title" }] }
+                } },
+                { "musicResponsiveListItemFlexColumnRenderer": {
+                  "text": { "runs": [{ "text": "$subtitle" }] }
+                } }
+              ]
+            }
+          }
+        """.trimIndent()
+        val json = """{ "contents": [${row("music", "Ordinary Song", "Song • Artist • 3:10")},
+            ${row("episode", "Episode 12", "Episode • Daily Tech Podcast • 45:00")}] }"""
+
+        val page = InnertubeParser.parseSearchPage(
+            Json.parseToJsonElement(json).jsonObject,
+            filter = SearchFilter.PODCASTS,
+        )
+
+        val episode = page.rows.filterIsInstance<SearchResult.Track>().single().song
+        assertEquals("episode", episode.videoId)
+        assertTrue(episode.isPodcast)
+    }
 
     @Test
     fun `search song keeps artists that have no browse link`() {

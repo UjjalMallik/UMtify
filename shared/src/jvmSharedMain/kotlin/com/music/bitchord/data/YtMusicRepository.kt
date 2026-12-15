@@ -16,6 +16,7 @@ import com.music.bitchord.data.model.LibraryPage
 import com.music.bitchord.data.model.LibraryState
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.MoodGenreSection
+import com.music.bitchord.data.model.PodcastContentFilter
 import com.music.bitchord.data.model.playlistMoves
 import com.music.bitchord.data.model.PlaylistPrivacy
 import com.music.bitchord.data.model.SearchFilter
@@ -325,6 +326,71 @@ object YtMusicRepository {
     suspend fun search(query: String, filter: SearchFilter): Result<List<SearchResult>> =
         searchPage(query, filter).map { it.rows }
 
+    /**
+     * Podcast-only candidates from YouTube Music's non-music browse feeds and
+     * podcast-filtered searches. Music history and recommendation pools are
+     * deliberately not consulted here.
+     */
+    suspend fun podcasts(): Result<List<Song>> = call("podcasts") {
+        coroutineScope {
+            suspend fun <T> bestEffort(source: String, block: suspend () -> T): T? = try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w(TAG, "Podcast source $source unavailable: ${failure.message}")
+                null
+            }
+
+            val browseResponses = listOf("FEmusic_podcasts", "FEmusic_non_music_audio")
+                .map { browseId -> async { bestEffort(browseId) { Innertube.browse(browseId) } } }
+                .awaitAll()
+                .filterNotNull()
+            val searchResponses = listOf(
+                "popular podcasts episodes",
+                "Bangla podcast",
+                "Hindi podcast talk show",
+            ).map { query ->
+                async {
+                    bestEffort("search:$query") {
+                        InnertubeParser.parseSearchPage(
+                            Innertube.search(query, SearchFilter.PODCASTS.params),
+                            filter = SearchFilter.PODCASTS,
+                        ).rows
+                    }
+                }
+            }.awaitAll()
+            if (browseResponses.isEmpty() && searchResponses.none { it != null }) {
+                error("YouTube Music podcast feeds and searches are unavailable")
+            }
+            val searchRows = searchResponses.filterNotNull().flatten()
+
+            val showIds = (
+                browseResponses.flatMap { InnertubeParser.parsePodcastShows(it) } +
+                    searchRows.filterIsInstance<SearchResult.Browse>()
+                        .map { it.item }
+                        .filter { it.isPodcast }
+                ).map { it.browseId }.distinct()
+            val showResponses = showIds.map { browseId ->
+                    async { bestEffort("show:$browseId") { Innertube.browse(browseId) } }
+            }.awaitAll().filterNotNull()
+
+            (
+                browseResponses.flatMap { InnertubeParser.parsePodcastSongs(it) } +
+                    searchRows.mapNotNull { row ->
+                        when (row) {
+                            is SearchResult.TopTrack -> row.song
+                            is SearchResult.Track -> row.song
+                            is SearchResult.Browse -> null
+                        }
+                    } +
+                    showResponses.flatMap { InnertubeParser.parsePodcastSongs(it) }
+                )
+                .filter { PodcastContentFilter.isPodcastSong(it) }
+                .distinctBy { it.videoId }
+        }
+    }
+
     private fun SearchResult.identityKey(): String = when (this) {
         is SearchResult.TopTrack -> "v:${song.videoId}"
         is SearchResult.Track -> "v:${song.videoId}"
@@ -555,7 +621,13 @@ object YtMusicRepository {
             val shelves = LIBRARY_FEEDS
                 .map { (title, browseId) ->
                     async {
-                        HomeShelf(title, runCatching { libraryItemsPaged(browseId) }.getOrDefault(emptyList()))
+                        val items = runCatching { libraryItemsPaged(browseId) }.getOrDefault(emptyList())
+                        val filteredItems = if (title == "Podcasts") {
+                            items.filter { PodcastContentFilter.isPodcastShelfItem(it) }
+                        } else {
+                            items
+                        }
+                        HomeShelf(title, filteredItems)
                     }
                 }
                 .awaitAll()

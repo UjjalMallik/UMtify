@@ -14,6 +14,7 @@ import com.music.bitchord.data.model.LibraryState
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.MoodGenre
 import com.music.bitchord.data.model.MoodGenreSection
+import com.music.bitchord.data.model.PodcastContentFilter
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
@@ -44,6 +45,36 @@ object InnertubeParser {
     fun parseSearchSongs(response: JsonObject): List<Song> =
         parseSearch(response).filterIsInstance<SearchResult.Track>().map { it.song }
 
+    fun parsePodcastSongs(response: JsonObject): List<Song> {
+        val songs = LinkedHashMap<String, Song>()
+        collectRenderers(response, "musicResponsiveListItemRenderer").forEach { renderer ->
+            parseResponsiveListItem(renderer)
+                ?.takeIf { PodcastContentFilter.isPodcastSong(it) }
+                ?.let { songs.putIfAbsent(it.videoId, it) }
+        }
+        collectRenderers(response, "musicMultiRowListItemRenderer").forEach { renderer ->
+            parseMultiRowListItem(renderer)
+                ?.takeIf { PodcastContentFilter.isPodcastSong(it) }
+                ?.let { songs.putIfAbsent(it.videoId, it) }
+        }
+        return songs.values.toList()
+    }
+
+    fun parsePodcastShows(response: JsonObject): List<BrowseItem> {
+        val responsiveItems = collectRenderers(response, "musicResponsiveListItemRenderer")
+            .mapNotNull(::parseBrowseItem)
+            .filter { it.isPodcast }
+        val twoRowItems = collectRenderers(response, "musicTwoRowItemRenderer")
+            .mapNotNull(::parseTwoRowItem)
+            .filter { it.isPodcast }
+            .mapNotNull { item ->
+                item.browseId?.let {
+                    BrowseItem(it, item.title, item.subtitle, item.thumbnailUrl, BrowseType.PLAYLIST, isPodcast = true)
+                }
+            }
+        return (responsiveItems + twoRowItems).distinctBy { it.browseId }
+    }
+
     /** One page of search rows, plus the token for the next page if YouTube offers one. */
     data class SearchPage(val rows: List<SearchResult>, val continuation: String?)
 
@@ -61,8 +92,12 @@ object InnertubeParser {
         val topResults: List<SearchResult> = if (filter == SearchFilter.VIDEOS) emptyList() else {
             collectRenderers(response, "musicCardShelfRenderer")
                 .mapNotNull { card ->
-                    parseCardShelfSong(card)?.takeIf { isAllowedListeningContent(it) }?.let(SearchResult::TopTrack)
-                        ?: parseCardShelfBrowse(card)?.let(SearchResult::Browse)
+                    parseCardShelfSong(card)
+                        ?.takeIf { isAllowedListeningContent(it) && (filter != SearchFilter.PODCASTS || PodcastContentFilter.isPodcastSong(it)) }
+                        ?.let(SearchResult::TopTrack)
+                        ?: parseCardShelfBrowse(card)
+                            ?.takeIf { filter != SearchFilter.PODCASTS || it.isPodcast }
+                            ?.let(SearchResult::Browse)
                 }
         }
 
@@ -94,7 +129,7 @@ object InnertubeParser {
                     if (browse != null) {
                         val keepBrowse = when (filter) {
                             SearchFilter.SONGS, SearchFilter.VIDEOS -> false
-                            SearchFilter.PODCASTS -> browse.type == BrowseType.PLAYLIST || browse.browseId.startsWith("MPSP") || browse.browseId.startsWith("VL") || browse.browseId.startsWith("PL")
+                            SearchFilter.PODCASTS -> browse.isPodcast || browse.browseId.startsWith("MPSP")
                             SearchFilter.ALBUMS -> browse.type == BrowseType.ALBUM
                             SearchFilter.ARTISTS -> browse.type == BrowseType.ARTIST
                             SearchFilter.PLAYLISTS -> browse.type == BrowseType.PLAYLIST
@@ -226,6 +261,7 @@ object InnertubeParser {
             thumbnailUrl = renderer.o("thumbnail").o("musicThumbnailRenderer")
                 .o("thumbnail").a("thumbnails").best(),
             type = type,
+            isPodcast = isPodcast,
         )
     }
 
@@ -626,7 +662,7 @@ object InnertubeParser {
             val item = parseBrowseItem(renderer) ?: return@forEach
             out.putIfAbsent(
                 item.browseId,
-                ShelfItem(item.title, item.subtitle, item.thumbnailUrl, null, item.browseId),
+                ShelfItem(item.title, item.subtitle, item.thumbnailUrl, null, item.browseId, isPodcast = item.isPodcast),
             )
         }
         return LibraryItemPage(out.values.toList(), continuationToken(root))
@@ -738,6 +774,9 @@ object InnertubeParser {
             isVideoOrigin = rowType == "video" || rowType == "episode" ||
                 musicVideoType in setOf("MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC", "MUSIC_VIDEO_TYPE_PODCAST_EPISODE") ||
                 thumbnails.isNotSquare(),
+            isPodcast = rowType == "episode" ||
+                musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" ||
+                PodcastContentFilter.isPodcastSong(Song(videoId, title, artist ?: "", null)),
             isExplicit = renderer.hasExplicitBadge(),
         )
     }
@@ -769,6 +808,7 @@ object InnertubeParser {
         val allRuns = subtitleRuns + secondSubtitleRuns
         val subtitle = allRuns.joinToString("") { it.s("text").orEmpty() }
         val parts = subtitle.split(" • ", " · ").map(String::trim).filter { it.isNotBlank() }
+        val rowType = parts.firstOrNull { it.lowercase(Locale.ROOT) in TYPE_WORDS }?.lowercase(Locale.ROOT)
 
         val duration = parts.lastOrNull { it.matches(DURATION) || it.matches(DURATION_WORDS) }
             ?: renderer.a("fixedColumns").orEmpty().firstNotNullOfOrNull { column ->
@@ -809,6 +849,8 @@ object InnertubeParser {
             setVideoId = renderer.o("playlistItemData").s("playlistSetVideoId"),
             isVideo = false,
             isVideoOrigin = true,
+            isPodcast = rowType == "episode" ||
+                PodcastContentFilter.isPodcastSong(Song(videoId, title, artist ?: fallback.artistName.orEmpty(), null)),
             isExplicit = renderer.hasExplicitBadge(),
         )
     }
@@ -889,10 +931,9 @@ object InnertubeParser {
             ?: renderer?.o("overlay")?.o("musicItemThumbnailOverlayRenderer")?.o("content")
                 ?.o("musicPlayButtonRenderer")?.o("playNavigationEndpoint")?.o("watchEndpoint")
                 ?.o("watchEndpointMusicSupportedConfigs")?.o("watchEndpointMusicConfig")?.s("musicVideoType")
-        if (musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE") return true
-        val text = "${song.title} ${song.artist}".lowercase(Locale.ROOT)
-        if (text.contains("podcast") || text.contains("episode") || text.contains("ep.")) return true
-        return isAllowedListeningContent(song, musicVideoType)
+        return song.isPodcast ||
+            musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" ||
+            PodcastContentFilter.isPodcastSong(song)
     }
 
     /**
@@ -919,6 +960,8 @@ object InnertubeParser {
         }
         val thumbnails = renderer.o("thumbnail").o("musicThumbnailRenderer")
             .o("thumbnail").a("thumbnails")
+        val musicVideoType = renderer.o("onTap").o("watchEndpoint")
+            .o("watchEndpointMusicSupportedConfigs").o("watchEndpointMusicConfig").s("musicVideoType")
 
         return Song(
             videoId = videoId,
@@ -935,6 +978,9 @@ object InnertubeParser {
             albumName = credits.albumName,
             isVideo = false,
             isVideoOrigin = rowType == "video" || thumbnails.isNotSquare(),
+            isPodcast = musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" ||
+                rowType == "episode" ||
+                PodcastContentFilter.isPodcastSong(Song(videoId, title, artist.orEmpty(), null)),
             isExplicit = renderer["subtitleBadges"].hasExplicitBadge(),
         )
     }
@@ -996,6 +1042,7 @@ object InnertubeParser {
             thumbnailUrl = renderer.o("thumbnail").o("musicThumbnailRenderer")
                 .o("thumbnail").a("thumbnails").best(),
             type = type,
+            isPodcast = isPodcast,
         )
     }
 
@@ -1612,6 +1659,8 @@ object InnertubeParser {
         val thumbnails = renderer.o("thumbnailRenderer").o("musicThumbnailRenderer")
             .o("thumbnail").a("thumbnails")
         val subtitle = renderer.o("subtitle").runs()
+        val musicVideoType = endpoint.o("watchEndpoint")
+            .o("watchEndpointMusicSupportedConfigs").o("watchEndpointMusicConfig").s("musicVideoType")
         // A card with no browse target is a playable track, not an album,
         // playlist or artist; widescreen art on one of those means it's a
         // music-video upload rather than the catalogue track — drop it, same
@@ -1637,6 +1686,9 @@ object InnertubeParser {
             thumbnailUrl = thumbnails.best(),
             videoId = videoId,
             browseId = resolvedBrowseId,
+            isPodcast = resolvedBrowseId?.startsWith("MPSP") == true ||
+                musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" ||
+                PodcastContentFilter.isPodcastSong(Song(videoId.orEmpty(), title, artistFromSubtitle(subtitle), null)),
         )
     }
 

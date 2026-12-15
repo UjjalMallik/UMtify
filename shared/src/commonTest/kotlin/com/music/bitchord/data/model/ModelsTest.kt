@@ -2,6 +2,8 @@ package com.music.bitchord.data.model
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class ModelsTest {
     @Test
@@ -75,5 +77,19 @@ class ModelsTest {
         val listenAgain = HomeShelf("Listen again", (1..10).map { song("s$it") } + album("a1") + album("a2"))
         val albums = HomeShelf("Albums & singles", (1..10).map { album("a$it") })
         assertEquals(listOf(listenAgain), listOf(listenAgain).withoutRepeatsOf(listOf(recents, albums)))
+    }
+
+    @Test
+    fun podcastContentRejectsMusicAndAcceptsExplicitPodcastItems() {
+        val episode = Song("episode", "Episode 12", "Daily Tech Podcast", null)
+        val musicLabelEpisode = Song("label", "Episode 12", "T-Series", null, isPodcast = true)
+        val soundtrack = Song("soundtrack", "Theme (From \"Film\")", "Studio", null, isPodcast = true)
+
+        assertTrue(PodcastContentFilter.isPodcastSong(episode))
+        assertFalse(PodcastContentFilter.isPodcastSong(musicLabelEpisode))
+        assertFalse(PodcastContentFilter.isPodcastSong(soundtrack))
+        assertTrue(PodcastContentFilter.isPodcastShelfItem(ShelfItem("Show", "", null, null, "MPSP123")))
+        assertTrue(PodcastContentFilter.isPodcastShelfItem(ShelfItem("New Episodes", "", null, null, "VLNEW")))
+        assertFalse(PodcastContentFilter.isPodcastShelfItem(ShelfItem("Film Album", "Sony Music", null, null, "MPRE123")))
     }
 }

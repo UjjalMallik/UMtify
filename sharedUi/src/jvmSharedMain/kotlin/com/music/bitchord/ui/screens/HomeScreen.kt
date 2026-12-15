@@ -115,6 +115,7 @@ import com.music.bitchord.ui.components.FailedArtworkCache
 import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.HEADER_ART_PX
 import com.music.bitchord.data.model.HomeShelf
+import com.music.bitchord.data.model.PodcastContentFilter
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.Song
@@ -324,8 +325,11 @@ fun HomeScreen(
         cachedHomeShelves = state.data
     }
     val displayShelves = (state as? UiState.Success)?.data ?: cachedHomeShelves
-    val validCategorySongs = remember(categorySongs) {
-        categorySongs.filter { SongContentFilter.isAllowed(it) }
+    val validCategorySongs = remember(categorySongs, selectedCategory) {
+        categorySongs.filter {
+            SongContentFilter.isAllowed(it) &&
+                (selectedCategory != HomeMusicCategory.PODCASTS || PodcastContentFilter.isPodcastSong(it))
+        }
     }
 
     var visible by remember { mutableStateOf(cachedHomeShelves != null) }

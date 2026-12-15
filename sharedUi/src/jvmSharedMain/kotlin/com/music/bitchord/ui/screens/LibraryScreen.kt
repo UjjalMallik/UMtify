@@ -66,6 +66,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.LibraryPage
+import com.music.bitchord.data.model.PodcastContentFilter
 import com.music.bitchord.data.model.MostPlayedSong
 import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.model.ShelfItem
@@ -222,7 +223,14 @@ fun LibraryScreen(
                     // is exactly the account most in need of the button that
                     // makes one — so the row is drawn either way, empty but
                     // for the tile that creates the first playlist.
-                    val shelves = effectivePage.shelves
+                    val shelves = effectivePage.shelves.mapNotNull { shelf ->
+                        if (!shelf.title.equals("Podcasts", ignoreCase = true)) {
+                            shelf
+                        } else {
+                            shelf.copy(items = shelf.items.filter { PodcastContentFilter.isPodcastShelfItem(it) })
+                                .takeIf { it.items.isNotEmpty() }
+                        }
+                    }
                     if (shelves.none { it.title == PLAYLISTS }) {
                         item(key = "most_played", contentType = "most_played") {
                             MostPlayedLibrarySection(

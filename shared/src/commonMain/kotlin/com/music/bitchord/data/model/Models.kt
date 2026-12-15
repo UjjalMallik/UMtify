@@ -141,6 +141,8 @@ data class Song(
     val folderUri: String? = null,
     /** International Standard Recording Code when known (e.g. from Spotify or lossless catalogues). */
     val isrc: String? = null,
+    /** True when YouTube identifies this row as a podcast episode. */
+    val isPodcast: Boolean = false,
 ) {
     /** Legacy derived property: true if and only if [queueTier] is [QueueTier.AUTOPLAY]. */
     val fromAutoplay: Boolean get() = queueTier == QueueTier.AUTOPLAY
@@ -386,6 +388,7 @@ data class BrowseItem(
     val subtitle: String,
     val thumbnailUrl: String?,
     val type: BrowseType,
+    val isPodcast: Boolean = false,
 )
 
 /** Search rows are heterogeneous once filters other than "Songs" are used. */
@@ -434,6 +437,8 @@ data class ShelfItem(
     val durationText: String? = null,
     val localUri: String? = null,
     val localPath: String? = null,
+    /** YouTube identified this browsable or playable row as podcast content. */
+    val isPodcast: Boolean = false,
 )
 
 /** The signed-in Google account, as YouTube Music reports it. */

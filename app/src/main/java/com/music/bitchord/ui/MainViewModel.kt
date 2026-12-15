@@ -49,6 +49,7 @@ import com.music.bitchord.data.model.LibraryState
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.MoodGenre
 import com.music.bitchord.data.model.MoodGenreSection
+import com.music.bitchord.data.model.PodcastContentFilter
 import com.music.bitchord.data.model.OfflineSearchGroup
 import com.music.bitchord.data.model.PlaylistPrivacy
 import com.music.bitchord.data.model.SearchFilter
@@ -345,6 +346,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val homeCategoryLoading: StateFlow<Boolean> = _homeCategoryLoading.asStateFlow()
 
     private var categoryJob: Job? = null
+    @Volatile
+    private var podcastCategoryCache: List<Song>? = null
 
     fun selectHomeCategory(category: com.music.bitchord.ui.screens.HomeMusicCategory) {
         _selectedHomeCategory.value = category
@@ -355,6 +358,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         AppSettings.recordHomeCategoryInteraction(category.id, weight = 2)
+        if (category == com.music.bitchord.ui.screens.HomeMusicCategory.PODCASTS) {
+            val cachedPodcasts = podcastCategoryCache
+            _homeCategorySongs.value = cachedPodcasts.orEmpty()
+            _homeCategoryLoading.value = cachedPodcasts == null
+            if (cachedPodcasts != null) return
+
+            categoryJob = viewModelScope.launch(Dispatchers.IO) {
+                val result = YtMusicRepository.podcasts()
+                currentCoroutineContext().ensureActive()
+                val podcasts = result.getOrNull()
+                    ?.filter { PodcastContentFilter.isPodcastSong(it) }
+                    ?.distinctBy { it.videoId }
+                if (podcasts != null) podcastCategoryCache = podcasts
+                if (_selectedHomeCategory.value == category) {
+                    _homeCategorySongs.value = podcasts.orEmpty()
+                    _homeCategoryLoading.value = false
+                }
+            }
+            return
+        }
+        _homeCategorySongs.value = emptyList()
         val liked = (_library.value as? UiState.Success)?.data?.likedSongs.orEmpty()
         val recentHistory = (_history.value as? UiState.Success)?.data.orEmpty()
         _homeCategoryLoading.value = true
@@ -370,6 +394,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
             }.getOrDefault(emptyList())
+            currentCoroutineContext().ensureActive()
             _homeCategorySongs.value = localMatches
 
             val topArtist = runCatching {
@@ -396,6 +421,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
             }.getOrDefault(emptyList())
+            currentCoroutineContext().ensureActive()
             val merged = (localMatches + online)
                 .filter { com.music.bitchord.data.model.SongContentFilter.isAllowed(it) }
                 .distinctBy { it.videoId }
