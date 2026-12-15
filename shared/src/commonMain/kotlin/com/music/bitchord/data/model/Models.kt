@@ -222,7 +222,7 @@ data class MostPlayedSong(
  * advertised size costs an order of magnitude more bytes than the square it
  * fills — 84kB against 7.8kB, measured on the same cover.
  *
- * Video thumbnails carry no hint and are returned unchanged.
+ * YouTube video thumbnails use their highest-resolution endpoint when one is requested.
  */
 fun Song.artworkAt(px: Int): String? = thumbnailUrl.artworkAt(px)
 
@@ -312,7 +312,12 @@ fun String?.durationMillis(): Long {
 fun String?.artworkAt(px: Int): String? {
     if (this == null) return null
     if (this.startsWith("file://") || this.startsWith("local_art://") || this.startsWith("content://") || this.startsWith("/")) return this
-    val source = if (px >= 1080) replace("hqdefault", "maxresdefault") else this
+    val source = if (px >= 1080) {
+        replace("hqdefault", "maxresdefault")
+            .replace("/default.jpg", "/maxresdefault.jpg")
+    } else {
+        this
+    }
     val sized = source.replace(SIZE_HINT, "w$px-h$px")
     return if (isGoogleImageHost(source)) {
         sized.replace(PARAM_SIZE_HINT, "=s$px")

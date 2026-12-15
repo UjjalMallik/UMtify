@@ -355,24 +355,7 @@ private fun LivePlayerStylePreview(
                 DefaultCoverTile(modifier = artModifier, title = song.title)
             }
         },
-        qualityPill = {
-            if (style == PlayerInterfaceStyle.HALF_DISC_VINYL) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(colors.pillSurface)
-                        .border(1.dp, colors.cardBorder, RoundedCornerShape(50))
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = "FLAC · 24-bit · 48.0 kHz · Lossless",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onPillSurface,
-                        maxLines = 1,
-                    )
-                }
-            }
-        },
+        qualityPill = {},
         lyricsPreview = {},
         seekbar = { seekModifier ->
             SeekbarStyleMiniature(
@@ -598,5 +581,4 @@ private fun styleSubtitle(style: PlayerInterfaceStyle): String = when (style) {
     PlayerInterfaceStyle.CASSETTE_DECK -> "A tactile cassette-inspired control deck"
     PlayerInterfaceStyle.SYNTH_VINYL -> "Neon-lit synthwave turntable"
     PlayerInterfaceStyle.HALO_ARCH -> "Soft halo framing and curved progress"
-    PlayerInterfaceStyle.HALF_DISC_VINYL -> "Edge-mounted spinning vinyl platter"
 }

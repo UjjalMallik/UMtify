@@ -30,6 +30,14 @@ class ModelsTest {
             "https://i.ytimg.com/vi/example/maxresdefault.jpg",
             "https://i.ytimg.com/vi/example/hqdefault.jpg".artworkAt(1080),
         )
+        assertEquals(
+            "https://i.ytimg.com/vi/example/maxresdefault.jpg",
+            "https://i.ytimg.com/vi/example/default.jpg".artworkAt(1200),
+        )
+        assertEquals(
+            "https://example.test/cover=w1200-h1200-l90-rj",
+            "https://example.test/cover=w120-h120-l90-rj".artworkAt(1200),
+        )
         assertEquals("https://example.test/cover.jpg", "https://example.test/cover.jpg".artworkAt(720))
         assertEquals(
             "https://yt3.ggpht.com/ytc/AIdro_x123=s512-c-k-c0x00ffffff-no-rj",

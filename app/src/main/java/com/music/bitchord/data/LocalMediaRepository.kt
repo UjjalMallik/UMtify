@@ -17,7 +17,6 @@ import android.util.Size
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import com.music.bitchord.data.DebugLog as Log
-import com.music.bitchord.data.local.LocalAudioCoverFetcher
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.download.DownloadStore
@@ -31,7 +30,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -533,23 +531,21 @@ object LocalMediaRepository {
     }
 
     fun getCachedLocalArtUri(context: Context, key: String): String? {
-        val thumb = getCachedLocalArtThumbUri(context, key)
-        if (thumb != null) return thumb
         val file = getLocalArtFile(context, key)
         return if (file.exists() && file.length() > 0) {
             "file://${file.absolutePath}"
         } else {
-            null
+            getCachedLocalArtThumbUri(context, key)
         }
     }
 
     fun extractAndCacheLocalArt(context: Context, audioUriStr: String, key: String): String? {
-        val cached = getCachedLocalArtThumbUri(context, key) ?: getCachedLocalArtUri(context, key)
+        val cached = getCachedLocalArtUri(context, key)
         if (cached != null) return cached
 
         val parsedUri = Uri.parse(audioUriStr)
         val meta = extractMetadataAndArt(context, parsedUri, key)
-        return meta?.artworkUri ?: getCachedLocalArtThumbUri(context, key) ?: getCachedLocalArtUri(context, key)
+        return meta?.artworkUri ?: getCachedLocalArtUri(context, key)
     }
 
     fun extractMetadataAndArt(context: Context, fileUri: Uri, trackKey: String): ExtractedMeta? {
@@ -620,47 +616,63 @@ object LocalMediaRepository {
             }
         }
 
-        // 3. If still null and Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q, try context.contentResolver.loadThumbnail(audioUri, Size(512, 512), null)
-        if ((picBytes == null || picBytes.isEmpty()) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !uriStr.startsWith("/")) {
-            runCatching {
-                val bm = context.contentResolver.loadThumbnail(fileUri, Size(512, 512), null)
-                val stream = ByteArrayOutputStream()
-                bm.compress(Bitmap.CompressFormat.JPEG, 90, stream)
-                val bytes = stream.toByteArray()
-                if (bytes.isNotEmpty()) {
-                    picBytes = bytes
-                }
-            }
-        }
-
-        // 4. Lightweight FLAC Picture Block Extractor fallback (handles 24-bit Hi-Res FLAC & ID3v2 APIC)
+        // 3. Lightweight FLAC Picture Block Extractor fallback (handles 24-bit Hi-Res FLAC & ID3v2 APIC)
         if (picBytes == null || picBytes.isEmpty()) {
             picBytes = com.music.bitchord.ui.components.extractFlacPicture(context, fileUri, directPath)
         }
 
+        // 4. Request a high-resolution system thumbnail only after embedded art extraction.
+        if ((picBytes == null || picBytes.isEmpty()) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !uriStr.startsWith("/")) {
+            runCatching {
+                val bitmap = context.contentResolver.loadThumbnail(fileUri, Size(1024, 1024), null)
+                try {
+                    val stream = ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                    stream.toByteArray().takeIf { it.isNotEmpty() }?.let { picBytes = it }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        }
+
+        if ((picBytes == null || picBytes.isEmpty()) && !uriStr.startsWith("/")) {
+            runCatching {
+                val albumId = context.contentResolver.query(
+                    fileUri,
+                    arrayOf(MediaStore.Audio.Media.ALBUM_ID),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    val column = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+                    if (column >= 0 && cursor.moveToFirst()) cursor.getLong(column) else null
+                }?.takeIf { it > 0L }
+                if (albumId != null) {
+                    val albumArtUri = Uri.parse("content://media/external/audio/albumart/$albumId")
+                    picBytes = context.contentResolver.openInputStream(albumArtUri)?.use { it.readBytes() }
+                }
+            }
+        }
+
         // 4. Write bytes atomically to filesDir/local_art_full/<hash>.jpg and filesDir/local_art_thumb/<hash>.jpg
+        val artworkBytes = picBytes?.takeIf { it.isNotEmpty() }
         var artUri: String? = null
         val artFile = getLocalArtFile(context, trackKey)
         val thumbFile = getLocalArtThumbFile(context, trackKey)
 
-        if (thumbFile.exists() && thumbFile.length() > 0) {
-            artUri = "file://${thumbFile.absolutePath}"
-        } else if (artFile.exists() && artFile.length() > 0) {
+        if (artFile.exists() && artFile.length() > 0) {
             artUri = "file://${artFile.absolutePath}"
-        } else if (picBytes != null && picBytes.isNotEmpty()) {
-            runCatching {
-                val tmp = File(artFile.parentFile, "${artFile.name}.tmp")
-                tmp.writeBytes(picBytes)
-                if (tmp.renameTo(artFile) || runCatching { tmp.copyTo(artFile, overwrite = true); tmp.delete() }.isSuccess) {
-                    artUri = "file://${artFile.absolutePath}"
-                }
-            }
+        } else if (artworkBytes != null) {
+            LocalArtworkCache.saveFullArtIfMissing(context, trackKey, artworkBytes)
+            if (artFile.exists() && artFile.length() > 0) artUri = "file://${artFile.absolutePath}"
+        } else if (thumbFile.exists() && thumbFile.length() > 0) {
+            artUri = "file://${thumbFile.absolutePath}"
         }
 
         // Generate tiny 128x128 disk thumbnail (~5KB) permanently in filesDir/local_art_thumb
         if (!thumbFile.exists() || thumbFile.length() == 0L) {
             runCatching {
-                val rawBytes = picBytes ?: if (artFile.exists()) artFile.readBytes() else null
+                val rawBytes = artworkBytes ?: if (artFile.exists()) artFile.readBytes() else null
                 if (rawBytes != null && rawBytes.isNotEmpty()) {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
@@ -686,7 +698,7 @@ object LocalMediaRepository {
                             tmpThumb.copyTo(thumbFile, overwrite = true)
                             tmpThumb.delete()
                         }
-                        artUri = "file://${thumbFile.absolutePath}"
+                        if (artUri == null) artUri = "file://${thumbFile.absolutePath}"
                     }
                 }
             }
@@ -695,7 +707,7 @@ object LocalMediaRepository {
         val resolvedTitle = metaTitle?.cleanTag()
         val resolvedArtist = metaArtist?.cleanTag()
         if (artUri != null && !resolvedTitle.isNullOrBlank()) {
-            val rawBytes = picBytes ?: if (artFile.exists()) artFile.readBytes() else null
+            val rawBytes = artworkBytes ?: if (artFile.exists()) artFile.readBytes() else null
             if (rawBytes != null && rawBytes.isNotEmpty()) {
                 com.music.bitchord.ui.components.saveThumbnailFileByTitleArtist(context, resolvedTitle, resolvedArtist, rawBytes)
                 com.music.bitchord.ui.components.saveUniversalArt(context, resolvedTitle, rawBytes)

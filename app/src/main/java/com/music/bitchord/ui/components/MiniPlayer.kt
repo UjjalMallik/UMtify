@@ -3,7 +3,6 @@ package com.music.bitchord.ui.components
 import com.music.bitchord.R
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -470,18 +469,14 @@ fun MiniPlayer(
             } else {
                 val context = coil3.compose.LocalPlatformContext.current
                 val artData = remoteArt.artworkAt(ROW_ART_PX)
-                val cacheKey = artData?.let { "mini_art:${it}_${ROW_ART_PX}" }
+                val cacheKey = "thumb_${song.videoId}_${ROW_ART_PX}"
                 val imageRequest = remember(song.videoId, artData) {
                     coil3.request.ImageRequest.Builder(context)
                         .data(artData)
                         .size(256, 256)
                         .crossfade(false)
-                        .apply {
-                            if (cacheKey != null) {
-                                memoryCacheKey(cacheKey)
-                                placeholderMemoryCacheKey(cacheKey)
-                            }
-                        }
+                        .memoryCacheKey(cacheKey)
+                        .placeholderMemoryCacheKey(cacheKey)
                         .build()
                 }
                 AsyncImage(

@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
 import androidx.compose.foundation.Image
@@ -254,6 +255,8 @@ fun decodeSampledBitmapFromUri(context: Context, uri: Uri, maxSizePx: Int): Bitm
     }.getOrNull()
 }
 
+private val localThumbnailWriteLock = Any()
+
 fun localThumbFile(context: Context, clean: String): File {
     val cleaned = cleanLocalArtPath(clean)
     val thumbDir = File(context.filesDir, "local_art_thumb").apply { if (!exists()) mkdirs() }
@@ -271,10 +274,14 @@ fun localThumbFile(context: Context, clean: String): File {
     val legacyThumbDir = File(context.cacheDir, "local_art_thumb")
     val legacyThumb = File(legacyThumbDir, "$hash.jpg")
     if (legacyThumb.exists() && legacyThumb.length() > 0) {
-        runCatching {
-            legacyThumb.copyTo(hashThumb, overwrite = true)
+        synchronized(localThumbnailWriteLock) {
+            if (!hashThumb.exists() || hashThumb.length() == 0L) {
+                runCatching {
+                    legacyThumb.copyTo(hashThumb, overwrite = false)
+                }
+            }
         }
-        return hashThumb
+        if (hashThumb.exists() && hashThumb.length() > 0) return hashThumb
     }
 
     return hashThumb
@@ -286,21 +293,23 @@ fun findLocalArtThumbFile(context: Context, clean: String): File? {
 }
 
 fun saveThumbnailFileIfMissing(context: Context, clean: String, bmp: Bitmap) {
-    runCatching {
-        val targetFile = localThumbFile(context, clean)
-        if (!targetFile.exists() || targetFile.length() == 0L) {
-            val tmp = File(targetFile.parentFile, "${targetFile.name}.tmp")
-            val scaled = if (bmp.width > 128 || bmp.height > 128) {
-                Bitmap.createScaledBitmap(bmp, 128, 128, true)
-            } else {
-                bmp
-            }
-            FileOutputStream(tmp).use { out ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
-            }
-            if (scaled != bmp) scaled.recycle()
-            if (!tmp.renameTo(targetFile)) {
-                tmp.copyTo(targetFile, overwrite = true)
+    synchronized(localThumbnailWriteLock) {
+        runCatching {
+            val targetFile = localThumbFile(context, clean)
+            if (!targetFile.exists() || targetFile.length() == 0L) {
+                val tmp = File(targetFile.parentFile, "${targetFile.name}.tmp")
+                val scaled = if (bmp.width > 128 || bmp.height > 128) {
+                    Bitmap.createScaledBitmap(bmp, 128, 128, true)
+                } else {
+                    bmp
+                }
+                FileOutputStream(tmp).use { out ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                }
+                if (scaled != bmp) scaled.recycle()
+                if (!tmp.renameTo(targetFile) && !targetFile.exists()) {
+                    runCatching { tmp.copyTo(targetFile, overwrite = false) }
+                }
                 tmp.delete()
             }
         }
@@ -365,6 +374,7 @@ object LocalArtworkCache {
             return (value.width * value.height * 4) / 1024
         }
     }
+    private val fullArtWriteLock = Any()
 
     fun getFullHd(key: String): ImageBitmap? {
         val hash = extractArtHash(key)
@@ -374,6 +384,27 @@ object LocalArtworkCache {
     fun putFullHd(key: String, bitmap: ImageBitmap) {
         val hash = extractArtHash(key)
         fullHdLruCache.put(hash, bitmap)
+    }
+
+    fun saveFullArtIfMissing(context: Context, key: String, bytes: ByteArray): File? {
+        if (bytes.isEmpty()) return null
+        val target = localFullArtFile(context, key)
+        return synchronized(fullArtWriteLock) {
+            if (target.exists() && target.length() > 0) return@synchronized target
+            val temporary = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
+            val saved = runCatching {
+                FileOutputStream(temporary).use { output ->
+                    output.write(bytes)
+                    output.fd.sync()
+                }
+                if (!temporary.renameTo(target) && !target.exists()) {
+                    temporary.copyTo(target, overwrite = false)
+                }
+                target.takeIf { it.exists() && it.length() > 0 }
+            }.getOrNull()
+            temporary.delete()
+            saved
+        }
     }
 
     val artworkVersionFlow = MutableStateFlow(0)
@@ -495,16 +526,8 @@ object LocalArtworkCache {
     ) {
         val clean = cleanLocalArtPath(key)
         val targetFile = localThumbFile(context, clean)
-        val fullFile = localFullArtFile(context, clean)
         runCatching {
-            if (!fullFile.exists() || fullFile.length() == 0L) {
-                val tmpFull = File(fullFile.parentFile, "${fullFile.name}.tmp")
-                tmpFull.writeBytes(picBytes)
-                if (!tmpFull.renameTo(fullFile)) {
-                    tmpFull.copyTo(fullFile, overwrite = true)
-                    tmpFull.delete()
-                }
-            }
+            saveFullArtIfMissing(context, clean, picBytes)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(picBytes, 0, picBytes.size, bounds)
             val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 128)
@@ -931,7 +954,6 @@ suspend fun extractFullArtworkOnDemand(
     if (candidateUri.isNullOrBlank()) return@withContext null
 
     val cleanAudioUri = cleanLocalArtPath(candidateUri)
-    val hash = extractArtHash(cleanAudioUri)
 
     var picBytes: ByteArray? = null
 
@@ -985,20 +1007,6 @@ suspend fun extractFullArtworkOnDemand(
     }
 
     if (picBytes != null && picBytes.isNotEmpty()) {
-        // Save raw bytes to local_art_full/<hash>.jpg for permanent instant full-HD reloads
-        val fullDir = File(context.filesDir, "local_art_full").apply { if (!exists()) mkdirs() }
-        val targetFull = File(fullDir, "$hash.jpg")
-        val tmpFull = File(fullDir, "$hash.tmp")
-        runCatching {
-            FileOutputStream(tmpFull).use { out ->
-                out.write(picBytes)
-            }
-            if (!tmpFull.renameTo(targetFull)) {
-                tmpFull.copyTo(targetFull, overwrite = true)
-                tmpFull.delete()
-            }
-        }
-
         // Also ensure 128px thumb exists
         LocalArtworkCache.saveAndCacheThumbnail(context, cleanAudioUri, picBytes, title = title)
         if (!title.isNullOrBlank()) {
@@ -1019,25 +1027,38 @@ suspend fun extractFullArtworkOnDemand(
     // Android 10+ loadThumbnail fallback at full resolution
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri != null && !cleanAudioUri.startsWith("/")) {
         val qBmp = runCatching {
-            context.contentResolver.loadThumbnail(uri, Size(maxSizePx, maxSizePx), null)
+            context.contentResolver.loadThumbnail(uri, Size(1024, 1024), null)
         }.getOrNull()
         if (qBmp != null) {
-            val fullDir = File(context.filesDir, "local_art_full").apply { if (!exists()) mkdirs() }
-            val targetFull = File(fullDir, "$hash.jpg")
-            val tmpFull = File(fullDir, "$hash.tmp")
             runCatching {
-                FileOutputStream(tmpFull).use { out ->
-                    qBmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
-                }
-                if (!tmpFull.renameTo(targetFull)) {
-                    tmpFull.copyTo(targetFull, overwrite = true)
-                    tmpFull.delete()
-                }
+                val stream = java.io.ByteArrayOutputStream()
+                qBmp.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                LocalArtworkCache.saveFullArtIfMissing(context, cleanAudioUri, stream.toByteArray())
             }
             if (!title.isNullOrBlank()) {
                 saveUniversalArtBitmap(context, title, qBmp)
             }
             return@withContext qBmp
+        }
+    }
+
+    if (uri != null && !cleanAudioUri.startsWith("/")) {
+        val albumId = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Audio.Media.ALBUM_ID),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val column = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+                if (column >= 0 && cursor.moveToFirst()) cursor.getLong(column) else null
+            }
+        }.getOrNull()?.takeIf { it > 0L }
+        if (albumId != null) {
+            val albumArtUri = Uri.parse("content://media/external/audio/albumart/$albumId")
+            val albumArt = decodeSampledBitmapFromUri(context, albumArtUri, maxSizePx)
+            if (albumArt != null) return@withContext albumArt
         }
     }
 

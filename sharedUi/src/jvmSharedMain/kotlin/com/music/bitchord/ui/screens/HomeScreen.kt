@@ -7,7 +7,6 @@ import com.music.bitchord.ui.AppUi
 import com.music.bitchord.sharedui.resources.*
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.DrawableResource
-import androidx.compose.foundation.Image
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -85,7 +84,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -100,11 +98,9 @@ import androidx.compose.material.icons.rounded.Cached
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storage
 import com.music.bitchord.ui.icons.BitChordIcons
 import coil3.compose.AsyncImage
@@ -153,8 +149,8 @@ private val HOME_TITLE_LIFT = 28.dp
 
 private const val RECENTS_TITLE = "Recents"
 private const val RECENT_TRACKS_PER_COLUMN = 3
-/** Recents and Listen again each draw at most 21 rows in their 3-row grids. */
-private const val HOME_HISTORY_LIMIT = 21
+/** Recents and Listen again each draw at most 18 rows, keeping the 3-row grid full. */
+private const val HOME_HISTORY_LIMIT = 18
 
 /**
  * Strict top-to-bottom Home ordering, independent of network arrival:
@@ -458,9 +454,6 @@ fun HomeScreen(
             } else {
                 when {
                     displayShelves != null && displayShelves.isNotEmpty() -> {
-                        if (recentlyPlayedLoading && state is UiState.Loading) {
-                            recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
-                        }
                         itemsIndexedShelves(
                             shelves = displayShelves,
                             onItemClick = onItemClick,
@@ -492,9 +485,6 @@ fun HomeScreen(
                         MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
                     }
                     state is UiState.Success -> {
-                        if (recentlyPlayedLoading) {
-                            recentlyPlayedSkeleton(listLayout = recentsViewType == LibraryViewType.LIST)
-                        }
                         itemsIndexedShelves(
                             shelves = state.data,
                             onItemClick = onItemClick,
@@ -1112,12 +1102,13 @@ private fun RecentShelf(
             onViewTypeToggle = onViewTypeToggle,
         )
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
-        val historyItems = shelf.items.take(HOME_HISTORY_LIMIT)
+        val limitedHistory = shelf.items.take(HOME_HISTORY_LIMIT)
+        val historyItems = limitedHistory.take(limitedHistory.size - limitedHistory.size % 2)
         if (viewType == LibraryViewType.LIST) {
             BoxWithConstraints {
-                // 3-row × 7-column horizontally scrollable grid.
+                // 3-row × 6-column horizontally scrollable grid.
                 // Each item is sized to show approximately 6 tracks at once
-                // (two columns of 3 rows) while allowing scrolling across all 21.
+                // (two columns of 3 rows) while allowing scrolling across all 18.
                 val itemWidth = ((maxWidth - PAGE_GUTTER * 2f - 12.dp) / 2f)
                     .coerceIn(140.dp, 340.dp)
                 val rowHeight = 56.dp // compact track row height
@@ -1295,7 +1286,10 @@ fun CompactTrackRow(
                 val imageRequest = remember(thumbnailUrl) {
                     coil3.request.ImageRequest.Builder(context)
                         .data(thumbnailUrl.artworkAt(ROW_ART_PX))
+                        .size(ROW_ART_PX, ROW_ART_PX)
                         .crossfade(false)
+                        .memoryCacheKey("thumb_${thumbnailUrl}_$ROW_ART_PX")
+                        .placeholderMemoryCacheKey("thumb_${thumbnailUrl}_$ROW_ART_PX")
                         .build()
                 }
                 AsyncImage(

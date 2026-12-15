@@ -20,11 +20,11 @@ enum class PlayerInterfaceStyle(val displayName: String) {
     ARCH_DROP("Arch Drop"),
     CASSETTE_DECK("Cassette Deck"),
     SYNTH_VINYL("Synth Vinyl"),
-    HALO_ARCH("Halo Arch"),
-    HALF_DISC_VINYL("Half-Disc Vinyl");
+    HALO_ARCH("Halo Arch");
 
     companion object {
         fun fromName(name: String?): PlayerInterfaceStyle = when (name) {
+            "HALF_DISC_VINYL", "Half-Disc Vinyl" -> UMTIFY_DEFAULT
             "EDITORIAL_GLASS", "Editorial Glass", "PHANTOM_TURNTABLE", "Phantom Turntable", "OBSIDIAN_DIAL" -> UMTIFY_DEFAULT
             "VINYL_RISING", "VINYL_SLEEVE", "MINIMAL_STUDIO", "NEUMORPHIC_HALO", "TEARDROP_CARD", "AURA_ORBIT", "FLOATING_FRAME", "SPLIT_HORIZON" -> UMTIFY_DEFAULT
             else -> entries.firstOrNull { it.name == name } ?: UMTIFY_DEFAULT

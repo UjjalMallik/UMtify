@@ -2360,7 +2360,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val identity = listenerKey()
         val generation = homeLoadGeneration.incrementAndGet()
-        if (_home.value !is UiState.Success) {
+        val hasCachedHome = (_home.value as? UiState.Success)?.data?.isNotEmpty() == true
+        if (!hasCachedHome) {
             _home.value = UiState.Loading
         }
         homeContinuation = null
@@ -2368,7 +2369,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         homeSupplementBuffer.clear()
         homeSupplementBufferGeneration = generation
         _homeLoadingMore.value = false
-        _homeRecentlyPlayedLoading.value = _signedIn.value && (_home.value !is UiState.Success)
+        _homeRecentlyPlayedLoading.value = _signedIn.value && !hasCachedHome
         // The core feed plus one browse per supplement. Recently played is left
         // out: it has its own skeleton at the head of the page rather than the
         // one at the tail.
@@ -2398,6 +2399,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val recentResult = recentDeferred?.await()
                 val supplementResults = supplementDeferreds.map { it.await() }
                 smartDeferred.await()
+                val fullRefreshSucceeded =
+                    recentResult?.isFailure != true && supplementResults.all { it.isSuccess }
 
                 if (!isCurrentHomeLoad(identity, generation)) return@coroutineScope
                 _homeRecentlyPlayedLoading.value = false
@@ -2406,10 +2409,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 homeResult.onSuccess { feed ->
                     homeContinuation = feed.continuation
                     homeSeenTitles.clear()
-                    val baseShelves = feed.shelves.withoutRepeatsOf(emptyList())
+                    val baseShelves = feed.shelves.filterValidDurationShelves().withoutRepeatsOf(emptyList())
                         .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
+                    if (baseShelves.isEmpty()) {
+                        if (_home.value !is UiState.Success) {
+                            _home.value = UiState.Error("No valid Home sections were returned.")
+                        }
+                        return@onSuccess
+                    }
                     val recentShelf = recentResult?.getOrNull()
                     val supplementShelves = supplementResults.flatMap { it.getOrNull().orEmpty() }
+                        .filterValidDurationShelves()
                         .withoutRepeatsOf(baseShelves)
                         .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
                     val combined = buildList {
@@ -2432,7 +2442,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             UiState.Success(withSmart)
                         }
                     }
-                    refreshed?.let { HomeCache.save(getApplication(), it) }
+                    if (fullRefreshSucceeded) {
+                        refreshed?.takeIf { it.isNotEmpty() }?.let { HomeCache.save(getApplication(), it) }
+                    }
                 }.onFailure { failure ->
                     if (_home.value !is UiState.Success) {
                         _home.value = UiState.Error(failure.friendly())
@@ -2494,9 +2506,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (added.isEmpty()) return
         val withSmart = injectSmartShelves(existing + added)
         _home.value = UiState.Success(withSmart)
-        viewModelScope.launch(Dispatchers.IO) {
-            HomeCache.save(getApplication(), withSmart)
-        }
     }
 
     private fun isCurrentHomeLoad(identity: String?, generation: Long) =
@@ -2595,7 +2604,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun publishLocalRecents(songs: List<Song>) {
-        val shelf = recentsShelf(songs) ?: return
+        val previous = localRecentsShelf?.items.orEmpty().map { item ->
+            Song(
+                videoId = item.videoId.orEmpty(),
+                title = item.title,
+                artist = item.subtitle,
+                thumbnailUrl = item.thumbnailUrl,
+                durationText = item.durationText,
+                localUri = item.localUri,
+                localPath = item.localPath,
+            )
+        }
+        val shelf = recentsShelf(songs + previous) ?: return
         localRecentsShelf = shelf
         refreshHomeWithRecents()
     }
@@ -2610,9 +2630,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val current = (_home.value as? UiState.Success)?.data ?: return
         val updated = injectSmartShelves(current)
         _home.value = UiState.Success(updated)
-        viewModelScope.launch(Dispatchers.IO) {
-            HomeCache.save(getApplication(), updated)
-        }
     }
 
     private fun recentsShelf(songs: List<Song>): HomeShelf? {
@@ -2754,9 +2771,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val withSmart = injectSmartShelves(updated)
         _home.value = UiState.Success(withSmart)
-        viewModelScope.launch(Dispatchers.IO) {
-            HomeCache.save(getApplication(), withSmart)
-        }
     }
     private suspend fun refreshHome(identity: String?) = coroutineScope {
         val smartDeferred = async(Dispatchers.IO) {
@@ -2768,13 +2782,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val recent = if (_signedIn.value) async { YtMusicRepository.homeRecentlyPlayed() } else null
         val homeResult = YtMusicRepository.home()
         smartDeferred.await()
-        val recentShelf = recent?.await()?.getOrNull()
+        val recentResult = recent?.await()
+        val recentShelf = recentResult?.getOrNull()
         homeResult.onSuccess { feed ->
             if (identity != listenerKey()) return@onSuccess
             homeContinuation = feed.continuation
             homeSeenTitles.clear()
-            val shelves = feed.shelves.withoutRepeatsOf(emptyList())
+            val shelves = feed.shelves.filterValidDurationShelves().withoutRepeatsOf(emptyList())
                 .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
+            if (shelves.isEmpty()) return@onSuccess
             val updates = buildList {
                 recentShelf?.takeIf { it.items.isNotEmpty() }?.let(::add)
                 addAll(shelves.filter { it.items.isNotEmpty() })
@@ -2791,7 +2807,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     UiState.Success(withSmart)
                 }
             }
-            refreshed?.let { HomeCache.save(getApplication(), it) }
+            if (recentResult?.isFailure != true) {
+                refreshed?.takeIf { it.isNotEmpty() }?.let { HomeCache.save(getApplication(), it) }
+            }
         }
     }
 
@@ -3602,8 +3620,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         private const val RECENTS_TITLE = "Recents"
         private const val RECENTS_KEY = "recents"
-        /** How many history rows the Recents 3×7 grid draws. The store keeps 300. */
-        private const val RECENTS_LIMIT = 21
+        /** How many history rows the Recents 3×6 grid draws. The store keeps 300. */
+        private const val RECENTS_LIMIT = 18
 
         private const val LISTEN_AGAIN_TITLE = "Listen again"
         /** The 3-row grid draws 20 rows, six per viewport. */

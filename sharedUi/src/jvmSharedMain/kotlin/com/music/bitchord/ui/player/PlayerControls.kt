@@ -2001,7 +2001,6 @@ private fun PlayerTonalKey(
             PlayerInterfaceStyle.UMTIFY_DEFAULT -> if (active) tones.secondaryContainer.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f)
             PlayerInterfaceStyle.ARCH_DROP -> if (active) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f)
             PlayerInterfaceStyle.CASSETTE_DECK -> if (active) accent.copy(alpha = 0.25f) else Color(0xFF202127)
-            PlayerInterfaceStyle.HALF_DISC_VINYL -> if (active) accent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.035f)
             PlayerInterfaceStyle.SYNTH_VINYL -> if (active) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f)
             PlayerInterfaceStyle.HALO_ARCH -> if (active) accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.07f)
         },
@@ -2017,7 +2016,6 @@ private fun PlayerTonalKey(
         targetValue = when (interfaceStyle) {
             PlayerInterfaceStyle.CASSETTE_DECK -> if (active) accent.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.16f)
             PlayerInterfaceStyle.UMTIFY_DEFAULT -> if (active) accent.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.12f)
-            PlayerInterfaceStyle.HALF_DISC_VINYL -> if (active) accent.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.08f)
             else -> if (active) accent.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.12f)
         },
         animationSpec = tween(180),
@@ -2025,7 +2023,6 @@ private fun PlayerTonalKey(
     )
     val shape = when (interfaceStyle) {
         PlayerInterfaceStyle.ARCH_DROP,
-        PlayerInterfaceStyle.HALF_DISC_VINYL,
         PlayerInterfaceStyle.HALO_ARCH -> CircleShape
         PlayerInterfaceStyle.CASSETTE_DECK -> RoundedCornerShape(8.dp)
         PlayerInterfaceStyle.SYNTH_VINYL -> RoundedCornerShape(50)
@@ -2049,7 +2046,7 @@ private fun PlayerTonalKey(
                 },
             )
             .border(
-                width = if (interfaceStyle == PlayerInterfaceStyle.HALF_DISC_VINYL && active) 1.dp else 0.5.dp,
+                width = 0.5.dp,
                 color = edge,
                 shape = shape,
             )

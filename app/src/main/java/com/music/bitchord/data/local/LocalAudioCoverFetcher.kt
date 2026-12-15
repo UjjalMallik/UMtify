@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.util.Size
 import coil3.ImageLoader
 import coil3.decode.DataSource
@@ -14,6 +15,7 @@ import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.request.Options
 import com.music.bitchord.data.LocalMediaRepository
+import com.music.bitchord.ui.components.LocalArtworkCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.FileSystem
@@ -69,27 +71,21 @@ class LocalAudioCoverFetcher(
             )
         }
 
-        // 3. Extract and cache to disk
-        LocalMediaRepository.extractAndCacheLocalArt(context, cleanPath, cleanPath)
-        if (artFile.exists() && artFile.length() > 0) {
+        // 3. Prefer newly extracted embedded art over a previously cached small thumbnail.
+        val bytes = extractEmbeddedPicture(context, cleanPath)?.takeIf { it.isNotEmpty() }
+        if (bytes == null) {
+            val thumb = LocalMediaRepository.getCachedLocalArtThumbUri(context, cleanPath)
+                ?.removePrefix("file://")
+                ?.let(::File)
+                ?.takeIf { it.exists() && it.length() > 0 }
+                ?: return@withContext null
             return@withContext SourceFetchResult(
-                source = ImageSource(artFile.source().buffer(), FileSystem.SYSTEM),
+                source = ImageSource(thumb.source().buffer(), FileSystem.SYSTEM),
                 mimeType = "image/jpeg",
                 dataSource = DataSource.DISK,
             )
         }
-
-        // 4. Fallback direct extraction
-        val bytes = extractEmbeddedPicture(context, cleanPath) ?: return@withContext null
-        if (!artFile.exists() || artFile.length() == 0L) {
-            runCatching {
-                val tmp = File(artFile.parentFile, "${artFile.name}.tmp")
-                tmp.writeBytes(bytes)
-                if (!tmp.renameTo(artFile)) {
-                    runCatching { tmp.copyTo(artFile, overwrite = true); tmp.delete() }
-                }
-            }
-        }
+        LocalArtworkCache.saveFullArtIfMissing(context, cleanPath, bytes)
 
         val mime = detectMimeType(bytes) ?: "image/jpeg"
         SourceFetchResult(
@@ -155,54 +151,67 @@ class LocalAudioCoverFetcher(
                 val uri = Uri.parse(audioUriStr)
                 val directPath = if (audioUriStr.startsWith("/")) audioUriStr else LocalMediaRepository.safUriToStoragePath(uri)
                 val localFile = directPath?.let { File(it) }?.takeIf { it.exists() }
-
-                val pfd = if (localFile == null && !audioUriStr.startsWith("/")) {
-                    runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
-                } else null
-
-                val retriever = MediaMetadataRetriever()
-                try {
-                    if (pfd != null) {
-                        retriever.setDataSource(pfd.fileDescriptor)
-                    } else if (localFile != null) {
-                        retriever.setDataSource(localFile.path)
-                    } else if (audioUriStr.startsWith("/")) {
-                        retriever.setDataSource(audioUriStr)
-                    } else {
-                        retriever.setDataSource(context, uri)
+                fun retrieve(readDataSource: (MediaMetadataRetriever) -> Unit): ByteArray? {
+                    val retriever = MediaMetadataRetriever()
+                    return try {
+                        readDataSource(retriever)
+                        retriever.embeddedPicture
+                    } finally {
+                        retriever.release()
                     }
-
-                    var pic = retriever.embeddedPicture
-                    if ((pic == null || pic.isEmpty()) && pfd != null) {
-                        runCatching {
-                            val fb = MediaMetadataRetriever()
-                            try {
-                                fb.setDataSource(context, uri)
-                                pic = fb.embeddedPicture
-                            } finally {
-                                fb.release()
-                            }
-                        }
-                    }
-
-                    // Tier 2: ContentResolver.loadThumbnail for Android Q+
-                    if ((pic == null || pic.isEmpty()) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        runCatching {
-                            val bm = context.contentResolver.loadThumbnail(uri, Size(512, 512), null)
-                            val stream = ByteArrayOutputStream()
-                            bm.compress(Bitmap.CompressFormat.JPEG, 90, stream)
-                            val thumbBytes = stream.toByteArray()
-                            if (thumbBytes.isNotEmpty()) {
-                                pic = thumbBytes
-                            }
-                        }
-                    }
-                    pic
-                } finally {
-                    retriever.release()
-                    pfd?.close()
                 }
+
+                var pic = when {
+                    localFile != null -> runCatching { retrieve { it.setDataSource(localFile.path) } }.getOrNull()
+                    audioUriStr.startsWith("/") -> runCatching { retrieve { it.setDataSource(audioUriStr) } }.getOrNull()
+                    else -> runCatching { retrieve { it.setDataSource(context, uri) } }.getOrNull()
+                }
+                if ((pic == null || pic.isEmpty()) && localFile == null && !audioUriStr.startsWith("/")) {
+                    pic = runCatching {
+                        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                            retrieve { it.setDataSource(pfd.fileDescriptor) }
+                        }
+                    }.getOrNull()
+                }
+
+                if ((pic == null || pic.isEmpty()) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching {
+                        val bitmap = context.contentResolver.loadThumbnail(uri, Size(1024, 1024), null)
+                        try {
+                            val stream = ByteArrayOutputStream()
+                            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+                            pic = stream.toByteArray().takeIf { it.isNotEmpty() }
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                }
+
+                if (pic.isNullOrEmpty()) {
+                    pic = readLegacyAlbumArt(context, uri)
+                }
+                pic
             }.getOrNull()
+        }
+
+        private fun readLegacyAlbumArt(context: Context, audioUri: Uri): ByteArray? {
+            if (audioUri.scheme != "content") return null
+            val albumId = runCatching {
+                context.contentResolver.query(
+                    audioUri,
+                    arrayOf(MediaStore.Audio.Media.ALBUM_ID),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    val column = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+                    if (column >= 0 && cursor.moveToFirst()) cursor.getLong(column) else null
+                }
+            }.getOrNull()?.takeIf { it > 0L } ?: return null
+            val albumArtUri = Uri.parse("content://media/external/audio/albumart/$albumId")
+            return runCatching {
+                context.contentResolver.openInputStream(albumArtUri)?.use { it.readBytes() }
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
         }
     }
 

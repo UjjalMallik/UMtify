@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.AtomicFile
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.model.Song
@@ -40,7 +41,7 @@ object MediaTagger {
     private const val TAG = "BitChord"
 
     /** Long side of the embedded cover — plenty for a lock screen or a car head unit, without ballooning the file. */
-    private const val COVER_MAX_SIDE = 1000
+    private const val COVER_MAX_SIDE = 1200
 
     /**
      * How much of a FLAC has to be read to be sure the whole metadata chain is
@@ -137,18 +138,21 @@ object MediaTagger {
         return runCatching {
             val folder = File(context.filesDir, "download-artwork")
             val target = artworkFile(context, sourceUrl, artwork)
-            val name = target.name
+            val incomingSize = artworkLongSide(artwork.bytes)
             synchronized(artworkFileLock) {
-                if (!target.exists()) {
+                val existingSize = target.takeIf { it.isFile }?.let { artworkLongSide(it.readBytes()) } ?: 0
+                if (!target.exists() || incomingSize > existingSize) {
                     if (!folder.exists() && !folder.mkdirs()) error("Could not create artwork folder")
-                    val temp = File(folder, ".$name-${System.nanoTime()}.part")
+                    val atomicFile = AtomicFile(target)
+                    var output: java.io.FileOutputStream? = null
                     try {
-                        temp.writeBytes(artwork.bytes)
-                        if (!temp.renameTo(target) && !target.exists()) {
-                            temp.copyTo(target, overwrite = false)
-                        }
+                        val stream = atomicFile.startWrite()
+                        output = stream
+                        stream.write(artwork.bytes)
+                        atomicFile.finishWrite(stream)
+                        output = null
                     } finally {
-                        temp.delete()
+                        output?.let(atomicFile::failWrite)
                     }
                 }
             }
@@ -161,9 +165,17 @@ object MediaTagger {
     /** Fetch and persist a collection cover before its remote URL goes stale. */
     internal fun cacheArtwork(context: Context, sourceUrl: String?): String? {
         if (sourceUrl.isNullOrBlank()) return null
-        artworkFile(context, sourceUrl).takeIf { it.isFile }?.let { return Uri.fromFile(it).toString() }
+        artworkFile(context, sourceUrl).takeIf {
+            it.isFile && artworkLongSide(it.readBytes()) >= COVER_MAX_SIDE
+        }?.let { return Uri.fromFile(it).toString() }
         val artwork = fetchCover(sourceUrl.artworkAt(1200) ?: sourceUrl, "collection") ?: return null
         return persistArtwork(context, sourceUrl, artwork)
+    }
+
+    private fun artworkLongSide(bytes: ByteArray): Int {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        return max(bounds.outWidth, bounds.outHeight)
     }
 
     private fun cachedArtwork(context: Context, sourceUrl: String): Artwork? = runCatching {
