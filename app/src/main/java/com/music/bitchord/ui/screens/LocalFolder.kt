@@ -873,6 +873,69 @@ internal fun LocalFolderSelectionBar(
     }
 }
 
+/**
+ * The playlist selection's actions, floated under the top bar like the
+ * folder bar: Select all, the count, Download (opens the batch quality
+ * sheet), Cancel.
+ */
+@Composable
+internal fun PlaylistSelectionBar(
+    state: LocalFolderState,
+    /** Every selectable track on the page, for Select all and resolution. */
+    songs: List<Song>,
+    onDownload: (List<Song>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val count = state.selectedIds.size
+    val allSelected = songs.isNotEmpty() && songs.all { it.videoId in state.selectedIds }
+    val shape = RoundedCornerShape(14.dp)
+    val dark = isSystemInDarkTheme()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .shadow(10.dp, shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant, shape)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(
+            onClick = { if (allSelected) state.clear() else state.selectAll(songs) },
+            enabled = songs.isNotEmpty(),
+        ) {
+            Icon(
+                Icons.Rounded.Check,
+                contentDescription = null,
+                tint = if (dark) Color.White else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                stringResource(R.string.select_all),
+                color = if (dark) Color.White else MaterialTheme.colorScheme.primary,
+            )
+        }
+        Text(
+            text = "$count ${stringResource(R.string.selected)}",
+            style = MaterialTheme.typography.titleSmall,
+            color = if (dark) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        SelectionAction(
+            icon = com.music.bitchord.ui.icons.BitChordIcons.Download,
+            label = stringResource(R.string.download),
+            color = MaterialTheme.colorScheme.primary,
+            enabled = count > 0,
+            onClick = {
+                val chosen = songs.filter { it.videoId in state.selectedIds }
+                state.clear()
+                onDownload(chosen)
+            },
+        )
+        TextButton(onClick = state::clear) { Text(stringResource(R.string.cancel)) }
+    }
+}
+
 @Composable
 private fun SelectionAction(icon: ImageVector, label: String, color: Color, enabled: Boolean, onClick: () -> Unit) {
     TextButton(onClick = onClick, enabled = enabled) {

@@ -11,6 +11,10 @@ data class DownloadFormatOption(
     val sampleRateHz: Int? = null,
     val bitDepth: Int? = null,
     val sizeBytes: Long? = null,
+    /** True when [sizeBytes] is a duration × bitrate estimate rather than a
+     *  probed content length. Kept as a flag, not only as the `~` in
+     *  [formattedSize], so batch totals can stay honest. */
+    val isEstimatedSize: Boolean = false,
     val formattedSize: String,
     val streamUrl: String,
     val fileExtension: String,

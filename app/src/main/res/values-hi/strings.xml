@@ -1383,4 +1383,20 @@
         <item quantity="one">Could not delete %1$d track</item>
         <item quantity="other">Could not delete %1$d tracks</item>
     </plurals>
+    <plurals name="batch_download_title">
+        <item quantity="one">Download %1$d track</item>
+        <item quantity="other">Download %1$d tracks</item>
+    </plurals>
+    <plurals name="batch_download_already">
+        <item quantity="one">%1$d already downloaded — skipped</item>
+        <item quantity="other">%1$d already downloaded — skipped</item>
+    </plurals>
+    <string name="batch_download_resolving">Finding formats… %1$d of %2$d tracks</string>
+    <plurals name="batch_download_total">
+        <item quantity="one">%1$d track • %2$s total</item>
+        <item quantity="other">%1$d tracks • %2$s total</item>
+    </plurals>
+    <string name="batch_download_partial">%1$d of %2$d tracks • %3$s total • rest at your download quality</string>
+    <string name="batch_download_no_formats">No downloadable formats found for these tracks.</string>
+    <string name="select_audio_format_size">Select Audio Format &amp; Size</string>
 </resources>

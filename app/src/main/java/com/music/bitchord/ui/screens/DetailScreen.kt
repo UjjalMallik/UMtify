@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import com.music.bitchord.data.model.LibraryState
+import com.music.bitchord.data.model.isUnresolvedSpotify
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
@@ -348,6 +349,14 @@ fun DetailScreen(
      * [LocalFolder].
      */
     folder: LocalFolder? = null,
+    /**
+     * Playlist multi-selection for batch download, held by the caller per
+     * page like a folder's. Null on pages that don't offer it (albums,
+     * artists, device folders — those have their own selection). Holding a
+     * track selects it; the ⋮ keeps the actions sheet.
+     */
+    playlistSelection: LocalFolderState? = null,
+    onDownloadSelected: ((List<Song>) -> Unit)? = null,
 ) {
     val rawSongs = (page.songs as? UiState.Success)?.data.orEmpty()
     // A device folder keeps its own sort — the one its top bar menu sets — rather
@@ -470,6 +479,13 @@ fun DetailScreen(
         emptyList()
     }
     BackHandler(enabled = folderState?.selecting == true) { folderState?.clear() }
+    BackHandler(enabled = playlistSelection?.selecting == true) { playlistSelection?.clear() }
+    // Rows a batch download can act on: matched catalogue tracks. Spotify
+    // rows still being matched (or with no match) have no downloadable id
+    // yet, and their id changes under the selection when the match lands.
+    val selectableSongs = remember(songs) {
+        songs.filter { !it.isUnresolvedSpotify }
+    }
 
     // What marks a row as already downloaded, tinted from the sleeve like the
     // rest of the page. Null on any page that is itself a reading of this
@@ -796,10 +812,27 @@ fun DetailScreen(
                             } else {
                                 song.copy(thumbnailUrl = song.thumbnailUrl ?: page.thumbnailUrl)
                             },
+                            selected = playlistSelection?.let {
+                                song.videoId in it.selectedIds
+                            } == true,
+                            selectionMode = playlistSelection?.selecting == true,
                             onClick = {
-                                onSongClick(queue, position)
+                                if (playlistSelection?.selecting == true &&
+                                    !song.isUnresolvedSpotify
+                                ) {
+                                    playlistSelection.toggle(song)
+                                } else {
+                                    onSongClick(queue, position)
+                                }
                             },
-                            onLongPress = { onSongLongPress(song) },
+                            onLongPress = {
+                                if (playlistSelection != null && !song.isUnresolvedSpotify) {
+                                    playlistSelection.select(song)
+                                } else {
+                                    onSongLongPress(song)
+                                }
+                            },
+                            onMore = { onSongLongPress(song) },
                             onSwipeToQueue = { onSongSwipe(song) },
                             rowBackground = Color.Transparent,
                             // The track's place on the release, not its place in
@@ -904,6 +937,18 @@ fun DetailScreen(
                         folder = folder,
                         state = folderState,
                         songs = songs,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = topBarContentPadding(), start = PAGE_GUTTER, end = PAGE_GUTTER),
+                    )
+                }
+                if (playlistSelection != null && playlistSelection.selecting &&
+                    onDownloadSelected != null
+                ) {
+                    PlaylistSelectionBar(
+                        state = playlistSelection,
+                        songs = selectableSongs,
+                        onDownload = onDownloadSelected,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .padding(top = topBarContentPadding(), start = PAGE_GUTTER, end = PAGE_GUTTER),

@@ -1396,6 +1396,12 @@ private fun BitChordApp(
     // reason: an album opened from the folder replaces its page until Back.
     val localFolderStates = remember { mutableMapOf<String, LocalFolderState>() }
     var formatPickerSong by remember { mutableStateOf<Pair<Song, Set<String>>?>(null) }
+    /** A playlist batch awaiting its quality choice: tracks to fetch, how
+     *  many selected were already on the device, and the playlist they were
+     *  picked from (for grouping in Downloads). */
+    var batchPicker by remember {
+        mutableStateOf<Triple<List<Song>, Int, DownloadTarget?>?>(null)
+    }
     LaunchedEffect(detailStack.map { it.browseId }) {
         val open = detailStack.mapTo(HashSet()) { it.browseId }
         detailListStates.keys.retainAll(open)
@@ -2166,6 +2172,12 @@ private fun BitChordApp(
      * permission arrives as forty loose tracks.
      */
     var downloadPendingFrom by remember { mutableStateOf<DownloadTarget?>(null) }
+    /** Chosen formats for the pending batch, by videoId. Held across the
+     *  storage-permission round trip like the songs themselves — dropping
+     *  them (the old behaviour) silently re-queued at the Settings rung. */
+    var downloadPendingOptions by remember {
+        mutableStateOf<Map<String, com.music.bitchord.download.DownloadFormatOption>>(emptyMap())
+    }
     val notifyPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { /* Refusing costs the progress notification, not the download. */ }
@@ -2174,12 +2186,16 @@ private fun BitChordApp(
     ) { granted ->
         val songs = downloadPending
         val from = downloadPendingFrom
+        val options = downloadPendingOptions
         downloadPending = emptyList()
         downloadPendingFrom = null
+        downloadPendingOptions = emptyMap()
         when {
             songs.isEmpty() -> Unit
             granted -> {
-                songs.forEach { Downloads.enqueue(context, it, from?.title) }
+                songs.forEach {
+                    Downloads.enqueue(context, it, from?.title, formatOption = options[it.videoId])
+                }
                 if (from != null) Downloads.markRequested(from.id, songs.map { it.videoId })
             }
             // The one case where refusing is fatal: below API 29 there is no
@@ -2365,7 +2381,11 @@ private fun BitChordApp(
     // it decomposed into — see [Downloads.rememberCollection]. Null for a single
     // track, which is not a release however many of them are asked for one at a
     // time.
-    val startDownload: (List<Song>, DownloadTarget?) -> Unit = { requested, from ->
+    fun startDownload(
+        requested: List<Song>,
+        from: DownloadTarget?,
+        formatOptions: Map<String, com.music.bitchord.download.DownloadFormatOption> = emptyMap(),
+    ) {
         val saved = Downloads.saved.value
         // Already on disk, and already queued or running: neither needs asking
         // again. What's left is what a tap on "Download" actually means.
@@ -2403,7 +2423,7 @@ private fun BitChordApp(
         val blocked = songs.isNotEmpty() && !AppSettings.downloadsAllowedNow &&
             songs.none { com.music.bitchord.playback.AudioCache.isSongFullyCached(it.videoId) }
         if (songs.isNotEmpty() && !blocked) {
-            val needsStorage = AppSettings.exportDownloads.value && DownloadStore.needsLegacyPermission() &&
+            val needsStorage = DownloadStore.needsLegacyPermission() &&
                 ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.WRITE_EXTERNAL_STORAGE,
@@ -2424,9 +2444,12 @@ private fun BitChordApp(
             if (needsStorage) {
                 downloadPending = songs
                 downloadPendingFrom = from
+                downloadPendingOptions = formatOptions
                 storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             } else {
-                songs.forEach { Downloads.enqueue(context, it, from?.title) }
+                songs.forEach {
+                    Downloads.enqueue(context, it, from?.title, formatOption = formatOptions[it.videoId])
+                }
                 if (from != null) Downloads.markRequested(from.id, songs.map { it.videoId })
             }
         }
@@ -3517,6 +3540,45 @@ private fun BitChordApp(
                             },
                             songSort = songSort,
                             folder = folder,
+                            // Playlist multi-select batch download: YouTube,
+                            // Spotify-synced and local/custom playlists.
+                            // Downloaded-playlist pages are excluded — their
+                            // tracks are already in Music/UMtify.
+                            playlistSelection = if (
+                                page.type == BrowseType.PLAYLIST && folder == null &&
+                                Downloads.recordIdOf(page.browseId) == null
+                            ) {
+                                localFolderStates.getOrPut("playlist:" + page.browseId) {
+                                    LocalFolderState()
+                                }
+                            } else {
+                                null
+                            },
+                            onDownloadSelected = { selected ->
+                                val saved = Downloads.saved.value
+                                val toFetch = selected
+                                    .distinctBy { it.videoId }
+                                    .filter { it.videoId !in saved && it.localUri.isNullOrBlank() }
+                                if (toFetch.isEmpty()) {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.already_downloaded),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    batchPicker = Triple(
+                                        toFetch,
+                                        selected.distinctBy { it.videoId }.size - toFetch.size,
+                                        DownloadTarget(
+                                            id = page.browseId,
+                                            title = page.title,
+                                            subtitle = page.subtitle.orEmpty(),
+                                            thumbnailUrl = page.thumbnailUrl,
+                                            playlist = true,
+                                        ),
+                                    )
+                                }
+                            },
                             contentPadding = listPadding,
                         )
                         }
@@ -5181,7 +5243,7 @@ private fun BitChordApp(
                 onDismiss = { formatPickerSong = null },
                 onSelectFormat = { option ->
                     formatPickerSong = null
-                    val needsStorage = AppSettings.exportDownloads.value && DownloadStore.needsLegacyPermission() &&
+                    val needsStorage = DownloadStore.needsLegacyPermission() &&
                         ContextCompat.checkSelfPermission(
                             context,
                             Manifest.permission.WRITE_EXTERNAL_STORAGE,
@@ -5199,10 +5261,26 @@ private fun BitChordApp(
                     if (needsStorage) {
                         downloadPending = listOf(song)
                         downloadPendingFrom = null
+                        downloadPendingOptions = mapOf(song.videoId to option)
                         storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                     } else {
                         Downloads.enqueue(context, song, from = null, formatOption = option)
                     }
+                },
+            )
+        }
+
+        batchPicker?.let { (songs, alreadyCount, target) ->
+            com.music.bitchord.ui.components.BatchDownloadFormatSheet(
+                songs = songs,
+                alreadyDownloadedCount = alreadyCount,
+                onDismiss = { batchPicker = null },
+                onSelectTier = { tier ->
+                    batchPicker = null
+                    // Covered tracks fetch the exact resolved format; any
+                    // the tier couldn't cover enqueue at the Settings rung
+                    // (the sheet said so) rather than being dropped.
+                    startDownload(songs, target, tier.optionsByVideoId)
                 },
             )
         }

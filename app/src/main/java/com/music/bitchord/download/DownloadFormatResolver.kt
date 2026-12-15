@@ -128,6 +128,7 @@ object DownloadFormatResolver {
                             sampleRateHz = draft.sampleRateHz,
                             bitDepth = draft.bitDepth,
                             sizeBytes = bytes,
+                            isEstimatedSize = isEst,
                             formattedSize = formatSize(bytes, isEst),
                             streamUrl = draft.streamUrl,
                             fileExtension = draft.fileExtension,

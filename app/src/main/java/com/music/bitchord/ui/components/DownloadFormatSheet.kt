@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.async
 import com.music.bitchord.R
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
@@ -218,7 +219,7 @@ fun DownloadFormatSheet(
                 Spacer(Modifier.height(12.dp))
             } else {
                 Text(
-                    text = "Select Audio Format & Size",
+                    text = stringResource(R.string.select_audio_format_size),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
@@ -448,6 +449,295 @@ private fun FormatOptionRow(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The batch counterpart of [DownloadFormatSheet]: the same quality/format
+ * choices, priced for the whole selection. Each track's formats resolve
+ * with bounded parallelism (matching the download queue's workers, so a
+ * nine-track selection does not fire nine provider fan-outs at once) and
+ * the tiers aggregate progressively — combined size per quality, from
+ * resolved content lengths where probing succeeded and duration × bitrate
+ * estimates (kept `~`-honest) where it did not.
+ *
+ * [songs] is what will actually be fetched: already-downloaded tracks are
+ * filtered by the caller and reported in [alreadyDownloadedCount]. A tier
+ * that cannot cover every track says so; the uncovered tracks enqueue at
+ * the Settings download quality rather than being silently dropped.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BatchDownloadFormatSheet(
+    songs: List<Song>,
+    alreadyDownloadedCount: Int = 0,
+    onDismiss: () -> Unit,
+    onSelectTier: (com.music.bitchord.download.BatchDownloadOptions.Tier) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val distinct = remember(songs) { songs.distinctBy { it.videoId } }
+
+    var optionsByTrack by remember {
+        mutableStateOf<Map<String, List<DownloadFormatOption>>>(emptyMap())
+    }
+    var resolvedCount by remember { mutableStateOf(0) }
+    var isComplete by remember { mutableStateOf(false) }
+
+    LaunchedEffect(distinct.map { it.videoId }) {
+        optionsByTrack = emptyMap()
+        resolvedCount = 0
+        isComplete = false
+        val semaphore = kotlinx.coroutines.sync.Semaphore(3)
+        kotlinx.coroutines.coroutineScope {
+            distinct.map { song ->
+                async {
+                    semaphore.acquire()
+                    try {
+                        runCatching {
+                            DownloadFormatResolver.resolveFormatsFlow(song).collect { progress ->
+                                optionsByTrack = optionsByTrack + (song.videoId to progress.formats)
+                            }
+                        }
+                    } finally {
+                        semaphore.release()
+                        resolvedCount += 1
+                    }
+                }
+            }.forEach { it.await() }
+        }
+        isComplete = true
+    }
+
+    val tiers = remember(distinct, optionsByTrack) {
+        com.music.bitchord.download.BatchDownloadOptions.aggregate(distinct, optionsByTrack)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 6.dp)
+                    .size(width = 38.dp, height = 4.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
+            )
+        },
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = androidx.compose.ui.res.pluralStringResource(
+                            R.plurals.batch_download_title, distinct.size, distinct.size,
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    if (alreadyDownloadedCount > 0) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = androidx.compose.ui.res.pluralStringResource(
+                                R.plurals.batch_download_already,
+                                alreadyDownloadedCount, alreadyDownloadedCount,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.cancel),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = stringResource(R.string.select_audio_format_size),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+            if (!isComplete) {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.batch_download_resolving, resolvedCount, distinct.size,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+
+            if (tiers.isEmpty() && isComplete) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.batch_download_no_formats),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                ) {
+                    items(tiers, key = { it.kind.name }) { tier ->
+                        BatchTierRow(
+                            tier = tier,
+                            onClick = {
+                                onSelectTier(tier)
+                                onDismiss()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatchTierRow(
+    tier: com.music.bitchord.download.BatchDownloadOptions.Tier,
+    onClick: () -> Unit,
+) {
+    val badgeColor = when (tier.kind) {
+        com.music.bitchord.download.BatchDownloadOptions.TierKind.ATMOS -> Color(0xFF9C27B0)
+        com.music.bitchord.download.BatchDownloadOptions.TierKind.HI_RES_LOSSLESS -> Color(0xFFFFB300)
+        com.music.bitchord.download.BatchDownloadOptions.TierKind.LOSSLESS -> Color(0xFF26C6DA)
+        com.music.bitchord.download.BatchDownloadOptions.TierKind.OPUS_HIGH,
+        com.music.bitchord.download.BatchDownloadOptions.TierKind.OPUS -> Color(0xFFAB47BC)
+        else -> Color(0xFF42A5F5)
+    }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(badgeColor.copy(alpha = 0.16f))
+                    .border(0.8.dp, badgeColor.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = tier.badge,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeColor,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = tier.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = if (tier.isComplete) {
+                        androidx.compose.ui.res.pluralStringResource(
+                            R.plurals.batch_download_total,
+                            tier.totalTracks, tier.totalTracks, tier.formattedTotal,
+                        )
+                    } else {
+                        stringResource(
+                            R.string.batch_download_partial,
+                            tier.coveredTracks, tier.totalTracks, tier.formattedTotal,
+                        )
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                border = androidx.compose.foundation.BorderStroke(
+                    0.5.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = tier.formattedTotal,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
             }
         }

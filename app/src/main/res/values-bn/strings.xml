@@ -1178,4 +1178,20 @@
         <item quantity="one">%1$dটি গান মোছা যায়নি</item>
         <item quantity="other">%1$dটি গান মোছা যায়নি</item>
     </plurals>
+    <plurals name="batch_download_title">
+        <item quantity="one">%1$dটি গান ডাউনলোড</item>
+        <item quantity="other">%1$dটি গান ডাউনলোড</item>
+    </plurals>
+    <plurals name="batch_download_already">
+        <item quantity="one">%1$dটি আগেই ডাউনলোড করা — বাদ দেওয়া হয়েছে</item>
+        <item quantity="other">%1$dটি আগেই ডাউনলোড করা — বাদ দেওয়া হয়েছে</item>
+    </plurals>
+    <string name="batch_download_resolving">ফরম্যাট খোঁজা হচ্ছে… %2$dটির মধ্যে %1$dটি গান</string>
+    <plurals name="batch_download_total">
+        <item quantity="one">%1$dটি গান • মোট %2$s</item>
+        <item quantity="other">%1$dটি গান • মোট %2$s</item>
+    </plurals>
+    <string name="batch_download_partial">%2$dটির মধ্যে %1$dটি গান • মোট %3$s • বাকিগুলো আপনার ডাউনলোড কোয়ালিটিতে</string>
+    <string name="batch_download_no_formats">এই গানগুলোর জন্য ডাউনলোডযোগ্য ফরম্যাট পাওয়া যায়নি।</string>
+    <string name="select_audio_format_size">অডিও ফরম্যাট ও সাইজ বেছে নিন</string>
 </resources>
