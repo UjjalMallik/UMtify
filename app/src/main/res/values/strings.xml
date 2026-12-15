@@ -244,7 +244,7 @@
     <string name="crossfade_subtitle">Blends one track into the next</string>
     <string name="automix">Automix [BETA]</string>
     <string name="automix_performance">Automix performance</string>
-    <string name="automix_performance_subtitle">Sets how much CPU background analysis may use</string>
+    <string name="automix_performance_subtitle">Automix plans transitions heuristically; sets how much CPU its background analysis may use</string>
     <string name="automix_performance_warning">Higher performance analyses tracks faster, but can use more battery and make the phone warmer.</string>
     <string name="automix_mode_efficient">Efficient</string>
     <string name="automix_mode_efficient_subtitle">1 thread · lowest heat and battery use · analysis may take longer</string>

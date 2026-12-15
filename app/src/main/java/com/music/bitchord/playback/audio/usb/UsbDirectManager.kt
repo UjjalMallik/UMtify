@@ -128,7 +128,7 @@ object UsbDirectManager {
 
         if (isoOutEndpoint == null) {
             return DirectUsbProbeResult(
-                isViable = false,
+                isDirectUsbCandidate = false,
                 productName = productName,
                 vendorId = vendorId,
                 productId = productId,
@@ -143,10 +143,10 @@ object UsbDirectManager {
 
         val supportedDepths = calculateSupportedBitDepths(maxPacketSize)
         val maxCalculatedSr = calculateMaxSampleRate(maxPacketSize)
-        val (isViable, diagnosticReason) = evaluateViability(productName, uacVersion, maxPacketSize, hasPermission)
+        val (isDirectUsbCandidate, diagnosticReason) = evaluateDirectUsbCandidate(productName, uacVersion, maxPacketSize, hasPermission)
 
         return DirectUsbProbeResult(
-            isViable = isViable,
+            isDirectUsbCandidate = isDirectUsbCandidate,
             productName = productName,
             vendorId = vendorId,
             productId = productId,
@@ -178,22 +178,22 @@ object UsbDirectManager {
         else -> 44100
     }
 
-    internal fun evaluateViability(
+    internal fun evaluateDirectUsbCandidate(
         productName: String,
         uacVersion: Int,
         maxPacketSize: Int,
         hasPermission: Boolean,
     ): Pair<Boolean, String> {
-        val isViable = hasPermission && uacVersion >= 2
+        val isDirectUsbCandidate = hasPermission && uacVersion >= 2
         val reason = buildString {
             if (!hasPermission) {
                 append("Direct USB requires USB host permission for '$productName' (managed by Android ALSA driver)")
             } else if (uacVersion < 2) {
                 append("UAC1 device (max packet $maxPacketSize bytes) currently owned by kernel snd-usb-audio driver")
             } else {
-                append("UAC2 device ready for direct userspace transfer (max packet $maxPacketSize bytes)")
+                append("UAC2 device is a direct-streaming candidate (max packet $maxPacketSize bytes); no userspace writer is active")
             }
         }
-        return Pair(isViable, reason)
+        return Pair(isDirectUsbCandidate, reason)
     }
 }

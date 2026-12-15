@@ -9,7 +9,6 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -117,17 +116,22 @@ fun MeshGradientBackground(
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
     val reduceDynamicBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
 
-    val tuned = (palette.colors.ifEmpty { FallbackColors } + FallbackColors)
-        .take(4)
-        .map { it.tuned() }
+    val tuned = remember(palette) {
+        (palette.colors.ifEmpty { FallbackColors } + FallbackColors)
+            .take(4)
+            .map { it.tuned() }
+    }
 
     // Each colour slot crossfades independently when the track (palette) changes,
     // unless "reduce animation" is on, in which case colours snap straight to target.
+    // The animated states are read inside drawWithCache below, never here
+    // (Phase 5): reading `.value` in composition recomposed the whole
+    // backdrop on every frame of a colour fade.
     val colorSpec: AnimationSpec<Color> = if (reduceAnimation || !animated) snap() else tween(colorFadeMillis)
     val animatedColors = tuned.mapIndexed { index, color ->
-        animateColorAsState(color, colorSpec, label = "meshColor$index").value
+        animateColorAsState(color, colorSpec, label = "meshColor$index")
     }
-    val baseColor by animateColorAsState(tuned.first().dimmed(), colorSpec, label = "meshBase")
+    val baseColor = animateColorAsState(tuned.first().dimmed(), colorSpec, label = "meshBase")
 
     // Read in the draw lambda, not here: an Animatable read during draw
     // invalidates only the drawing, leaving composition out of the loop.
@@ -184,12 +188,13 @@ fun MeshGradientBackground(
                 scaleX = 1.3f
                 scaleY = 1.3f
             }
-            .background(baseColor)
             .then(if (reduceDynamicBlur) Modifier else Modifier.blur(blurRadius))
             .drawWithCache {
                 val drift = phase.value
+                val base = baseColor.value
                 val radius = size.maxDimension * 0.62f
-                val circles = animatedColors.mapIndexed { index, color ->
+                val circles = animatedColors.mapIndexed { index, colorState ->
+                    val color = colorState.value
                     val anchor = anchors[index]
                     val center = Offset(
                         x = (anchor.x + 0.16f * cos(drift * speeds[index] + index * 1.7f)) * size.width,
@@ -208,6 +213,7 @@ fun MeshGradientBackground(
                     ),
                 )
                 onDrawBehind {
+                    drawRect(color = base)
                     circles.forEach { (center, brush) ->
                         drawCircle(
                             brush = brush,

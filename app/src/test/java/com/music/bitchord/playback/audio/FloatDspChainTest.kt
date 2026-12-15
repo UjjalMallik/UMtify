@@ -441,8 +441,13 @@ class FloatDspChainTest {
 
         var peak = 0f
         for (i in 0 until frames * 2) peak = maxOf(peak, abs(block.samples[i]))
-        assertTrue("Chain output must stay under the limiter ceiling (got $peak)", peak <= PeakLimiter.CEILING + 1e-5f)
-        assertTrue("The limiter should turn the over down, not mute it (got $peak)", peak > 0.9f)
+        // Phase 3: the final limiter ceiling is -1 dBTP (0.8913), not the
+        // old -0.3 dBFS PeakLimiter ceiling this test used to assert.
+        assertTrue(
+            "Chain output must stay under the limiter ceiling (got $peak)",
+            peak <= com.music.bitchord.playback.LoudnessProcessor.CEILING + 0.01f,
+        )
+        assertTrue("The limiter should turn the over down, not mute it (got $peak)", peak > 0.8f)
     }
 
     /**

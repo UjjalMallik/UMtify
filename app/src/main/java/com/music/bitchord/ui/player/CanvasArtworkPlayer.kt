@@ -202,7 +202,14 @@ internal fun AndroidCanvasArtworkPlayer(
                 repeatMode = Player.REPEAT_MODE_ONE
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                    .apply { CanvasPlaybackLimits.maxFrameRate?.let(::setMaxVideoFrameRate) }
+                    .apply {
+                        CanvasPlaybackLimits.maxFrameRate?.let(::setMaxVideoFrameRate)
+                        // A sleeve never needs more pixels than the display:
+                        // cap selection so a 4K rendition is not decoded to
+                        // fill a phone screen.
+                        val metrics = context.resources.displayMetrics
+                        setMaxVideoSize(metrics.widthPixels, metrics.heightPixels)
+                    }
                     .build()
             }
     }
@@ -259,12 +266,12 @@ internal fun AndroidCanvasArtworkPlayer(
     // looked at, not of one left open behind a locked screen.
     //
     // Held inside this component rather than asked of each caller, so no call
-    // site can forget it. The player now runs continuously in the foreground
-    // regardless of playback state, so coming back from background always has
-    // a surface ready and `onRenderedFirstFrame()` fires naturally.
+    // site can forget it. Paused music pauses the sleeve too: decoding a
+    // looping clip behind a paused player is pure battery cost, and the
+    // last frame stays on screen while paused.
     val foreground = rememberIsForeground()
-    LaunchedEffect(foreground, pausedForTransition) {
-        player.playWhenReady = foreground && !pausedForTransition
+    LaunchedEffect(foreground, isPlaying, pausedForTransition) {
+        player.playWhenReady = foreground && isPlaying && !pausedForTransition
     }
 
     // Repaint onto a surface that has just been handed back. A TextureView's

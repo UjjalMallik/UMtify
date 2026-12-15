@@ -124,6 +124,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.music.bitchord.ui.haptics.Haptic
+import com.music.bitchord.ui.rememberIsForeground
 import com.music.bitchord.ui.haptics.rememberHaptics
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.ui.theme.PlayerTones
@@ -247,14 +248,20 @@ private fun StyledSeekBar(
         label = "seekThumbScale",
     )
     val isHeartbeatMonitor = styleName == "HEARTBEAT_MONITOR"
-    androidx.compose.runtime.DisposableEffect(isHeartbeatMonitor) {
-        PlayerSettings.setSeekbarTelemetryListening(isHeartbeatMonitor)
+    // Foreground + playing only: composition outlives screen-off, and the
+    // heartbeat loop otherwise ran forever while composed, even paused.
+    val foreground = rememberIsForeground()
+    androidx.compose.runtime.DisposableEffect(isHeartbeatMonitor, foreground, isPlaying) {
+        PlayerSettings.setSeekbarTelemetryListening(isHeartbeatMonitor && foreground && isPlaying)
         onDispose { PlayerSettings.setSeekbarTelemetryListening(false) }
     }
     var phase by remember { mutableFloatStateOf(0f) }
     var ecgPulse by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying, isDragging, isHeartbeatMonitor) {
-        if ((isPlaying && !isDragging) || isHeartbeatMonitor) {
+    LaunchedEffect(isPlaying, isDragging, isHeartbeatMonitor, foreground) {
+        if (!(foreground && isPlaying && !isDragging)) {
+            // Rest flat rather than freezing mid-pulse.
+            ecgPulse = 0f
+        } else {
             var last = 0L
             while (true) {
                 withFrameNanos { nanos ->

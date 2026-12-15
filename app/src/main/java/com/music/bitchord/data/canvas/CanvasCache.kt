@@ -40,10 +40,15 @@ object CanvasCache {
      */
     private const val CACHE_LIMIT_BYTES = 150L * 1024 * 1024
 
-    private lateinit var cache: SimpleCache
+    // Nullable rather than lateinit: init is deferred off the startup
+    // critical path (Phase 5), and a canvas that starts before it lands
+    // streams uncached for that clip instead of crashing.
+    @Volatile
+    private var cache: SimpleCache? = null
 
     /** Opened once per process, alongside [com.music.bitchord.playback.AudioCache.init]. */
     fun init(context: Context) {
+        if (cache != null) return
         cache = SimpleCache(
             File(context.cacheDir, "canvas"),
             LeastRecentlyUsedCacheEvictor(CACHE_LIMIT_BYTES),
@@ -58,9 +63,11 @@ object CanvasCache {
      * plain streaming rather than surfacing as a playback error, the same
      * choice [com.music.bitchord.playback.AudioCache] makes for audio.
      */
-    fun dataSourceFactory(upstream: DataSource.Factory): DataSource.Factory =
-        CacheDataSource.Factory()
-            .setCache(cache)
+    fun dataSourceFactory(upstream: DataSource.Factory): DataSource.Factory {
+        val opened = cache ?: return upstream
+        return CacheDataSource.Factory()
+            .setCache(opened)
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
 }

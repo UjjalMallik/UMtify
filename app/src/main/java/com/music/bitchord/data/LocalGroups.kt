@@ -1,5 +1,7 @@
 package com.music.bitchord.data
 
+import androidx.compose.runtime.Immutable
+
 import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.LocalMusicSort
@@ -18,6 +20,8 @@ import java.util.Locale
  * again after a delete or a rescan, or reopened from the player's "Playing
  * from", without anything having to hold on to the rows.
  */
+// All-val; [songs] is built fresh per grouping and never mutated in place.
+@Immutable
 data class LocalGroup(
     val browseId: String,
     val title: String,

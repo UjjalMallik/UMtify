@@ -40,6 +40,13 @@ object BoundedContextPersistence {
     )
 
     private lateinit var prefs: SharedPreferences
+
+    /**
+     * Progress scalars (current entry id + position) in their own tiny file:
+     * [SharedPreferences.apply] rewrites the whole XML, so sampling into the
+     * canonical-context JSON file rewrote it every few seconds.
+     */
+    private lateinit var progressPrefs: SharedPreferences
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -63,12 +70,24 @@ object BoundedContextPersistence {
             editor.apply()
         }
         prefs = newPrefs
+        progressPrefs = context.getSharedPreferences(PROGRESS_PREFS_NAME, Context.MODE_PRIVATE)
+        // One-time migration of scalars older builds wrote beside the JSON.
+        if (progressPrefs.all.isEmpty() &&
+            (newPrefs.contains(KEY_CURRENT_ENTRY_ID) || newPrefs.contains(KEY_POSITION))
+        ) {
+            progressPrefs.edit()
+                .putString(KEY_CURRENT_ENTRY_ID, newPrefs.getString(KEY_CURRENT_ENTRY_ID, null))
+                .putLong(KEY_POSITION, newPrefs.getLong(KEY_POSITION, 0L))
+                .apply()
+        }
     }
 
     /** Test-only dependency injection; production uses [init]. */
     @Synchronized
     internal fun initForTesting(testPrefs: SharedPreferences) {
         prefs = testPrefs
+        // Tests drive one fake file; production splits scalars out (see init).
+        progressPrefs = testPrefs
         writer = Executor { it.run() }
     }
 
@@ -106,6 +125,7 @@ object BoundedContextPersistence {
         synchronized(this) {
             if (startedAt != generation) return
             write(state, encoded).apply()
+            writeProgress(state)
         }
     }
 
@@ -115,14 +135,23 @@ object BoundedContextPersistence {
             pending = null
         }
         val encoded = encode(state) ?: return
-        synchronized(this) { write(state, encoded).commit() }
+        synchronized(this) {
+            write(state, encoded).commit()
+            writeProgress(state, commit = true)
+        }
     }
 
     private fun write(state: State, encoded: String): SharedPreferences.Editor =
         prefs.edit()
             .putString(KEY_STATE, encoded)
+
+    /** The scalars that used to ride beside the JSON, now in the small file. */
+    private fun writeProgress(state: State, commit: Boolean = false) {
+        val editor = progressPrefs.edit()
             .putString(KEY_CURRENT_ENTRY_ID, state.entries.getOrNull(state.currentIndex)?.song?.queueEntryId)
             .putLong(KEY_POSITION, state.positionMs.coerceAtLeast(0L))
+        if (commit) editor.commit() else editor.apply()
+    }
 
     /**
      * Update only the cheap progress scalars for the entry that was persisted.
@@ -135,8 +164,8 @@ object BoundedContextPersistence {
     @Synchronized
     fun savePlaybackState(currentEntryId: String?, positionMs: Long) {
         if (currentEntryId.isNullOrBlank() || !prefs.contains(KEY_STATE)) return
-        if (runCatching { prefs.getString(KEY_CURRENT_ENTRY_ID, null) }.getOrNull() != currentEntryId) return
-        prefs.edit()
+        if (scalarEntryId() != currentEntryId) return
+        progressPrefs.edit()
             .putLong(KEY_POSITION, positionMs.coerceAtLeast(0L))
             .apply()
     }
@@ -147,18 +176,29 @@ object BoundedContextPersistence {
         val raw = runCatching { prefs.getString(KEY_STATE, null) }.getOrNull() ?: return null
         val state = decode(raw) ?: return null
         val currentEntryId = state.entries[state.currentIndex].song.queueEntryId
-        val scalarEntryId = runCatching { prefs.getString(KEY_CURRENT_ENTRY_ID, null) }.getOrNull()
-        if (currentEntryId != scalarEntryId) return state
-        val positionMs = runCatching { prefs.getLong(KEY_POSITION, state.positionMs) }.getOrNull()
-            ?: return state
+        if (currentEntryId != scalarEntryId()) return state
+        val positionMs = runCatching {
+            if (progressPrefs.contains(KEY_POSITION)) {
+                progressPrefs.getLong(KEY_POSITION, state.positionMs)
+            } else {
+                // Pre-split builds wrote the scalar beside the JSON.
+                prefs.getLong(KEY_POSITION, state.positionMs)
+            }
+        }.getOrNull() ?: return state
         return state.copy(positionMs = positionMs.coerceAtLeast(0L))
     }
+
+    /** Entry id the progress scalars belong to, from the small file (old file as fallback). */
+    private fun scalarEntryId(): String? =
+        runCatching { progressPrefs.getString(KEY_CURRENT_ENTRY_ID, null) }.getOrNull()
+            ?: runCatching { prefs.getString(KEY_CURRENT_ENTRY_ID, null) }.getOrNull()
 
     @Synchronized
     fun clear() {
         generation += 1
         pending = null
         prefs.edit().clear().apply()
+        progressPrefs.edit().clear().apply()
     }
 
     @Synchronized
@@ -166,6 +206,7 @@ object BoundedContextPersistence {
         generation += 1
         pending = null
         prefs.edit().clear().commit()
+        progressPrefs.edit().clear().commit()
     }
 
     /** Visible to JVM tests; the Android wrapper above remains the only writer. */
@@ -654,6 +695,7 @@ object BoundedContextPersistence {
     private const val MAX_HISTORY = 25
     private const val MAX_CONTEXT_UPCOMING = 25
     private const val PREFS_NAME = "umtify_bounded_context"
+    private const val PROGRESS_PREFS_NAME = "umtify_bounded_context_progress"
     private const val KEY_STATE = "state"
     private const val KEY_CURRENT_ENTRY_ID = "current_entry_id"
     private const val KEY_POSITION = "position"

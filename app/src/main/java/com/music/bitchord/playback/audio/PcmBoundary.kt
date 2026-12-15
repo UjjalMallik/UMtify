@@ -105,6 +105,7 @@ object PcmBoundary {
         outputBuffer: ByteBuffer,
         startFrame: Int = 0,
         framesToEncode: Int = sourceBlock.frameCount - startFrame,
+        dither: TpdfDither? = null,
     ): Int {
         outputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         val channelCount = sourceBlock.channelCount
@@ -124,8 +125,14 @@ object PcmBoundary {
         val totalSamples = framesToWrite * channelCount
         when (encoding) {
             PcmEncoding.PCM_16BIT -> {
-                for (i in 0 until totalSamples) {
-                    outputBuffer.putShort(clamp16FromFloat(sourceBlock.samples[srcIdx++]))
+                if (dither != null) {
+                    for (i in 0 until totalSamples) {
+                        outputBuffer.putShort(dither.quantize16(sourceBlock.samples[srcIdx++]))
+                    }
+                } else {
+                    for (i in 0 until totalSamples) {
+                        outputBuffer.putShort(clamp16FromFloat(sourceBlock.samples[srcIdx++]))
+                    }
                 }
             }
             PcmEncoding.PCM_24BIT_PACKED -> {
@@ -143,7 +150,7 @@ object PcmBoundary {
             }
             PcmEncoding.PCM_FLOAT -> {
                 for (i in 0 until totalSamples) {
-                    outputBuffer.putFloat(sanitizeFloat(sourceBlock.samples[srcIdx++]))
+                    outputBuffer.putFloat(clampFloat(sourceBlock.samples[srcIdx++]))
                 }
             }
         }
@@ -186,11 +193,73 @@ object PcmBoundary {
 
     /**
      * Sanitizes floating point samples, converting NaN to 0.0f and clamping infinities to +/-1.0f.
+     * Used on decode, where an over-full-scale float source is left for the
+     * final limiter to handle gracefully rather than squared off here.
      */
     fun sanitizeFloat(f: Float): Float {
         if (f.isNaN()) return 0.0f
         if (f == Float.POSITIVE_INFINITY) return 1.0f
         if (f == Float.NEGATIVE_INFINITY) return -1.0f
         return f
+    }
+
+    /**
+     * Encode-side float clamp to [-1, 1] (Phase 3, audit H3). Float output
+     * used to pass values past full scale straight to AudioTrack, where the
+     * platform mixer hard-clipped them; the chain's limiter ceiling is
+     * -1 dBTP, so anything reaching here past 1.0 is a bug being contained,
+     * not signal being shaped.
+     */
+    fun clampFloat(f: Float): Float {
+        if (f.isNaN()) return 0.0f
+        return f.coerceIn(-1.0f, 1.0f)
+    }
+}
+
+/**
+ * TPDF dither for Float32 -> PCM16 quantization (Phase 3, audit H3).
+ *
+ * Round-to-nearest alone makes quantization error signal-correlated —
+ * audible as grit in fades and reverb tails on the common 16-bit route
+ * whenever any DSP is active (Clarity alone, default-on, suffices).
+ * Adding triangular-probability-density noise of +-1 LSB before rounding
+ * decorrelates the error at the cost of a constant, benign noise floor
+ * about 4.8 dB above the quantization floor.
+ *
+ * The sink only passes a dither instance when the block was actually
+ * DSP-modified (or is being narrowed from a deeper source), so idle
+ * 16-bit passthrough stays bit-exact. One instance per sink; the xorshift32
+ * state is audio-thread confined, allocation-free, and cheap: two shifts
+ * and xors per uniform variate, two variates per sample.
+ */
+class TpdfDither(seed: Int = DEFAULT_SEED) {
+
+    private var state: Int = if (seed != 0) seed else DEFAULT_SEED
+
+    /** Next uniform variate in [0, 1). */
+    private fun nextUniform(): Float {
+        var x = state
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        state = x
+        // Top 24 bits -> [0, 1), exactly representable in Float32.
+        return (x ushr 8).toFloat() * (1.0f / 16_777_216.0f)
+    }
+
+    /** TPDF noise in LSB units, triangular on (-1, 1), mean zero. */
+    fun nextTpdfLsb(): Float = nextUniform() - nextUniform()
+
+    /** Dithers and quantizes a normalized float sample to PCM16. */
+    fun quantize16(f: Float): Short {
+        if (f.isNaN()) return 0
+        val scaled = f * 32768.0f + nextTpdfLsb()
+        if (scaled <= -32768.0f) return Short.MIN_VALUE
+        if (scaled >= 32767.0f) return Short.MAX_VALUE
+        return Math.round(scaled).toShort()
+    }
+
+    companion object {
+        private const val DEFAULT_SEED: Int = 0x2545F491
     }
 }

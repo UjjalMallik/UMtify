@@ -11,7 +11,6 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import com.music.bitchord.BuildConfig
 import com.music.bitchord.playback.AudioOutputStatus
-import com.music.bitchord.playback.audio.usb.DirectAudioOutput
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -63,7 +62,6 @@ class PrecisionAudioSink(
     private val delegate: AudioSink,
     val dspChain: DspChain,
     private val enableFloatOutput: Boolean,
-    val directAudioOutput: DirectAudioOutput? = null,
     private val preferredOutputEncodingProvider: ((Format) -> PcmEncoding?)? = null,
     /**
      * Whether this sink is the one the listener can currently hear.
@@ -95,6 +93,16 @@ class PrecisionAudioSink(
         private set
 
     private var processCounter: Long = 0L
+
+    /**
+     * TPDF dither state for PCM16 output, owned by this sink's audio thread.
+     * Seeded per sink so the two players of a crossfade do not dither in
+     * lockstep. Only used when a block was DSP-modified — idle passthrough
+     * stays bit-exact.
+     */
+    private val dither = TpdfDither(
+        (System.nanoTime() xor (System.identityHashCode(this).toLong() shl 16)).toInt(),
+    )
 
     /** Sample rate of the configured format, for timestamping split sub-blocks. */
     private var configuredSampleRate: Int = 0
@@ -341,19 +349,30 @@ class PrecisionAudioSink(
                 }
             }
 
-            // Process normalized Float32 samples through custom DSP chain
-            dspChain.process(audioBlock)
+            val blockTimeUs = advanceTimestamp(presentationTimeUs, framesEmittedForInput)
 
-            // Encode processed samples to target PCM output buffer (Float32 or PCM16)
+            // Process normalized Float32 samples through custom DSP chain.
+            // The block's media timestamp goes with it so a media-time
+            // scheduled crossfade gain lands on the right samples however
+            // far ahead of the speaker this sink is writing.
+            val modified = dspChain.processFloat(
+                audioBlock,
+                if (blockTimeUs == C.TIME_UNSET) FadeGainProcessor.TIME_UNSET else blockTimeUs,
+            )
+
+            // Encode processed samples to target PCM output buffer (Float32 or PCM16).
+            // TPDF dither only when DSP actually modified the block, so
+            // idle passthrough (16->16, and exact-value narrowing) stays
+            // bit-exact and undithered.
             outputByteBuffer.clear()
             PcmBoundary.encode(
                 sourceBlock = audioBlock,
                 encoding = outEncoding,
                 outputBuffer = outputByteBuffer,
+                dither = if (outEncoding == PcmEncoding.PCM_16BIT && modified) dither else null,
             )
             outputByteBuffer.flip()
 
-            val blockTimeUs = advanceTimestamp(presentationTimeUs, framesEmittedForInput)
             if (blockTimeUs != C.TIME_UNSET && configuredSampleRate > 0) {
                 processedEndUs = blockTimeUs + Util.sampleCountToDurationUs(decodedFrames.toLong(), configuredSampleRate)
             }
@@ -611,12 +630,13 @@ class PrecisionAudioSink(
      * This is the *encoding* half of bit-exactness — whether anything is being
      * lost between [PcmBoundary] and the track. Whether the listener also has a
      * DSP stage switched on is a separate question, and the readout combines the
-     * two; see `AudioPipelineDialog.bitExactVerdict`.
+     * two; see [BitExactVerdict].
      *
      * The combinations that are genuinely lossless:
      *
-     * - 16-bit source to a 16-bit track. [PcmBoundary] scales by 32768, a power
-     *   of two, so the float round trip recovers every original integer.
+     * - 16-bit source to a 16-bit or float track. [PcmBoundary] scales by
+     *   32768, a power of two, and float32's significand holds every 16-bit
+     *   integer exactly, so both round trips recover the original samples.
      * - 24-bit source to a float track. Scaled by 8388608, likewise exact, and
      *   float32 has the 24 bits of significand to hold the result.
      * - A float source to a float track, which is a copy.
@@ -629,19 +649,14 @@ class PrecisionAudioSink(
      * that while [DefaultAudioSink] is doing the writing.
      */
     private fun publishOutputExactness(source: PcmEncoding, target: PcmEncoding) {
-        val exact = when (source) {
-            PcmEncoding.PCM_16BIT -> target == PcmEncoding.PCM_16BIT
-            PcmEncoding.PCM_24BIT_PACKED -> target == PcmEncoding.PCM_FLOAT
-            PcmEncoding.PCM_FLOAT -> target == PcmEncoding.PCM_FLOAT
-            // 24 bits of significand cannot hold 32.
-            PcmEncoding.PCM_32BIT -> false
-        }
+        val exact = isEncodingExact(source, target)
         val sourceLabel = encodingLabel(mapFromPcmEncoding(source))
         val detail = when {
-            exact -> "$sourceLabel → ${encodingLabel(mapFromPcmEncoding(target))}"
+            exact -> "$sourceLabel → ${encodingLabel(mapFromPcmEncoding(target))} (exact)"
             source == PcmEncoding.PCM_32BIT ->
-                "32-bit PCM exceeds what AudioTrack can carry; 8 bits lost"
-            else -> "$sourceLabel → 16-bit; this route cannot open a float track"
+                "32-bit PCM exceeds float32 significand; 8 bits lost"
+            else -> "$sourceLabel → ${encodingLabel(mapFromPcmEncoding(target))}; " +
+                "this route cannot carry the source depth intact"
         }
         AudioOutputStatus.publishOutputExactness(exact = exact, detail = detail)
     }
@@ -686,6 +701,20 @@ class PrecisionAudioSink(
          * nonsense channel count cannot size a buffer without bound.
          */
         const val MAX_CHANNELS: Int = 8
+
+        /**
+         * Whether converting [source] to [target] through the float32 block
+         * is numerically exact: 16→16, 16→Float, 24→Float and Float→Float
+         * are; anything narrowing to 16-bit from a deeper source, and every
+         * 32-bit-integer source (24-bit significand), is not.
+         */
+        fun isEncodingExact(source: PcmEncoding, target: PcmEncoding): Boolean = when (source) {
+            PcmEncoding.PCM_16BIT ->
+                target == PcmEncoding.PCM_16BIT || target == PcmEncoding.PCM_FLOAT
+            PcmEncoding.PCM_24BIT_PACKED -> target == PcmEncoding.PCM_FLOAT
+            PcmEncoding.PCM_FLOAT -> target == PcmEncoding.PCM_FLOAT
+            PcmEncoding.PCM_32BIT -> false
+        }
 
         /** Human-readable name for a Media3 PCM encoding constant. */
         fun encodingLabel(pcmEncoding: Int): String = when (pcmEncoding) {

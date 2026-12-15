@@ -68,8 +68,8 @@ class DirectAudioStreamingRegressionTest {
             directSupport = directSupport,
         )
 
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, result.output.transport)
-        assertTrue(result.output.isDirect)
+        assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
+        assertTrue(result.output.isDirectCapable)
         assertEquals(PcmEncoding.PCM_24BIT_PACKED, result.output.encoding)
         assertNull(result.output.systemMixerRateHz)
         assertEquals(FallbackReason.ROUTE_LIMITATION, result.output.fallbackReason)
@@ -101,13 +101,13 @@ class DirectAudioStreamingRegressionTest {
             directSupport = directSupportPcm16Only,
         )
 
-        // Must maintain direct output bypass instead of falling to AudioFlinger mixer
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, result.output.transport)
-        assertTrue(result.output.isDirect)
+        // Direct-capable PCM16 profile; actual path remains AudioTrack/unverified
+        assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
+        assertTrue(result.output.isDirectCapable)
         assertEquals(PcmEncoding.PCM_16BIT, result.output.encoding)
         assertNull(result.output.systemMixerRateHz)
         assertEquals(FallbackReason.ROUTE_LIMITATION, result.output.fallbackReason)
-        assertEquals("Route does not expose direct Float32 or 24-bit PCM (using direct 16-bit PCM)", result.output.fallbackDetail)
+        assertTrue(result.output.fallbackDetail!!.contains("actual path not verified"))
         assertEquals("Float32", result.dsp.format)
     }
 
@@ -136,8 +136,8 @@ class DirectAudioStreamingRegressionTest {
             directSupport = directSupport192,
         )
 
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, result.output.transport)
-        assertTrue(result.output.isDirect)
+        assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
+        assertTrue(result.output.isDirectCapable)
         assertEquals(PcmEncoding.PCM_24BIT_PACKED, result.output.encoding)
         assertNull(result.output.systemMixerRateHz)
         assertEquals(FallbackReason.ROUTE_LIMITATION, result.output.fallbackReason)
@@ -169,8 +169,8 @@ class DirectAudioStreamingRegressionTest {
             directSupport = directSupport,
         )
 
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, result.output.transport)
-        assertTrue(result.output.isDirect)
+        assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
+        assertTrue(result.output.isDirectCapable)
         assertEquals(PcmEncoding.PCM_16BIT, result.output.encoding)
         assertNull(result.output.systemMixerRateHz)
         assertEquals(FallbackReason.ROUTE_LIMITATION, result.output.fallbackReason)
@@ -201,8 +201,8 @@ class DirectAudioStreamingRegressionTest {
             directSupport = directSupport,
         )
 
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, result.output.transport)
-        assertTrue(result.output.isDirect)
+        assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
+        assertTrue(result.output.isDirectCapable)
         assertEquals(PcmEncoding.PCM_24BIT_PACKED, result.output.encoding)
         assertNull(result.output.systemMixerRateHz)
         assertEquals(FallbackReason.ROUTE_LIMITATION, result.output.fallbackReason)
@@ -248,7 +248,7 @@ class DirectAudioStreamingRegressionTest {
 
         assertEquals(streamingResult.output.transport, localResult.output.transport)
         assertEquals(streamingResult.output.encoding, localResult.output.encoding)
-        assertEquals(streamingResult.output.isDirect, localResult.output.isDirect)
+        assertEquals(streamingResult.output.isDirectCapable, localResult.output.isDirectCapable)
         assertEquals(streamingResult.output.systemMixerRateHz, localResult.output.systemMixerRateHz)
         assertEquals(streamingResult.output.fallbackReason, localResult.output.fallbackReason)
     }
@@ -284,8 +284,8 @@ class DirectAudioStreamingRegressionTest {
                 requestedMode = OutputPcmMode.FLOAT_32,
                 directSupport = directSupport,
             )
-            assertTrue("Provider $providerName must achieve direct output", result.output.isDirect)
-            assertEquals(TransportType.AUDIO_TRACK_DIRECT, result.output.transport)
+            assertTrue("Provider $providerName must report direct capability", result.output.isDirectCapable)
+            assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
         }
     }
 
@@ -314,7 +314,7 @@ class DirectAudioStreamingRegressionTest {
             requestedMode = OutputPcmMode.FLOAT_32,
             directSupport = capableRoute,
         )
-        assertTrue(directResult.output.isDirect)
+        assertTrue(directResult.output.isDirectCapable)
 
         val fallbackResult = OutputNegotiator.negotiate(
             source = streamingSource(96000),
@@ -329,7 +329,7 @@ class DirectAudioStreamingRegressionTest {
             directSupport = incapableRoute,
             knownSystemMixerRateHz = 48000,
         )
-        assertFalse(fallbackResult.output.isDirect)
+        assertFalse(fallbackResult.output.isDirectCapable)
         assertEquals(TransportType.AUDIO_TRACK, fallbackResult.output.transport)
         assertEquals(48000, fallbackResult.output.systemMixerRateHz)
     }
@@ -359,7 +359,7 @@ class DirectAudioStreamingRegressionTest {
                 requestedMode = OutputPcmMode.FLOAT_32,
                 directSupport = directSupport,
             )
-            assertTrue("Rate $rate must be direct", result.output.isDirect)
+            assertTrue("Rate $rate must be direct-capable", result.output.isDirectCapable)
             if (rate == 176400) {
                 assertEquals(PcmEncoding.PCM_16BIT, result.output.encoding)
                 assertEquals(FallbackReason.ROUTE_LIMITATION, result.output.fallbackReason)
@@ -389,7 +389,7 @@ class DirectAudioStreamingRegressionTest {
             knownSystemMixerRateHz = 48000,
         )
 
-        assertFalse(result.output.isDirect)
+        assertFalse(result.output.isDirectCapable)
         assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
         assertEquals(PcmEncoding.PCM_16BIT, result.output.encoding)
         assertEquals(48000, result.output.systemMixerRateHz)
@@ -423,7 +423,7 @@ class DirectAudioStreamingRegressionTest {
             )
             assertEquals("DSP must be Float32", "Float32", result.dsp.format)
             assertEquals("Output must strictly be PCM16 at $rate", PcmEncoding.PCM_16BIT, result.output.encoding)
-            assertTrue("Direct must be active at $rate", result.output.isDirect)
+            assertTrue("Direct capability must be reported at $rate", result.output.isDirectCapable)
             assertEquals(FallbackReason.NONE, result.output.fallbackReason)
         }
     }
@@ -477,9 +477,9 @@ class DirectAudioStreamingRegressionTest {
         assertEquals("Float32", mixerFallback.dsp.format)
     }
 
-    // 13. Telemetry path evaluation truthfully reports Direct Active when directSupport confirms runtime support
+    // 13. Telemetry reports direct capability only; actual path is unverified
     @Test
-    fun telemetryEvaluationTruthfullyReportsDirectActiveWhenRuntimeDirectSupported() {
+    fun telemetryEvaluationReportsDirectCapabilityOnlyWhenRuntimeDirectSupported() {
         // Chu2 DSP with 176.4 kHz streaming track where Android runtime directSupport is true
         val snapshot = AudioOutputStatus.Snapshot(
             deviceName = "Chu2 DSP",
@@ -502,11 +502,12 @@ class DirectAudioStreamingRegressionTest {
 
         val evaluated = AudioOutputStatus.evaluateActualPath(snapshot)
 
-        assertTrue("Direct playback must be actual", evaluated.directPlaybackActual)
+        assertFalse("Direct playback must not be claimed actual", evaluated.directPlaybackActual)
+        assertTrue(evaluated.directPlaybackSupported)
         assertFalse("Direct playback must not be rejected", evaluated.directPlaybackRejected)
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, evaluated.transportType)
-        assertNull("System mixer must be bypassed", evaluated.systemMixerRateHz)
-        assertNull("HAL format must be null on direct bypass", evaluated.halFormat)
+        assertEquals(TransportType.AUDIO_TRACK, evaluated.transportType)
+        assertNull(evaluated.systemMixerRateHz)
+        assertEquals("PCM16 / PCM24", evaluated.halFormat)
         assertEquals("PCM24 / 96000 Hz", evaluated.usbEndpointFormat)
     }
 
@@ -535,8 +536,8 @@ class DirectAudioStreamingRegressionTest {
             directSupport = directSupport192,
         )
 
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, result.output.transport)
-        assertTrue(result.output.isDirect)
+        assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
+        assertTrue(result.output.isDirectCapable)
         assertEquals(PcmEncoding.PCM_24BIT_PACKED, result.output.encoding)
         assertNull(result.output.systemMixerRateHz)
     }
@@ -559,7 +560,7 @@ class DirectAudioStreamingRegressionTest {
         )
 
         assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
-        assertFalse(result.output.isDirect)
+        assertFalse(result.output.isDirectCapable)
         assertEquals(PcmEncoding.PCM_16BIT, result.output.encoding)
         assertEquals(48000, result.output.systemMixerRateHz)
         assertEquals(FallbackReason.ROUTE_LIMITATION, result.output.fallbackReason)
@@ -598,8 +599,9 @@ class DirectAudioStreamingRegressionTest {
         assertEquals(directSupport, snapshot.directSupport)
         assertTrue(snapshot.sampleRatesHz.contains(96000))
         assertTrue(snapshot.encodings.contains(AudioFormat.ENCODING_PCM_24BIT_PACKED))
-        assertTrue(snapshot.directPlaybackActual)
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, snapshot.transportType)
+        assertFalse(snapshot.directPlaybackActual)
+        assertTrue(snapshot.directPlaybackSupported)
+        assertEquals(TransportType.AUDIO_TRACK, snapshot.transportType)
     }
 
     // 17. evaluateActualPath honors negotiationResult route direct support when snapshot.directSupport is null
@@ -640,9 +642,10 @@ class DirectAudioStreamingRegressionTest {
 
         val evaluated = AudioOutputStatus.evaluateActualPath(snapshotWithNullDirectSupport)
 
-        assertTrue("Direct playback must be accepted via negotiation route directSupport", evaluated.directPlaybackActual)
+        assertFalse(evaluated.directPlaybackActual)
+        assertTrue("Capability via negotiation route directSupport", evaluated.directPlaybackSupported)
         assertFalse(evaluated.directPlaybackRejected)
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, evaluated.transportType)
+        assertEquals(TransportType.AUDIO_TRACK, evaluated.transportType)
     }
 
     // 18. Local playback behavior remains unchanged
@@ -670,8 +673,8 @@ class DirectAudioStreamingRegressionTest {
             directSupport = directSupport,
         )
 
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, result.output.transport)
-        assertTrue(result.output.isDirect)
+        assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
+        assertTrue(result.output.isDirectCapable)
         assertEquals(PcmEncoding.PCM_16BIT, result.output.encoding)
         assertNull(result.output.systemMixerRateHz)
         assertEquals("Float32", result.dsp.format)

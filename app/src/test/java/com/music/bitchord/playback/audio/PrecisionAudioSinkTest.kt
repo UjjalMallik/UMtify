@@ -468,8 +468,10 @@ class PrecisionAudioSinkTest {
         handed.rewind()
         // Hard-right balance silences the left channel. If this ever starts
         // matching the input, the chain has stopped being reached and the
-        // exactness tests above are no longer proving anything.
-        assertEquals(0.toShort(), handed.getShort())
+        // exactness tests above are no longer proving anything. Phase 3:
+        // the modified block is TPDF-dithered on PCM16 encode, so silence
+        // reads as 0 +- 1 LSB rather than exactly 0.
+        assertTrue(kotlin.math.abs(handed.getShort().toInt()) <= 1)
     }
 
     @Test

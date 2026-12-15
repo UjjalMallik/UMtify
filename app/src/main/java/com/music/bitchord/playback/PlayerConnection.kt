@@ -84,19 +84,52 @@ fun rememberMediaController(): MediaController? {
 
     DisposableEffect(context) {
         val appContext = context.applicationContext
-        // Ensure PlaybackService is explicitly started so swiping UI from Recents
-        // does not cause Android to destroy the service upon unbinding.
-        runCatching {
-            val serviceIntent = Intent(appContext, PlaybackService::class.java)
-            appContext.startService(serviceIntent)
+        // No eager startService: binding through MediaController is enough to
+        // connect (MediaSessionService is created on bind), and merely opening
+        // the app should not start the service and all its loops. The one case
+        // the old explicit start existed for — a live queue/session that must
+        // survive the UI being swiped from Recents (unbinding would otherwise
+        // let Android destroy the service) — is preserved below: once the
+        // controller connects, a restored queue or a play intent promotes the
+        // service to started, and the first play intent after that does too.
+        fun promoteToStarted() {
+            runCatching {
+                appContext.startService(Intent(appContext, PlaybackService::class.java))
+            }
         }
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
+        var promoteListener: Player.Listener? = null
+        var disposed = false
         future.addListener(
-            { controller = runCatching { future.get() }.getOrNull() },
+            {
+                if (disposed) return@addListener
+                val connected = runCatching { future.get() }.getOrNull()
+                controller = connected
+                if (connected != null) {
+                    if (connected.mediaItemCount > 0 || connected.playWhenReady) {
+                        promoteToStarted()
+                    }
+                    val listener = object : Player.Listener {
+                        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                            if (playWhenReady) promoteToStarted()
+                        }
+
+                        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                            if (mediaItem != null) promoteToStarted()
+                        }
+                    }
+                    promoteListener = listener
+                    connected.addListener(listener)
+                }
+            },
             ContextCompat.getMainExecutor(context),
         )
         onDispose {
+            disposed = true
+            promoteListener?.let { listener ->
+                runCatching { future.get() }.getOrNull()?.removeListener(listener)
+            }
             MediaController.releaseFuture(future)
             controller = null
         }
@@ -633,10 +666,6 @@ fun MediaController.autoplaySectionStart(): Int = autoplaySectionStart(
 private val DIRECT_FILE_URI_EXTENSIONS = setOf(
     "m4a", "m4b", "m4p", "mp4", "aac", "3ga", "3gp", "3gpp",
     "alac", "amr", "awb", "wma", "aif", "aiff", "ac3", "dts",
-    // DSF keeps its tags at the end, so the extractor reads the tail first and
-    // seeks back to the audio; DFF walks every chunk to the end before it
-    // starts, and seeks back the same way.
-    "dsf", "dff",
 )
 
 private fun resolvePlaybackUri(uriString: String, localPath: String?): String {

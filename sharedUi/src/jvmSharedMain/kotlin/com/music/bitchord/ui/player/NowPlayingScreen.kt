@@ -18,6 +18,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
+import com.music.bitchord.ui.rememberIsForeground
 import com.music.bitchord.ui.theme.rememberPlayerTint
 import com.music.bitchord.ui.theme.rememberPlayerTones
 import kotlinx.coroutines.launch
@@ -47,8 +48,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.BlurredEdgeTreatment
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import androidx.compose.foundation.Canvas
@@ -2419,8 +2418,12 @@ fun NowPlayingScreen(
 
                 val rotatingBg by PlayerSettings.rotatingBackground.collectAsStateWithLifecycle()
                 val beatFluid by PlayerSettings.beatSyncedFluidMotion.collectAsStateWithLifecycle()
-                DisposableEffect(beatFluid) {
-                    PlayerSettings.setBeatTelemetryListening(beatFluid)
+                // The DSP beat tap runs only for a visible, playing surface:
+                // composition survives screen-off, so without the foreground
+                // gate it fed ~6k samples/s into the detector all album long.
+                val foreground = rememberIsForeground()
+                DisposableEffect(beatFluid, foreground, isPlaying) {
+                    PlayerSettings.setBeatTelemetryListening(beatFluid && foreground && isPlaying)
                     onDispose { PlayerSettings.setBeatTelemetryListening(false) }
                 }
                 if (rotatingBg || beatFluid) {
@@ -2436,11 +2439,17 @@ fun NowPlayingScreen(
                     var zoneSurge by remember { mutableFloatStateOf(0f) }
                     var cooldownSec by remember { mutableFloatStateOf(0f) }
 
-                    LaunchedEffect(rotatingBg, beatFluid, isPlaying) {
-                        if (!isPlaying) return@LaunchedEffect
+                    LaunchedEffect(rotatingBg, beatFluid, isPlaying, foreground) {
+                        if (!isPlaying || !foreground) return@LaunchedEffect
                         var lastNanos = 0L
                         while (true) {
                             withFrameNanos { nanos ->
+                                // 60 Hz cap (Phase 5): this is ambient motion;
+                                // integrating it at 120 Hz doubled the layer
+                                // invalidations for no visible difference.
+                                if (lastNanos != 0L && nanos - lastNanos < 16_666_667L) {
+                                    return@withFrameNanos
+                                }
                                 val dt = if (lastNanos == 0L) 0f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.04f)
                                 lastNanos = nanos
                                 if (beatFluid) {
@@ -2476,8 +2485,11 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    // 2 stacked, zoomed, saturated, blurred copies of the loaded cover artwork
-                    val fluidArtPainter = coil3.compose.rememberAsyncImagePainter(model = art.request)
+                    // 2 stacked, zoomed, saturated copies of the PRE-BLURRED
+                    // cover (72px decode, cached per artwork): rotating them
+                    // is a texture transform, not a per-frame full-screen
+                    // blur. See PlayerArtwork.blurredRequest.
+                    val fluidArtPainter = coil3.compose.rememberAsyncImagePainter(model = art.blurredRequest)
                     val satFilter = remember {
                         androidx.compose.ui.graphics.ColorFilter.colorMatrix(
                             androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.65f) },
@@ -2486,7 +2498,6 @@ fun NowPlayingScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .blur(78.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
                             .graphicsLayer { alpha = if (heroMode) 0.72f else 0.92f },
                     ) {
                         androidx.compose.foundation.Image(
@@ -2523,10 +2534,12 @@ fun NowPlayingScreen(
                     }
 
                     // Hue-Bucket Accent Blooms & Beat-Synced Color Swirl
+                    // No blur modifier: the blooms are radial gradients
+                    // fading to transparent, already soft; blurring the
+                    // full-screen canvas every frame bought nothing.
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
-                            .blur(64.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
                             .graphicsLayer {
                                 alpha = if (heroMode) 0.55f else 0.75f
                             },

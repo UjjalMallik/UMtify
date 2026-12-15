@@ -78,9 +78,10 @@ import com.music.bitchord.R
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.playback.AudioOutputStatus
-import com.music.bitchord.playback.dsd.DsdFilter
-import com.music.bitchord.playback.dsd.DsdFormat
-import com.music.bitchord.playback.audio.TransportType
+import com.music.bitchord.playback.SpatialAudioProcessor
+import com.music.bitchord.playback.audio.BitExactVerdict
+import com.music.bitchord.playback.audio.BitPerfectLabels
+import com.music.bitchord.playback.audio.BitPerfectMode
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
@@ -90,58 +91,6 @@ import kotlin.math.max
 import kotlin.math.min
 
 private val PIPELINE_ICON_TINT = Color.White.copy(alpha = 0.6f)
-
-/**
- * Whether decoded samples are reaching the output unaltered, and what is
- * altering them when they aren't.
- *
- * Worth stating outright rather than leaving to be inferred from the rows
- * above it, because it is the one claim in this dialog a listener might act
- * on, and because the app otherwise breaks bit-exactness whenever the
- * equaliser or spatial audio is switched on without saying so anywhere.
- *
- * There are two independent ways to lose it, and the ordering names the
- * *first* one in the signal chain, which is also the first thing someone
- * would change to get it back:
- *
- * 1. A DSP stage is running. Every one of these is a filter or a gain, and
- *    none of them can run and leave the output bit-exact.
- * 2. The output encoding cannot carry the source — a 24-bit stream on a route
- *    that will not open a float track, or 32-bit integer PCM, which no route
- *    can carry. [outputExact] is the sink's own verdict on that; see
- *    `PrecisionAudioSink.publishOutputExactness`.
- *
- * Bit-Perfect Mode now turns off DSP and transitions when enabled, but the
- * verdict remains grounded in the live route and negotiated output: a setting
- * cannot claim bit transparency when Android is mixing or resampling.
- */
-private fun bitExactVerdict(
-    dsd: Boolean,
-    outputExact: Boolean,
-    outputExactDetail: String?,
-    loudnessActive: Boolean,
-    eqActive: Boolean,
-    spatialActive: Boolean,
-    gainActive: Boolean,
-    resamplerPassthrough: Boolean,
-    directTransport: TransportType?,
-): String = when {
-    // Not a fault to fix: there is no DSD output path (native DSD or DoP)
-    // here, so the PCM conversion is a deviation every DSD track carries,
-    // whatever the stages after it do.
-    dsd -> "No — DSD converted to PCM"
-    loudnessActive -> "No — loudness normalization"
-    eqActive -> "No — equalizer"
-    spatialActive -> "No — spatial audio"
-    gainActive -> "No — gain active"
-    !resamplerPassthrough -> "No — resampled"
-    directTransport == null -> "No — Android AudioFlinger Mixer"
-    outputExact -> when {
-        directTransport == TransportType.DIRECT_USB -> "Yes — Direct USB Bit-Perfect"
-        else -> "Yes — Direct AudioTrack Bit-Transparent"
-    }
-    else -> "No — ${outputExactDetail ?: "converted downstream"}"
-}
 
 /**
  * Full audio playback pipeline inspection surface, opened from the "Audio Pipeline"
@@ -198,7 +147,12 @@ fun AudioPipelineDialog(
 
     val isSignalActive = isPlaying && !isReducedMotion
     val speakerBypass = disableDspOnPhoneSpeaker && outputStatus.isBuiltInSpeaker
-    val effectiveDspActive = !bitPerfectMode && !speakerBypass && outputStatus.dspAvailable && (
+    val bitPerfectEffective = BitPerfectMode.isEffective(
+        bitPerfectMode = bitPerfectMode,
+        disableDspOnPhoneSpeaker = disableDspOnPhoneSpeaker,
+        isBuiltInSpeaker = outputStatus.isBuiltInSpeaker,
+    )
+    val effectiveDspActive = !bitPerfectEffective && !speakerBypass && outputStatus.dspAvailable && (
         eqEnabled || spatialAudio || surround3d || loudnessNormalization || studioMasterClarity ||
             skipSilence || smartFade || crossfadeSeconds > 0
         )
@@ -292,12 +246,10 @@ fun AudioPipelineDialog(
                     nerdStats?.locationUri?.startsWith("content:", ignoreCase = true) == true ||
                     nerdStats?.locationUri?.startsWith("umtify://local", ignoreCase = true) == true
                 ) "Local File" else "Not reported"
-            // DSD is the one source whose own rate is not the rate the
-            // rest of the pipeline runs at: DsdExtractor hands the
-            // renderer 176.4 kHz PCM, so every stage after this one has
-            // to be told that rate instead of the DSD bit rate.
+            // No DSD decoder is installed; a DSD source is named as
+            // unsupported below rather than described as decimated to PCM.
             val dsdRateHz = nerdStats?.takeIf { it.mimeType?.startsWith("audio/dsd") == true }?.sampleRateHz
-            val pcmRateHz = if (dsdRateHz != null) DsdFormat.PCM_RATE else nerdStats?.sampleRateHz
+            val pcmRateHz = nerdStats?.sampleRateHz
             val codec = NerdStats.codecLabel(nerdStats?.mimeType) ?: "Not reported"
             val format = nerdStats?.container?.let { "$codec ($it)" } ?: codec
             // A lossy codec has no bit depth of its own; the decoder's PCM
@@ -392,7 +344,7 @@ fun AudioPipelineDialog(
 
                     // 2. Decoder Stage
                     val decoderName = if (dsdRateHz != null) {
-                "DSD to PCM (native FIR decimator)"
+                "DSD not supported (no decoder installed)"
             } else {
                 outputStatus.decoderName ?: "Not reported"
             }
@@ -408,18 +360,21 @@ fun AudioPipelineDialog(
                     ) {
                         PipelineRow(stringResource(R.string.pipeline_decoder_name), decoderName)
                         val decoderFormat = outputStatus.decoderOutputEncoding ?: "Not reported"
-                        val withRate = if (dsdRateHz != null) "$decoderFormat / ${rateText(DsdFormat.PCM_RATE)}" else decoderFormat
+                        val withRate = decoderFormat
                         PipelineRow(stringResource(R.string.pipeline_format), withRate)
                     }
 
             // 3. Resampler Stage
-            // For DSD this is the decimation DsdExtractor did: the one
-            // step that actually changes the rate, so it is described
-            // as what it is rather than as a resample, and its output
-            // side is the PCM it produced, not the DSD rate.
-            val inRate = dsdRateHz ?: nerdStats?.sampleRateHz
-            val outRate = if (dsdRateHz != null) DsdFormat.PCM_RATE else outputStatus.actualSampleRateHz
-            val isPassthrough = inRate != null && outRate != null && inRate == outRate
+            val inRate = nerdStats?.sampleRateHz
+            val outRate = outputStatus.actualSampleRateHz
+            // Downstream of the AudioTrack: a pinned USB mixer, the Bluetooth
+            // codec, or the system mixer can still resample. Passthrough is
+            // only claimed when a known downstream rate also matches.
+            val downstreamRate = usbDac.activeMixerFormat?.sampleRateHz
+                ?: outputStatus.bluetoothTelemetry?.sampleRateHz
+                ?: outputStatus.systemMixerRateHz
+            val trackPassthrough = inRate != null && outRate != null && inRate == outRate
+            val isPassthrough = trackPassthrough && downstreamRate != null && downstreamRate == inRate
             val ioRateText = if (inRate != null && outRate != null) {
                 "${rateText(inRate)} → ${rateText(outRate)}"
             } else if (inRate != null) {
@@ -430,17 +385,22 @@ fun AudioPipelineDialog(
                 "Not reported"
             }
             val resamplerType = when {
-                dsdRateHz != null ->
-                    "FIR decimation ×${dsdRateHz / DsdFormat.PCM_RATE}, ${DsdFormat.tapsFor(dsdRateHz)} taps"
+                dsdRateHz != null -> "Not applicable (DSD unsupported)"
                 inRate == null || outRate == null -> "Not reported (rate unavailable)"
                 isPassthrough -> "None"
+                trackPassthrough && downstreamRate == null ->
+                    "None to AudioTrack (downstream not verified)"
+                trackPassthrough ->
+                    "System mixer ${rateText(downstreamRate!!)}"
                 else -> "Resampler"
             }
-            val cutoffText = if (dsdRateHz != null) rateText(DsdFilter.CUTOFF_HZ) else "Not applicable"
+            val cutoffText = "Not applicable"
             val qualityText = when {
-                dsdRateHz != null -> "DSD to PCM, full band below the cutoff"
+                dsdRateHz != null -> "DSD not supported (no decoder installed)"
                 inRate == null || outRate == null -> "Not reported (rate unavailable)"
                 isPassthrough -> "Passthrough"
+                trackPassthrough && downstreamRate == null ->
+                    "Passthrough to AudioTrack; downstream not verified"
                 else -> "Resampled"
             }
 
@@ -448,7 +408,7 @@ fun AudioPipelineDialog(
                     PipelineSection(
                 stageIndex = 2,
                 icon = Icons.Rounded.Tune,
-                title = if (dsdRateHz != null) "DSD to PCM" else stringResource(R.string.pipeline_resampler),
+                title = stringResource(R.string.pipeline_resampler),
                 columnCoordinates = columnCoordinates,
                 stageActivationProvider = stageActivation,
                 onStageIconPositioned = onStageIconPositioned,
@@ -468,7 +428,7 @@ fun AudioPipelineDialog(
             } else {
                 "Flat"
             }
-            val stereoExpandText = if (spatialAudio) "250%" else "100%"
+            val stereoExpandText = if (spatialAudio) "Wide (${SpatialAudioProcessor.WIDTH_GAIN}x)" else "100%"
             val buffersText = outputStatus.bufferSize?.let { size ->
                 val rate = outputStatus.actualSampleRateHz
                 val bytesPerSample = when (outputStatus.actualEncoding) {
@@ -481,7 +441,7 @@ fun AudioPipelineDialog(
                 val frames = if (bytesPerFrame > 0) size / bytesPerFrame else 0
                 if (rate != null && rate > 0 && frames > 0) {
                     val ms = (frames * 1000L) / rate
-                    "2x (${ms}ms, $frames frames)"
+                    "${ms}ms, $frames frames"
                 } else {
                     "Not reported"
                 }
@@ -527,7 +487,7 @@ fun AudioPipelineDialog(
                 PipelineRow(stringResource(R.string.pipeline_eq_preset), if (bitPerfectMode || speakerBypass) "Bypassed" else if (studioMasterClarity) "Studio Master Clarity (Active)" else eqPresetText)
                 PipelineRow(stringResource(R.string.pipeline_stereo_expand), if (bitPerfectMode || speakerBypass) "Bypassed" else stereoExpandText)
                 PipelineRow(stringResource(R.string.pipeline_buffers), buffersText)
-                PipelineRow(stringResource(R.string.pipeline_output_api), outputStatus.sink.ifBlank { "AAudio" })
+                PipelineRow(stringResource(R.string.pipeline_output_api), outputStatus.sink)
                 // The verdict, rather than the settings. Names whichever
                 // stage is altering samples — or, when none is, whether
                 // the route can carry the decoder's own encoding —
@@ -535,24 +495,43 @@ fun AudioPipelineDialog(
                 // rows above.
                 PipelineRow(
                     stringResource(R.string.pipeline_bit_exact),
-                    bitExactVerdict(
-                        dsd = dsdRateHz != null,
-                        outputExact = outputStatus.outputExact,
-                        outputExactDetail = outputStatus.outputExactDetail,
-                        loudnessActive = effectiveDspActive && loudnessNormalization &&
-                            outputStatus.loudnessGainDb != null,
-                        eqActive = effectiveDspActive && (eqEnabled || studioMasterClarity),
-                        spatialActive = effectiveDspActive && (spatialAudio || surround3d),
-                        gainActive = effectiveDspActive && loudnessNormalization &&
-                            outputStatus.loudnessGainDb != null,
-                        resamplerPassthrough = isPassthrough,
-                        directTransport = when {
-                            outputStatus.transportType == TransportType.DIRECT_USB -> TransportType.DIRECT_USB
-                            outputStatus.directPlaybackActual -> outputStatus.transportType
-                            else -> null
-                        },
+                    BitExactVerdict.verdict(
+                        BitExactVerdict.Inputs(
+                            dsd = dsdRateHz != null,
+                            outputExact = outputStatus.outputExact,
+                            outputExactDetail = outputStatus.outputExactDetail,
+                            loudnessActive = effectiveDspActive && loudnessNormalization &&
+                                outputStatus.loudnessGainDb != null,
+                            eqActive = effectiveDspActive && (eqEnabled || studioMasterClarity),
+                            spatialActive = effectiveDspActive && (spatialAudio || surround3d),
+                            crossfadeActive = outputStatus.crossfadeActive,
+                            skipSilenceActive = skipSilence && !bitPerfectEffective,
+                            playbackSpeed = outputStatus.playbackSpeed,
+                            playerVolume = outputStatus.playerVolume,
+                            resamplerPassthrough = isPassthrough,
+                            // Verified means the direct sink is active and
+                            // both the mixer pin and the routed device were
+                            // read back matching — a pin alone, over the
+                            // delegate path, no longer earns a "Yes".
+                            mixerBitPerfectVerified = outputStatus.directPathActive &&
+                                outputStatus.directPathVerified,
+                        ),
                     ),
                 )
+                if (bitPerfectMode && !bitPerfectEffective) {
+                    PipelineNote(
+                        "Bit-Perfect is on, but the phone-speaker DSP bypass is what is " +
+                            "silencing the chain on this route; connect a USB DAC or wired " +
+                            "output for bit-perfect playback.",
+                    )
+                } else if (bitPerfectEffective &&
+                    outputStatus.routeKind == com.music.bitchord.playback.AudioRouting.Kind.BLUETOOTH
+                ) {
+                    PipelineNote(
+                        "Bit-Perfect is on, but Bluetooth re-encodes audio; connect a USB " +
+                            "DAC or wired output for bit-perfect playback.",
+                    )
+                }
             }
 
             // 5. Output Device Stage
@@ -617,33 +596,46 @@ fun AudioPipelineDialog(
                         com.music.bitchord.playback.AudioRouting.Kind.OTHER -> "Other Output"
                     },
                 )
-                PipelineRow("Transport", outputStatus.transportType.label)
-                val hiFiModeText = when {
-                    outputStatus.directPlaybackActual &&
-                        outputStatus.directSupport?.isOffloadSupported == true ->
-                        "Hardware Offload"
-                    outputStatus.directPlaybackActual ->
-                        "Supported on Device · Direct"
-                    outputStatus.directPlaybackSupported ->
-                        "Supported on Device · Framework Mixed"
-                    else ->
-                        "Framework Mixed"
-                }
+                PipelineRow(
+                    "Transport",
+                    if (outputStatus.directPathActive) {
+                        "AudioTrack (Direct, pinned mixer)"
+                    } else {
+                        outputStatus.transportType.label
+                    },
+                )
+                // One label function for every path claim: verified
+                // bit-perfect only from direct-sink read-back, bit-
+                // transparent float for the exact delegate path, and
+                // capability-only wording otherwise.
+                val hiFiModeText = BitPerfectLabels.label(
+                    directPathActive = outputStatus.directPathActive,
+                    directPathVerified = outputStatus.directPathVerified,
+                    bitPerfectEffective = bitPerfectEffective,
+                    outputExact = outputStatus.outputExact,
+                    actualEncoding = outputStatus.actualEncoding,
+                    directCapable = outputStatus.directPlaybackSupported,
+                )
                 PipelineRow("Hi-Fi Mode", hiFiModeText)
 
-                val directStatusText = when {
-                    outputStatus.transportType == com.music.bitchord.playback.audio.TransportType.DIRECT_USB ->
-                        "Active (Direct Userspace USB)"
-                    outputStatus.directPlaybackActual ->
-                        "Active (Direct AudioTrack, Bypasses Mixer)"
-                    outputStatus.directPlaybackRejected ->
-                        "Rejected"
-                    outputStatus.directPlaybackSupported ->
-                        "Supported (Framework Mixed)"
-                    else ->
+                val directStatusText = outputStatus.directPathDetail
+                    ?: outputStatus.directPlaybackDetail
+                    ?: if (outputStatus.directPlaybackSupported) {
+                        "Direct-capable profile reported; actual path not verified"
+                    } else {
                         "Not Supported (Mixed Path)"
-                }
+                    }
                 PipelineRow("Direct", directStatusText)
+                if (outputStatus.directPathActive) {
+                    PipelineRow(
+                        "Routed Device",
+                        outputStatus.routedDeviceName ?: "Not reported yet",
+                    )
+                    PipelineRow(
+                        "Underruns",
+                        outputStatus.underrunCount?.toString() ?: "Not reported",
+                    )
+                }
                 // Three separate facts, deliberately not merged into one
                 // "format" claim: what the track itself is, what the hardware
                 // can accept, and what Android is actually delivering now.
@@ -677,7 +669,7 @@ fun AudioPipelineDialog(
                     if (applied != null) {
                         PipelineRow("Active Mixer", applied.label())
                     } else if (usbDac.supportedMixerFormats.isNotEmpty()) {
-                        PipelineRow("Best Mixer", usbDac.supportedMixerFormats.first().label())
+                        PipelineRow("Supported Mixers", usbDac.supportedMixerFormats.joinToString(" · ") { it.label() })
                     }
                     PipelineNote(
                         "DAC Capability is what the connected device reports to Android. " +
@@ -705,11 +697,10 @@ fun AudioPipelineDialog(
                     PipelineRow("Hardware Capability", capability)
                 }
 
+                outputStatus.mixerPinDetail?.let {
+                    PipelineRow("Mixer Pin", it)
+                }
                 val mixerText = when {
-                    outputStatus.transportType == com.music.bitchord.playback.audio.TransportType.DIRECT_USB ->
-                        "Direct (Bypasses System Mixer)"
-                    outputStatus.directPlaybackActual ->
-                        "Direct path active; endpoint format not independently verified"
                     outputStatus.systemMixerRateHz != null -> {
                         val hal = outputStatus.halFormat
                         val mixerRate = outputStatus.systemMixerRateHz?.let(::rateText)

@@ -301,7 +301,7 @@ object AppSettings {
      */
     val smartFadeEnabled = MutableStateFlow(false)
 
-    /** The CPU budget used by Beat This! and vocal analysis for Automix. */
+    /** The CPU budget used by Automix's heuristic background analysis. */
     val automixPerformanceMode = MutableStateFlow(AutomixPerformanceMode.BALANCED)
     val skipSilence = MutableStateFlow(false)
 
@@ -1079,16 +1079,13 @@ object AppSettings {
         equalizerPreset.value = EqualizerPreset.matching(equalizerBands.value)
         savedEqualizerPreset.value = readSavedEqualizerPreset()
         if (bitPerfectMode.value) {
-            equalizerEnabled.value = false
-            studioMasterClarity.value = false
-            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
-            spatialAudio.value = false
-            surround3d.value = false
-            dolbyAtmos.value = false
-            loudnessNormalization.value = false
-            skipSilence.value = false
-            crossfadeSeconds.value = 0
-            smartFadeEnabled.value = false
+            // Preserve the listener's DSP choices in the snapshot before
+            // forcing them off; never overwrite an existing snapshot, which
+            // holds the pre-Bit-Perfect values across process restarts.
+            if (!prefs.getBoolean(KEY_BP_SNAPSHOT_PRESENT, false)) {
+                snapshotDspSettings()
+            }
+            forceDspOffForBitPerfect()
             prefs.edit()
                 .putBoolean(KEY_EQ_ENABLED, false)
                 .putBoolean(KEY_STUDIO_MASTER_CLARITY, false)
@@ -1215,7 +1212,10 @@ object AppSettings {
         fullBleedArtwork.value = prefs.getBoolean(KEY_FULL_BLEED_ARTWORK, false)
         rotatingBackground.value = prefs.getBoolean("rotating_background", false)
         beatSyncedFluidMotion.value = prefs.getBoolean("beat_synced_fluid_motion", false)
-        com.music.bitchord.playback.AudioBeatTelemetry.isListening = beatSyncedFluidMotion.value
+        // Deliberately no AudioBeatTelemetry write here: the tap is armed by
+        // the visible player surface (foreground + playing), not by the
+        // setting existing. Arming it at init ran the DSP tap from process
+        // start, screen off, even if Now Playing was never opened.
         seekbarStyle.value = when (val saved = prefs.getString("seekbar_style", null)) {
             "MINIMAL_GLOW", "MINIMAL_CAPSULE" -> SeekbarStyle.LIQUID_CAPSULE
             "ZIGZAG_SPARK" -> SeekbarStyle.HEARTBEAT_MONITOR
@@ -1538,7 +1538,74 @@ object AppSettings {
     private fun disableBitPerfectForProcessing() {
         if (!bitPerfectMode.value) return
         bitPerfectMode.value = false
+        // Restore the pre-Bit-Perfect DSP choices first; the setter that
+        // triggered this then applies the listener's explicit change on top.
+        restoreDspSnapshot()
         prefs.edit().putBoolean(KEY_BIT_PERFECT_MODE, false).apply()
+    }
+
+    /** Saves the current DSP choices so Bit-Perfect can restore them later. */
+    private fun snapshotDspSettings() {
+        prefs.edit()
+            .putBoolean(KEY_BP_SNAPSHOT_PRESENT, true)
+            .putBoolean(KEY_BP_SNAPSHOT_EQ, equalizerEnabled.value)
+            .putBoolean(KEY_BP_SNAPSHOT_CLARITY, studioMasterClarity.value)
+            .putBoolean(KEY_BP_SNAPSHOT_SPATIAL, spatialAudio.value)
+            .putBoolean(KEY_BP_SNAPSHOT_SURROUND, surround3d.value)
+            .putBoolean(KEY_BP_SNAPSHOT_ATMOS, dolbyAtmos.value)
+            .putBoolean(KEY_BP_SNAPSHOT_LOUDNESS, loudnessNormalization.value)
+            .putBoolean(KEY_BP_SNAPSHOT_SKIP_SILENCE, skipSilence.value)
+            .putInt(KEY_BP_SNAPSHOT_CROSSFADE, crossfadeSeconds.value)
+            .putBoolean(KEY_BP_SNAPSHOT_SMART_FADE, smartFadeEnabled.value)
+            .apply()
+    }
+
+    /**
+     * Restores the snapshot taken by [snapshotDspSettings], writing fields
+     * and prefs directly (never via the setters, which would re-enter
+     * [disableBitPerfectForProcessing]). Returns false when no snapshot
+     * exists, leaving current values untouched.
+     */
+    private fun restoreDspSnapshot(): Boolean {
+        if (!prefs.getBoolean(KEY_BP_SNAPSHOT_PRESENT, false)) return false
+        equalizerEnabled.value = prefs.getBoolean(KEY_BP_SNAPSHOT_EQ, false)
+        studioMasterClarity.value = prefs.getBoolean(KEY_BP_SNAPSHOT_CLARITY, false)
+        com.music.bitchord.playback.audio.StudioMasterClarityController.enabled =
+            studioMasterClarity.value
+        spatialAudio.value = prefs.getBoolean(KEY_BP_SNAPSHOT_SPATIAL, false)
+        surround3d.value = prefs.getBoolean(KEY_BP_SNAPSHOT_SURROUND, false)
+        dolbyAtmos.value = prefs.getBoolean(KEY_BP_SNAPSHOT_ATMOS, false)
+        loudnessNormalization.value = prefs.getBoolean(KEY_BP_SNAPSHOT_LOUDNESS, false)
+        skipSilence.value = prefs.getBoolean(KEY_BP_SNAPSHOT_SKIP_SILENCE, false)
+        crossfadeSeconds.value = prefs.getInt(KEY_BP_SNAPSHOT_CROSSFADE, 0)
+        smartFadeEnabled.value = prefs.getBoolean(KEY_BP_SNAPSHOT_SMART_FADE, false)
+        prefs.edit()
+            .putBoolean(KEY_BP_SNAPSHOT_PRESENT, false)
+            .putBoolean(KEY_EQ_ENABLED, equalizerEnabled.value)
+            .putBoolean(KEY_STUDIO_MASTER_CLARITY, studioMasterClarity.value)
+            .putBoolean(KEY_SPATIAL_AUDIO, spatialAudio.value)
+            .putBoolean(KEY_SURROUND_3D, surround3d.value)
+            .putBoolean(KEY_DOLBY_ATMOS, dolbyAtmos.value)
+            .putBoolean(KEY_LOUDNESS_NORMALIZATION, loudnessNormalization.value)
+            .putBoolean(KEY_SKIP_SILENCE, skipSilence.value)
+            .putInt(KEY_CROSSFADE, crossfadeSeconds.value)
+            .putBoolean(KEY_SMART_FADE, smartFadeEnabled.value)
+            .apply()
+        return true
+    }
+
+    /** Forces every DSP/transition flow off for Bit-Perfect (flows only). */
+    private fun forceDspOffForBitPerfect() {
+        equalizerEnabled.value = false
+        studioMasterClarity.value = false
+        com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
+        spatialAudio.value = false
+        surround3d.value = false
+        dolbyAtmos.value = false
+        loudnessNormalization.value = false
+        skipSilence.value = false
+        crossfadeSeconds.value = 0
+        smartFadeEnabled.value = false
     }
 
     fun setDolbyAtmos(value: Boolean) {
@@ -2259,7 +2326,8 @@ object AppSettings {
 
     fun setBeatSyncedFluidMotion(value: Boolean) {
         beatSyncedFluidMotion.value = value
-        com.music.bitchord.playback.AudioBeatTelemetry.isListening = value
+        // The player surface observes this flow and arms/disarms the tap
+        // itself (gated on foreground + playing); see AudioBeatTelemetry.
         if (!value) com.music.bitchord.playback.AudioBeatTelemetry.reset()
         prefs.edit().putBoolean("beat_synced_fluid_motion", value).apply()
     }
@@ -2391,18 +2459,14 @@ object AppSettings {
 
     fun setBitPerfectMode(value: Boolean) {
         if (value) {
-            equalizerEnabled.value = false
-            studioMasterClarity.value = false
-            com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
-            spatialAudio.value = false
-            surround3d.value = false
-            dolbyAtmos.value = false
-            loudnessNormalization.value = false
-            skipSilence.value = false
-            crossfadeSeconds.value = 0
-            smartFadeEnabled.value = false
+            // Snapshot first (only on the off->on transition, so a redundant
+            // enable cannot snapshot the already-forced-off values), then
+            // force DSP off. Turning Bit-Perfect off restores the snapshot.
+            if (!bitPerfectMode.value) snapshotDspSettings()
+            forceDspOffForBitPerfect()
         }
         bitPerfectMode.value = value
+        if (!value) restoreDspSnapshot()
         prefs.edit()
             .putBoolean(KEY_BIT_PERFECT_MODE, value)
             .putBoolean(KEY_EQ_ENABLED, equalizerEnabled.value)
@@ -3057,6 +3121,18 @@ object AppSettings {
     private const val KEY_OUTPUT_PCM_MODE = "output_pcm_mode"
     private const val KEY_PREFER_USB_DAC = "prefer_usb_dac"
     private const val KEY_BIT_PERFECT_MODE = "bit_perfect_mode"
+    // Snapshot of the listener's DSP choices taken when Bit-Perfect is enabled,
+    // restored when it is disabled (instead of destructively overwriting them).
+    private const val KEY_BP_SNAPSHOT_PRESENT = "bp_snapshot_present"
+    private const val KEY_BP_SNAPSHOT_EQ = "bp_snapshot_eq_enabled"
+    private const val KEY_BP_SNAPSHOT_CLARITY = "bp_snapshot_clarity"
+    private const val KEY_BP_SNAPSHOT_SPATIAL = "bp_snapshot_spatial"
+    private const val KEY_BP_SNAPSHOT_SURROUND = "bp_snapshot_surround3d"
+    private const val KEY_BP_SNAPSHOT_ATMOS = "bp_snapshot_dolby_atmos"
+    private const val KEY_BP_SNAPSHOT_LOUDNESS = "bp_snapshot_loudness"
+    private const val KEY_BP_SNAPSHOT_SKIP_SILENCE = "bp_snapshot_skip_silence"
+    private const val KEY_BP_SNAPSHOT_CROSSFADE = "bp_snapshot_crossfade_seconds"
+    private const val KEY_BP_SNAPSHOT_SMART_FADE = "bp_snapshot_smart_fade"
     private const val KEY_LOUDNESS_NORMALIZATION = "loudness_normalization"
     private const val KEY_LOUDNESS_OFF_ON_SPEAKER = "loudness_off_on_speaker"
     private const val KEY_DOLBY_ATMOS = "dolby_atmos"

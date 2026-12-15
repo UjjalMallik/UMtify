@@ -123,7 +123,7 @@ object AudioDecoder {
     /**
      * As [decodeRegion], but keeping the two channels apart.
      *
-     * Only the vocal front end needs this: open-unmix was trained on stereo,
+     * Only the vocal-analysis seam needs this: it reads stereo,
      * and handing it a duplicated mono mix throws away the very stereo
      * information it uses to tell a centred vocal from the instruments
      * around it.

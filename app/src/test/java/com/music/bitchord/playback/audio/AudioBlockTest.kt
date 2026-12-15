@@ -316,8 +316,10 @@ class AudioBlockTest {
         assertEquals(0.0f, bufFloat.float, 0.0f) // NaN -> 0.0f
         assertEquals(1.0f, bufFloat.float, 0.0f) // +Inf -> 1.0f
         assertEquals(-1.0f, bufFloat.float, 0.0f) // -Inf -> -1.0f
-        assertEquals(2.5f, bufFloat.float, 0.0f) // Finite preserves float headroom
-        assertEquals(-3.0f, bufFloat.float, 0.0f)
+        // Phase 3 (audit H3): float encode clamps to [-1, 1]; it used to
+        // pass over-full-scale values to AudioTrack to be hard-clipped.
+        assertEquals(1.0f, bufFloat.float, 0.0f)
+        assertEquals(-1.0f, bufFloat.float, 0.0f)
         assertEquals(0.5f, bufFloat.float, 0.0f)
     }
 

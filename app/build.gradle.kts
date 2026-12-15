@@ -12,6 +12,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+// Shared models carry no Compose dependency, so their stability is
+// declared here instead of with @Immutable — see the file for the promise
+// each entry makes (Phase 5).
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+}
+
 val localProps = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use { load(it) }
@@ -154,7 +161,7 @@ android {
              *
              * Nothing is renamed (-dontobfuscate), and every library that reaches
              * for classes by name — Rhino running YouTube's player JavaScript,
-             * NewPipe, InnerTubeX, QuickJS, SMBJ and BouncyCastle, ONNX's JNI,
+             * NewPipe, InnerTubeX, QuickJS, SMBJ and BouncyCastle,
              * protobuf-lite, Ktor — is kept whole: see proguard-rules.pro. What R8
              * is left to optimise is Compose, Media3, coroutines and our own
              * code, which is where the time goes. Checked on a device through the
@@ -417,11 +424,10 @@ dependencies {
     // ---- SMB file shares: pure-Java SMB2/3 client (listing + streaming) ----
     implementation("com.hierynomus:smbj:0.15.0")
 
-    // ---- Automix: on-device beat/downbeat model (Beat This!, MIT-licensed) ----
-    // The full android artifact, not onnxruntime-mobile: mobile only loads .ort
-    // files, which would put an offline conversion step between the model and
-    // the app for a saving that does not matter in a self-distributed APK.
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+    // Automix analysis is heuristic-only: the on-device ML models that used
+    // to ship here were unreachable (their native front end was never
+    // installed) and were removed with their runtime in Phase 4 of the
+    // 2026-12-15 audio audit.
 
     // ---- Casting: Google Cast sender + the route discovery it sits on ----
     // The framework and the router only. media3-cast is left out on purpose:

@@ -152,14 +152,19 @@ class EqualizerProcessor : BaseAudioProcessor() {
      * Processes interleaved Float32 audio samples in [block] in-place.
      * Preserves dynamic headroom without clamping to [-1.0f, +1.0f].
      */
-    fun process(block: AudioBlock) {
+    /**
+     * @return true if the block was shaped. A preamp-only curve counts:
+     * [isFlat] includes the user preamp, so +12 dB with flat bands is
+     * shaping and keeps the final limiter engaged (Phase 3, audit H4).
+     */
+    fun process(block: AudioBlock): Boolean {
         val frameCount = block.frameCount
-        if (frameCount == 0 || channelCount < 1 || sampleRate <= 0) return
+        if (frameCount == 0 || channelCount < 1 || sampleRate <= 0) return false
 
         val tuning = target
         if (isFlat(tuning) && isSettled(tuning)) {
             isShaping = false
-            return
+            return false
         }
         isShaping = true
 
@@ -186,6 +191,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
             frameOffset += subBlock
             remaining -= subBlock
         }
+        return true
     }
 
     /**

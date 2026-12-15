@@ -1,7 +1,12 @@
 package com.music.bitchord.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.os.PowerManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -67,6 +72,17 @@ internal object WidgetWave {
     private val instances = ConcurrentHashMap<Int, Instance>()
     private val lock = Any()
     private var ticker: Job? = null
+    private var screenReceiver: BroadcastReceiver? = null
+    private var receiverContext: Context? = null
+
+    /**
+     * Whether a frame may be pushed right now. Instances only exist while
+     * playing (providers call [stop] on pause), so the gate that matters is
+     * the screen: a widget nobody can see must not cost a parcelled bitmap
+     * push several times a second for the whole album.
+     */
+    internal fun shouldPushWave(isPlaying: Boolean, isInteractive: Boolean, hasWidgets: Boolean): Boolean =
+        isPlaying && isInteractive && hasWidgets
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /**
@@ -102,6 +118,7 @@ internal object WidgetWave {
             existing.bars == bars &&
             existing.accent == accent
         ) {
+            ensureScreenReceiver(app)
             ensureTicker()
             return
         }
@@ -116,6 +133,7 @@ internal object WidgetWave {
             accent = accent,
             frames = frames(app, widthPx, heightPx, bars, accent),
         )
+        ensureScreenReceiver(app)
         ensureTicker()
     }
 
@@ -145,7 +163,59 @@ internal object WidgetWave {
     fun stop(id: Int) {
         val instance = instances.remove(id) ?: return
         push(instance, alpha = ALPHA_HIDDEN, bitmap = null)
+        if (instances.isEmpty()) unregisterScreenReceiver()
     }
+
+    /**
+     * Parks the ticker while the screen is off and restarts it on screen-on.
+     * Registered only while at least one wave instance exists, so a phone
+     * with no widget placed (or playback paused) carries no receiver at all.
+     */
+    private fun ensureScreenReceiver(app: Context) {
+        synchronized(lock) {
+            if (screenReceiver != null) return
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    when (intent.action) {
+                        Intent.ACTION_SCREEN_OFF -> synchronized(lock) {
+                            ticker?.cancel()
+                            ticker = null
+                        }
+                        Intent.ACTION_SCREEN_ON -> if (instances.isNotEmpty()) ensureTicker()
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    app.registerReceiver(receiver, filter)
+                }
+            }.onSuccess {
+                screenReceiver = receiver
+                receiverContext = app
+            }
+        }
+    }
+
+    private fun unregisterScreenReceiver() {
+        synchronized(lock) {
+            val receiver = screenReceiver ?: return
+            screenReceiver = null
+            runCatching { receiverContext?.unregisterReceiver(receiver) }
+            receiverContext = null
+        }
+    }
+
+    private fun isInteractive(context: Context): Boolean =
+        runCatching {
+            (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive
+        }.getOrNull() ?: true
 
     private fun ensureTicker() {
         synchronized(lock) {
@@ -153,6 +223,21 @@ internal object WidgetWave {
             ticker = scope.launch {
                 while (isActive) {
                     if (instances.isEmpty()) break
+                    // Belt and braces beside the screen receiver: a tick that
+                    // races screen-off (or a missed broadcast) still pushes
+                    // nothing, it just parks until the receiver restarts us
+                    // or the screen comes back on its own.
+                    val anyInstance = instances.values.firstOrNull()
+                    if (anyInstance == null ||
+                        !shouldPushWave(
+                            isPlaying = true,
+                            isInteractive = isInteractive(anyInstance.context),
+                            hasWidgets = instances.isNotEmpty(),
+                        )
+                    ) {
+                        delay(SCREEN_OFF_PARK_MS)
+                        continue
+                    }
                     for (instance in instances.values) {
                         val frame = instance.frames[instance.index]
                         instance.index = (instance.index + 1) % instance.frames.size
@@ -256,10 +341,13 @@ internal object WidgetWave {
         return (0.14f + 0.86f * taper * level).coerceIn(0.10f, 1f)
     }
 
-    /** Twelve frames make a one-second loop at this cadence. */
+    /** Twelve frames make one loop; at 200 ms a frame that is a 2.4 s cycle. */
     private const val FRAME_COUNT = 12
 
-    private const val FRAME_INTERVAL_MS = 90L
+    private const val FRAME_INTERVAL_MS = 200L
+
+    /** How long a tick that finds the screen off parks before re-checking. */
+    private const val SCREEN_OFF_PARK_MS = 1_000L
 
     private const val MIN_BARS = 6
     private const val MAX_BARS = 48

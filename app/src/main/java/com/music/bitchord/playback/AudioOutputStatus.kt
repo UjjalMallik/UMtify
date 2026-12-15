@@ -118,6 +118,34 @@ object AudioOutputStatus {
         val loudnessGainDb: Float? = null,
         /** YouTube's own normalization figure for the playing track, in dB, when known. */
         val loudnessLufs: Float? = null,
+        /** True while a crossfade/Automix transition is audibly blending two tracks. */
+        val crossfadeActive: Boolean = false,
+        /** Active player's volume (1.0 = unity). Below 1.0 samples are scaled. */
+        val playerVolume: Float = 1f,
+        /** Active player's playback speed (1.0 = native rate). */
+        val playbackSpeed: Float = 1f,
+        /**
+         * Mixer-pinning outcome for the USB route, e.g.
+         * "No bit-perfect mixer format for 44100 Hz". Null when not applicable.
+         */
+        val mixerPinDetail: String? = null,
+        /**
+         * The dedicated bit-perfect sink (Phase 4) owns the AudioTrack right
+         * now. Written by the audible player's routing sink only.
+         */
+        val directPathActive: Boolean = false,
+        /**
+         * Direct path *and* verified: bit-perfect mixer pin read back exact
+         * for the track format and `AudioTrack.getRoutedDevice()` is the USB
+         * DAC. The only state allowed to print "Bit-Perfect (verified…)".
+         */
+        val directPathVerified: Boolean = false,
+        /** Human detail for the direct path, or why it is not verified. */
+        val directPathDetail: String? = null,
+        /** `AudioTrack.getRoutedDevice()` product name, when read back. */
+        val routedDeviceName: String? = null,
+        /** Direct track underrun count, when the direct path is active. */
+        val underrunCount: Int? = null,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -142,7 +170,8 @@ object AudioOutputStatus {
                 decoderName == other.decoderName &&
                 bufferSize == other.bufferSize &&
                 decoderOutputEncoding == other.decoderOutputEncoding &&
-                dspFormat == other.dspFormat &&
+                dspFormat == other.dspFormat &&
+
                 dspAvailable == other.dspAvailable &&
                 directUsbProbe == other.directUsbProbe &&
                 directSupport == other.directSupport &&
@@ -160,7 +189,16 @@ object AudioOutputStatus {
                 outputExact == other.outputExact &&
                 outputExactDetail == other.outputExactDetail &&
                 loudnessGainDb == other.loudnessGainDb &&
-                loudnessLufs == other.loudnessLufs
+                loudnessLufs == other.loudnessLufs &&
+                crossfadeActive == other.crossfadeActive &&
+                playerVolume == other.playerVolume &&
+                playbackSpeed == other.playbackSpeed &&
+                mixerPinDetail == other.mixerPinDetail &&
+                directPathActive == other.directPathActive &&
+                directPathVerified == other.directPathVerified &&
+                directPathDetail == other.directPathDetail &&
+                routedDeviceName == other.routedDeviceName &&
+                underrunCount == other.underrunCount
         }
 
         override fun hashCode(): Int {
@@ -184,7 +222,8 @@ object AudioOutputStatus {
             result = 31 * result + (decoderName?.hashCode() ?: 0)
             result = 31 * result + (bufferSize ?: 0)
             result = 31 * result + (decoderOutputEncoding?.hashCode() ?: 0)
-            result = 31 * result + dspFormat.hashCode()
+            result = 31 * result + dspFormat.hashCode()
+
             result = 31 * result + dspAvailable.hashCode()
             result = 31 * result + (directUsbProbe?.hashCode() ?: 0)
             result = 31 * result + (directSupport?.hashCode() ?: 0)
@@ -203,6 +242,15 @@ object AudioOutputStatus {
             result = 31 * result + (outputExactDetail?.hashCode() ?: 0)
             result = 31 * result + (loudnessGainDb?.hashCode() ?: 0)
             result = 31 * result + (loudnessLufs?.hashCode() ?: 0)
+            result = 31 * result + crossfadeActive.hashCode()
+            result = 31 * result + playerVolume.hashCode()
+            result = 31 * result + playbackSpeed.hashCode()
+            result = 31 * result + (mixerPinDetail?.hashCode() ?: 0)
+            result = 31 * result + directPathActive.hashCode()
+            result = 31 * result + directPathVerified.hashCode()
+            result = 31 * result + (directPathDetail?.hashCode() ?: 0)
+            result = 31 * result + (routedDeviceName?.hashCode() ?: 0)
+            result = 31 * result + (underrunCount ?: 0)
             return result
         }
     }
@@ -259,22 +307,22 @@ object AudioOutputStatus {
             else -> null
         }
 
-        val isDirectUsbViable = directUsbProbe?.isViable == true && isUsbDevice
+        // Capability only: a UAC2 probe candidate or a direct-capable profile
+        // does not mean audio is bypassing AudioFlinger. There is no
+        // userspace writer (DIRECT_USB); the transport is always AudioTrack,
+        // and only the direct sink's read-back verification (see
+        // evaluateActualPath) may claim bit-perfect.
+        val isDirectUsbCandidate = directUsbProbe?.isDirectUsbCandidate == true && isUsbDevice
         val isDirectAudioTrack = directSupport?.isDirectSupported == true && computedRouteKind != AudioRouting.Kind.PHONE
-        val transport = when {
-            isDirectUsbViable -> TransportType.DIRECT_USB
-            isDirectAudioTrack -> TransportType.AUDIO_TRACK_DIRECT
-            else -> TransportType.AUDIO_TRACK
-        }
+        val transport = TransportType.AUDIO_TRACK
 
         val fallback = requestedPcmMode == OutputPcmMode.FLOAT_32 && !floatEnabled
         val (reason, detail) = when {
-            isDirectUsbViable -> Pair(FallbackReason.NONE, null)
             computedRouteKind == AudioRouting.Kind.PHONE && fallback ->
                 Pair(FallbackReason.ROUTE_LIMITATION, "Speaker output capped at 16-bit to avoid OEM mixer distortion")
             computedRouteKind == AudioRouting.Kind.USB && fallback ->
                 Pair(
-                    if (directUsbProbe?.isViable == false) FallbackReason.DIRECT_USB_UNAVAILABLE else FallbackReason.ROUTE_LIMITATION,
+                    FallbackReason.ROUTE_LIMITATION,
                     directUsbProbe?.diagnosticReason ?: "USB route does not advertise Float32 output",
                 )
             computedRouteKind == AudioRouting.Kind.BLUETOOTH && fallback -> {
@@ -304,7 +352,7 @@ object AudioOutputStatus {
             fallbackDetail = detail,
             // The AudioFlinger mixing rate, read from the framework rather than
             // assumed to be 48 kHz. Null when it is not reported.
-            systemMixerRateHz = systemMixerRateHz ?: if (isUsbDevice && !isDirectAudioTrack && !isDirectUsbViable) {
+            systemMixerRateHz = systemMixerRateHz ?: if (isUsbDevice) {
                 manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
                     ?.toIntOrNull()
                     ?.takeIf { it > 0 }
@@ -314,7 +362,7 @@ object AudioOutputStatus {
             directUsbProbe = directUsbProbe,
             directSupport = directSupport,
             directPlaybackSupported = directSupport?.isDirectSupported == true,
-            directPlaybackSelected = isDirectAudioTrack,
+            directPlaybackSelected = false,
             directPlaybackDetail = directSupport?.description,
             bluetoothTelemetry = bluetoothTelemetry,
         )
@@ -328,7 +376,7 @@ object AudioOutputStatus {
             requestedTransportType = result.output.transport,
             transportType = result.output.transport,
             directPlaybackSupported = result.route.directSupport.isDirectSupported,
-            directPlaybackSelected = result.output.isDirect && result.output.transport != TransportType.DIRECT_USB,
+            directPlaybackSelected = false,
             directPlaybackDetail = result.route.directSupport.description,
             directSupport = result.route.directSupport,
             deviceName = if (result.route.deviceName.isNotBlank()) result.route.deviceName else current.value.deviceName,
@@ -414,6 +462,60 @@ object AudioOutputStatus {
         current.value = snapshot.copy(loudnessGainDb = gainDb, loudnessLufs = lufs)
     }
 
+    /**
+     * Live playback state the bit-exact verdict needs: whether a crossfade is
+     * blending, the player's volume, and its speed. Written by the service;
+     * no-ops when nothing changed so collectors are not churned.
+     */
+    fun publishPlaybackState(crossfadeActive: Boolean, playerVolume: Float, playbackSpeed: Float) {
+        val snapshot = current.value
+        if (snapshot.crossfadeActive == crossfadeActive &&
+            snapshot.playerVolume == playerVolume &&
+            snapshot.playbackSpeed == playbackSpeed
+        ) return
+        current.value = snapshot.copy(
+            crossfadeActive = crossfadeActive,
+            playerVolume = playerVolume,
+            playbackSpeed = playbackSpeed,
+        )
+    }
+
+    /** Mixer-pinning outcome (see [Snapshot.mixerPinDetail]). */
+    fun publishMixerPinDetail(detail: String?) {
+        if (current.value.mixerPinDetail == detail) return
+        current.value = current.value.copy(mixerPinDetail = detail)
+    }
+
+    /**
+     * Direct bit-perfect sink read-back (Phase 4). Written only by the
+     * audible player's routing sink; a no-op when nothing changed so the
+     * sink's once-a-second telemetry poll does not churn collectors.
+     */
+    fun publishDirectPath(
+        active: Boolean,
+        verified: Boolean,
+        detail: String?,
+        routedDeviceName: String?,
+        underrunCount: Int?,
+        encoding: Int? = null,
+        sampleRateHz: Int? = null,
+        bufferSize: Int? = null,
+    ) {
+        val snapshot = current.value
+        val next = snapshot.copy(
+            directPathActive = active,
+            directPathVerified = active && verified,
+            directPathDetail = detail,
+            routedDeviceName = routedDeviceName,
+            underrunCount = underrunCount,
+            actualEncoding = encoding ?: snapshot.actualEncoding,
+            actualSampleRateHz = sampleRateHz ?: snapshot.actualSampleRateHz,
+            bufferSize = bufferSize ?: snapshot.bufferSize,
+        )
+        val evaluated = evaluateActualPath(next)
+        if (evaluated != snapshot) current.value = evaluated
+    }
+
     fun publishAudioTrack(encoding: Int, sampleRateHz: Int, bufferSize: Int? = null) {
         val isFloat = encoding == AudioFormat.ENCODING_PCM_FLOAT
         val baseSnapshot = current.value.copy(
@@ -426,198 +528,85 @@ object AudioOutputStatus {
     }
 
     /**
-     * Authoritative runtime verification of whether the active AudioTrack path is genuinely direct
-     * and bypassing AudioFlinger mixer, versus being rejected by AudioPolicy and placed on a MixerThread.
+     * Derives the honest actual-path fields from what is known.
+     *
+     * There is no userspace USB writer, so the transport is always an
+     * AudioTrack. A direct-capable profile or a UAC2 probe candidate is
+     * capability only. The one verified state is the Phase 4 direct sink:
+     * [Snapshot.directPathActive] with [Snapshot.directPathVerified] (mixer
+     * pin and routed device both read back matching), which is the only
+     * thing that may set [Snapshot.directPlaybackActual]. Claiming more
+     * than that is what printed "Direct USB Bit-Perfect" over a plain
+     * AudioTrack route.
      */
     internal fun evaluateActualPath(snapshot: Snapshot): Snapshot {
-        // Direct USB (userspace USB stream) directly communicates with USB endpoints,
-        // bypassing Android AudioFlinger and AudioPolicy entirely.
-        if (snapshot.transportType == TransportType.DIRECT_USB ||
-            snapshot.requestedTransportType == TransportType.DIRECT_USB
-        ) {
-            return snapshot.copy(
-                transportType = TransportType.DIRECT_USB,
-                directPlaybackRequested = true,
-                directPlaybackActual = true,
-                directPlaybackRejected = false,
-                directPlaybackSelected = false,
-                systemMixerRateHz = null,
-            )
-        }
-
         val directSupport = snapshot.directSupport
             ?: snapshot.negotiationResult?.route?.directSupport
+        val directCapable = directSupport?.isDirectSupported == true &&
+            snapshot.routeKind != AudioRouting.Kind.PHONE &&
+            snapshot.routeKind != AudioRouting.Kind.BLUETOOTH
+        val usbCandidate = snapshot.directUsbProbe?.isDirectUsbCandidate == true &&
+            snapshot.routeKind == AudioRouting.Kind.USB
 
-        val directSupported = directSupport?.isDirectSupported == true
-
-        val requestedDirect = snapshot.requestedTransportType == TransportType.AUDIO_TRACK_DIRECT ||
-            snapshot.directPlaybackSelected ||
-            snapshot.negotiationResult?.output?.isDirect == true ||
-            (directSupported && snapshot.routeKind != AudioRouting.Kind.PHONE)
-
-        val sampleRate = snapshot.actualSampleRateHz
-            ?: snapshot.negotiationResult?.output?.sampleRateHz
-            ?: snapshot.negotiationResult?.source?.sampleRateHz
-
-        val encoding = snapshot.actualEncoding
-            ?: when (snapshot.negotiationResult?.output?.encoding) {
-                PcmEncoding.PCM_FLOAT -> AudioFormat.ENCODING_PCM_FLOAT
-                PcmEncoding.PCM_24BIT_PACKED -> AudioFormat.ENCODING_PCM_24BIT_PACKED
-                PcmEncoding.PCM_32BIT -> AudioFormat.ENCODING_PCM_32BIT
-                PcmEncoding.PCM_16BIT -> AudioFormat.ENCODING_PCM_16BIT
-                null -> null
-            }
-
-        val sampleRates = if (snapshot.sampleRatesHz.isNotEmpty()) {
-            snapshot.sampleRatesHz
-        } else {
-            snapshot.negotiationResult?.route?.advertisedSampleRates?.toIntArray() ?: intArrayOf()
-        }
         val encodings = if (snapshot.encodings.isNotEmpty()) {
             snapshot.encodings
         } else {
             snapshot.negotiationResult?.route?.advertisedEncodings?.toIntArray() ?: intArrayOf()
         }
-        // Only what the route itself advertises. A missing set stays null
-        // rather than being filled in with a plausible "PCM24 packed".
-        val advertisedHal = advertisedEncodingLabels(encodings)
-
-        // An unresolved rate/encoding means "not measured yet", not "unsupported":
-        // vetoing direct playback here would flash a false rejection before the
-        // first AudioTrack publish lands.
-        val rateMatchesDescriptors = sampleRates.isEmpty() ||
-            sampleRate == null ||
-            sampleRates.contains(sampleRate)
-        val encodingMatchesDescriptors = encodings.isEmpty() ||
-            encoding == null ||
-            encodings.contains(encoding)
-
-        val defaultMixerRate = snapshot.systemMixerRateHz
-
-        return when (snapshot.routeKind) {
-            AudioRouting.Kind.PHONE -> {
-                snapshot.copy(
-                    transportType = TransportType.AUDIO_TRACK,
-                    directPlaybackRequested = false,
-                    directPlaybackActual = false,
-                    directPlaybackRejected = false,
-                    directPlaybackSelected = false,
-                    systemMixerRateHz = defaultMixerRate,
-                    halFormat = advertisedHal,
-                    usbEndpointFormat = null,
-                )
-            }
-            AudioRouting.Kind.USB -> {
-                // A runtime direct-support probe outranks the device's static USB
-                // descriptors: the descriptors cap what the device claims, the probe
-                // reports what AudioPolicy will actually accept.
-                val sampleRateSupported = rateMatchesDescriptors || directSupported
-                val encodingSupported = encodingMatchesDescriptors || directSupported
-                val isFloatPcm = encoding == AudioFormat.ENCODING_PCM_FLOAT
-
-                // Both parts are only stated when the device actually reported
-                // them. An unadvertised rate or encoding leaves that half of the
-                // capability line out rather than inventing a "nice" default.
-                val maxUsbRate = sampleRates.maxOrNull()
-                val usbEnc = when {
-                    encodings.contains(AudioFormat.ENCODING_PCM_32BIT) -> "PCM32"
-                    encodings.contains(AudioFormat.ENCODING_PCM_24BIT_PACKED) -> "PCM24"
-                    encodings.contains(AudioFormat.ENCODING_PCM_FLOAT) -> "Float32"
-                    encodings.contains(AudioFormat.ENCODING_PCM_16BIT) -> "PCM16"
-                    else -> null
-                }
-                val usbEndpointStr: String? = listOfNotNull(
-                    usbEnc,
-                    maxUsbRate?.let { "$it Hz" },
-                ).joinToString(" / ").takeIf { it.isNotEmpty() }
-
-                val isGenuineDirect = requestedDirect &&
-                    directSupported &&
-                    sampleRateSupported &&
-                    encodingSupported &&
-                    !isFloatPcm
-
-                if (isGenuineDirect) {
-                    snapshot.copy(
-                        transportType = TransportType.AUDIO_TRACK_DIRECT,
-                        directPlaybackRequested = true,
-                        directPlaybackActual = true,
-                        directPlaybackRejected = false,
-                        directPlaybackSelected = true,
-                        systemMixerRateHz = null,
-                        halFormat = null,
-                        usbEndpointFormat = usbEndpointStr,
-                    )
-                } else if (requestedDirect || directSupported) {
-                    snapshot.copy(
-                        transportType = TransportType.AUDIO_TRACK,
-                        directPlaybackRequested = true,
-                        directPlaybackActual = false,
-                        directPlaybackRejected = true,
-                        directPlaybackSelected = false,
-                        systemMixerRateHz = defaultMixerRate,
-                        halFormat = advertisedHal,
-                        usbEndpointFormat = usbEndpointStr,
-                        fallbackReason = FallbackReason.ROUTE_LIMITATION,
-                        fallbackDetail = "Direct playback unavailable for active USB device",
-                    )
-                } else {
-                    snapshot.copy(
-                        transportType = TransportType.AUDIO_TRACK,
-                        directPlaybackRequested = false,
-                        directPlaybackActual = false,
-                        directPlaybackRejected = false,
-                        directPlaybackSelected = false,
-                        systemMixerRateHz = defaultMixerRate,
-                        halFormat = advertisedHal,
-                        usbEndpointFormat = usbEndpointStr,
-                    )
-                }
-            }
-            AudioRouting.Kind.BLUETOOTH -> {
-                snapshot.copy(
-                    transportType = TransportType.AUDIO_TRACK,
-                    directPlaybackRequested = false,
-                    directPlaybackActual = false,
-                    directPlaybackRejected = false,
-                    directPlaybackSelected = false,
-                    systemMixerRateHz = defaultMixerRate,
-                    halFormat = advertisedHal,
-                    usbEndpointFormat = null,
-                )
-            }
-            else -> {
-                val isGenuineDirect = requestedDirect &&
-                    directSupported &&
-                    rateMatchesDescriptors
-
-                if (isGenuineDirect) {
-                    snapshot.copy(
-                        transportType = TransportType.AUDIO_TRACK_DIRECT,
-                        directPlaybackRequested = true,
-                        directPlaybackActual = true,
-                        directPlaybackRejected = false,
-                        directPlaybackSelected = true,
-                        systemMixerRateHz = null,
-                        halFormat = null,
-                        usbEndpointFormat = null,
-                    )
-                } else {
-                    snapshot.copy(
-                        transportType = TransportType.AUDIO_TRACK,
-                        directPlaybackRequested = requestedDirect,
-                        directPlaybackActual = false,
-                        directPlaybackRejected = requestedDirect,
-                        directPlaybackSelected = false,
-                        systemMixerRateHz = defaultMixerRate,
-                        halFormat = advertisedHal,
-                        usbEndpointFormat = null,
-                        fallbackReason = if (requestedDirect) FallbackReason.ROUTE_LIMITATION else snapshot.fallbackReason,
-                        fallbackDetail = if (requestedDirect) "Direct playback unavailable for active ${snapshot.routeKind.name} device" else snapshot.fallbackDetail,
-                    )
-                }
-            }
+        val sampleRates = if (snapshot.sampleRatesHz.isNotEmpty()) {
+            snapshot.sampleRatesHz
+        } else {
+            snapshot.negotiationResult?.route?.advertisedSampleRates?.toIntArray() ?: intArrayOf()
         }
+        val advertisedHal = advertisedEncodingLabels(encodings)
+        val usbEndpointStr: String? = if (snapshot.routeKind == AudioRouting.Kind.USB) {
+            val usbEnc = when {
+                encodings.contains(AudioFormat.ENCODING_PCM_32BIT) -> "PCM32"
+                encodings.contains(AudioFormat.ENCODING_PCM_24BIT_PACKED) -> "PCM24"
+                encodings.contains(AudioFormat.ENCODING_PCM_FLOAT) -> "Float32"
+                encodings.contains(AudioFormat.ENCODING_PCM_16BIT) -> "PCM16"
+                else -> null
+            }
+            listOfNotNull(usbEnc, sampleRates.maxOrNull()?.let { "$it Hz" })
+                .joinToString(" / ").takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+
+        val detail = when {
+            snapshot.directPathActive && snapshot.directPathVerified ->
+                "Bit-Perfect (verified mixer pin)"
+            snapshot.directPathActive ->
+                snapshot.directPathDetail ?: "Direct AudioTrack; mixer pin not verified"
+            usbCandidate ->
+                "USB device is a direct-streaming candidate; no userspace writer is active, " +
+                    "so playback uses AudioTrack (actual path not verified)"
+            directCapable ->
+                "Direct-capable profile reported; actual path not verified"
+            else -> snapshot.directPlaybackDetail
+        }
+
+        return snapshot.copy(
+            // Downgrade any stale/negotiated direct transport claim: the
+            // writer that could honour it does not exist yet.
+            requestedTransportType = if (snapshot.requestedTransportType == TransportType.DIRECT_USB) {
+                TransportType.AUDIO_TRACK
+            } else {
+                snapshot.requestedTransportType
+            },
+            transportType = TransportType.AUDIO_TRACK,
+            directPlaybackSupported = directCapable || usbCandidate ||
+                snapshot.directPathActive,
+            directPlaybackSelected = snapshot.directPathActive,
+            directPlaybackRequested = directCapable || usbCandidate ||
+                snapshot.directPathActive,
+            directPlaybackActual = snapshot.directPathActive &&
+                snapshot.directPathVerified,
+            directPlaybackRejected = false,
+            directPlaybackDetail = detail,
+            halFormat = advertisedHal,
+            usbEndpointFormat = usbEndpointStr,
+        )
     }
 
     fun reset() {

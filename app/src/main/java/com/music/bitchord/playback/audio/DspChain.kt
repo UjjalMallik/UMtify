@@ -3,6 +3,7 @@ package com.music.bitchord.playback.audio
 import android.util.Log
 import com.music.bitchord.BuildConfig
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.playback.AudioBeatTelemetry
 import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.EqualizerProcessor
 import com.music.bitchord.playback.LoudnessProcessor
@@ -13,25 +14,28 @@ import com.music.bitchord.playback.TransitionFilterProcessor
  * Composite DSP chain executing UMtify's custom audio processors in their canonical sequence:
  *
  * AudioBlock(Float32) -> SpatialAudioProcessor -> EqualizerProcessor
- *   -> TransitionFilterProcessor -> LoudnessProcessor -> ClarityProcessor
- *   -> AudioBlock(Float32)
+ *   -> TransitionFilterProcessor -> ClarityProcessor -> LoudnessProcessor
+ *   (normalization + blend trim + final lookahead true-peak limiter)
+ *   -> FadeGainProcessor -> AudioBlock(Float32)
  *
  * Operates purely on in-place Float32 audio blocks without intermediate fixed-point quantization,
  * preserving full dynamic range and headroom.
  *
- * Studio Master Clarity lives here rather than in Media3's own processor chain
- * because Media3 only runs that chain on its 16-bit branch; the float branch
- * dropped it entirely. Putting it after loudness keeps the fade envelope last
- * and lets its own transparent limiter have the final word on the clarity
- * boosts.
+ * ## Why this order (Phase 3, audit H1/H5)
  *
- * Loudness normalization runs per sink on purpose: each
- * player levels the track *it* is playing, so the two sides of a crossfade are
- * each levelled for their own song — see [LoudnessProcessor]. It runs after
- * the shaping stages because its limiter has to see the signal every other
- * stage has finished shaping. That limiter is also the equaliser's:
- * [EqualizerProcessor] only takes back
- * three quarters of a boost, and while it is shaping the signal the limiter stays on.
+ * Clarity used to run *after* loudness, with +2.2 dB make-up and its own
+ * tanh protector. That made it an always-on compressor on loud masters and
+ * let it re-raise both sides of a crossfade after the blend trim had taken
+ * headroom off. Now every shaping stage — spatial, EQ (preamp included),
+ * transition/echo, Clarity — runs before the one final limiter in
+ * [LoudnessProcessor], which is engaged explicitly whenever any of them is
+ * active, and the fade gain (always <= 1) sits after the limiter so the
+ * ceiling is the final authority on each player's level before the OS
+ * mixer sums a blend.
+ *
+ * Loudness normalization runs per sink on purpose: each player levels the
+ * track *it* is playing, so the two sides of a crossfade are each levelled
+ * for their own song — see [LoudnessProcessor].
  *
  * ## Staying out of the way
  *
@@ -40,6 +44,9 @@ import com.music.bitchord.playback.TransitionFilterProcessor
  * stage idle (Clarity included — it ships on) the block leaves byte-identical,
  * which is what lets [PcmBoundary]'s power-of-two scaling round-trip 16- and
  * 24-bit integers unchanged — see `PrecisionAudioSink.publishOutputExactness`.
+ * [processFloat] reports whether anything actually modified the block; the
+ * sink uses that to decide on TPDF dither for PCM16 output, so idle
+ * passthrough is never dithered.
  */
 class DspChain(
     val spatial: SpatialAudioProcessor = SpatialAudioProcessor(),
@@ -47,6 +54,8 @@ class DspChain(
     val transition: TransitionFilterProcessor = TransitionFilterProcessor(),
     val loudness: LoudnessProcessor = LoudnessProcessor(),
     val clarity: ClarityProcessor = ClarityProcessor(),
+    /** Per-player fade gain: crossfade, pause/resume, sleep fade. See [FadeGainProcessor]. */
+    val fade: FadeGainProcessor = FadeGainProcessor(),
 ) : FloatAudioProcessor {
 
     private var currentSampleRate: Int = 0
@@ -57,8 +66,10 @@ class DspChain(
         spatial.configure(sampleRate, channelCount)
         equalizer.configure(sampleRate, channelCount)
         transition.configure(sampleRate, channelCount)
-        loudness.configure(sampleRate, channelCount)
         clarity.configure(sampleRate, channelCount)
+        loudness.configure(sampleRate, channelCount)
+        fade.configure(sampleRate, channelCount)
+        AudioBeatTelemetry.setSampleRate(sampleRate)
     }
 
     /** A new track has begun gaplessly on this sink; see [LoudnessProcessor.onStreamBoundary]. */
@@ -67,13 +78,37 @@ class DspChain(
     }
 
     override fun process(block: AudioBlock) {
-        if (block.frameCount == 0) return
+        processFloat(block)
+    }
+
+    /**
+     * Processes [block] in place. [blockStartUs] is the media timestamp of
+     * its first frame (for media-time scheduled fades), or
+     * [FadeGainProcessor.TIME_UNSET].
+     *
+     * @return true if any stage modified the samples — Clarity on, EQ
+     *   shaping (preamp-only included), spatial, transition/echo, loudness
+     *   gain/trim/limiting, or a fade gain other than unity. False means
+     *   the block is still the decoder's exact values.
+     */
+    fun processFloat(block: AudioBlock, blockStartUs: Long = FadeGainProcessor.TIME_UNSET): Boolean {
+        if (block.frameCount == 0) return false
         val speakerBypass = AppSettings.disableDspOnPhoneSpeaker.value &&
             AudioOutputStatus.current.value.isBuiltInSpeaker
-        if (AppSettings.bitPerfectMode.value || speakerBypass) {
-            // These runtime bypasses leave the listener's saved DSP choices intact.
+        if (BitPerfectMode.isEffective()) {
+            // Bit-Perfect: no gain envelope at all. Force the fade to unity
+            // so a fade left over from before the mode was switched on can
+            // never scale samples, and leave saved DSP choices intact.
+            fade.snapTo(1f)
             clarity.tapTelemetryOnly(block)
-            return
+            return false
+        }
+        if (speakerBypass) {
+            // DSP off on the phone speaker, but the fade envelope still
+            // runs: pause/resume and crossfades must not click just
+            // because the shaping stages are bypassed.
+            clarity.tapTelemetryOnly(block)
+            return fade.process(block, blockStartUs)
         }
 
         if (BuildConfig.DEBUG) {
@@ -97,14 +132,18 @@ class DspChain(
             }
         }
 
-        spatial.process(block)
-        equalizer.process(block)
-        transition.process(block)
-        // The equaliser and stereo widener can both raise peaks. Keep the
-        // linked limiter engaged after either stage has shaped the block.
-        loudness.holdLimiter = equalizer.isShaping || spatial.enabled
-        loudness.process(block)
-        clarity.process(block)
+        var modified = spatial.process(block)
+        modified = equalizer.process(block) || modified
+        modified = transition.process(block) || modified
+        modified = clarity.processFloat(block) || modified
+        // Explicit engagement: the final limiter runs whenever any stage
+        // upstream of it can raise peaks — EQ/preamp, spatial, transition
+        // or echo overs, Clarity — not only when loudness itself has gain.
+        loudness.engageLimiter =
+            spatial.isShapingActive || equalizer.isShaping || transition.isShapingActive || clarity.isActive
+        modified = loudness.process(block) || modified
+        modified = fade.process(block, blockStartUs) || modified
+        return modified
     }
 
     @Suppress("DEPRECATION")
@@ -112,8 +151,9 @@ class DspChain(
         spatial.flush()
         equalizer.flush()
         transition.flush()
-        loudness.flush()
         clarity.flush()
+        loudness.flush()
+        fade.flush()
     }
 
     override fun reset() {
@@ -121,8 +161,9 @@ class DspChain(
         spatial.reset()
         equalizer.reset()
         transition.reset()
-        loudness.reset()
         clarity.reset()
+        loudness.reset()
+        fade.reset()
     }
 
     companion object {

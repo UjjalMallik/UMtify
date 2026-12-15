@@ -31,57 +31,39 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * Whole-track envelope, structure and key analysis, from the native DSP
- * analyzer (`native/analyzer/audio_analysis.cpp`).
+ * Whole-track envelope, structure and key analysis seam.
  *
- * This answers "where does the music actually end, where can a transition
- * enter and leave, how loud is it there, and is anyone singing" — the
- * transition policy needs a beat grid (also produced here, from
- * autocorrelation) to know how to mix, and these features to know *where*,
- * and through the energy curve, whether an interior mix-out anchor would
- * skip silence or skip a minute of music.
+ * The native DSP analyzer this wrapped was never installed (no loader was
+ * ever registered), so [available] was always false and [analyze] always
+ * returned null — Automix transitions are planned heuristically, without
+ * this evidence, as they already were in practice. The [Features] shape and
+ * its JSON [parse] are kept so a future analyzer can plug back in without
+ * touching the transition policy.
  */
 object TrackFeatures {
 
-    /** True when the native library loaded. Analysis is optional, so this is a fact, not a fault. */
-    val available: Boolean get() = NativeAnalysisLibrary.available
+    /** Always false: no native analyzer implementation is installed. */
+    val available: Boolean get() = false
 
     /**
      * The rate the analyzer's window and hop constants assume, deliberately
      * low, because envelope and structure work needs time resolution rather
      * than bandwidth, and an eighth of the samples is an eighth of the work.
      */
-    val sampleRate: Double by lazy { if (available) nativeSampleRate() else 11_025.0 }
+    val sampleRate: Double get() = 11_025.0
 
     /**
      * Analyses [samples], which must be mono float PCM at [sampleRate].
-     *
-     * Returns null when the native library is missing or the analyzer
-     * declined the input. Callers treat that as "no evidence", which the
-     * policy already degrades on.
+     * Always null today (no analyzer installed); callers treat that as
+     * "no evidence", which the policy already degrades on.
      */
-    fun analyze(samples: FloatArray, durationSeconds: Double): Features? {
-        if (!available || samples.isEmpty()) return null
-        val json = runCatching { nativeAnalyze(samples, sampleRate, durationSeconds) }
-            .onFailure { AnalysisLog.warn("Native analysis failed", it) }
-            .getOrNull() ?: return null
-        return runCatching { parse(Json.parseToJsonElement(json).jsonObject) }
-            .onFailure { AnalysisLog.warn("Could not parse analysis output", it) }
-            .getOrNull()
-    }
+    fun analyze(samples: FloatArray, durationSeconds: Double): Features? = null
 
     /**
-     * Converts mono float PCM from [inputRate] to [sampleRate] (or any other
-     * target), with an anti-aliasing windowed-sinc filter — see
-     * `native/analyzer/resampler.cpp`.
-     *
-     * Returns the input unchanged when the rates already match, and null when
-     * the native library is missing or the rates are unusable.
+     * Converts mono float PCM from [inputRate] to [sampleRate].
+     * Always null today (no resampler installed).
      */
-    fun resample(samples: FloatArray, inputRate: Double, outputRate: Double = sampleRate): FloatArray? {
-        if (!available || samples.isEmpty() || inputRate <= 0 || outputRate <= 0) return null
-        return nativeResample(samples, inputRate, outputRate).takeIf { it.isNotEmpty() }
-    }
+    fun resample(samples: FloatArray, inputRate: Double, outputRate: Double = sampleRate): FloatArray? = null
 
     /** The subset of the analyzer's output the transition policy reads. */
     data class Features(
@@ -172,17 +154,4 @@ object TrackFeatures {
         }
     }
 
-    @JvmStatic private external fun nativeAnalyze(
-        samples: FloatArray,
-        sampleRate: Double,
-        duration: Double,
-    ): String
-
-    @JvmStatic private external fun nativeSampleRate(): Double
-
-    @JvmStatic private external fun nativeResample(
-        samples: FloatArray,
-        inputRate: Double,
-        outputRate: Double,
-    ): FloatArray
 }

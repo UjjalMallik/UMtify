@@ -6,6 +6,9 @@ import android.util.Log
 import com.music.bitchord.BuildConfig
 import com.music.bitchord.data.model.HomeShelf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -41,6 +44,27 @@ object HomeCache {
     @Volatile
     private var inMemory: Snapshot? = null
     private val writeMutex = Mutex()
+
+    private val _snapshotReady = MutableStateFlow(false)
+
+    /**
+     * True once the on-disk snapshot has been decoded (or found absent).
+     * MainActivity holds the splash on this — within its existing cap — so
+     * moving the decode off the main thread (Phase 5) does not trade launch
+     * jank for a skeleton-then-content flicker.
+     */
+    val snapshotReady: StateFlow<Boolean> = _snapshotReady.asStateFlow()
+
+    /**
+     * [load] on IO. The JSON decode used to run synchronously in
+     * MainViewModel's constructor, on the main thread, before first frame.
+     */
+    suspend fun loadAsync(context: Context): List<HomeShelf>? =
+        try {
+            withContext(Dispatchers.IO) { load(context) }
+        } finally {
+            _snapshotReady.value = true
+        }
 
     fun isCacheFresh(context: Context): Boolean {
         return runCatching {
@@ -96,6 +120,7 @@ object HomeCache {
                 atomicFile.finishWrite(output)
                 stream = null
                 inMemory = snapshot
+                _snapshotReady.value = true
             }.onFailure {
                 stream?.let(atomicFile::failWrite)
                 Log.w("HomeCache", "Unable to save Home snapshot", it)

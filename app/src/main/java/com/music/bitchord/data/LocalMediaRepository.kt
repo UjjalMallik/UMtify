@@ -50,10 +50,11 @@ object LocalMediaRepository {
 
     // `mp4` only ever reaches this list as an audio row — MediaStore files a
     // video .mp4 under Video, not Audio — so it is the audio-only MP4s Dolby
-    // and Apple music downloads come as (AC-4, E-AC-3, ALAC). `dsf`/`dff` are
-    // DSD, which DsdExtractor plays.
+    // and Apple music downloads come as (AC-4, E-AC-3, ALAC). DSD containers
+    // (`dsf`/`dff`) are deliberately absent: no DSD decoder is installed, so
+    // listing them would offer tracks that cannot play.
     private val localMusicExtensions = setOf(
-        "mp3", "m4a", "mp4", "flac", "ogg", "opus", "aac", "webm", "dsf", "dff",
+        "mp3", "m4a", "mp4", "flac", "ogg", "opus", "aac", "webm",
     )
 
     private val nonMusicPathSegments = listOf(

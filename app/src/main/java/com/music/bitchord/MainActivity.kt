@@ -353,6 +353,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -379,11 +380,13 @@ private const val SPLASH_MAX_MS = 350L
 
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Held through the whole of [setContent] and released on the first
-        // composed frame, which already carries the cached Home snapshot —
-        // [MainViewModel] reads it synchronously in its constructor. The cap is
-        // the promise that a slow device never trades a launch for a longer
-        // splash: past [SPLASH_MAX_MS] the window comes down regardless.
+        // Held through the whole of [setContent] and released once the
+        // cached Home snapshot has been decoded off the main thread
+        // (Phase 5) — [MainViewModel] publishes it asynchronously, and
+        // [com.music.bitchord.data.HomeCache.snapshotReady] says when. The
+        // cap is the promise that a slow device never trades a launch for a
+        // longer splash: past [SPLASH_MAX_MS] the window comes down
+        // regardless, onto the loading state.
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         var splashHeld = true
@@ -400,11 +403,16 @@ class MainActivity : AppCompatActivity() {
         MusicLink.consume(intent)
         com.music.bitchord.data.settings.AppSettings.runStorageMigrationIfNeeded(this)
         setContent {
-            // The first composed frame is the first frame with content: the
-            // cached Home snapshot is already in the ViewModel's state, so the
-            // splash comes down onto the final layout rather than onto a
-            // skeleton it then replaces.
-            LaunchedEffect(Unit) { splashHeld = false }
+            // The splash comes down onto the final layout rather than onto
+            // a skeleton it then replaces: wait for the snapshot decode,
+            // bounded by the same cap the handler above enforces.
+            LaunchedEffect(Unit) {
+                kotlinx.coroutines.withTimeoutOrNull(SPLASH_MAX_MS) {
+                    com.music.bitchord.data.HomeCache.snapshotReady
+                        .first { it }
+                }
+                splashHeld = false
+            }
             // Recents shows the bitmap its task was given, not the launcher icon,
             // so the chosen variant has to be handed over here — and handed over
             // again the moment a pick in Settings changes it.
@@ -416,8 +424,19 @@ class MainActivity : AppCompatActivity() {
             val iosOverscrollFactory = rememberIosOverscrollFactory()
             val performanceRefreshRate by AppSettings.performanceRefreshRate.collectAsStateWithLifecycle()
             val composeView = LocalView.current
-            LaunchedEffect(highPerformance, performanceRefreshRate, composeView) {
-                applyPerformanceMode(highPerformance, performanceRefreshRate, composeView)
+            // The high-refresh request is scoped to the player (Phase 5):
+            // static/list screens run at the display default with frame-rate
+            // power savings balanced, and the request stands only while
+            // Now Playing is up — the surface with continuous motion.
+            // BitChordApp reports sheet visibility; the sheet's own window
+            // gets the same request where it is composed.
+            var playerVisible by remember { mutableStateOf(false) }
+            LaunchedEffect(highPerformance, performanceRefreshRate, playerVisible, composeView) {
+                applyPerformanceMode(
+                    highPerformance && playerVisible,
+                    performanceRefreshRate,
+                    composeView,
+                )
             }
             // Hoisted above the theme because the dynamic palette is built from
             // the current track: the whole app changes colour with the cover,
@@ -550,6 +569,7 @@ class MainActivity : AppCompatActivity() {
                         appBackdrop = appBackdrop,
                         controller = controller,
                         player = player,
+                        onPlayerVisibilityChanged = { playerVisible = it },
                     )
                 }
                 }
@@ -642,6 +662,8 @@ private fun BitChordApp(
     controller: MediaController?,
     player: PlayerState,
     viewModel: MainViewModel = viewModel(),
+    /** Reports Now Playing sheet visibility for refresh-rate scoping. */
+    onPlayerVisibilityChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val updateState by AppUpdater.state.collectAsState()
@@ -674,6 +696,7 @@ private fun BitChordApp(
      * permanent pane.
      */
     var showNowPlaying by remember { mutableStateOf(false) }
+    LaunchedEffect(showNowPlaying) { onPlayerVisibilityChanged(showNowPlaying) }
     // Where the two ends of opening and closing the player meet: the mini
     // player's cover reports itself here, the sheet its offset, and the player
     // flies its artwork between them — see [PlayerDock].
@@ -4636,6 +4659,28 @@ private fun BitChordApp(
                 DisposableEffect(sheetWindow, reducePlayerMotion) {
                     if (!reducePlayerMotion) playerSheetMotion.attachWindow(sheetWindow)
                     onDispose { }
+                }
+                // The player is a dialog window of its own, so the activity
+                // window's refresh request never reached it. While the sheet
+                // is up it carries the high-performance request itself; the
+                // window is discarded on dismiss, so there is nothing to
+                // restore afterwards.
+                val sheetHighPerformance by AppSettings.highPerformanceMode.collectAsStateWithLifecycle()
+                val sheetRefreshRate by AppSettings.performanceRefreshRate.collectAsStateWithLifecycle()
+                val sheetView = LocalView.current
+                LaunchedEffect(sheetWindow, sheetHighPerformance, sheetRefreshRate) {
+                    val target = sheetWindow ?: return@LaunchedEffect
+                    val supported = sheetView.display
+                        .resolvePerformanceRefreshRate(sheetRefreshRate)
+                    target.attributes = target.attributes.apply {
+                        preferredRefreshRate =
+                            if (sheetHighPerformance) supported.toFloat() else 0f
+                    }
+                    if (android.os.Build.VERSION.SDK_INT >=
+                        android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM
+                    ) {
+                        target.setFrameRatePowerSavingsBalanced(!sheetHighPerformance)
+                    }
                 }
                 Box(
                     Modifier

@@ -372,6 +372,7 @@ fun SettingsScreen(
     var confirmImport by remember { mutableStateOf(false) }
     var confirmClearSongCache by remember { mutableStateOf(false) }
     var showPerformanceWarning by remember { mutableStateOf(false) }
+    var showBitPerfectWarning by remember { mutableStateOf(false) }
     var showPerformanceConfirmation by remember { mutableStateOf(false) }
     val backupScope = rememberCoroutineScope()
 
@@ -720,12 +721,20 @@ fun SettingsScreen(
                 SettingsSubRow(
                     title = "Bit-Perfect Mode",
                     checked = bitPerfectMode,
-                    onCheckedChange = AppSettings::setBitPerfectMode,
+                    // Enabling forces player volume to maximum (unity) so
+                    // samples are never scaled; confirm the hearing-safety
+                    // warning first. Turning off is immediate and restores
+                    // the DSP settings snapshot taken on enable.
+                    onCheckedChange = { enable ->
+                        if (enable) showBitPerfectWarning = true
+                        else AppSettings.setBitPerfectMode(false)
+                    },
                     badge = "Zero-DSP".takeIf { bitPerfectMode },
                     subtitle = if (bitPerfectMode) {
-                        "Bypassing all DSP for bit-transparent output"
+                        "Bypassing all DSP; volume locked at maximum — " +
+                            "control level on your DAC. DSP settings restore when turned off"
                     } else {
-                        "Automatically disables DSP and transitions"
+                        "Disables DSP and transitions; locks volume at maximum"
                     },
                 )
             }
@@ -2648,6 +2657,36 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showPerformanceConfirmation = false }) {
                     Text(stringResource(R.string.not_yet))
+                }
+            },
+        )
+    }
+
+    if (showBitPerfectWarning) {
+        AlertDialog(
+            onDismissRequest = { showBitPerfectWarning = false },
+            title = { Text("Enable Bit-Perfect Mode?") },
+            text = {
+                Text(
+                    "Player volume will be forced to maximum (unity) so samples are " +
+                        "never scaled. Your DAC or system hardware volume will control " +
+                        "the listening level — check it is turned down before confirming, " +
+                        "to avoid sudden loud playback and hearing damage.\n\n" +
+                        "DSP and transitions are disabled while this is on; your current " +
+                        "DSP settings are saved and restored when you turn it off.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showBitPerfectWarning = false
+                    AppSettings.setBitPerfectMode(true)
+                }) {
+                    Text("Enable")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBitPerfectWarning = false }) {
+                    Text(stringResource(R.string.cancel))
                 }
             },
         )

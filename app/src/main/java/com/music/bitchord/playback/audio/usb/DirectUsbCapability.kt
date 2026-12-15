@@ -18,8 +18,10 @@ package com.music.bitchord.playback.audio.usb
  * Result of a dynamic runtime probe of USB audio devices connected to the system.
  */
 data class DirectUsbProbeResult(
-    /** Whether direct USB audio streaming is currently viable on the active hardware. */
-    val isViable: Boolean,
+    /** Whether the device is a candidate for direct USB streaming (UAC2 + permission).
+     * Candidate only: no userspace writer exists yet, so this never means
+     * audio is actually bypassing AudioTrack. */
+    val isDirectUsbCandidate: Boolean,
     /** USB product name, or null if no USB device is present. */
     val productName: String?,
     /** USB Vendor ID (VID). */
@@ -42,13 +44,13 @@ data class DirectUsbProbeResult(
     val supportedBitDepths: List<Int> = emptyList(),
     /** Maximum sample rate supported by the endpoint packet budget. */
     val maxCalculatedSampleRate: Int = 0,
-    /** Authoritative diagnosis explaining why direct USB is unavailable or fallback occurred. */
+    /** Diagnosis of the probe outcome (candidate or why not). */
     val diagnosticReason: String,
 ) {
     companion object {
         fun notPresent(reason: String = "No USB audio device connected"): DirectUsbProbeResult =
             DirectUsbProbeResult(
-                isViable = false,
+                isDirectUsbCandidate = false,
                 productName = null,
                 diagnosticReason = reason,
             )

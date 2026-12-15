@@ -103,7 +103,7 @@ class OutputNegotiatorTest {
     @Test
     fun usbPcm16DacProvidesAuthoritativeDiagnosticFallbackReason() {
         val portronicsProbe = DirectUsbProbeResult(
-            isViable = false,
+            isDirectUsbCandidate = false,
             productName = "Portronics iKonnect C Pro",
             vendorId = 0x001F,
             productId = 0x0B21,
@@ -134,15 +134,15 @@ class OutputNegotiatorTest {
 
         assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
         assertEquals(PcmEncoding.PCM_16BIT, result.output.encoding)
-        assertEquals(FallbackReason.DIRECT_USB_UNAVAILABLE, result.output.fallbackReason)
+        assertEquals(FallbackReason.ROUTE_LIMITATION, result.output.fallbackReason)
         assertEquals(portronicsProbe.diagnosticReason, result.output.fallbackDetail)
         assertFalse(result.isSampleRatePreserved)
     }
 
     @Test
-    fun viableDirectUsbUsesDirectUsbTransportAndFloatEncoding() {
+    fun directUsbCandidateStillUsesAudioTrackTransport() {
         val uac2Probe = DirectUsbProbeResult(
-            isViable = true,
+            isDirectUsbCandidate = true,
             productName = "HiFi UAC2 DAC",
             vendorId = 0x1234,
             productId = 0x5678,
@@ -154,7 +154,7 @@ class OutputNegotiatorTest {
             isInterfaceClaimed = true,
             supportedBitDepths = listOf(16, 24, 32),
             maxCalculatedSampleRate = 192000,
-            diagnosticReason = "UAC2 device ready for direct userspace transfer",
+            diagnosticReason = "UAC2 direct-streaming candidate; no userspace writer is active",
         )
 
         val result = OutputNegotiator.negotiate(
@@ -170,9 +170,12 @@ class OutputNegotiatorTest {
             directUsbProbe = uac2Probe,
         )
 
-        assertEquals(TransportType.DIRECT_USB, result.output.transport)
-        assertEquals(PcmEncoding.PCM_FLOAT, result.output.encoding)
-        assertEquals(FallbackReason.NONE, result.output.fallbackReason)
+        // Candidate probe only: no userspace writer exists, so the actual
+        // transport remains AudioTrack and encoding follows advertised caps.
+        assertTrue(result.route.isDirectUsbCandidate)
+        assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
+        assertEquals(PcmEncoding.PCM_16BIT, result.output.encoding)
+        assertEquals(FallbackReason.ROUTE_LIMITATION, result.output.fallbackReason)
     }
 
     @Test
@@ -199,11 +202,11 @@ class OutputNegotiatorTest {
             directSupport = directSupport,
         )
 
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, result.output.transport)
+        assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
         assertEquals(PcmEncoding.PCM_FLOAT, result.output.encoding)
-        assertTrue(result.output.isDirect)
+        assertTrue(result.output.isDirectCapable)
         assertEquals(FallbackReason.NONE, result.output.fallbackReason)
-        assertTrue(result.isSampleRatePreserved)
+        assertFalse(result.isSampleRatePreserved)
     }
 
     @Test
@@ -230,11 +233,11 @@ class OutputNegotiatorTest {
             directSupport = directSupport,
         )
 
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, result.output.transport)
+        assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
         assertEquals(PcmEncoding.PCM_24BIT_PACKED, result.output.encoding)
-        assertTrue(result.output.isDirect)
+        assertTrue(result.output.isDirectCapable)
         assertEquals(FallbackReason.ROUTE_LIMITATION, result.output.fallbackReason)
-        assertTrue(result.isSampleRatePreserved)
+        assertFalse(result.isSampleRatePreserved)
     }
 
     @Test
@@ -354,6 +357,56 @@ class OutputNegotiatorTest {
         )
         assertEquals("Float32", floatResult.dsp.format)
         assertEquals(PcmEncoding.PCM_FLOAT, floatResult.output.encoding)
+    }
+
+
+    @Test
+    fun advertisedFloatBeatsDirectPcm16ForHighResSource() {
+        val result = OutputNegotiator.negotiate(
+            source = flac96kHz24BitSource,
+            decoderName = "c2.android.flac.decoder",
+            sampleRateHz = 96000,
+            channelCount = 2,
+            routeKind = AudioRouting.Kind.USB,
+            deviceName = "Float-advertising DAC",
+            advertisedEncodings = listOf(AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_FLOAT),
+            advertisedSampleRates = listOf(96000),
+            requestedMode = OutputPcmMode.FLOAT_32,
+            directSupport = DirectAudioProbe.DirectSupport(
+                isDirectSupported = true,
+                isOffloadSupported = false,
+                supportsFloat = false,
+                supportsPcm24 = false,
+                supportsPcm16 = true,
+                description = "Direct PCM supported: 16-bit @ 96000 Hz",
+            ),
+        )
+
+        // A direct-16 profile must not truncate a 24-bit source when the
+        // route advertises Float32.
+        assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
+        assertEquals(PcmEncoding.PCM_FLOAT, result.output.encoding)
+        assertFalse(result.output.isDirectCapable)
+        assertEquals(FallbackReason.NONE, result.output.fallbackReason)
+    }
+
+    @Test
+    fun losslessPreferenceSelectsAdvertisedFloat() {
+        val result = OutputNegotiator.negotiate(
+            source = flac96kHz24BitSource,
+            decoderName = "c2.android.flac.decoder",
+            sampleRateHz = 96000,
+            channelCount = 2,
+            routeKind = AudioRouting.Kind.USB,
+            deviceName = "Float-advertising DAC",
+            advertisedEncodings = listOf(AudioFormat.ENCODING_PCM_16BIT, AudioFormat.ENCODING_PCM_FLOAT),
+            advertisedSampleRates = listOf(96000),
+            requestedMode = OutputPcmMode.PCM_16,
+            isLosslessPreferred = true,
+        )
+
+        assertEquals(TransportType.AUDIO_TRACK, result.output.transport)
+        assertEquals(PcmEncoding.PCM_FLOAT, result.output.encoding)
     }
 
     @Test

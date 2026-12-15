@@ -5,7 +5,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Tells Wi-Fi from mobile data, so the matching quality ceiling applies. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- ExoPlayer's wake mode (WAKE_MODE_LOCAL/NETWORK) holds its own CPU/Wi-Fi
+         locks while playing; the app itself takes no manual WakeLock. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Required by AudioManager.setPreferredMixerAttributes (API 34+ USB
+         bit-perfect mixer pinning). Normal/install-time permission. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Saving a track to Music outlives the screen it was asked from. -->

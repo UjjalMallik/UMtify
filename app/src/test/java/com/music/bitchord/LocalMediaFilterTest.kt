@@ -48,11 +48,27 @@ class LocalMediaFilterTest {
     }
 
     @Test
-    fun keepsAudioOnlyMp4AndDsd() {
-        for (name in listOf("Song.mp4", "Song.dsf", "Song.dff")) {
+    fun keepsAudioOnlyMp4() {
+        for (name in listOf("Song.mp4")) {
             assertTrue(
                 name,
                 LocalMediaRepository.isEligibleLocalMusic(
+                    durationMs = 180_000,
+                    displayName = name,
+                    path = "/storage/emulated/0/Music/$name",
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun excludesDsdWithoutDecoder() {
+        // No DSD decoder is installed (Phase 4 audit cleanup), so dsf/dff
+        // files must not be listed as playable local music.
+        for (name in listOf("Song.dsf", "Song.dff")) {
+            assertTrue(
+                name,
+                !LocalMediaRepository.isEligibleLocalMusic(
                     durationMs = 180_000,
                     displayName = name,
                     path = "/storage/emulated/0/Music/$name",

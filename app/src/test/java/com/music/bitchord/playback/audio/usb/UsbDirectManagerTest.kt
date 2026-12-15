@@ -44,48 +44,49 @@ class UsbDirectManagerTest {
 
     @Test
     fun portronicsDacWithoutPermissionReportsAccurateAlsaFallback() {
-        val (isViable, reason) = UsbDirectManager.evaluateViability(
+        val (isDirectUsbCandidate, reason) = UsbDirectManager.evaluateDirectUsbCandidate(
             productName = "Portronics iKonnect C Pro",
             uacVersion = 1,
             maxPacketSize = 384,
             hasPermission = false,
         )
 
-        assertFalse(isViable)
+        assertFalse(isDirectUsbCandidate)
         assertTrue(reason.contains("requires USB host permission for 'Portronics iKonnect C Pro'"))
         assertTrue(reason.contains("managed by Android ALSA driver"))
     }
 
     @Test
     fun uac1DeviceWithPermissionReportsKernelDriverOwnership() {
-        val (isViable, reason) = UsbDirectManager.evaluateViability(
+        val (isDirectUsbCandidate, reason) = UsbDirectManager.evaluateDirectUsbCandidate(
             productName = "Portronics iKonnect C Pro",
             uacVersion = 1,
             maxPacketSize = 384,
             hasPermission = true,
         )
 
-        assertFalse(isViable)
+        assertFalse(isDirectUsbCandidate)
         assertTrue(reason.contains("UAC1 device (max packet 384 bytes) currently owned by kernel snd-usb-audio driver"))
     }
 
     @Test
-    fun uac2DeviceWithPermissionIsViableForDirectUserspaceTransfer() {
-        val (isViable, reason) = UsbDirectManager.evaluateViability(
+    fun uac2DeviceWithPermissionIsDirectUsbCandidateOnly() {
+        val (isDirectUsbCandidate, reason) = UsbDirectManager.evaluateDirectUsbCandidate(
             productName = "HiFi UAC2 DAC",
             uacVersion = 2,
             maxPacketSize = 1024,
             hasPermission = true,
         )
 
-        assertTrue(isViable)
-        assertTrue(reason.contains("UAC2 device ready for direct userspace transfer"))
+        assertTrue(isDirectUsbCandidate)
+        assertTrue(reason.contains("direct-streaming candidate"))
+        assertTrue(reason.contains("no userspace writer is active"))
     }
 
     @Test
     fun notPresentProbeResultProducesCleanDiagnostic() {
         val result = DirectUsbProbeResult.notPresent("No USB audio device connected")
-        assertFalse(result.isViable)
+        assertFalse(result.isDirectUsbCandidate)
         assertEquals("No USB audio device connected", result.diagnosticReason)
     }
 }

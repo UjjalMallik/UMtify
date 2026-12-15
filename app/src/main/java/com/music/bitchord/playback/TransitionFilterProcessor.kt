@@ -120,6 +120,14 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
         get() = targetLowPassHz < OPEN_HZ || targetHighPassHz > OFF_HZ ||
             currentLowPassHz < OPEN_HZ - SETTLED_HZ || currentHighPassHz > OFF_HZ + SETTLED_HZ
 
+    /** True while the echo-out delay is engaged (dry + wet can sum past full scale). */
+    val isEchoActive: Boolean
+        get() = echoEngaged
+
+    /** True while filtering or echoing — either can raise peaks, so the limiter engages. */
+    val isShapingActive: Boolean
+        get() = isFiltering || echoEngaged
+
     /**
      * Engages the echo out, or moves it: [delaySeconds] between repeats, [send]
      * how much of the signal is fed into the delay, [dry] how much of it is
@@ -183,11 +191,14 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
      * Processes interleaved Float32 audio samples in [block] in-place.
      * Preserves dynamic headroom without clamping to [-1.0f, +1.0f].
      */
-    fun process(block: AudioBlock) {
+    /** @return true if filtering or echo actually shaped the block. */
+    fun process(block: AudioBlock): Boolean {
         val frameCount = block.frameCount
-        if (frameCount == 0 || channelCount < 1 || sampleRate <= 0) return
+        if (frameCount == 0 || channelCount < 1 || sampleRate <= 0) return false
+        val wasFiltering = isFiltering
         filter(block, frameCount)
         if (echoEngaged) echo(block, frameCount)
+        return wasFiltering || echoEngaged
     }
 
     private fun filter(block: AudioBlock, frameCount: Int) {

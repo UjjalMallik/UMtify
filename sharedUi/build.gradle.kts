@@ -37,6 +37,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+// Shared models carry no Compose dependency, so their stability is
+// declared here instead of with @Immutable — see the file for the promise
+// each entry makes (Phase 5).
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+}
+
 kotlin {
     androidTarget {
         compilerOptions {

@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -219,18 +220,27 @@ class PartySync(
                     reconcile()
                 }
         }
+        // The periodic tick exists only inside a party. collectLatest parks
+        // it entirely while not in one (no 700 ms wakeups for a feature that
+        // is off) and restarts it the moment a party is joined.
         jobs += scope.launch {
-            while (true) {
-                delay(TICK_MS)
-                // The screen is the only thing that opens this socket otherwise,
-                // and a party outlives the screen. A process restarted by the
-                // system into a party it is still a member of has the membership
-                // but no connection, and would sit silently out of step; this is
-                // what puts it back. Idempotent — it returns immediately when a
-                // socket is already up, or when there is no party.
-                if (ListenTogether.state.value.inParty) ListenTogether.ensureConnected()
-                reconcile()
-            }
+            ListenTogether.state
+                .map { it.inParty }
+                .distinctUntilChanged()
+                .collectLatest { inParty ->
+                    if (!inParty) return@collectLatest
+                    while (true) {
+                        delay(TICK_MS)
+                        // The screen is the only thing that opens this socket otherwise,
+                        // and a party outlives the screen. A process restarted by the
+                        // system into a party it is still a member of has the membership
+                        // but no connection, and would sit silently out of step; this is
+                        // what puts it back. Idempotent — it returns immediately when a
+                        // socket is already up.
+                        ListenTogether.ensureConnected()
+                        reconcile()
+                    }
+                }
         }
     }
 

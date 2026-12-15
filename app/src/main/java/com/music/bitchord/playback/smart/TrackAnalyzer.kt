@@ -1,9 +1,9 @@
 /*
  * Modeled on Orchard's own TrackAnalyzer (https://github.com/SFG5453/Orchard).
- * Phase 1 was the DSP-only pass (native/analyzer/audio_analysis.cpp); Phase 2
- * adds the Beat This! ONNX model (see [BeatTracker]) and Phase 3 the
- * open-unmix vocal mask (see [VocalTracker]), both over the head and tail of
- * the track, which is the only part a transition ever reads.
+ * The ML beat/vocal models this once fed were never reachable (their native
+ * front end was never installed) and were removed in Phase 4 of the
+ * 2026-12-15 audio audit; [BeatTracker]/[VocalTracker] are no-op seams and
+ * Automix planning is heuristic-only.
  *
  * Copyright (C) 2026 Kushagra Singh
  *
@@ -61,32 +61,9 @@ import java.util.Locale
 @UnstableApi
 class TrackAnalyzer(private val context: Context, private val cache: AudioCache) {
 
-    private val tracker = BeatTracker(
-        modelPath = { unpackedAsset(BeatTracker.MODEL_ASSET) },
-        inferenceThreads = { AppSettings.automixPerformanceMode.value.inferenceThreads },
-    )
-    private val vocals = VocalTracker(
-        modelPath = { unpackedAsset(VocalTracker.MODEL_ASSET) },
-        inferenceThreads = { AppSettings.automixPerformanceMode.value.inferenceThreads },
-    )
-
-    /**
-     * A model's weights on disk, unpacked from assets the first time they are
-     * asked for.
-     *
-     * ONNX Runtime wants a file it can memory-map, and an asset inside the APK
-     * is not one. This used to live inside each tracker; it moved out when they
-     * became shared with the desktop build, which unpacks from the jar instead.
-     */
-    private fun unpackedAsset(name: String): String {
-        val file = java.io.File(context.filesDir, name)
-        if (!file.exists() || file.length() == 0L) {
-            context.assets.open(name).use { input ->
-                file.outputStream().use { output -> input.copyTo(output) }
-            }
-        }
-        return file.absolutePath
-    }
+    // No-op seams: no beat/vocal model is installed (see BeatTracker).
+    private val tracker = BeatTracker()
+    private val vocals = VocalTracker()
 
     /**
      * Whether analysis is switched off entirely right now.
@@ -95,7 +72,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * refuses to plan a transition while one is running, because every member
      * would start the next track at a moment their own copy of the audio
      * decided on. Measuring for a transition that cannot happen is then pure
-     * cost, and not a small one: a whole-track decode, two ONNX passes, and for
+     * cost, and not a small one: a whole-track decode and analysis passes, and for
      * an uncached track a megabyte fetched over the same connection the party's
      * own sync is sharing.
      *
@@ -450,10 +427,9 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 }
             } finally {
                 running.remove(trackId)
-                // The session holds the model's arena and a parsed ONNX graph in native heap for
-                // as long as it is open, which a backgrounded music player cannot justify between
-                // transitions. Released the moment nothing is in flight; reloading costs under a
-                // second against an analysis that already takes several.
+                // Released the moment nothing is in flight; the trackers are
+                // no-op seams today, but the lifecycle stays correct if a
+                // real analyzer is ever wired in.
                 if (running.isEmpty()) {
                     tracker.release()
                     vocals.release()
@@ -998,7 +974,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             return WholeTrack(empty(trackId, 0.0))
         }
 
-        // Pass 1 (Phase 1, DSP-only): the analyzer needs the whole track — the energy curve,
+        // Pass 1 (structural): the analyzer needs the whole track — the energy curve,
         // phrase structure and mix-out anchor all read the tail, not just a window of it — at its
         // own low sample rate, so this is a much smaller decode than a full-rate pass would be.
         //
@@ -1024,11 +1000,12 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         if (structural.decodedShort) return WholeTrack(null, decodedShort = true)
         val features = structural.features ?: return WholeTrack(empty(trackId, effectiveDuration))
 
-        // Pass 2 (Phases 2 and 3, models): the Beat This! grid and the open-unmix vocal mask, over
+        // Pass 2 (head/tail regions): beat grid and vocal mask evidence over
         // the head and tail only. A transition only ever reads the tail of the outgoing track and
         // the head of the incoming one, and a track is both of those at different moments, so the
-        // middle is never decoded for this. Both models read the same decoded region, so the
-        // stereo buffer is paid for once.
+        // middle is never decoded for this. Both passes read the same decoded region, so the
+        // stereo buffer is paid for once. (No model is installed today, so
+        // these regions currently contribute no grid/mask evidence.)
         val window = BeatTracker.WINDOW_SECONDS
         val tailStart = max(0.0, effectiveDuration - window)
         val head = region(openSource, 0.0, minOf(window, effectiveDuration), features)

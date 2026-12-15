@@ -2,14 +2,10 @@ package com.music.bitchord.playback.audio
 
 import com.music.bitchord.playback.AudioBeatTelemetry
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.exp
-import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
-import kotlin.math.tanh
 
 /**
  * Shared live state holder for [ClarityProcessor] so toggling the switch in
@@ -22,40 +18,9 @@ object StudioMasterClarityController {
 }
 
 /**
- * Lock-free sample-accurate raised-cosine fade envelope applied at the very end
- * of [ClarityProcessor] (even when Studio Master Clarity is OFF) for glitch-free,
- * pop-free pause and resume from widgets, notifications, and UI.
- */
-object PlaybackFadeController {
-    @Volatile
-    var targetGain: Float = 1f
-
-    @Volatile
-    var fadeDurationSamples: Int = 4_800
-
-    @Volatile
-    var resetToZero: Boolean = false
-
-    fun fadeOut(durationMs: Int = 240, sampleRateHz: Int = 48_000) {
-        fadeDurationSamples = ((sampleRateHz * durationMs) / 1000).coerceAtLeast(1)
-        targetGain = 0f
-    }
-
-    fun fadeIn(durationMs: Int = 100, sampleRateHz: Int = 48_000) {
-        fadeDurationSamples = ((sampleRateHz * durationMs) / 1000).coerceAtLeast(1)
-        targetGain = 1f
-    }
-
-    fun startFromZeroAndFadeIn(durationMs: Int = 90, sampleRateHz: Int = 48_000) {
-        resetToZero = true
-        fadeDurationSamples = ((sampleRateHz * durationMs) / 1000).coerceAtLeast(1)
-        targetGain = 1f
-    }
-}
-
-/**
- * Pure, zero-phase-smear, 64-bit internal precision DSP stage ("Studio Master
- * Clarity"), running inside the canonical Float32 [DspChain].
+ * Pure, 64-bit internal precision DSP stage ("Studio Master Clarity"),
+ * running inside the canonical Float32 [DspChain] *before* the final
+ * loudness/limiter stage.
  *
  * Unlike the old Media3 [androidx.media3.common.audio.BaseAudioProcessor], this
  * stage operates directly on [AudioBlock] Float32 samples. That matters because
@@ -64,27 +29,47 @@ object PlaybackFadeController {
  * linear-PCM track through [DspChain], so putting Clarity here makes the switch
  * audible on every route with no engine rebuild.
  *
- * Signal chain (when enabled — strictly matched L/R channels, zero Mid/Side
- * phase shift):
+ * Signal chain (when enabled — strictly matched channels, no Mid/Side):
  *  1. 26 Hz 12 dB/oct high-pass (Q = 0.707) — tightens subsonic rumble.
  *  2. 210 Hz bell cut (-1.8 dB, Q = 1.1) — removes boominess and low-mid mud.
  *  3. 235 Hz bell cut (-2.2 dB, Q = 1.2) — clears boxy veil.
  *  4. 3.2 kHz bell lift (+2.2 dB, Q = 1.0) — vocal & instrument presence.
  *  5. 6.5 kHz bell lift (+1.9 dB, Q = 1.0) — crisp micro-detail.
- *  6. 9.5 kHz high-shelf (+2.0 dB, Q = 0.7) — open studio air, tapering into
- *     the 3.5–14 kHz clarity band.
- *  7. +2.2 dB makeup and a stereo-linked transparent peak protector that only
- *     acts above 0.91 (0.25 ms attack, 85 ms release, 0.985 ceiling, gentle
- *     tanh safety clamp) — no pumping, no volume drop.
+ *  6. 9.5 kHz high-shelf (+2.0 dB, Q = 0.7) — open studio air.
+ *  7. -1.0 dB trim (see [MAKEUP_GAIN]).
  *
- * When disabled and the crossfade has settled, samples are left untouched
- * (0.0 dB bit-transparent bypass). The fade envelope still runs, which is what
- * keeps pause/resume click-free while Clarity is off.
+ * ## Gain staging (Phase 3, audit H1)
+ *
+ * This stage used to sit *after* the limiter with +2.2 dB of make-up
+ * (misnamed `HEADROOM_GAIN`) and its own tanh peak protector. On loud
+ * masters that meant near-constant ~3 dB of gain reduction plus soft
+ * clipping — an always-on compressor — and it re-raised both sides of a
+ * crossfade toward its ceiling after the blend trim had taken headroom
+ * off, so the summed blend could peak around 1.37 in the OS mixer.
+ *
+ * Now Clarity is a plain tone stage ahead of the single final limiter in
+ * [com.music.bitchord.playback.LoudnessProcessor] (-1 dBTP ceiling), and
+ * the make-up is a -1.0 dB trim. Measured on a loud, dense master
+ * (peak 0.99, RMS ~0.47): the boosts alone raise RMS by ~0.65 dB and
+ * peaks to ~1.21, so with the trim peaks reach ~1.01 and the limiter
+ * only catches high-frequency overs the presence/air boosts create
+ * (mean gain reduction ~1 dB on that worst-case signal, far less on
+ * typical crest factors) instead of sitting in the old ~3 dB constant
+ * reduction plus tanh shaping. The cost is ~0.9 dB of level against
+ * bypass on such masters; the relative voicing curve is unchanged.
+ * There is deliberately no limiter or soft clipper here any more; peaks
+ * above the ceiling are the final stage's job, once, with lookahead.
+ *
+ * When disabled and the wet/dry crossfade has settled, samples are left
+ * untouched (bit-transparent bypass). Pause/resume fades are not here
+ * any more either — they live in the per-player [FadeGainProcessor].
  */
 class ClarityProcessor : FloatAudioProcessor {
 
     private var sampleRateHz: Int = 48_000
     private var channelCount: Int = 2
+    private var configuredRate: Int = 0
+    private var configuredChannels: Int = 0
 
     private var hpf: Array<Biquad> = emptyArray()
     private var antiBoom: Array<Biquad> = emptyArray()
@@ -97,113 +82,73 @@ class ClarityProcessor : FloatAudioProcessor {
     private var wetMix: Float = if (StudioMasterClarityController.enabled) 1f else 0f
     private var wetStep: Float = 0.001f
 
-    // Stereo-linked transparent peak protector state.
-    private var limiterEnv: Double = 0.0
-    private var attackCoeff: Double = 0.0
-    private var releaseCoeff: Double = 0.0
-
-    // Raised-cosine playback fade envelope state.
-    private var currentFadeGain: Double = 1.0
-    private var fadeProgress: Double = 1.0
-    private var fadeStartGain: Double = 1.0
-    private var lastTargetGain: Float = 1f
+    /** True while Clarity is on or still crossfading out — drives limiter engagement. */
+    val isActive: Boolean
+        get() = StudioMasterClarityController.enabled || wetMix > 0f
 
     override fun configure(sampleRate: Int, channelCount: Int) {
-        sampleRateHz = sampleRate.coerceAtLeast(8_000)
-        this.channelCount = channelCount.coerceAtLeast(1)
-        wetStep = 1f / (sampleRateHz * 0.025f).coerceAtLeast(1f)
+        val rate = sampleRate.coerceAtLeast(8_000)
+        val channels = channelCount.coerceAtLeast(1)
+        wetStep = 1f / (rate * 0.025f).coerceAtLeast(1f)
+        // Same format as last time: keep the filters and their state.
+        // Rebuilding on every configure zeroed the biquads and clicked on
+        // route changes that did not actually change the format.
+        if (rate == configuredRate && channels == configuredChannels && hpf.isNotEmpty()) {
+            sampleRateHz = rate
+            this.channelCount = channels
+            return
+        }
+        sampleRateHz = rate
+        this.channelCount = channels
+        configuredRate = rate
+        configuredChannels = channels
         rebuildFilters()
     }
 
     override fun process(block: AudioBlock) {
+        processFloat(block)
+    }
+
+    /** @return true if the block was actually tone-shaped (wet mix above zero). */
+    fun processFloat(block: AudioBlock): Boolean {
         val frames = block.frameCount
-        if (frames == 0 || channelCount <= 0) return
+        if (frames == 0 || channelCount <= 0 || hpf.isEmpty()) return false
         val samples = block.samples
+        val channels = minOf(channelCount, block.channelCount)
         val liveEnabled = StudioMasterClarityController.enabled
         val targetMix = if (liveEnabled) 1f else 0f
 
-        // Bit-transparent 0.0 dB bypass when disabled, the tone crossfade has
-        // settled, and the fade envelope is fully open. The beat tap still runs
-        // so fluid motion does not freeze when Clarity is off.
-        if (!liveEnabled && wetMix <= 0f && currentFadeGain >= 0.9999 &&
-            PlaybackFadeController.targetGain >= 0.9999f && !PlaybackFadeController.resetToZero
-        ) {
+        // Bit-transparent bypass when disabled and the tone crossfade has
+        // settled. The beat tap still runs so fluid motion does not freeze
+        // when Clarity is off.
+        if (!liveEnabled && wetMix <= 0f) {
             wetMix = 0f
-            currentFadeGain = 1.0
             tapTelemetryOnly(block)
-            return
+            return false
         }
 
         val tapBeat = AudioBeatTelemetry.isListening
+        var modified = false
         var index = 0
         for (frame in 0 until frames) {
             wetMix = stepMix(wetMix, targetMix)
-            val fadeGain = stepFadeGain()
             val mix = wetMix.toDouble()
-            if (channelCount == 2) {
-                val dryL = samples[index].toDouble()
-                val dryR = samples[index + 1].toDouble()
-                if (tapBeat && (frame and 7) == 0) {
-                    AudioBeatTelemetry.feedSample(0.5 * (dryL + dryR))
-                }
-                if (mix <= 0.0) {
-                    samples[index] = (dryL * fadeGain).toFloat()
-                    samples[index + 1] = (dryR * fadeGain).toFloat()
-                } else {
-                    val wetL = processChannelSample(dryL, 0) * HEADROOM_GAIN
-                    val wetR = processChannelSample(dryR, 1) * HEADROOM_GAIN
-
-                    // Stereo-linked transparent peak protector, so a loud
-                    // transient in one channel ducks both rather than shifting
-                    // the stereo image.
-                    val peak = max(abs(wetL), abs(wetR))
-                    val coeff = if (peak > limiterEnv) attackCoeff else releaseCoeff
-                    limiterEnv += coeff * (peak - limiterEnv)
-
-                    var gain = 1.0
-                    if (limiterEnv > LIMITER_THRESHOLD) {
-                        gain = LIMITER_THRESHOLD / limiterEnv
-                    }
-                    val postPeak = peak * gain
-                    if (postPeak > LIMITER_CEILING) {
-                        gain *= LIMITER_CEILING / postPeak
-                    }
-
-                    val finalL = softClip(wetL * gain)
-                    val finalR = softClip(wetR * gain)
-                    samples[index] = ((dryL + (finalL - dryL) * mix) * fadeGain).toFloat()
-                    samples[index + 1] = ((dryR + (finalR - dryR) * mix) * fadeGain).toFloat()
-                }
-            } else {
-                for (ch in 0 until channelCount) {
+            if (tapBeat && (frame and 7) == 0) {
+                var mono = 0.0
+                for (ch in 0 until channels) mono += samples[index + ch].toDouble()
+                AudioBeatTelemetry.feedSample(mono / channels)
+            }
+            if (mix > 0.0) {
+                modified = true
+                for (ch in 0 until channels) {
                     val dry = samples[index + ch].toDouble()
-                    if (tapBeat && ch == 0 && (frame and 7) == 0) {
-                        AudioBeatTelemetry.feedSample(dry)
-                    }
-                    if (mix <= 0.0) {
-                        samples[index + ch] = (dry * fadeGain).toFloat()
-                        continue
-                    }
-                    val wet = processChannelSample(dry, ch) * HEADROOM_GAIN
-                    val peak = abs(wet)
-                    val coeff = if (peak > limiterEnv) attackCoeff else releaseCoeff
-                    limiterEnv += coeff * (peak - limiterEnv)
-
-                    var gain = 1.0
-                    if (limiterEnv > LIMITER_THRESHOLD) {
-                        gain = LIMITER_THRESHOLD / limiterEnv
-                    }
-                    val postPeak = peak * gain
-                    if (postPeak > LIMITER_CEILING) {
-                        gain *= LIMITER_CEILING / postPeak
-                    }
-
-                    val finalSample = softClip(wet * gain)
-                    samples[index + ch] = ((dry + (finalSample - dry) * mix) * fadeGain).toFloat()
+                    val wet = processChannelSample(dry, ch) * MAKEUP_GAIN
+                    samples[index + ch] = (dry + (wet - dry) * mix).toFloat()
                 }
             }
-            index += channelCount
+            index += block.channelCount
         }
+        return modified
     }
 
     /**
@@ -213,11 +158,11 @@ class ClarityProcessor : FloatAudioProcessor {
     fun tapTelemetryOnly(block: AudioBlock) {
         if (!AudioBeatTelemetry.isListening) return
         val frames = block.frameCount
-        if (frames == 0 || channelCount <= 0) return
+        if (frames == 0 || block.channelCount <= 0) return
         val samples = block.samples
-        val stride = channelCount shl 3
+        val stride = block.channelCount shl 3
         var index = 0
-        val sampleCount = frames * channelCount
+        val sampleCount = frames * block.channelCount
         while (index < sampleCount) {
             AudioBeatTelemetry.feedSample(samples[index].toDouble())
             index += stride
@@ -233,32 +178,6 @@ class ClarityProcessor : FloatAudioProcessor {
         }
     }
 
-    private fun stepFadeGain(): Double {
-        if (PlaybackFadeController.resetToZero) {
-            PlaybackFadeController.resetToZero = false
-            currentFadeGain = 0.0
-            fadeStartGain = 0.0
-            fadeProgress = 0.0
-            lastTargetGain = PlaybackFadeController.targetGain
-        }
-        val target = PlaybackFadeController.targetGain
-        if (target != lastTargetGain) {
-            lastTargetGain = target
-            fadeStartGain = currentFadeGain
-            fadeProgress = 0.0
-        }
-        val targetD = target.toDouble()
-        if (fadeProgress < 1.0) {
-            val step = 1.0 / PlaybackFadeController.fadeDurationSamples.coerceAtLeast(1)
-            fadeProgress = (fadeProgress + step).coerceAtMost(1.0)
-            val sCurve = 0.5 - 0.5 * cos(PI * fadeProgress)
-            currentFadeGain = fadeStartGain + (targetD - fadeStartGain) * sCurve
-        } else {
-            currentFadeGain = targetD
-        }
-        return currentFadeGain
-    }
-
     private fun processChannelSample(sample: Double, ch: Int): Double {
         var s = hpf[ch].process(sample)
         s = antiBoom[ch].process(s)
@@ -269,30 +188,20 @@ class ClarityProcessor : FloatAudioProcessor {
         return s
     }
 
-    /**
-     * Smoothly approaches [LIMITER_CEILING] (−0.3 dBFS) so peaks never hard-clip.
-     */
-    private fun softClip(x: Double): Double {
-        val ax = abs(x)
-        if (ax <= LIMITER_THRESHOLD) return x
-        val sign = if (x >= 0.0) 1.0 else -1.0
-        val headroom = LIMITER_CEILING - LIMITER_THRESHOLD
-        val excess = ax - LIMITER_THRESHOLD
-        return sign * (LIMITER_THRESHOLD + headroom * tanh(excess / headroom))
-    }
-
     private fun rebuildFilters() {
         val sr = sampleRateHz.toDouble()
-        hpf = Array(channelCount) { Biquad().apply { setHighPass(sr, 26.0, 0.707) } }
-        antiBoom = Array(channelCount) { Biquad().apply { setPeaking(sr, 210.0, 1.1, -1.8) } }
-        deBox = Array(channelCount) { Biquad().apply { setPeaking(sr, 235.0, 1.2, -2.2) } }
-        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, 3_200.0, 1.0, 2.2) } }
-        detail = Array(channelCount) { Biquad().apply { setPeaking(sr, 6_500.0, 1.0, 1.9) } }
-        airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, 9_500.0, 0.7, 2.0) } }
-
-        attackCoeff = 1.0 - exp(-1.0 / (sr * 0.00025)) // 0.25 ms attack
-        releaseCoeff = 1.0 - exp(-1.0 / (sr * 0.085))  // 85 ms release
-        limiterEnv = 0.0
+        // Nyquist guard: at low sample rates (8/16 kHz voice-grade streams)
+        // the presence/detail/air corners would sit at or above Nyquist,
+        // where the RBJ formulas degenerate. Cap every corner at 0.45*sr,
+        // the same fraction the equaliser uses.
+        val cap = 0.45 * sr
+        fun corner(hz: Double): Double = hz.coerceAtMost(cap)
+        hpf = Array(channelCount) { Biquad().apply { setHighPass(sr, corner(26.0), 0.707) } }
+        antiBoom = Array(channelCount) { Biquad().apply { setPeaking(sr, corner(210.0), 1.1, -1.8) } }
+        deBox = Array(channelCount) { Biquad().apply { setPeaking(sr, corner(235.0), 1.2, -2.2) } }
+        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, corner(3_200.0), 1.0, 2.2) } }
+        detail = Array(channelCount) { Biquad().apply { setPeaking(sr, corner(6_500.0), 1.0, 1.9) } }
+        airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, corner(9_500.0), 0.7, 2.0) } }
     }
 
     @Suppress("DEPRECATION")
@@ -303,7 +212,6 @@ class ClarityProcessor : FloatAudioProcessor {
         for (f in presence) f.reset()
         for (f in detail) f.reset()
         for (f in airShelf) f.reset()
-        limiterEnv = 0.0
         wetMix = if (StudioMasterClarityController.enabled) 1f else 0f
     }
 
@@ -314,11 +222,8 @@ class ClarityProcessor : FloatAudioProcessor {
         presence = emptyArray()
         detail = emptyArray()
         airShelf = emptyArray()
-        limiterEnv = 0.0
-        currentFadeGain = 1.0
-        fadeProgress = 1.0
-        fadeStartGain = 1.0
-        lastTargetGain = 1f
+        configuredRate = 0
+        configuredChannels = 0
     }
 
     private class Biquad {
@@ -383,9 +288,8 @@ class ClarityProcessor : FloatAudioProcessor {
         }
     }
 
-    private companion object {
-        val HEADROOM_GAIN = 10.0.pow(2.2 / 20.0)
-        const val LIMITER_THRESHOLD = 0.91
-        const val LIMITER_CEILING = 0.9660509
+    companion object {
+        /** -1.0 dB trim; see the gain-staging note above. Was +2.2 dB make-up. */
+        val MAKEUP_GAIN: Double = 10.0.pow(-1.0 / 20.0)
     }
 }

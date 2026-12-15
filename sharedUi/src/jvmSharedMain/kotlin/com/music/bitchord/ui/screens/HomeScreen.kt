@@ -321,15 +321,30 @@ fun HomeScreen(
     onInstantMixClick: (() -> Unit)? = null,
 ) {
     val recentsViewType by AppUi.host.homeRecentsViewType.collectAsStateWithLifecycle()
-    if (state is UiState.Success && state.data.isNotEmpty()) {
-        cachedHomeShelves = state.data
+    // Written from an effect, not during composition: the top-level cache
+    // outlives this composition (tab switches), but mutating it mid-compose
+    // made the value a function of composition order.
+    LaunchedEffect(state) {
+        if (state is UiState.Success && state.data.isNotEmpty()) {
+            cachedHomeShelves = state.data
+        }
     }
     val displayShelves = (state as? UiState.Success)?.data ?: cachedHomeShelves
+    // Shelf ordering is a pure function of the shelves; remember it instead
+    // of recomputing inside the lazy-list builder on every recomposition.
+    // (The time-of-day pick inside can go stale across an hour boundary if
+    // the shelf list itself never changes; a refresh replaces the list.)
+    val orderedShelves = remember(displayShelves, showTimeOfDayMixes) {
+        displayShelves?.let { orderHomeShelvesStrictly(it, showTimeOfDayMixes) }
+    }
     val validCategorySongs = remember(categorySongs, selectedCategory) {
         categorySongs.filter {
             SongContentFilter.isAllowed(it) &&
                 (selectedCategory != HomeMusicCategory.PODCASTS || PodcastContentFilter.isPodcastSong(it))
         }
+    }
+    val categorySongKeys = remember(validCategorySongs, selectedCategory) {
+        stableOccurrenceKeys(validCategorySongs) { "cat-${selectedCategory.id}-${it.videoId}" }
     }
 
     var visible by remember { mutableStateOf(cachedHomeShelves != null) }
@@ -443,7 +458,7 @@ fun HomeScreen(
                 } else {
                     itemsIndexed(
                         items = validCategorySongs,
-                        key = { index, song -> "cat-${selectedCategory.id}-${song.videoId}-$index" },
+                        key = { index, _ -> categorySongKeys[index] },
                         contentType = { _, _ -> "category-song" },
                     ) { index, song ->
                         HomeCategorySongRow(
@@ -459,7 +474,7 @@ fun HomeScreen(
                 when {
                     displayShelves != null && displayShelves.isNotEmpty() -> {
                         itemsIndexedShelves(
-                            shelves = displayShelves,
+                            shelves = orderedShelves.orEmpty(),
                             onItemClick = onItemClick,
                             onItemLongPress = onItemLongPress,
                             currentSong = currentSong,
@@ -490,7 +505,7 @@ fun HomeScreen(
                     }
                     state is UiState.Success -> {
                         itemsIndexedShelves(
-                            shelves = state.data,
+                            shelves = orderedShelves.orEmpty(),
                             onItemClick = onItemClick,
                             onItemLongPress = onItemLongPress,
                             currentSong = currentSong,
@@ -532,15 +547,34 @@ fun HomeScreen(
 }
 
 /**
- * A key for one card inside a shelf's own row.
+ * Stable lazy-list keys for [items]: the item's own id, suffixed with its
+ * occurrence index ONLY when that id repeats in the list.
  *
- * The id is what survives a refresh — a track that is still the same track keeps
- * its scroll position and its already-decoded thumbnail — and the position is
- * what keeps a repeated single out of a duplicate-key crash, because a home feed
- * can and does show one video twice in the same carousel.
+ * The id is what survives a refresh — a track that is still the same track
+ * keeps its scroll position and its already-decoded thumbnail. The old keys
+ * prefixed every item with its position, which prevented duplicate-key
+ * crashes (a home feed can show one video twice in a carousel) at the cost
+ * of defeating identity for every card whenever the list shifted. Occurrence
+ * suffixes keep duplicates distinct while unique items key purely by id.
  */
-private fun shelfCardKey(position: Int, item: ShelfItem): String =
-    "$position-${item.videoId ?: item.browseId ?: item.title}"
+internal fun <T> stableOccurrenceKeys(items: List<T>, idOf: (T) -> String): List<String> {
+    val totals = HashMap<String, Int>()
+    items.forEach { val id = idOf(it); totals[id] = (totals[id] ?: 0) + 1 }
+    val seen = HashMap<String, Int>()
+    return items.map { item ->
+        val id = idOf(item)
+        if ((totals[id] ?: 0) <= 1) {
+            id
+        } else {
+            val occurrence = seen[id] ?: 0
+            seen[id] = occurrence + 1
+            "$id#$occurrence"
+        }
+    }
+}
+
+private fun shelfItemId(item: ShelfItem): String =
+    item.videoId ?: item.browseId ?: item.title
 
 /**
  * Recents mirrors the artist page's top-tracks pager. Any other lead shelf keeps
@@ -557,8 +591,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     onRecentsViewTypeToggle: () -> Unit,
     showTimeOfDayMixes: Boolean = true,
 ) {
-    val orderedShelves = orderHomeShelvesStrictly(shelves, showTimeOfDayMixes = showTimeOfDayMixes)
-    orderedShelves.forEach { shelf ->
+    // [shelves] arrive already ordered by the caller, remembered there;
+    // this builder runs inside the lazy list and cannot remember anything.
+    shelves.forEach { shelf ->
         // Time-of-day mix is rendered as a slim pill at the top of the feed.
         if (isTimeOfDayShelf(shelf.title)) return@forEach
         // Keyed by title rather than by position: the order is now stable, so a
@@ -709,6 +744,9 @@ private fun CircularTopArtistsShelf(
     shelf: HomeShelf,
     onItemClick: (ShelfItem) -> Unit,
 ) {
+    val itemKeys = remember(shelf.items) {
+        stableOccurrenceKeys(shelf.items) { "top-artist-${it.browseId ?: it.title}" }
+    }
     Column(Modifier.padding(bottom = 18.dp)) {
         SectionHeader(shelf.title, shelf.subtitle)
         ShelfRow(
@@ -717,7 +755,7 @@ private fun CircularTopArtistsShelf(
         ) {
             itemsIndexed(
                 shelf.items,
-                key = { position, item -> "top-artist-$position-${item.browseId ?: item.title}" },
+                key = { position, _ -> itemKeys[position] },
                 contentType = { _, _ -> "circular_artist" },
             ) { _, item ->
                 CircularArtistItem(
@@ -1108,6 +1146,9 @@ private fun RecentShelf(
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
         val limitedHistory = shelf.items.take(HOME_HISTORY_LIMIT)
         val historyItems = limitedHistory.take(limitedHistory.size - limitedHistory.size % 2)
+        val historyKeys = remember(historyItems) {
+            stableOccurrenceKeys(historyItems) { "recent-${shelfItemId(it)}" }
+        }
         if (viewType == LibraryViewType.LIST) {
             BoxWithConstraints {
                 // 3-row × 6-column horizontally scrollable grid.
@@ -1127,7 +1168,7 @@ private fun RecentShelf(
                 ) {
                     gridItemsIndexed(
                         historyItems,
-                        key = { position, item -> "recent-grid-$position-${item.videoId ?: item.title ?: position}" },
+                        key = { position, _ -> historyKeys[position] },
                         contentType = { _, _ -> "recent_row" },
                     ) { _, item ->
                         Box(modifier = Modifier.width(itemWidth)) {
@@ -1151,7 +1192,7 @@ private fun RecentShelf(
                 ) {
                     itemsIndexed(
                         historyItems,
-                        key = { position, item -> shelfCardKey(position, item) },
+                        key = { position, _ -> historyKeys[position] },
                         contentType = { _, _ -> "hero_card" },
                     ) { _, item ->
                         HeroCard(
@@ -1515,16 +1556,6 @@ internal fun SectionHeader(
             }
         }
         if (onRefresh != null) {
-            val infiniteTransition = rememberInfiniteTransition(label = "refreshSpin")
-            val spinAngle by infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 360f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 850, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart,
-                ),
-                label = "refreshAngle",
-            )
             Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
@@ -1533,16 +1564,37 @@ internal fun SectionHeader(
                     .clickable(enabled = !isRefreshing, onClick = onRefresh),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh recommendations",
-                    tint = if (isLight) Color(0xFF1E1E1E) else Color.White,
-                    modifier = Modifier
-                        .size(18.dp)
-                        .graphicsLayer {
-                            rotationZ = if (isRefreshing) spinAngle else 0f
-                        },
-                )
+                // The infinite transition exists only while a refresh is
+                // actually running (Phase 5): every header used to create
+                // one — and keep a frame clock subscription — just to hold
+                // a static icon at rotation 0.
+                if (isRefreshing) {
+                    val infiniteTransition = rememberInfiniteTransition(label = "refreshSpin")
+                    val spinAngle by infiniteTransition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 850, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "refreshAngle",
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh recommendations",
+                        tint = if (isLight) Color(0xFF1E1E1E) else Color.White,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer { rotationZ = spinAngle },
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh recommendations",
+                        tint = if (isLight) Color(0xFF1E1E1E) else Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
         if (onShowAll != null) {
@@ -1791,13 +1843,16 @@ private fun RankedTrendingShelf(
     Column(Modifier.padding(bottom = 18.dp)) {
         SectionHeader(shelf.title, shelf.subtitle)
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val itemKeys = remember(shelf.items) {
+            stableOccurrenceKeys(shelf.items) { "ranked-${shelfItemId(it)}" }
+        }
         ShelfRow(
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             itemsIndexed(
                 shelf.items,
-                key = { position, item -> "ranked-${shelfCardKey(position, item)}" },
+                key = { position, _ -> itemKeys[position] },
                 contentType = { _, _ -> "ranked_trending_card" },
             ) { index, item ->
                 Box {
@@ -1852,6 +1907,9 @@ private fun SpotlightDiscoverShelf(
 ) {
     val leadItem = shelf.items.firstOrNull() ?: return
     val restItems = shelf.items.drop(1)
+    val restKeys = remember(restItems) {
+        stableOccurrenceKeys(restItems) { shelfItemId(it) }
+    }
     val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val primary = MaterialTheme.colorScheme.primary
@@ -2040,7 +2098,7 @@ private fun SpotlightDiscoverShelf(
             ) {
                 itemsIndexed(
                     restItems,
-                    key = { position, item -> shelfCardKey(position + 1, item) },
+                    key = { position, _ -> restKeys[position] },
                     contentType = { _, _ -> "shelf_card" },
                 ) { _, item ->
                     ShelfCard(
@@ -2070,6 +2128,14 @@ private fun CompactTrackListShelf(
     Column(Modifier.padding(bottom = 18.dp)) {
         SectionHeader(shelf.title, shelf.subtitle)
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val columns = remember(shelf.items) {
+            shelf.items.take(HOME_HISTORY_LIMIT).chunked(3)
+        }
+        val columnKeys = remember(columns) {
+            stableOccurrenceKeys(columns) { column ->
+                "compact-col-${column.firstOrNull()?.let(::shelfItemId) ?: "empty"}"
+            }
+        }
         BoxWithConstraints {
             // Two columns per viewport, matching Recents: a three-row grid
             // shows six history rows without oversized full-width cards.
@@ -2080,8 +2146,8 @@ private fun CompactTrackListShelf(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 itemsIndexed(
-                    shelf.items.take(HOME_HISTORY_LIMIT).chunked(3),
-                    key = { position, column -> "compact-col-$position-${column.firstOrNull()?.videoId ?: column.firstOrNull()?.title ?: position}" },
+                    columns,
+                    key = { position, _ -> columnKeys[position] },
                     contentType = { _, _ -> "compact_track_column" },
                 ) { _, column ->
                     Column(
@@ -2286,6 +2352,9 @@ private fun HeroShelf(
     Column(Modifier.padding(bottom = 26.dp)) {
         SectionHeader(shelf.title, shelf.subtitle)
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val itemKeys = remember(shelf.items) {
+            stableOccurrenceKeys(shelf.items) { shelfItemId(it) }
+        }
         // Measured rather than taken as a share of the parent, because the card
         // has a ceiling as well as a fraction — see [heroCardWidth]. A fixed
         // width is also the only one of the two the aspect ratio below can turn
@@ -2299,7 +2368,7 @@ private fun HeroShelf(
             ) {
                 itemsIndexed(
                     shelf.items,
-                    key = { position, item -> shelfCardKey(position, item) },
+                    key = { position, _ -> itemKeys[position] },
                     contentType = { _, _ -> "hero_card" },
                 ) { _, item ->
                     HeroCard(
@@ -2450,6 +2519,9 @@ internal fun Shelf(
             isRefreshing = isRefreshing,
         )
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val itemKeys = remember(shelf.items) {
+            stableOccurrenceKeys(shelf.items) { shelfItemId(it) }
+        }
         ShelfRow(
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2457,7 +2529,7 @@ internal fun Shelf(
             leadingCard?.let { card -> item(key = "leading", contentType = "leading_card") { card() } }
             itemsIndexed(
                 shelf.items,
-                key = { position, item -> shelfCardKey(position, item) },
+                key = { position, _ -> itemKeys[position] },
                 contentType = { _, _ -> "shelf_card" },
             ) { _, item ->
                 ShelfCard(

@@ -18,6 +18,13 @@ object LastPlayed {
     class Snapshot(val songs: List<Song>, val index: Int, val positionMs: Long)
 
     private lateinit var prefs: SharedPreferences
+
+    /**
+     * The high-frequency scalars (index/position) live in their own tiny file:
+     * [SharedPreferences.apply] rewrites the whole XML, so sampling progress
+     * into the queue-JSON file rewrote tens of KB every few seconds.
+     */
+    private lateinit var progressPrefs: SharedPreferences
     private val json = Json { ignoreUnknownKeys = true }
 
     fun init(context: Context) {
@@ -35,6 +42,18 @@ object LastPlayed {
             editor.apply()
         }
         prefs = newPrefs
+        progressPrefs = context.getSharedPreferences(PROGRESS_PREFS_NAME, Context.MODE_PRIVATE)
+        // One-time migration: scalars written beside the queue JSON by older
+        // builds seed the progress file, so the restored index/position
+        // survives the upgrade. The old keys are left in place (harmless,
+        // and a downgrade still reads them); only new writes go to the
+        // small file.
+        if (progressPrefs.all.isEmpty() && (newPrefs.contains(KEY_INDEX) || newPrefs.contains(KEY_POSITION))) {
+            progressPrefs.edit()
+                .putInt(KEY_INDEX, newPrefs.getInt(KEY_INDEX, 0))
+                .putLong(KEY_POSITION, newPrefs.getLong(KEY_POSITION, 0L))
+                .apply()
+        }
     }
 
     internal fun window(size: Int, index: Int): IntRange {
@@ -60,6 +79,8 @@ object LastPlayed {
         }.getOrNull() ?: return
         prefs.edit()
             .putString(KEY_QUEUE, encoded)
+            .apply()
+        progressPrefs.edit()
             .putInt(KEY_INDEX, safeIndex - bounds.first)
             .apply()
     }
@@ -84,6 +105,8 @@ object LastPlayed {
         }.getOrNull() ?: return
         prefs.edit()
             .putString(KEY_QUEUE, encoded)
+            .commit()
+        progressPrefs.edit()
             .putInt(KEY_INDEX, safeIndex - bounds.first)
             .putLong(KEY_POSITION, positionMs.coerceAtLeast(0L))
             .commit()
@@ -92,7 +115,7 @@ object LastPlayed {
     /** Update only cheap scalar state; this performs no queue conversion or JSON work. */
     fun savePlaybackState(index: Int, positionMs: Long) {
         if (!prefs.contains(KEY_QUEUE)) return
-        prefs.edit()
+        progressPrefs.edit()
             .putInt(KEY_INDEX, index.coerceAtLeast(0))
             .putLong(KEY_POSITION, positionMs.coerceAtLeast(0L))
             .apply()
@@ -104,15 +127,15 @@ object LastPlayed {
             ?: return null
         if (stored.tracks.isEmpty()) return null
         val songs = stored.tracks.map(StoredTrack::toSong)
-        val index = if (prefs.contains(KEY_INDEX)) {
-            prefs.getInt(KEY_INDEX, 0)
-        } else {
-            stored.legacyIndex ?: 0
+        val index = when {
+            progressPrefs.contains(KEY_INDEX) -> progressPrefs.getInt(KEY_INDEX, 0)
+            prefs.contains(KEY_INDEX) -> prefs.getInt(KEY_INDEX, 0)
+            else -> stored.legacyIndex ?: 0
         }
-        val positionMs = if (prefs.contains(KEY_POSITION)) {
-            prefs.getLong(KEY_POSITION, 0L)
-        } else {
-            stored.legacyPositionMs ?: 0L
+        val positionMs = when {
+            progressPrefs.contains(KEY_POSITION) -> progressPrefs.getLong(KEY_POSITION, 0L)
+            prefs.contains(KEY_POSITION) -> prefs.getLong(KEY_POSITION, 0L)
+            else -> stored.legacyPositionMs ?: 0L
         }
         return Snapshot(
             songs = songs,
@@ -123,11 +146,13 @@ object LastPlayed {
 
     fun clear() {
         prefs.edit().clear().apply()
+        progressPrefs.edit().clear().apply()
     }
 
     /** Remove a stale queue before another one is installed. */
     fun clearImmediately() {
         prefs.edit().clear().commit()
+        progressPrefs.edit().clear().commit()
     }
 
     @Serializable
@@ -216,6 +241,7 @@ object LastPlayed {
 
     private const val KEEP_AHEAD = 50
     private const val PREFS_NAME = "umtify_last_played"
+    private const val PROGRESS_PREFS_NAME = "umtify_last_played_progress"
     private const val KEY_QUEUE = "queue"
     private const val KEY_INDEX = "index"
     private const val KEY_POSITION = "position"

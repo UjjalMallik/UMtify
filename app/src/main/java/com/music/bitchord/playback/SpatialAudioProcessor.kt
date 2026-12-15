@@ -28,7 +28,7 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
     var enabled: Boolean = false
 
     /** How much wider the stereo image gets. 1.0 = untouched. */
-    private val widthGain = 2.5f
+    private val widthGain = WIDTH_GAIN
 
     /** Makeup attenuation after widening, so the wider side energy doesn't clip. */
     private val outputGain = 0.82f
@@ -36,8 +36,14 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
     /** How much of the delayed, low-passed opposite channel gets mixed back in. */
     private val crossfeedGain = 0.2f
 
-    /** One-pole lowpass factor applied to the cross-fed signal — dulls it, like a far ear would. */
-    private val lowpassCoeff = 0.3f
+    /**
+     * One-pole lowpass factor applied to the cross-fed signal — dulls it,
+     * like a far ear would. Rate-scaled in [configure] from a fixed corner
+     * frequency; it used to be a bare 0.3, so the crossfeed voicing changed
+     * with sample rate (Phase 3). 0.3 at 48 kHz is a ~2.72 kHz corner:
+     * alpha = 1 - exp(-2*pi*fc/sr).
+     */
+    private var lowpassCoeff = 0.3f
 
     private var sampleRate: Int = 0
     private var channelCount: Int = 0
@@ -54,6 +60,9 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
     fun configure(sampleRate: Int, channelCount: Int) {
         this.sampleRate = sampleRate
         this.channelCount = channelCount
+        if (sampleRate > 0) {
+            lowpassCoeff = (1.0 - kotlin.math.exp(-2.0 * Math.PI * CROSSFEED_CORNER_HZ / sampleRate)).toFloat()
+        }
         if (channelCount != 2 || sampleRate <= 0) {
             delayLeft = FloatArray(0)
             delayRight = FloatArray(0)
@@ -76,12 +85,17 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
      * Processes interleaved Float32 audio samples in [block] in-place.
      * Preserves dynamic headroom without clamping to [-1.0f, +1.0f].
      */
-    fun process(block: AudioBlock) {
-        if (!enabled || block.frameCount == 0) return
-        if (block.channelCount != 2) return // Spatial widening only applies to stereo
+    /** True while widening will actually shape a stereo block. */
+    val isShapingActive: Boolean
+        get() = enabled && channelCount == 2
+
+    /** @return true if the block was widened. */
+    fun process(block: AudioBlock): Boolean {
+        if (!enabled || block.frameCount == 0) return false
+        if (block.channelCount != 2) return false // Spatial widening only applies to stereo
 
         val delaySize = delayLeft.size
-        if (delaySize == 0) return
+        if (delaySize == 0) return false
 
         val totalSamples = block.frameCount * 2
         var idx = 0
@@ -118,6 +132,7 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
         delayIndex = dIdx
         lowpassLeft = lpL
         lowpassRight = lpR
+        return true
     }
 
     /**
@@ -222,8 +237,14 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
         outputBuffer.flip()
     }
 
-    private companion object {
-        const val BYTES_PER_FRAME = 4 // stereo, 16-bit
-        const val DELAY_MS = 15
+    companion object {
+        /** Stereo width multiplier when spatial audio is on (1.0 = untouched). */
+        const val WIDTH_GAIN = 2.5f
+
+        private const val BYTES_PER_FRAME = 4 // stereo, 16-bit
+        private const val DELAY_MS = 15
+
+        /** Crossfeed low-pass corner; matches the old fixed 0.3 coefficient at 48 kHz. */
+        private const val CROSSFEED_CORNER_HZ = 2_724.0
     }
 }

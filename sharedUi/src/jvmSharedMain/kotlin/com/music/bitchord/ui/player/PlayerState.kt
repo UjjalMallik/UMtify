@@ -34,6 +34,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** Longest side of the pre-blurred background decode; see [PlayerArtwork.blurredRequest]. */
+private const val PREBLUR_PX = 72
+
 /**
  * The looping clip some releases publish alongside their cover, for [song], or
  * null — a miss is the normal answer.
@@ -142,6 +145,27 @@ internal class PlayerArtwork(
                     placeholderMemoryCacheKey(previousMemoryCacheKey)
                 }
                 if (attempt > 0) memoryCacheKeyExtra("attempt", attempt.toString())
+            }
+            .build()
+    }
+
+    /**
+     * The same cover decoded tiny, for the rotating/beat background.
+     *
+     * That surface used to draw the full-size cover twice under a 78dp
+     * `Modifier.blur`, re-blurring two full-screen layers every frame while
+     * they rotated — plausibly the most expensive surface in the app at
+     * 120 Hz. A 72px decode drawn full-screen IS a blur (bilinear upscale),
+     * computed once by Coil and cached under its own key per artwork;
+     * rotating it afterwards is a plain texture transform.
+     */
+    val blurredRequest: ImageRequest by derivedStateOf {
+        ImageRequest.Builder(context)
+            .data(url)
+            .size(PREBLUR_PX)
+            .crossfade(false)
+            .apply {
+                if (cacheKey != null) memoryCacheKey("${cacheKey}_preblur")
             }
             .build()
     }

@@ -1,5 +1,7 @@
 package com.music.bitchord.data
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.util.Base64
 import android.util.LruCache
 import com.music.bitchord.data.DebugLog as Log
@@ -37,6 +39,13 @@ data class LosslessStreamResult(
 
 object LosslessAudioProvider {
     private const val TAG = "LosslessAudioProvider"
+
+    private const val BENCHMARK_PREFS = "umtify_lossless_benchmark"
+    private const val KEY_LAST_BENCHMARK_AT = "last_benchmark_at_ms"
+    private const val KEY_RANKED_MIRRORS = "ranked_mirrors"
+
+    /** How long a persisted mirror ranking is trusted across cold starts. */
+    internal const val BENCHMARK_TTL_MS = 24L * 60 * 60 * 1000
 
     const val BROWSER_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -83,6 +92,60 @@ object LosslessAudioProvider {
     private var lastBenchmarkAtMs: Long = 0L
     private val isBenchmarking = AtomicBoolean(false)
 
+    @Volatile
+    private var benchmarkPrefs: SharedPreferences? = null
+
+    /**
+     * Loads the persisted mirror ranking and last-benchmark time. Called
+     * synchronously from Application.onCreate (one tiny prefs file) so the
+     * TTL gate in [shouldBenchmark] is armed before the first
+     * network-change callback can fire a benchmark.
+     */
+    fun init(context: Context) {
+        if (benchmarkPrefs != null) return
+        val prefs = context.applicationContext
+            .getSharedPreferences(BENCHMARK_PREFS, Context.MODE_PRIVATE)
+        benchmarkPrefs = prefs
+        lastBenchmarkAtMs = prefs.getLong(KEY_LAST_BENCHMARK_AT, 0L)
+        val ranked = prefs.getString(KEY_RANKED_MIRRORS, null)
+            ?.split(',')?.filter { it.isNotBlank() }.orEmpty()
+        if (ranked.isNotEmpty()) {
+            benchmarkedTopMirrors = ranked
+            lastHealthyEndpoint = ranked.first()
+        }
+    }
+
+    /**
+     * Whether lossless playback is actually in play: the explicit lossless
+     * streaming switch, or a quality ceiling / built-in source that lets
+     * lossless substitution happen. Note the default quality ceiling IS
+     * Lossless, so for most installs the TTL below is the operative gate;
+     * a listener who capped quality below lossless and never enabled a
+     * lossless source pays no radio wakeup at all.
+     */
+    fun losslessEnabled(): Boolean =
+        AppSettings.enableLosslessStreaming.value || AppSettings.hasAnyBuiltInLossless()
+
+    /**
+     * Pure benchmark decision (Phase 5), unit-tested:
+     * - manual: always (the listener asked);
+     * - lossless disabled: never, whatever the trigger;
+     * - network-change: yes — latencies from the old connection are stale
+     *   (AppSettings already de-duplicates unchanged connections);
+     * - startup: only when the persisted ranking is older than [TTL].
+     */
+    internal fun shouldBenchmark(
+        reason: String,
+        losslessEnabled: Boolean,
+        lastBenchmarkAtMs: Long,
+        nowMs: Long,
+    ): Boolean = when {
+        reason == "manual" -> true
+        !losslessEnabled -> false
+        reason == "network-change" -> true
+        else -> lastBenchmarkAtMs <= 0L || nowMs - lastBenchmarkAtMs >= BENCHMARK_TTL_MS
+    }
+
     fun recordMirrorSuccess(endpoint: String, latencyMs: Long) {
         mirrorLatencies[endpoint] = latencyMs
         mirrorFailures[endpoint] = 0
@@ -109,6 +172,11 @@ object LosslessAudioProvider {
      */
     suspend fun benchmarkTopServers(reason: String = "manual"): List<String> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
+        if (!shouldBenchmark(reason, losslessEnabled(), lastBenchmarkAtMs, now)) {
+            return@withContext benchmarkedTopMirrors
+        }
+        // In-process de-duplication on top of the TTL: startup and the
+        // first network callback can land within the same second.
         if (reason != "network-change" && now - lastBenchmarkAtMs < 3_000L && benchmarkedTopMirrors.isNotEmpty()) {
             return@withContext benchmarkedTopMirrors
         }
@@ -174,12 +242,20 @@ object LosslessAudioProvider {
             }.orEmpty()
 
             val rankedTop = results.sortedBy { it.second }.take(3).map { it.first }
+            // The attempt time is persisted even when every mirror failed:
+            // otherwise a dead network re-probes on every cold start, which
+            // is the radio wakeup the TTL exists to prevent. The previous
+            // ranking stands until a probe actually replaces it.
+            lastBenchmarkAtMs = System.currentTimeMillis()
             if (rankedTop.isNotEmpty()) {
                 benchmarkedTopMirrors = rankedTop
                 lastHealthyEndpoint = rankedTop.first()
-                lastBenchmarkAtMs = System.currentTimeMillis()
                 Log.i(TAG, "Smart benchmark ($reason) selected top servers: $rankedTop")
             }
+            benchmarkPrefs?.edit()
+                ?.putLong(KEY_LAST_BENCHMARK_AT, lastBenchmarkAtMs)
+                ?.putString(KEY_RANKED_MIRRORS, benchmarkedTopMirrors.joinToString(","))
+                ?.apply()
             benchmarkedTopMirrors
         } finally {
             isBenchmarking.set(false)

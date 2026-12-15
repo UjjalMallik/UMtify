@@ -121,6 +121,9 @@ enum class SearchSource { YOUTUBE, LIBRARY, ADDONS }
  * A snapshot rather than three flows, because the offline page reads them all
  * at once and a half-loaded one would draw a shelf that is about to move.
  */
+// All-val snapshot; lists are built fresh in readOfflineHome and replaced
+// whole, never mutated after publishing.
+@androidx.compose.runtime.Immutable
 data class OfflineHome(
     val downloads: List<Song>,
     /** Playlists and albums downloaded whole, merged with what the files' own tags say. */
@@ -152,7 +155,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile
     private var mediaStoreRecentsShelf: HomeShelf? = null
 
-    private val _home = MutableStateFlow(initialHomeState(app))
+    // Loading until the cached snapshot lands: the JSON decode runs on IO
+    // (Phase 5) instead of synchronously in this constructor on the main
+    // thread. MainActivity holds the splash on HomeCache.snapshotReady
+    // (within its cap), so first visible frame still carries the snapshot
+    // rather than a skeleton it then replaces.
+    private val _home = MutableStateFlow<UiState<List<HomeShelf>>>(UiState.Loading)
     val home: StateFlow<UiState<List<HomeShelf>>> = _home.asStateFlow()
 
     private val _offlineHome = MutableStateFlow<OfflineHome?>(null)
@@ -1829,6 +1837,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
+            val cached = HomeCache.loadAsync(getApplication())
+                ?.filterValidDurationShelves().orEmpty()
+            if (cached.isNotEmpty()) {
+                val initial = injectSmartShelves(cached)
+                // Publish only over Loading: a network refresh that beat the
+                // disk read is fresher and must not be clobbered by it.
+                _home.compareAndSet(UiState.Loading, UiState.Success(initial))
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
             combine(
                 _library,
                 com.music.bitchord.data.spotify.LocalPlaylistStore.playlists,
@@ -2479,14 +2497,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
             }
         }
-    }
-
-    private fun initialHomeState(context: Application): UiState<List<HomeShelf>> {
-        com.music.bitchord.data.stats.RecentPlays.init(context)
-        localRecentsShelf = recentsShelf(com.music.bitchord.data.stats.RecentPlays.songs.value)
-        val cached = HomeCache.load(context)?.filterValidDurationShelves().orEmpty()
-        val initial = injectSmartShelves(cached)
-        return if (initial.isNotEmpty()) UiState.Success(initial) else UiState.Loading
     }
 
     private fun mergeNonEmptyHomeShelves(

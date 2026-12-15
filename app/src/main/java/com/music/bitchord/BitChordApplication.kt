@@ -54,6 +54,27 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        // Debug only: surface main-thread disk/network work during
+        // development instead of discovering it as launch jank later.
+        // Log-only penalties — a debug build that crashes on a prefs read
+        // teaches people to turn StrictMode off, not to fix the read.
+        if (BuildConfig.DEBUG) {
+            android.os.StrictMode.setThreadPolicy(
+                android.os.StrictMode.ThreadPolicy.Builder()
+                    .detectDiskReads()
+                    .detectDiskWrites()
+                    .detectNetwork()
+                    .penaltyLog()
+                    .build(),
+            )
+            android.os.StrictMode.setVmPolicy(
+                android.os.StrictMode.VmPolicy.Builder()
+                    .detectLeakedClosableObjects()
+                    .detectLeakedRegistrationObjects()
+                    .penaltyLog()
+                    .build(),
+            )
+        }
         // The player is drawn by the shared UI module; this is what it reads
         // underneath — settings, the Canvas decoder, outputs, the party.
         AndroidStreamHooks.installEarly()
@@ -90,27 +111,11 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         // PlaybackService shares this process, so seeding the cookie here means
         // stream resolution is authenticated from the first play onwards.
         authStore = AuthStore(this)
-        // Opened off the main thread, alongside everything below: none of these
-        // reads a setting or the session, and between them they are the slowest
-        // opens at startup — SourceRegistry's encrypted store most of all.
-        // Started only once [AuthStore] exists, because both encrypted stores
-        // share one keystore master key and a first launch must not have two
-        // threads racing to create it. Joined before onCreate returns, so
-        // nothing that runs after startup can see any of them half open.
-        val backgroundInit = thread(name = "startup-init") {
-            SourceRegistry.init(this)
-            ExtensionManager.init(this)
-            ExtensionManager.seedBundledExtensionsIfNeeded()
-            LocalMediaRepository.init(this)
-            com.music.bitchord.data.stats.RecentPlays.init(this)
-            AndroidStreamHooks.initInnerTubeX(this)
-            // Its own directory: canvas clips are looping video, not audio, and
-            // belong in a cache AudioCache's own limit and eviction policy were
-            // never sized for. See CanvasCache's doc for why this one exists at
-            // all — it is the fix for canvas clips re-fetching the same few
-            // seconds of video from the network on every loop.
-            CanvasCache.init(this)
-        }
+        // The deferred half of startup is started at the end of onCreate —
+        // see [startDeferredInit] and [StartupInit] for what is synchronous
+        // here and why. It starts only once [AuthStore] exists, because the
+        // encrypted stores share one keystore master key and a first launch
+        // must not have two threads racing to create it.
         // Migration-safe: an old single cookie becomes the first encrypted
         // session, while newer installs restore the profile the listener chose.
         val restoredSession = authStore.activeSession
@@ -141,7 +146,10 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         // and the clock offset are not restored — both are re-established on
         // the next connect, which is the only way to be sure they are current.
         ListenTogether.init(this)
-        SearchHistory.init(this)
+        // Queue-restore prefs stay synchronous: PlaybackService and the
+        // restart snapshot read them as facts (no flow to arrive late on),
+        // and each is one small preferences file. The heavy opens —
+        // encrypted stores, Downloads JSON, SimpleCache — are deferred.
         LastPlayed.init(this)
         BoundedContextPersistence.init(this)
         com.music.bitchord.playback.PartyPersonalQueueStash.init(this)
@@ -149,53 +157,111 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         // by [Song.toMediaItem], so it has to be open before the restart
         // snapshot below is turned back into queue items.
         OriginalVersion.init(this)
-        // What's already saved to Downloads, so the song menu can say so
-        // without a media-store query per row.
-        Downloads.init(this)
-        // The device's own listening record. Opened here rather than in
-        // PlaybackService because the Replay page reads it from the UI side and
-        // both live in this process — one owner, one directory.
-        ListeningStats.init(this)
-        com.music.bitchord.data.stats.UserTasteEngine.init(this)
-        com.music.bitchord.playback.smart.RecommendationEngine.init(this)
-        // After AppSettings, whose switch decides whether half of it runs.
-        ArtistFacts.init(this)
-        com.music.bitchord.data.ArtistAvatarCache.init(filesDir)
-        // One cache directory can only be opened once per process, and
-        // PlaybackService shares this one — so it's opened here, not there.
-        AudioCache.init(this)
         // The offscreen WebView that mints a Spotify access token from the
         // listener's own session cookie needs a Context, and nothing in the
         // suspend call chain that reaches it (a track's canvas lookup) has
-        // one to hand — see SpotifyToken's doc for why.
+        // one to hand — see SpotifyToken's doc for why. Just stores the
+        // context; nothing is opened.
         SpotifyToken.init(this)
-        backgroundInit.join()
-        // Smart connection-aware benchmark across enabled lossless mirrors and custom addons
-        CoroutineScope(Dispatchers.IO).launch {
-            com.music.bitchord.data.LosslessAudioProvider.benchmarkTopServers("startup")
-        }
-        // A sideloaded update is just a new APK over the old one, so app data —
-        // including whatever the old build left in these caches — survives it
-        // untouched. Wipe both on the first launch of a higher versionCode so a
-        // format or key change between builds can't serve stale or mismatched
-        // bytes from a cache the new code didn't write.
-        if (AppSettings.consumeVersionUpdate(BuildConfig.VERSION_CODE)) {
-            AudioCache.clear()
-            SingletonImageLoader.get(this).let { loader ->
-                loader.memoryCache?.clear()
-                loader.diskCache?.clear()
+        // Loads the persisted mirror ranking + last-benchmark time (one tiny
+        // prefs file) so the network-change callback AppSettings just armed
+        // can apply the benchmark TTL from the first callback, not after
+        // deferred init. The benchmark itself is gated inside the provider.
+        com.music.bitchord.data.LosslessAudioProvider.init(this)
+        // The public "apps open right now" count; see Presence. Synchronous
+        // because the lifecycle observer has to be registered before the
+        // first onStart or this launch never counts as open.
+        com.music.bitchord.data.presence.AndroidPresence.install(this)
+        startDeferredInit()
+    }
+
+    /**
+     * Everything first frame does not need, off the main thread and NOT
+     * joined (Phase 5). Each consumer either reads a StateFlow that simply
+     * fills in a beat later (sources, extensions, recents, downloads,
+     * stats, search history) or is playback, which waits on
+     * [StartupInit.awaitDeferred] in PlaybackService.onCreate. Ordering
+     * inside the thread preserves the old synchronous order where it
+     * mattered: AppSettings is already up (ArtistFacts/AudioCache read it),
+     * ListeningStats before UserTasteEngine's backfill, and the version
+     * wipe after AudioCache opens.
+     */
+    @OptIn(UnstableApi::class)
+    private fun startDeferredInit() {
+        thread(name = "startup-init") {
+            try {
+                // The slowest opens at startup — SourceRegistry's encrypted
+                // store most of all. `configs`/`installed` publish through
+                // StateFlows, so the UI tolerates them arriving late; the
+                // persist paths already guard an unopened prefs.
+                SourceRegistry.init(this)
+                ExtensionManager.init(this)
+                ExtensionManager.seedBundledExtensionsIfNeeded()
+                LocalMediaRepository.init(this)
+                com.music.bitchord.data.stats.RecentPlays.init(this)
+                AndroidStreamHooks.initInnerTubeX(this)
+                // Its own directory: canvas clips are looping video, not
+                // audio, and belong in a cache AudioCache's own limit and
+                // eviction policy were never sized for. Until this opens,
+                // CanvasCache falls back to plain streaming.
+                CanvasCache.init(this)
+                SearchHistory.init(this)
+                // What's already saved to Downloads, so the song menu can
+                // say so without a media-store query per row. JSON decode of
+                // three maps — exactly what first frame should not wait on;
+                // the saved-set flows fill in when it lands.
+                Downloads.init(this)
+                // The device's own listening record. Opened here rather than
+                // in PlaybackService because the Replay page reads it from
+                // the UI side and both live in this process — one owner, one
+                // directory.
+                ListeningStats.init(this)
+                com.music.bitchord.data.stats.UserTasteEngine.init(this)
+                com.music.bitchord.playback.smart.RecommendationEngine.init(this)
+                // After AppSettings, whose switch decides whether half of it runs.
+                ArtistFacts.init(this)
+                com.music.bitchord.data.ArtistAvatarCache.init(filesDir)
+                // One cache directory can only be opened once per process,
+                // and PlaybackService shares this one — so it's opened here,
+                // not there. Playback waits for this via StartupInit.
+                AudioCache.init(this)
+                // A sideloaded update is just a new APK over the old one, so
+                // app data — including whatever the old build left in these
+                // caches — survives it untouched. Wipe both on the first
+                // launch of a higher versionCode so a format or key change
+                // between builds can't serve stale or mismatched bytes from
+                // a cache the new code didn't write.
+                if (AppSettings.consumeVersionUpdate(BuildConfig.VERSION_CODE)) {
+                    AudioCache.clear()
+                    SingletonImageLoader.get(this).let { loader ->
+                        loader.memoryCache?.clear()
+                        loader.diskCache?.clear()
+                    }
+                }
+            } finally {
+                StartupInit.markDeferredComplete()
+            }
+            // Smart connection-aware benchmark across enabled lossless
+            // mirrors and custom addons — but only when lossless is
+            // actually enabled and the persisted ranking is older than the
+            // TTL; the provider decides. After deferred init because it
+            // warms enabled addon sources from SourceRegistry.
+            CoroutineScope(Dispatchers.IO).launch {
+                com.music.bitchord.data.LosslessAudioProvider.benchmarkTopServers("startup")
             }
         }
-        // The public "apps open right now" count; see Presence.
-        com.music.bitchord.data.presence.AndroidPresence.install(this)
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_UI_HIDDEN) {
-            runCatching {
-                SingletonImageLoader.get(this).memoryCache?.clear()
-            }
+        // Partial trim by level, not a full clear at UI-hidden: clearing
+        // forced every visible cover to re-decode on each return to the
+        // app. See ImageCachePolicy for the retention table.
+        runCatching {
+            val cache = SingletonImageLoader.get(this).memoryCache ?: return
+            val target = com.music.bitchord.ui.performance.ImageCachePolicy
+                .trimTargetBytes(level, cache.maxSize) ?: return
+            if (target <= 0L) cache.clear() else cache.trimToSize(target)
         }
     }
 
@@ -252,7 +318,14 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, if (context.isLowRamDevice()) 0.15 else 0.20)
+                    // min(20% of heap, 96 MB): the percentage alone let a
+                    // large-heap phone hold several hundred MB of artwork.
+                    .maxSizeBytes(
+                        com.music.bitchord.ui.performance.ImageCachePolicy.memoryCacheCapBytes(
+                            maxHeapBytes = Runtime.getRuntime().maxMemory(),
+                            lowRamDevice = context.isLowRamDevice(),
+                        ),
+                    )
                     .build()
             }
             .diskCache {

@@ -26,6 +26,7 @@ import com.music.bitchord.data.TelemetryProvenance
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.music.bitchord.playback.audio.BitPerfectAudioSink
+import com.music.bitchord.playback.audio.BitPerfectMode
 import com.music.bitchord.playback.audio.usb.UsbDacManager
 import com.music.bitchord.playback.audio.usb.UsbDirectManager
 import androidx.media3.common.AudioAttributes
@@ -87,7 +88,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.guava.future
 import com.music.bitchord.playback.audio.DspChain
-import com.music.bitchord.playback.audio.PlaybackFadeController
+import com.music.bitchord.playback.audio.FadeGainProcessor
 import com.music.bitchord.data.stats.RecentPlays
 import com.music.bitchord.playback.cast.CastController
 import com.music.bitchord.playback.cast.CastPlayback
@@ -323,22 +324,15 @@ private fun Song.canStartStation(): Boolean =
 class PlaybackService : MediaLibraryService() {
 
     private var mediaSession: MediaLibrarySession? = null
-    private var playbackWakeLock: PowerManager.WakeLock? = null
     private var currentNotification: android.app.Notification? = null
     private val NOTIFICATION_ID = 1001
 
-    private fun updateWakeLock() {
-        val playing = isPlayingAnywhere()
-        if (playing) {
-            if (playbackWakeLock?.isHeld != true) {
-                runCatching { playbackWakeLock?.acquire(24 * 60 * 60 * 1000L) }
-            }
-        } else {
-            if (playbackWakeLock?.isHeld == true) {
-                runCatching { playbackWakeLock?.release() }
-            }
-        }
-    }
+    // No manual WakeLock: ExoPlayer's wake mode (see [updateWakeMode]) holds
+    // CPU/Wi-Fi locks exactly while playWhenReady and buffering/ready, which
+    // is the window that needs them. The old 24 h PARTIAL_WAKE_LOCK duplicated
+    // that, released during buffering anyway, and — because it keyed off
+    // isPlayingAnywhere() including Cast but was only refreshed from local
+    // callbacks — could hold the phone CPU awake for a whole cast session.
     private val searchResults = ConcurrentHashMap<String, List<Song>>()
     private val searchBrowseResults = ConcurrentHashMap<String, List<BrowseItem>>()
     private val songCache = ConcurrentHashMap<String, Song>()
@@ -644,6 +638,21 @@ class PlaybackService : MediaLibraryService() {
      */
     private val loudnessA = LoudnessProcessor().apply { gainFor = ::loudnessGainFor }
     private val loudnessB = LoudnessProcessor().apply { gainFor = ::loudnessGainFor }
+
+    /**
+     * Per-player in-chain fade gains (Phase 3): crossfade curves, pause /
+     * resume and sleep fades all run through these, and player volume
+     * stays at unity. Paired to players through [activeFilter]'s role,
+     * like [loudnessA]/[loudnessB].
+     */
+    private val fadeA = FadeGainProcessor()
+    private val fadeB = FadeGainProcessor()
+
+    private fun activeFade(): FadeGainProcessor =
+        if (activeFilter === transitionFilterA) fadeA else fadeB
+
+    private fun spareFade(): FadeGainProcessor =
+        if (activeFilter === transitionFilterA) fadeB else fadeA
     private var loudnessRetryJob: Job? = null
 
     /** The platform audio session currently advertised to system audio tools. */
@@ -762,6 +771,14 @@ class PlaybackService : MediaLibraryService() {
     private var isFadingOutToPause: Boolean = false
     private var savedTargetVolume: Float = 1f
 
+    /**
+     * Cancels any transport fade in flight. With [restoreVolume] the active
+     * chain's fade gain returns to unity at once — a seek or a new queue is
+     * a discontinuity anyway, and leaving a half-finished pause fade in
+     * place would keep the next track turned down. Mid-crossfade the
+     * scheduled curves are left alone: they are a function of media time
+     * and still correct.
+     */
     private fun cancelTransportFades(restoreVolume: Boolean = true) {
         pauseFadeJob?.cancel()
         pauseFadeJob = null
@@ -769,27 +786,40 @@ class PlaybackService : MediaLibraryService() {
         playFadeJob = null
         isFadingOutToPause = false
         if (restoreVolume && crossfade?.isTransitioning() != true) {
-            val target = savedTargetVolume.takeIf { it > 0f } ?: 1f
-            player?.let { p ->
-                if (p.volume != target) p.volume = target
-            }
+            activeFade().snapTo(1f)
+            player?.let { if (it.volume != 1f) it.volume = 1f }
         }
     }
 
     /**
-     * Smooth 60ms micro-fade-out (`currentVolume` -> `0f` in 6 steps of 10ms) followed by a 40ms
-     * zero-volume hold so Android's AudioTrack hardware buffer drains pure silence before pausing.
-     * Volume stays at `0f` while paused until [performFadeInPlay] ramps it back up on resume.
+     * Sample-accurate 240 ms raised-cosine fade-out in the active player's
+     * own DSP chain ([FadeGainProcessor]), then a silent drain so the
+     * AudioTrack buffer empties before pausing. Player volume stays at
+     * unity; the fade gain stays at zero while paused and
+     * [performFadeInPlay] ramps it back on resume. This replaces the old
+     * process-global fade controller both chains shared (Phase 3, M2).
      */
     private fun performFadeOutPause(target: Player, commitPause: () -> Unit) {
+        // Bit-Perfect: no gain envelope at all — hard-cut pause at unity.
+        if (isBitPerfectEffective()) {
+            cancelTransportFades(restoreVolume = false)
+            fadeA.snapTo(1f)
+            fadeB.snapTo(1f)
+            target.volume = 1f
+            commitPause()
+            return
+        }
         if (crossfade?.isTransitioning() == true) {
+            // Mid-blend pause: the scheduled fader curves are media-time
+            // functions and freeze with the playhead, so they resume
+            // correctly untouched. Hard pause, as before.
             cancelTransportFades(restoreVolume = false)
             commitPause()
             return
         }
         if (!target.playWhenReady && !target.isPlaying) {
             cancelTransportFades(restoreVolume = false)
-            target.volume = 0f
+            activeFade().snapTo(0f)
             commitPause()
             return
         }
@@ -797,22 +827,17 @@ class PlaybackService : MediaLibraryService() {
         playFadeJob = null
         if (pauseFadeJob?.isActive == true) return
 
-        val startVolume = target.volume.coerceIn(0f, 1f)
-        if (startVolume > 0f) {
-            savedTargetVolume = startVolume
-        } else {
-            target.volume = 0f
-        }
-
         isFadingOutToPause = true
-        PlaybackFadeController.fadeOut(durationMs = 240)
+        target.volume = 1f
+        activeFade().setTargetGain(0f, PAUSE_FADE_MS)
         var job: Job? = null
         job = scope.launch {
             try {
-                // 240 ms sample-accurate raised-cosine fade-out + 120 ms silent buffer drain
-                delay(360L)
+                // Fade duration + silent buffer drain. The chain writes
+                // ahead of the speaker, so the drain also covers the
+                // buffer lead the ramp is heard through.
+                delay(PAUSE_FADE_MS + PAUSE_DRAIN_MS)
                 if (player === target) {
-                    target.volume = 0f
                     commitPause()
                 }
             } finally {
@@ -826,10 +851,20 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Cancels any pending pause fade-out/drain immediately, starts playback from silence (`0f`),
-     * and applies a smooth 40ms micro-fade-in (`0f` -> target volume in 4 steps of 10ms).
+     * Cancels any pending pause fade-out immediately and ramps the active
+     * chain's fade gain back to unity in-chain: from wherever a reversed
+     * pause fade had reached, or from zero over 90 ms on a cold resume.
      */
     private fun performFadeInPlay(target: Player, commitPlay: () -> Unit) {
+        // Bit-Perfect: start immediately at unity, no fade-in ramp.
+        if (isBitPerfectEffective()) {
+            cancelTransportFades(restoreVolume = false)
+            fadeA.snapTo(1f)
+            fadeB.snapTo(1f)
+            target.volume = 1f
+            commitPlay()
+            return
+        }
         val wasFadingOut = pauseFadeJob?.isActive == true
         pauseFadeJob?.cancel()
         pauseFadeJob = null
@@ -837,57 +872,25 @@ class PlaybackService : MediaLibraryService() {
         playFadeJob?.cancel()
         playFadeJob = null
 
-        if (wasFadingOut) {
-            PlaybackFadeController.fadeIn(durationMs = 100)
-        } else {
-            PlaybackFadeController.startFromZeroAndFadeIn(durationMs = 90)
-        }
-
         if (crossfade?.isTransitioning() == true) {
+            // Scheduled blend curves resume with the playhead; touching
+            // the fade gains would tear the blend's levels.
             commitPlay()
             return
         }
 
-        val targetVolume = savedTargetVolume.takeIf { it > 0f } ?: 1f
-        val startVolume = if (wasFadingOut) {
-            target.volume.coerceIn(0f, targetVolume)
-        } else if (!target.playWhenReady || target.volume <= 0f) {
-            target.volume = 0f
-            0f
-        } else {
-            if (target.volume >= targetVolume) {
-                commitPlay()
-                return
-            }
-            target.volume.coerceIn(0f, targetVolume)
+        target.volume = 1f
+        if (wasFadingOut) {
+            activeFade().setTargetGain(1f, RESUME_FADE_MS)
+        } else if (!target.playWhenReady || activeFade().currentGain <= 0f) {
+            activeFade().snapTo(0f)
+            activeFade().setTargetGain(1f, COLD_RESUME_FADE_MS)
+        } else if (activeFade().currentGain < 1f) {
+            activeFade().setTargetGain(1f, RESUME_FADE_MS)
         }
-
         commitPlay()
-
-        var job: Job? = null
-        job = scope.launch {
-            try {
-                val steps = PLAY_FADE_STEPS
-                for (i in 1..steps) {
-                    if (player !== target) return@launch
-                    val fraction = i.toFloat() / steps
-                    target.volume = (startVolume + (targetVolume - startVolume) * fraction).coerceIn(0f, 1f)
-                    delay(PLAY_FADE_STEP_MS)
-                }
-                if (player === target) {
-                    target.volume = targetVolume
-                }
-            } finally {
-                if (player === target && target.playWhenReady) {
-                    target.volume = targetVolume
-                }
-                if (playFadeJob === job) {
-                    playFadeJob = null
-                }
-            }
-        }
-        playFadeJob = job
     }
+
 
     /** Canonical context owner for the active local bounded album/playlist. */
     private val boundedContextRegistry = ContextRegistry { snapshot ->
@@ -1131,7 +1134,6 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            updateWakeLock()
             // The player this fired on, which is by definition the one the
             // session is currently pointed at.
             val exoPlayer = player ?: return
@@ -1227,7 +1229,6 @@ class PlaybackService : MediaLibraryService() {
          * on the audio, which is what the media notification shows too.
          */
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            updateWakeLock()
             // A pause is the listener's "not now": the second look must not
             // keep searching, and must not swap a new stream in under a
             // player that is not playing. See [cancelUpgradeForStop].
@@ -1381,7 +1382,6 @@ class PlaybackService : MediaLibraryService() {
         // Nothing follows the last track, so there is no transition to
         // pause on — the queue simply runs out and the timer is spent.
         override fun onPlaybackStateChanged(state: Int) {
-            updateWakeLock()
             // The player this fired on, which is by definition the one the
             // session is currently pointed at.
             val exoPlayer = player ?: return
@@ -1620,6 +1620,13 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
+        // Deferred startup init (Phase 5) opens the audio cache, source
+        // registry and extension store off the UI launch path. Playback is
+        // the consumer that reads those as facts rather than flows, so it
+        // waits here — paid only by a start that is about to play (the
+        // service is not started before the first play intent), where the
+        // old Application.onCreate join() charged every launch.
+        com.music.bitchord.StartupInit.awaitDeferred()
         isServiceRunning = true
         currentService = this
         playbackSpeedFlow.value = AppSettings.playbackSpeed.value
@@ -1644,11 +1651,6 @@ class PlaybackService : MediaLibraryService() {
         NerdStats.forgetLastSession()
         localBitrateCache.clear()
         QualityUpgrade.forgetLastSession()
-
-        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        playbackWakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "UMtify:PlaybackWakeLock")?.apply {
-            setReferenceCounted(false)
-        }
 
         val defaultNotificationProvider = DefaultMediaNotificationProvider.Builder(this)
             .setChannelId(CHANNEL_ID)
@@ -1728,6 +1730,12 @@ class PlaybackService : MediaLibraryService() {
             bluetoothTracker.telemetry.collect {
                 applyOutputRoute()
             }
+        }
+        // USB DAC attach/detach/permission: refresh state and re-evaluate
+        // routing + mixer pinning. Without this the DAC state (and the
+        // Pipeline sheet's DAC/mixer rows) never populated at all.
+        UsbDacManager.register(this) {
+            requestOutputReconfiguration()
         }
 
         val streamResolver = ResolvingDataSource.Resolver { dataSpec ->
@@ -2342,6 +2350,7 @@ class PlaybackService : MediaLibraryService() {
             equalizerProcessorA,
             transitionFilterA,
             loudnessA,
+            fadeA,
             ownsSession = true,
         )
         val sparePlayer = buildPlayer(
@@ -2349,6 +2358,7 @@ class PlaybackService : MediaLibraryService() {
             equalizerProcessorB,
             transitionFilterB,
             loudnessB,
+            fadeB,
             ownsSession = false,
         )
         player = exoPlayer
@@ -2523,6 +2533,26 @@ class PlaybackService : MediaLibraryService() {
                     transitionFilterA.parkEcho()
                     transitionFilterB.parkEcho()
                 }
+            },
+            // Role-addressed like the filters above: incoming is the
+            // session player's chain, outgoing the spare's.
+            fades = object : CrossfadeFades {
+                override fun incomingSchedule(startUs: Long, durationUs: Long, curve: (Float) -> Float) =
+                    activeFade().scheduleCurve(startUs, durationUs, curve)
+
+                override fun outgoingSchedule(startUs: Long, durationUs: Long, curve: (Float) -> Float) =
+                    spareFade().scheduleCurve(startUs, durationUs, curve)
+
+                override fun incomingSetTarget(gain: Float, durationMs: Long) =
+                    activeFade().setTargetGain(gain, durationMs)
+
+                override fun outgoingSetTarget(gain: Float, durationMs: Long) =
+                    spareFade().setTargetGain(gain, durationMs)
+
+                override fun incomingSnap(gain: Float) = activeFade().snapTo(gain)
+                override fun outgoingSnap(gain: Float) = spareFade().snapTo(gain)
+                override fun incomingGain(): Float = activeFade().currentGain
+                override fun outgoingGain(): Float = spareFade().currentGain
             },
             analysisRunningFor = { item -> trackAnalyzer.isAnalysing(item.mediaId) },
             // The standby is still the spare when this runs — it only becomes
@@ -2747,10 +2777,11 @@ class PlaybackService : MediaLibraryService() {
                 }
 
                 val standbyPlayer = spare
-                // Crossfade is unconditional: the setting that used to gate it
-                // is gone, so the only thing that can decline the fade is having
-                // no standby player to fade with.
+                // Crossfade is unconditional except in Bit-Perfect mode,
+                // where a volume morph would scale samples: there the swap
+                // hard-cuts through the direct-replace path below.
                 val canCrossfade = standbyPlayer != null &&
+                    !isBitPerfectEffective() &&
                     (activePlayer.isPlaying || activePlayer.playbackState == Player.STATE_READY)
 
                 if (!canCrossfade || standbyPlayer == null) {
@@ -2781,7 +2812,7 @@ class PlaybackService : MediaLibraryService() {
             // The listener's speed, not the active player's: straight after an
             // Advanced Automix blend the active player is still easing off its
             // beatmatch stretch, and copying that would keep it for good.
-            standbyPlayer.setPlaybackSpeed(AppSettings.playbackSpeed.value)
+            standbyPlayer.setPlaybackSpeed(if (isBitPerfectEffective()) 1.0f else AppSettings.playbackSpeed.value)
             standbyPlayer.volume = 0f
             standbyPlayer.setMediaItems(newItems, currentIndex, alignedStartPos)
             spareLoudness().track(mediaId, nextMediaIdOf(standbyPlayer))
@@ -2909,7 +2940,7 @@ class PlaybackService : MediaLibraryService() {
                     // The same headroom a crossfade takes, and for the same
                     // reason — see [LoudnessProcessor]. More so here: two
                     // versions of one song line up peak for peak.
-                    val swapTrim = 1f / sqrt((inGain + outGain).coerceAtLeast(1f))
+                    val swapTrim = blendHeadroomTrim(inGain, outGain)
                     loudnessA.setBlendTrim(swapTrim)
                     loudnessB.setBlendTrim(swapTrim)
 
@@ -3084,6 +3115,10 @@ class PlaybackService : MediaLibraryService() {
         outgoing.stop()
         outgoing.clearMediaItems()
         outgoing.volume = 1f
+        // The swap ramped player volume (same-track morph, not a crossfade
+        // curve); make sure neither chain is left on a fade gain either.
+        fadeA.snapTo(1f)
+        fadeB.snapTo(1f)
 
         swappingMediaId = null
         refreshCustomLayouts()
@@ -3914,6 +3949,7 @@ class PlaybackService : MediaLibraryService() {
         equalizer: EqualizerProcessor,
         filter: TransitionFilterProcessor,
         loudness: LoudnessProcessor,
+        fade: FadeGainProcessor,
         ownsSession: Boolean,
     ): ExoPlayer {
         val trackSelector = DefaultTrackSelector(this).apply {
@@ -3941,12 +3977,15 @@ class PlaybackService : MediaLibraryService() {
         }
         return ExoPlayer.Builder(this)
             .setTrackSelector(trackSelector)
-            .setRenderersFactory(silenceSkippingRenderers(spatial, equalizer, filter, loudness))
+            .setRenderersFactory(silenceSkippingRenderers(spatial, equalizer, filter, loudness, fade))
             .setMediaSourceFactory(requireNotNull(mediaSourceFactory))
             .setLoadControl(farBufferingLoadControl())
             .setAudioAttributes(AUDIO_ATTRIBUTES, /* handleAudioFocus = */ ownsSession)
             .setHandleAudioBecomingNoisy(ownsSession)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            // Local until a track proves otherwise; [updateWakeMode]
+            // promotes to NETWORK only for remote streams, so local and
+            // downloaded playback never holds a Wi-Fi lock.
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             // Back restarts the track once you're this far into it; only a
             // press before that steps to the previous one.
             .setMaxSeekToPreviousPositionMs(BACK_RESTARTS_AFTER_MS)
@@ -4031,6 +4070,7 @@ class PlaybackService : MediaLibraryService() {
             (activePlayer.playbackState == Player.STATE_BUFFERING ||
                 activePlayer.playbackState == Player.STATE_READY) &&
             AppSettings.surround3d.value &&
+            !isBitPerfectEffective() &&
             sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0
 
         if (!shouldAdvertise) {
@@ -4068,6 +4108,8 @@ class PlaybackService : MediaLibraryService() {
     private fun setupNative3dEffects(sessionId: Int) {
         releaseNative3dEffects()
         if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
+        // Bit-Perfect isolation: no platform effects on the session.
+        if (isBitPerfectEffective()) return
 
         // Legacy platform Virtualizer is intentionally not attached to avoid vocal muddiness and volume drops.
         nativeVirtualizer = null
@@ -4192,6 +4234,28 @@ class PlaybackService : MediaLibraryService() {
      * @param alreadyAudible whether the track was already sounding when it
      *   became current, which is only true of a crossfade handoff.
      */
+    private fun isScreenInteractive(): Boolean =
+        runCatching {
+            (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive
+        }.getOrNull() ?: true
+
+    /**
+     * Wake mode follows the source: local/downloaded files (file/content/
+     * android.resource URIs — downloads are substituted to file URIs when the
+     * item is built) need only the CPU lock; anything remote also holds
+     * Wi-Fi. Applied to both players, since the spare may be buffering the
+     * next track while the active one plays a local file. Pure-Cast holds
+     * nothing here: the local players are paused, and ExoPlayer only holds
+     * its locks while playWhenReady and buffering/ready.
+     */
+    private fun updateWakeMode() {
+        val schemes = listOfNotNull(player, spare).map { exo ->
+            exo.currentMediaItem?.localConfiguration?.uri?.scheme
+        }
+        val mode = wakeModeFor(schemes)
+        eachPlayer { it.setWakeMode(mode) }
+    }
+
     private fun onTrackBecameCurrent(
         mediaItem: MediaItem?,
         previousEnded: Boolean,
@@ -4199,6 +4263,7 @@ class PlaybackService : MediaLibraryService() {
         alreadyAudible: Boolean = false,
     ) {
         val exoPlayer = player ?: return
+        updateWakeMode()
         syncBoundedContextCursor(exoPlayer, mediaItem)
         if (boundedContextWindow != null && !ListenTogether.state.value.inParty) {
             saveBoundedContextSnapshot(exoPlayer)
@@ -5656,7 +5721,9 @@ class PlaybackService : MediaLibraryService() {
             // NerdStats cleanup for why the pre-upgrade claim has to be
             // captured here rather than looked up again on revert.
             val previousFormat = NerdStats.declaredFormat(mediaId)
-            val shouldRampSwap = crossfade?.isTransitioning() != true && player.isPlaying
+            // No volume dip in Bit-Perfect mode: the swap hard-cuts at unity.
+            val shouldRampSwap = crossfade?.isTransitioning() != true && player.isPlaying &&
+                !isBitPerfectEffective()
             val swapTargetVolume = if (shouldRampSwap) {
                 player.volume.takeIf { it > 0f } ?: savedTargetVolume.takeIf { it > 0f } ?: 1f
             } else {
@@ -6720,11 +6787,10 @@ class PlaybackService : MediaLibraryService() {
         val formatBelongsToCurrent = overrideFormat != null || audioFormatFor == null || audioFormatFor == mediaId
         val format = if (formatBelongsToCurrent) (overrideFormat ?: player.audioFormat) else null
         val measured = format?.measure()
-        // DSD reaches the renderer already decimated to PCM (DsdExtractor), so
-        // its sample mime is `audio/raw`; the extractor leaves `dsd64` and the
-        // like in `codecs`, and that is the name worth showing — with the DSD
-        // stream's own bitrate and rate (2.8224 MHz for DSD64) rather than the
-        // 176.4 kHz PCM it became.
+        // A `dsd64`-style codec tag can still arrive in format metadata from
+        // a source even though no DSD decoder is installed; when it does, the
+        // DSD stream's own rate (2.8224 MHz for DSD64) is the honest figure
+        // to show for the source.
         val dsd = format?.codecs?.takeIf { it.startsWith("dsd") }
         val dsdRateHz = dsd?.removePrefix("dsd")?.toIntOrNull()?.times(44_100)
         val rawFormatBitrate = when {
@@ -7381,6 +7447,11 @@ class PlaybackService : MediaLibraryService() {
                     // repeat: it returns immediately unless the track is
                     // pending and nothing is already looking.
                     lookForBetterCopy(player)
+                    // Backstop for the near-end prefetch, whose primary driver
+                    // is the lyrics ticker; deduped inside, so the overlap is
+                    // free and a stopped lyrics ticker no longer changes
+                    // prefetch timing.
+                    checkNearEndPrefetch()
                 }
                 delay(PROGRESS_SAMPLE_MS)
             }
@@ -7598,6 +7669,7 @@ class PlaybackService : MediaLibraryService() {
         equalizer: EqualizerProcessor,
         transition: TransitionFilterProcessor,
         loudness: LoudnessProcessor,
+        fade: FadeGainProcessor,
     ) = object : DefaultRenderersFactory(this) {
         init {
             setExtensionRendererMode(EXTENSION_RENDERER_MODE_PREFER)
@@ -7721,7 +7793,7 @@ class PlaybackService : MediaLibraryService() {
             // them for the same reason: it belongs to the listener and
             // the whole session, while the transition filter belongs to
             // one handoff and has to have the last word on it.
-            val dspChain = DspChain(spatial, equalizer, transition, loudness)
+            val dspChain = DspChain(spatial, equalizer, transition, loudness, fade = fade)
             val precisionSink = PrecisionAudioSink(
                 delegate = defaultSink,
                 dspChain = dspChain,
@@ -7738,6 +7810,12 @@ class PlaybackService : MediaLibraryService() {
                 context = this@PlaybackService,
                 delegate = precisionSink,
                 isAudible = { transition === activeFilter },
+                // Only the session-owning player's sink may engage the
+                // direct bit-perfect path; the crossfade spare must not
+                // open a second track into the same DAC (the HAL would mix
+                // them). Roles trade at handoff, so eligibility follows
+                // the same role test as audibility.
+                directEligible = { transition === activeFilter },
             )
         }
     }
@@ -7748,8 +7826,12 @@ class PlaybackService : MediaLibraryService() {
      * cannot be left on stale settings.
      */
     private fun applySettings(player: ExoPlayer) {
-        player.skipSilenceEnabled = AppSettings.skipSilence.value
-        player.setPlaybackSpeed(AppSettings.playbackSpeed.value)
+        // Bit-Perfect isolation is re-enforced here, not only in the settings
+        // collectors: a route-triggered player rebuild must not restore a
+        // saved speed or skip-silence under an effective Bit-Perfect mode.
+        val bitPerfect = isBitPerfectEffective()
+        player.skipSilenceEnabled = if (bitPerfect) false else AppSettings.skipSilence.value
+        player.setPlaybackSpeed(if (bitPerfect) 1.0f else AppSettings.playbackSpeed.value)
         // Restore persisted shuffle and repeat states on startup. Assign both
         // values: Android can destroy and recreate the service while retaining
         // this process, so QueueShuffle's process-wide object may still hold
@@ -7796,9 +7878,17 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun applyOutputRoute() {
         val manager = audioManager ?: return
+        // Keep the USB DAC state (capabilities, mixer read-back) current on
+        // every route evaluation; registration alone only fires on
+        // attach/detach/permission broadcasts.
+        UsbDacManager.refresh(this)
         val usb = preferredUsbDevice()
         val chosen = AudioRouting.infoFor(manager, AudioRouting.selectedId.value)
-        val preferred = chosen ?: usb.takeIf { AppSettings.preferUsbDac.value }
+        // Bit-Perfect auto-prefers an attached USB DAC: pinning a mixer on a
+        // device the player is not routed to would be meaningless.
+        val preferred = chosen ?: usb.takeIf {
+            AppSettings.preferUsbDac.value || isBitPerfectEffective()
+        }
         eachPlayer { it.setPreferredAudioDevice(preferred) }
 
         val activeDevice = resolveActiveOutputDevice()
@@ -7835,43 +7925,150 @@ class PlaybackService : MediaLibraryService() {
             directUsbProbe = directUsbProbe,
             directSupport = directSupport,
             bluetoothTelemetry = btTelemetry,
-            systemMixerRateHz = if (routeKind == AudioRouting.Kind.USB) realSystemMixerRateHz() else null,
+            systemMixerRateHz = if (routeKind == AudioRouting.Kind.BLUETOOTH) {
+                null
+            } else {
+                realSystemMixerRateHz()
+            },
         )
+        publishPlaybackState()
 
-        if (routeKind == AudioRouting.Kind.USB) {
-            applyPreferredMixerFormat(manager, activeDevice, sampleRate)
-        }
-
-        if (format != null) {
+        // Negotiate the encoding first: mixer pinning must match the
+        // encoding the AudioTrack will actually use.
+        val negotiatedEncoding = if (format != null) {
             resolvePreferredOutputEncoding(format)
+        } else {
+            null
+        }
+        if (routeKind == AudioRouting.Kind.USB) {
+            applyPreferredMixerFormat(
+                manager,
+                activeDevice,
+                sampleRate,
+                channels,
+                negotiatedEncoding,
+                decoderEncoding = format?.let {
+                    PrecisionAudioSink.mapToPcmEncoding(it.pcmEncoding)
+                },
+            )
+        } else {
+            // Leaving the USB route: no pin may survive onto another device.
+            clearMixerPin()
+            AudioOutputStatus.publishMixerPinDetail(null)
         }
     }
 
     /**
-     * On API 34+, pins the highest supported USB mixer format that matches the
-     * track (bit-perfect first when the listener chose it) via
-     * [UsbDacManager.setPreferredMixerFormat]. On older builds the call is a
-     * no-op and the app leaves the format to the framework, exactly as before.
+     * Android 14+ USB mixer pinning, exact-match only.
+     *
+     * A `MIXER_BEHAVIOR_BIT_PERFECT` format is pinned only when Bit-Perfect
+     * is effective AND a supported bit-perfect format matches the track's
+     * sample rate, channel mask and the encoding the AudioTrack will
+     * actually use (see [UsbDacManager.selectMixerFormat]). In every other
+     * case — non-Bit-Perfect, no exact match, unknown rate — any existing
+     * pin is cleared and the outcome is published for the Pipeline sheet.
+     * The applied format is read back from the framework, never assumed.
+     *
+     * Callers apply this before `prepare()` where feasible (service start,
+     * route change, player rebuild); a mid-stream track-rate change
+     * re-pins/clears for the new rate via [applyOutputRoute].
      */
     private fun applyPreferredMixerFormat(
         manager: AudioManager,
         device: AudioDeviceInfo?,
         sampleRateHz: Int?,
+        channelCount: Int,
+        negotiatedEncoding: PcmEncoding?,
+        decoderEncoding: PcmEncoding? = null,
     ) {
-        if (device == null) return
-        val supported = UsbDacManager.querySupportedMixerFormats(manager, device)
-        if (supported.isEmpty()) return
-        val bitPerfect = isBitPerfectEffective()
-        // `supported` is sorted highest-rate/highest-depth first, so the first
-        // entry that satisfies the constraints is the best honest choice.
-        val preferred = supported.firstOrNull {
-            (!bitPerfect || it.isBitPerfect) &&
-                (sampleRateHz == null || it.sampleRateHz == sampleRateHz)
-        } ?: supported.firstOrNull { !bitPerfect || it.isBitPerfect }
-            ?: supported.first()
-        if (UsbDacManager.setPreferredMixerFormat(manager, device, preferred)) {
-            UsbDacManager.noteAppliedMixerFormat(preferred)
+        if (device == null) {
+            AudioOutputStatus.publishMixerPinDetail(null)
+            return
         }
+        val bitPerfect = isBitPerfectEffective()
+        val channelMask = when (channelCount) {
+            1 -> AudioFormat.CHANNEL_OUT_MONO
+            2 -> AudioFormat.CHANNEL_OUT_STEREO
+            else -> 0
+        }
+        // In Bit-Perfect mode the direct sink writes the decoder's encoding
+        // unchanged, so the pin must match *that* (PCM24/32 included), not
+        // the float/16 the precision delegate would have negotiated.
+        // Outside Bit-Perfect nothing is pinned at all (selectMixerFormat
+        // returns null), so the negotiated value only matters as the
+        // fallback when the decoder encoding is not yet known.
+        val effectiveEncoding = if (bitPerfect && decoderEncoding != null) {
+            decoderEncoding
+        } else {
+            negotiatedEncoding
+        }
+        val trackEncoding = when (effectiveEncoding) {
+            PcmEncoding.PCM_FLOAT -> AudioFormat.ENCODING_PCM_FLOAT
+            PcmEncoding.PCM_24BIT_PACKED -> AudioFormat.ENCODING_PCM_24BIT_PACKED
+            PcmEncoding.PCM_32BIT -> AudioFormat.ENCODING_PCM_32BIT
+            else -> AudioFormat.ENCODING_PCM_16BIT
+        }
+        val supported = UsbDacManager.querySupportedMixerFormats(manager, device)
+        val selected = if (channelMask != 0) {
+            UsbDacManager.selectMixerFormat(
+                supported = supported,
+                sampleRateHz = sampleRateHz,
+                channelMask = channelMask,
+                encoding = trackEncoding,
+                bitPerfectEffective = bitPerfect,
+            )
+        } else {
+            null
+        }
+        if (selected != null) {
+            UsbDacManager.setPreferredMixerFormat(manager, device, selected)
+            val readBack = UsbDacManager.queryPreferredMixerFormat(manager, device)
+            UsbDacManager.noteAppliedMixerFormat(readBack)
+            AudioOutputStatus.publishMixerPinDetail(
+                if (readBack == selected) {
+                    "Bit-perfect mixer pinned: ${selected.label()}"
+                } else {
+                    "No bit-perfect mixer format for ${sampleRateHz ?: 0} Hz"
+                },
+            )
+        } else {
+            // Clear any stale pin from an earlier track/mode/route.
+            UsbDacManager.setPreferredMixerFormat(manager, device, null)
+            UsbDacManager.noteAppliedMixerFormat(
+                UsbDacManager.queryPreferredMixerFormat(manager, device),
+            )
+            AudioOutputStatus.publishMixerPinDetail(
+                if (bitPerfect && sampleRateHz != null) {
+                    "No bit-perfect mixer format for $sampleRateHz Hz"
+                } else {
+                    null
+                },
+            )
+        }
+    }
+
+    /** Clears any preferred-mixer pin on the attached USB DAC, if present. */
+    private fun clearMixerPin() {
+        val manager = audioManager ?: return
+        val usb = preferredUsbDevice() ?: return
+        UsbDacManager.setPreferredMixerFormat(manager, usb, null)
+        UsbDacManager.noteAppliedMixerFormat(
+            UsbDacManager.queryPreferredMixerFormat(manager, usb),
+        )
+    }
+
+    /** Publishes crossfade/volume/speed for the bit-exact verdict. */
+    private fun publishPlaybackState() {
+        val active = player
+        AudioOutputStatus.publishPlaybackState(
+            crossfadeActive = crossfade?.isTransitioning() == true,
+            playerVolume = active?.volume ?: 1f,
+            playbackSpeed = if (isBitPerfectEffective()) {
+                1f
+            } else {
+                AppSettings.playbackSpeed.value
+            },
+        )
     }
 
     private fun resolvePreferredOutputEncoding(format: Format): PcmEncoding? {
@@ -7966,7 +8163,12 @@ class PlaybackService : MediaLibraryService() {
             // silently re-converted, costing an extra quantization and leaving
             // this readout naming a bit depth that was never written.
             delegateSupportsPcm24 = false,
-            knownSystemMixerRateHz = if (routeKind == AudioRouting.Kind.USB) realSystemMixerRateHz() else null,
+            knownSystemMixerRateHz = if (routeKind == AudioRouting.Kind.BLUETOOTH) {
+                null
+            } else {
+                realSystemMixerRateHz()
+            },
+            isLosslessPreferred = isLosslessPreferred(),
         )
 
         AudioOutputStatus.publishNegotiation(negotiation)
@@ -8021,6 +8223,7 @@ class PlaybackService : MediaLibraryService() {
             equalizerProcessorA,
             transitionFilterA,
             loudnessA,
+            fadeA,
             ownsSession = true,
         )
         val newSpare = buildPlayer(
@@ -8028,6 +8231,7 @@ class PlaybackService : MediaLibraryService() {
             equalizerProcessorB,
             transitionFilterB,
             loudnessB,
+            fadeB,
             ownsSession = false,
         )
         player = newActive
@@ -8080,7 +8284,9 @@ class PlaybackService : MediaLibraryService() {
         val manager = audioManager ?: return null
         val infos = runCatching { manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull() ?: return null
         val chosen = AudioRouting.infoFor(manager, AudioRouting.selectedId.value)
-        val preferred = chosen ?: preferredUsbDevice().takeIf { AppSettings.preferUsbDac.value }
+        val preferred = chosen ?: preferredUsbDevice().takeIf {
+            AppSettings.preferUsbDac.value || isBitPerfectEffective()
+        }
         return preferred ?: AudioRouting.activeOf(infos, null)
     }
 
@@ -8102,16 +8308,18 @@ class PlaybackService : MediaLibraryService() {
         // open. Float is what carries a 24-bit sample to the hardware intact,
         // so "32-bit float" in Output precision is the setting that preserves
         // a hi-res source, not the one that embellishes it.
-        val isLosslessPreferred = AppSettings.effectiveAudioQuality == AudioQuality.LOSSLESS ||
-            AppSettings.audioQualityWifi.value == AudioQuality.LOSSLESS ||
-            AppSettings.audioQualityCellular.value == AudioQuality.LOSSLESS
         return AudioOutputPolicy.shouldUseFloatOutput(
             requestedMode = AppSettings.outputPcmMode.value,
             routeKind = routeKind,
             advertisesPcmFloat = advertisesFloat || directFloatSupported,
-            isLosslessPreferred = isLosslessPreferred,
+            isLosslessPreferred = isLosslessPreferred(),
         )
     }
+
+    private fun isLosslessPreferred(): Boolean =
+        AppSettings.effectiveAudioQuality == AudioQuality.LOSSLESS ||
+            AppSettings.audioQualityWifi.value == AudioQuality.LOSSLESS ||
+            AppSettings.audioQualityCellular.value == AudioQuality.LOSSLESS
 
     /**
      * Audio offload is only safe while the complete path is transparent:
@@ -8133,10 +8341,8 @@ class PlaybackService : MediaLibraryService() {
         return AppSettings.playbackSpeed.value == 1f
     }
 
-    private fun isBitPerfectEffective(): Boolean =
-        AppSettings.bitPerfectMode.value &&
-            !(AppSettings.disableDspOnPhoneSpeaker.value &&
-                AudioOutputStatus.current.value.isBuiltInSpeaker)
+    /** Canonical definition lives in [BitPerfectMode]; this is a shorthand. */
+    private fun isBitPerfectEffective(): Boolean = BitPerfectMode.isEffective()
 
     /** Runs [body] against both players, in whichever roles they currently hold. */
     private inline fun eachPlayer(body: (ExoPlayer) -> Unit) {
@@ -8229,8 +8435,22 @@ class PlaybackService : MediaLibraryService() {
                 if (bitPerfect && isBitPerfectEffective()) {
                     UsbDacManager.requestPermissionIfNeeded(this@PlaybackService)
                     com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
-                    eachPlayer { it.setPlaybackSpeed(1.0f) }
+                    eachPlayer {
+                        it.setPlaybackSpeed(1.0f)
+                        it.skipSilenceEnabled = false
+                        it.volume = 1.0f
+                    }
+                    // No external/system EQ may attach to the session while
+                    // Bit-Perfect is effective.
+                    closeAudioEffectSession()
                 } else {
+                    // Leaving Bit-Perfect: the mixer pin goes with it, and the
+                    // effect session may reopen for surround processing.
+                    clearMixerPin()
+                    AudioOutputStatus.publishMixerPinDetail(null)
+                    if (AppSettings.surround3d.value) {
+                        player?.let(::updateAudioEffectSession)
+                    }
                     com.music.bitchord.playback.audio.StudioMasterClarityController.enabled =
                         AppSettings.studioMasterClarity.value
                     eachPlayer { it.setPlaybackSpeed(AppSettings.playbackSpeed.value) }
@@ -8730,7 +8950,7 @@ class PlaybackService : MediaLibraryService() {
      * this guard exists to prevent.
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val hasActivePlayback = isPlayingAnywhere() || player?.playWhenReady == true || (player?.mediaItemCount ?: 0) > 0
+        val hasActivePlayback = isPlayingAnywhere() || player?.playWhenReady == true
         if (!AppSettings.stopOnTaskRemoved.value || hasActivePlayback) {
             // Keep playback service running in the foreground so playback and
             // system notifications (including OriginOS Atomic Island) continue seamlessly.
@@ -8754,8 +8974,7 @@ class PlaybackService : MediaLibraryService() {
                         }
                     }
                 }
-                updateWakeLock()
-            }
+                }
             return
         }
         if (AppSettings.stopOnTaskRemoved.value) {
@@ -8786,10 +9005,6 @@ class PlaybackService : MediaLibraryService() {
         val stoppedSnapshot = MediaWidgetSnapshot.load(this).copy(isPlaying = false)
         MediaWidgetSnapshot.save(this, stoppedSnapshot, commitSync = true)
         MediaWidget.pushSync(this, stoppedSnapshot)
-        if (playbackWakeLock?.isHeld == true) {
-            runCatching { playbackWakeLock?.release() }
-        }
-        playbackWakeLock = null
         artworkBytesJob?.cancel()
         currentArtworkBytesJob?.cancel()
         WearBridge.attachStreams(null)
@@ -8800,6 +9015,9 @@ class PlaybackService : MediaLibraryService() {
         CastController.detach(castPlayback)
         castPlayback.release()
         closeAudioEffectSession()
+        // Don't leave a bit-perfect mixer pin behind for the next session.
+        clearMixerPin()
+        UsbDacManager.unregister(this)
         bluetoothTracker.stop()
         audioManager?.unregisterAudioDeviceCallback(outputDeviceCallback)
         partySync?.stop()
@@ -8938,7 +9156,15 @@ class PlaybackService : MediaLibraryService() {
             while (isActive) {
                 updateLyricSubtitle()
                 checkNearEndPrefetch()
-                delay(500L)
+                // Keeps the bit-exact verdict's crossfade/volume inputs live
+                // while playing; publishPlaybackState no-ops when unchanged.
+                publishPlaybackState()
+                // The notification lyric subtitle is a lock-screen feature, so
+                // this ticker deliberately keeps running screen-off — but a
+                // lyric line changes on a seconds scale, so 1 s there is
+                // plenty and halves the wakeups. Near-end prefetch also has
+                // the progress sampler as a backstop.
+                delay(if (isScreenInteractive()) 500L else 1_000L)
             }
         }
     }
@@ -10462,8 +10688,11 @@ class PlaybackService : MediaLibraryService() {
         private const val PAUSE_FADE_STEPS = 6
         private const val PAUSE_FADE_STEP_MS = 10L
         private const val PAUSE_DRAIN_DELAY_MS = 40L
-        private const val PLAY_FADE_STEPS = 4
-        private const val PLAY_FADE_STEP_MS = 10L
+        /** Pause fade-out length, in-chain; plus drain before committing the pause. */
+        private const val PAUSE_FADE_MS = 240L
+        private const val PAUSE_DRAIN_MS = 120L
+        private const val RESUME_FADE_MS = 100L
+        private const val COLD_RESUME_FADE_MS = 90L
         private const val WIDGET_SEEK_STEP_MS = 10_000L
 
         fun isEffectivelyPlayingForWidget(): Boolean {
@@ -10601,7 +10830,23 @@ class PlaybackService : MediaLibraryService() {
         const val SESSION_ID = "UMtifyPlayback"
 
         /** How often played-seconds are sampled off the player. */
-        const val PROGRESS_SAMPLE_MS = 5_000L
+        const val PROGRESS_SAMPLE_MS = 15_000L
+
+        /**
+         * ExoPlayer wake mode for the URI schemes currently loaded across
+         * both players. NETWORK only when something remote is in play;
+         * local/downloaded/cached-file playback stays LOCAL so no Wi-Fi
+         * lock is held. Unknown/empty is LOCAL — the mode is re-evaluated
+         * on every track change, before the new track is audible.
+         */
+        internal fun wakeModeFor(schemes: Collection<String?>): Int =
+            if (schemes.any { it != null && it !in LOCAL_SCHEMES }) {
+                C.WAKE_MODE_NETWORK
+            } else {
+                C.WAKE_MODE_LOCAL
+            }
+
+        private val LOCAL_SCHEMES = setOf("file", "content", "android.resource")
 
         /**
          * How often the progress sampler republishes the widget, which is what

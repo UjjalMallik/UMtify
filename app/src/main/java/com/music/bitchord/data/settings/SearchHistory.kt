@@ -57,6 +57,9 @@ object SearchHistory {
 
     private fun saveAddon(value: List<String>) {
         _addonRecent.value = value
+        // Deferred init (Phase 5) may not have opened prefs yet; the flow
+        // above still serves this session, only persistence waits.
+        if (!this::prefs.isInitialized) return
         prefs.edit().putString(KEY_ADDON_HISTORY, json.encodeToString(addonSerializer, value)).apply()
     }
 
@@ -99,6 +102,7 @@ object SearchHistory {
 
     private fun save(value: List<SearchHistoryEntity>) {
         _recent.value = value
+        if (!this::prefs.isInitialized) return
         prefs.edit().putString(KEY_HISTORY, json.encodeToString(serializer, value)).apply()
     }
 

@@ -149,6 +149,13 @@ class CrossfadeController(
      */
     private val filters: TransitionFilters = TransitionFilters.None,
     /**
+     * The per-player in-chain fade gains (Phase 3). Crossfade, sleep and
+     * bail gains are driven through these — media-time scheduled curves
+     * where the blend is concerned — and `ExoPlayer.volume` stays at unity.
+     * Addressed by session role like [filters]; see [fadeTracks].
+     */
+    private val fades: CrossfadeFades = CrossfadeFades.None,
+    /**
      * Whether a decode and inference for a media item is running right now.
      * Only feeds the stats line — nothing about a transition waits on it.
      */
@@ -447,6 +454,9 @@ class CrossfadeController(
 
     private var fadeStartedAt = 0L
 
+    /** Span the in-chain fade curves were last scheduled with; re-scheduled when it refines. */
+    private var scheduledSpanMs = -1L
+
     /**
      * Both tracks' analyses as the blend began, for the beat the scrubber
      * glows on — see [publishBlend]. Fixed at the start, like [render], so a
@@ -620,7 +630,10 @@ class CrossfadeController(
             // The listener moving the playhead is something no half-finished
             // crossfade should survive. Nothing this class does registers here
             // any more: the handoff is a role swap, not a seek.
-            if (reason == Player.DISCONTINUITY_REASON_SEEK) bail()
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                bail()
+                wakeTicker()
+            }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -633,7 +646,11 @@ class CrossfadeController(
                 // harmless and shouldn't cost the listener the blend.
                 Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED -> bail()
                 Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> bail()
+                else -> Unit
             }
+            // A new track is exactly when analysis/planning should start, not
+            // up to a backed-off idle delay later.
+            wakeTicker()
         }
 
         override fun onPlayerError(error: PlaybackException) = bail()
@@ -644,6 +661,7 @@ class CrossfadeController(
         // either way the hold must not leave the listener paused at the end of
         // a song.
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) wakeTicker()
             if (playWhenReady || reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) return
             val held = heldAtEnd ?: return
             if (held !== listeningTo) return
@@ -684,7 +702,7 @@ class CrossfadeController(
                 tick()
                 delay(
                     when (phase) {
-                        Phase.IDLE -> IDLE_STEP_MS
+                        Phase.IDLE -> idleDelayMs()
                         Phase.ARMING -> ARM_STEP_MS
                         Phase.FADING -> FADE_STEP_MS
                         Phase.SLEEP_FADE -> FADE_STEP_MS
@@ -695,6 +713,32 @@ class CrossfadeController(
         }
     }
 
+    /**
+     * Restarts the ticker so a backed-off idle delay does not postpone
+     * planning after a seek, track change, or resume. No-op mid-transition,
+     * where the cadence is already tight.
+     */
+    private fun wakeTicker() {
+        if (phase != Phase.IDLE || tickerJob?.isActive != true) return
+        start()
+    }
+
+    /** Idle cadence for the current player state; see [idleDelayMs] policy. */
+    private fun idleDelayMs(): Long {
+        val player = active()
+        val duration = player.duration
+        val remaining = if (duration > 0L) duration - player.currentPosition else -1L
+        return crossfadeIdleDelayMs(
+            isPlaying = player.isPlaying,
+            remainingMs = remaining,
+            easing = easing != null,
+            nearStepMs = IDLE_STEP_MS,
+            pausedStepMs = IDLE_PAUSED_STEP_MS,
+            farStepMs = IDLE_FAR_STEP_MS,
+            nearEndMs = IDLE_NEAR_END_MS,
+        )
+    }
+
     fun release() {
         tickerJob?.cancel()
         tickerJob = null
@@ -703,6 +747,8 @@ class CrossfadeController(
         listeningTo?.removeListener(listener)
         listeningTo = null
         active().volume = 1f
+        fadeTracks.incomingSnap(1f)
+        fadeTracks.outgoingSnap(1f)
         AppSettings.smartMixInProgress.value = false
         AppSettings.smartMixBlend.value = null
         filters.open()
@@ -1253,7 +1299,7 @@ class CrossfadeController(
         // it, so a beatmatched transition and "play everything at 1.25x" don't
         // fight each other. Undone in [finish].
         into.setPlaybackSpeed((AppSettings.playbackSpeed.value * incomingPlaybackRate).toFloat())
-        into.volume = 0f
+        into.volume = 1f
         val setNanos0 = SystemClock.elapsedRealtimeNanos()
         into.setMediaItems(items, nextIndex, incomingCueTimeMs)
         val setDurationUs = (SystemClock.elapsedRealtimeNanos() - setNanos0) / 1000L
@@ -1266,6 +1312,10 @@ class CrossfadeController(
             val afterId = if (after == C.INDEX_UNSET) null else items.getOrNull(after)?.mediaId
             onArmIncoming(item, afterId)
         }
+        // Schedule both fader curves in media time before prepare, so the
+        // standby's pre-written buffer already carries the right gains
+        // (see FadeGainProcessor.scheduleCurve). Player volume stays unity.
+        scheduleFades(fade)
         // Buffers without sounding. Started for real in [startFade].
         into.playWhenReady = false
         into.prepare()
@@ -1430,7 +1480,9 @@ class CrossfadeController(
         val out = outgoing ?: return bail()
         val into = incoming ?: return bail()
 
-        into.volume = 0f
+        into.volume = 1f
+        out.volume = 1f
+        scheduleFades(fadeMs)
         into.playWhenReady = true
         fadeStartedAt = SystemClock.elapsedRealtime()
         nudgeUntil = 0L
@@ -1592,10 +1644,13 @@ class CrossfadeController(
         val incomingAt = ((elapsed + tracks.incomingLeadMs()) / wallSpan).coerceIn(0f, 1f)
         val outgoingAt = (progress + tracks.outgoingLeadMs() / span.toFloat()).coerceIn(0f, 1f)
 
-        val rise = mixRise(progress)
-        val fall = mixFall(progress)
-        player.volume = rise
-        out.volume = if (ranOn(out)) 0f else fall
+        // Fader gains live in each player's DSP chain as media-time curves
+        // (scheduled in [begin]/[startFade]); the ticker only re-schedules
+        // when the span refines and keeps player volume at unity.
+        if (span != scheduledSpanMs) scheduleFades(span)
+        if (ranOn(out)) fadeTracks.outgoingSnap(0f)
+        if (player.volume != 1f) player.volume = 1f
+        if (out.volume != 1f) out.volume = 1f
         onBlendHeadroom(
             headroomFor(mixRise(outgoingAt), outgoingLevel(elapsed / wallSpan + tracks.outgoingLeadMs() / span.toFloat(), wallSpan)),
         )
@@ -1717,10 +1772,16 @@ class CrossfadeController(
         val out = active()
         sleepFadeMs = fade.coerceAtLeast(1L)
         sleepFadeStartPositionMs = out.currentPosition
-        sleepFadeStartGain = out.volume
+        sleepFadeStartGain = fadeTracks.outgoingGain()
         outgoing = out
         incoming = null
         handedOff = false
+        out.volume = 1f
+        val startGain = sleepFadeStartGain
+        fadeTracks.outgoingSchedule(
+            sleepFadeStartPositionMs * 1000L,
+            sleepFadeMs * 1000L,
+        ) { progress -> startGain * fallGain(progress) }
         Log.d(TAG, "sleep timer due: fading out over ${fade}ms instead of transitioning")
         phase = Phase.SLEEP_FADE
     }
@@ -1736,14 +1797,14 @@ class CrossfadeController(
         // hand the track back at full volume and let ordinary transition
         // logic resume next tick.
         if (!SleepTimer.afterTrack.value) {
-            out.volume = 1f
+            fadeTracks.outgoingSetTarget(1f, 80L)
             outgoing = null
             phase = Phase.IDLE
             return
         }
         val elapsed = (out.currentPosition - sleepFadeStartPositionMs).coerceAtLeast(0L)
         val progress = (elapsed.toFloat() / sleepFadeMs).coerceIn(0f, 1f)
-        out.volume = sleepFadeStartGain * fallGain(progress)
+        // Gain itself is the media-time curve scheduled in [beginSleepFadeOut].
         val done = progress >= 1f ||
             out.playbackState == Player.STATE_ENDED ||
             out.playbackState == Player.STATE_IDLE
@@ -1754,6 +1815,7 @@ class CrossfadeController(
     private fun finishSleepFade() {
         outgoing?.pause()
         outgoing?.volume = 1f
+        fadeTracks.outgoingSnap(1f)
         SleepTimer.cancel()
         outgoing = null
         phase = Phase.IDLE
@@ -1769,7 +1831,9 @@ class CrossfadeController(
         val progress = (SystemClock.elapsedRealtime() - bailStartedAt).toFloat() / BAIL_MS
         if (progress < 1f) {
             val fall = if (leaving === outgoing && ranOn(leaving)) 0f else bailFromGain * fallGain(progress)
-            leaving.volume = fall
+            if (fall == 0f) {
+                if (handedOff) fadeTracks.outgoingSnap(0f) else fadeTracks.incomingSnap(0f)
+            }
             onBlendHeadroom(headroomFor(1f, fall))
             return
         }
@@ -1806,8 +1870,17 @@ class CrossfadeController(
         filters.open()
         // Whichever track is *not* the session's is the one ramped away: the
         // outgoing tail after the handoff, the incoming track before it.
-        if (handedOff) incoming?.volume = 1f else outgoing?.volume = 1f
-        bailFromGain = leavingOnBail()?.volume ?: 0f
+        if (handedOff) {
+            fadeTracks.incomingSetTarget(1f, 80L)
+            bailFromGain = fadeTracks.outgoingGain()
+            fadeTracks.outgoingSetTarget(0f, BAIL_MS)
+        } else {
+            fadeTracks.outgoingSetTarget(1f, 80L)
+            bailFromGain = fadeTracks.incomingGain()
+            fadeTracks.incomingSetTarget(0f, BAIL_MS)
+        }
+        incoming?.volume = 1f
+        outgoing?.volume = 1f
         bailStartedAt = SystemClock.elapsedRealtime()
         phase = Phase.BAILING
     }
@@ -1836,7 +1909,7 @@ class CrossfadeController(
         // The echo's dry gain is what silenced the outgoing track, and parking
         // it restores full level: silence the player first so the audio its
         // sink writes before the stop below can never be heard.
-        if (handedOff && render.echo) outgoing?.volume = 0f
+        if (handedOff && render.echo) fadeTracks.outgoingSnap(0f)
         filters.open()
         filters.parkEchoes()
         onBlendHeadroom(1f)
@@ -1871,6 +1944,13 @@ class CrossfadeController(
             incoming?.let(::retire)
         }
 
+        // Both chains back to unity: the session side continues at full
+        // gain, the retired side must not arrive at its next transition
+        // already turned down. After the retire above, so a silenced echo
+        // tail is stopped before its gain is restored.
+        fadeTracks.incomingSnap(1f)
+        fadeTracks.outgoingSnap(1f)
+        scheduledSpanMs = -1L
         outgoing = null
         incoming = null
         handedOff = false
@@ -1961,6 +2041,47 @@ class CrossfadeController(
                 filters.incomingEcho(delaySeconds, send, dry)
             }
         }
+    }
+
+    /**
+     * [fades] addressed by track rather than by session role, exactly like
+     * [tracks]: before the handoff the incoming track is on the spare
+     * player, after it on the session player.
+     */
+    private val fadeTracks = object : CrossfadeFades {
+        override fun incomingSchedule(startUs: Long, durationUs: Long, curve: (Float) -> Float) {
+            if (handedOff) fades.incomingSchedule(startUs, durationUs, curve)
+            else fades.outgoingSchedule(startUs, durationUs, curve)
+        }
+
+        override fun outgoingSchedule(startUs: Long, durationUs: Long, curve: (Float) -> Float) {
+            if (handedOff) fades.outgoingSchedule(startUs, durationUs, curve)
+            else fades.incomingSchedule(startUs, durationUs, curve)
+        }
+
+        override fun incomingSetTarget(gain: Float, durationMs: Long) {
+            if (handedOff) fades.incomingSetTarget(gain, durationMs)
+            else fades.outgoingSetTarget(gain, durationMs)
+        }
+
+        override fun outgoingSetTarget(gain: Float, durationMs: Long) {
+            if (handedOff) fades.outgoingSetTarget(gain, durationMs)
+            else fades.incomingSetTarget(gain, durationMs)
+        }
+
+        override fun incomingSnap(gain: Float) {
+            if (handedOff) fades.incomingSnap(gain) else fades.outgoingSnap(gain)
+        }
+
+        override fun outgoingSnap(gain: Float) {
+            if (handedOff) fades.outgoingSnap(gain) else fades.incomingSnap(gain)
+        }
+
+        override fun incomingGain(): Float =
+            if (handedOff) fades.incomingGain() else fades.outgoingGain()
+
+        override fun outgoingGain(): Float =
+            if (handedOff) fades.outgoingGain() else fades.incomingGain()
     }
 
     /**
@@ -2675,10 +2796,25 @@ class CrossfadeController(
         }
     }
 
-    /** See [onBlendHeadroom]. */
-    private fun headroomFor(incomingGain: Float, outgoingGain: Float): Float {
-        val sum = incomingGain + outgoingGain
-        return if (sum <= 1f) 1f else 1f / kotlin.math.sqrt(sum)
+    /** See [onBlendHeadroom] and [blendHeadroomTrim]. */
+    private fun headroomFor(incomingGain: Float, outgoingGain: Float): Float =
+        blendHeadroomTrim(incomingGain, outgoingGain)
+
+    /**
+     * Schedules both fader curves in each player's media time. Incoming
+     * time runs at [mediaRatio] against the outgoing span, so its curve
+     * duration is scaled into its own timeline.
+     */
+    private fun scheduleFades(spanMs: Long) {
+        scheduledSpanMs = spanMs
+        val incomingDurationMs = (spanMs * mediaRatio).toLong().coerceAtLeast(1L)
+        fadeTracks.incomingSchedule(incomingCueTimeMs * 1000L, incomingDurationMs * 1000L) { progress ->
+            mixRise(progress)
+        }
+        fadeTracks.outgoingSchedule(
+            (fadeEndMs - fadeMs).coerceAtLeast(0L) * 1000L,
+            fadeMs.coerceAtLeast(1L) * 1000L,
+        ) { progress -> mixFall(progress) }
     }
 
     // There is deliberately no second, equal-gain pair here any more. It existed
@@ -3099,6 +3235,21 @@ class CrossfadeController(
 
         const val IDLE_STEP_MS = 250L
 
+        /** Idle cadence while paused: nothing can become due. */
+        const val IDLE_PAUSED_STEP_MS = 2_000L
+
+        /** Idle cadence while playing far from any transition window. */
+        const val IDLE_FAR_STEP_MS = 1_000L
+
+        /**
+         * How close to the end (ms) the idle ticker returns to full cadence.
+         * Covers the arm lead, the hold-ahead window, and a smart plan whose
+         * mix-out anchor sits well before the file ends; analysis requests
+         * and planning still run every far tick, so nothing starts late.
+         */
+        const val IDLE_NEAR_END_MS = 45_000L
+
+
         /**
          * Arming only waits on a buffer now — nothing is being converged — so
          * this is about how promptly the fade can start once the incoming track
@@ -3114,4 +3265,78 @@ class CrossfadeController(
         const val MAX_EXTRAPOLATION_NANOS = 600_000_000L
         const val BAIL_STEP_MS = 15L
     }
+}
+
+/**
+ * Pure idle-delay policy for [CrossfadeController]'s ticker. [remainingMs] < 0
+ * means duration unknown. Near the end the cadence is the original tight
+ * step, so arm/hold timing is unchanged where it matters; paused and
+ * far-from-end playback back off instead of waking four times a second
+ * forever.
+ */
+internal fun crossfadeIdleDelayMs(
+    isPlaying: Boolean,
+    remainingMs: Long,
+    easing: Boolean,
+    nearStepMs: Long,
+    pausedStepMs: Long,
+    farStepMs: Long,
+    nearEndMs: Long,
+): Long = when {
+    easing -> nearStepMs
+    !isPlaying -> pausedStepMs
+    remainingMs in 0..nearEndMs -> nearStepMs
+    else -> farStepMs
+}
+
+
+/**
+ * The two players' in-chain fade gains, addressed by session role like
+ * [TransitionFilters]: "incoming" is the session player's chain, "outgoing"
+ * the spare's, and [CrossfadeController] maps tracks onto roles according
+ * to which side of the handoff it is on. Implemented by the service over
+ * each chain's [com.music.bitchord.playback.audio.FadeGainProcessor].
+ */
+interface CrossfadeFades {
+    fun incomingSchedule(startUs: Long, durationUs: Long, curve: (Float) -> Float)
+    fun outgoingSchedule(startUs: Long, durationUs: Long, curve: (Float) -> Float)
+    fun incomingSetTarget(gain: Float, durationMs: Long)
+    fun outgoingSetTarget(gain: Float, durationMs: Long)
+    fun incomingSnap(gain: Float)
+    fun outgoingSnap(gain: Float)
+    fun incomingGain(): Float
+    fun outgoingGain(): Float
+
+    /** For callers with no audio sink — tests, and the default wiring. */
+    object None : CrossfadeFades {
+        override fun incomingSchedule(startUs: Long, durationUs: Long, curve: (Float) -> Float) = Unit
+        override fun outgoingSchedule(startUs: Long, durationUs: Long, curve: (Float) -> Float) = Unit
+        override fun incomingSetTarget(gain: Float, durationMs: Long) = Unit
+        override fun outgoingSetTarget(gain: Float, durationMs: Long) = Unit
+        override fun incomingSnap(gain: Float) = Unit
+        override fun outgoingSnap(gain: Float) = Unit
+        override fun incomingGain(): Float = 1f
+        override fun outgoingGain(): Float = 1f
+    }
+}
+
+/**
+ * Blend headroom trim for fader gains [incomingGain] + [outgoingGain].
+ *
+ * The plain-gain trim `1/sqrt(sum)` keeps constant-power blends from
+ * dipping, and the cap `1/(CEILING*sum)` guarantees the correlated
+ * worst case: each side is limited to the -1 dBTP ceiling in its own
+ * chain and then scaled by fader and trim, so the summed peak in the OS
+ * mixer stays at or under 1.0 even when both tracks peak together —
+ * 1.41x at the equal-power midpoint, 2x with both DJ faders up. The cap
+ * only bites beyond the old trim (0.79 vs 0.84 at the midpoint); the
+ * guarantee became possible when Clarity stopped re-boosting after the
+ * trim (Phase 3, audit H1).
+ */
+internal fun blendHeadroomTrim(incomingGain: Float, outgoingGain: Float): Float {
+    val sum = incomingGain + outgoingGain
+    if (sum <= 1f) return 1f
+    val constantPower = 1f / kotlin.math.sqrt(sum)
+    val correlatedCap = 1f / (LoudnessProcessor.CEILING * sum)
+    return minOf(constantPower, correlatedCap)
 }

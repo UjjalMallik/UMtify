@@ -44,6 +44,12 @@ object UsbDacManager {
         val supportedSampleRatesHz: List<Int> = emptyList(),
         val supportedBitDepths: List<Int> = emptyList(),
         val probeResult: DirectUsbProbeResult = DirectUsbProbeResult.notPresent(),
+        /**
+         * Whether hardware volume is known to be supported. Android exposes
+         * no direct probe for this on USB DACs, so this stays false (unknown)
+         * rather than being inferred from preferences; unity-volume
+         * enforcement in Bit-Perfect mode does not depend on it.
+         */
         val hardwareVolumeSupported: Boolean = false,
         /**
          * Mixer formats the framework will accept for this device on API 34+,
@@ -153,7 +159,8 @@ object UsbDacManager {
 
         val rates = querySupportedSampleRates(audioDeviceInfo)
         val bitDepths = querySupportedBitDepths(audioDeviceInfo)
-        val hwVolume = audioDeviceInfo != null && (AppSettings.preferUsbDac.value || AppSettings.bitPerfectMode.value)
+        // No platform probe exists for USB hardware volume; report unknown.
+        val hwVolume = false
         val mixerFormats = querySupportedMixerFormats(audioManager, audioDeviceInfo)
 
         val next = UsbDacState(
@@ -303,6 +310,32 @@ object UsbDacManager {
     }
 
     /**
+     * Pure mixer-format selection for Bit-Perfect pinning.
+     *
+     * Returns a format only when Bit-Perfect is effective AND a supported
+     * bit-perfect format matches the track's sample rate, channel mask and
+     * the encoding the AudioTrack will actually use, exactly. Android only
+     * attaches playback to the pinned mixer when all three match, so a
+     * near miss (wrong rate, PCM24 pin under a float track) is not a
+     * bit-perfect path and must not be pinned. Null means: clear any pin.
+     */
+    fun selectMixerFormat(
+        supported: List<MixerFormat>,
+        sampleRateHz: Int?,
+        channelMask: Int,
+        encoding: Int,
+        bitPerfectEffective: Boolean,
+    ): MixerFormat? {
+        if (!bitPerfectEffective || sampleRateHz == null || sampleRateHz <= 0) return null
+        return supported.firstOrNull {
+            it.isBitPerfect &&
+                it.sampleRateHz == sampleRateHz &&
+                it.channelMask == channelMask &&
+                it.encoding == encoding
+        }
+    }
+
+    /**
      * Pins [format] as the preferred mixer attributes for [device] on API 34+,
      * where Android will route the app's output through it only if the HAL
      * advertised it. Returns true when the framework accepted the request.
@@ -346,7 +379,7 @@ object UsbDacManager {
         }.getOrDefault(false)
     }
 
-    /** Records the format the framework just accepted, without a full re-probe. */
+    /** Records the mixer format read back from the framework (null = no pin). */
     fun noteAppliedMixerFormat(format: MixerFormat?) {
         _state.value = _state.value.copy(activeMixerFormat = format)
     }
@@ -372,9 +405,12 @@ object UsbDacManager {
      * The attributes UMtify's music plays under. Mixer preferences are keyed
      * by usage/content type, so the read and write have to use the same pair.
      */
-    private val DEFAULT_AUDIO_ATTRIBUTES: android.media.AudioAttributes =
+    // Lazy so merely touching this object (e.g. the pure selectMixerFormat
+    // in unit tests) does not build framework objects.
+    private val DEFAULT_AUDIO_ATTRIBUTES: android.media.AudioAttributes by lazy {
         android.media.AudioAttributes.Builder()
             .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
             .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
             .build()
+    }
 }

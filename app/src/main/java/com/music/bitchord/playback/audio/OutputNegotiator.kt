@@ -62,7 +62,7 @@ data class DspDescriptor(
 data class RouteDescriptor(
     val kind: AudioRouting.Kind,
     val deviceName: String,
-    val isDirectUsbCapable: Boolean = false,
+    val isDirectUsbCandidate: Boolean = false,
     val advertisedEncodings: List<Int> = emptyList(),
     val advertisedSampleRates: List<Int> = emptyList(),
     val directSupport: DirectAudioProbe.DirectSupport = DirectAudioProbe.DirectSupport.NONE,
@@ -74,7 +74,8 @@ data class OutputDescriptor(
     val encoding: PcmEncoding,
     val sampleRateHz: Int,
     val channelCount: Int,
-    val isDirect: Boolean = false,
+    /** A direct-capable profile was reported; the actual path is not verified. */
+    val isDirectCapable: Boolean = false,
     val systemMixerRateHz: Int? = null,
     val fallbackReason: FallbackReason = FallbackReason.NONE,
     val fallbackDetail: String? = null,
@@ -91,17 +92,21 @@ data class OutputNegotiationResult(
     val route: RouteDescriptor,
     val output: OutputDescriptor,
 ) {
-    /** True if end-to-end sample rate was preserved without downstream mixer conversion. */
+    /**
+     * True only when a known downstream mixer rate equals the output rate.
+     * An unknown mixer rate is not evidence of preservation.
+     */
     val isSampleRatePreserved: Boolean
-        get() = output.isDirect || output.systemMixerRateHz == null || output.sampleRateHz == output.systemMixerRateHz
+        get() = output.systemMixerRateHz != null && output.systemMixerRateHz == output.sampleRateHz
 }
 
 /**
  * Universal Best-Path Output Selection Engine.
  *
  * Deterministic selection order:
- * 1. Native/direct playback when Android exposes a direct path for the exact format/rate/channel configuration.
- * 2. Direct USB transport when userspace USB streaming is actually possible and safe.
+ * 1. Direct-capable profiles when Android exposes one for the exact format/rate
+ *    (capability only — the actual path is not verified here).
+ * 2. Direct USB is never selected until a userspace writer is actually active.
  * 3. Highest-quality Android Bluetooth output actually supported by the active route.
  * 4. Highest-quality normal AudioTrack route supported by the active route.
  * 5. Safe fallback.
@@ -132,6 +137,7 @@ object OutputNegotiator {
         delegateSupportsFloat: Boolean = true,
         delegateSupportsPcm24: Boolean = true,
         knownSystemMixerRateHz: Int? = null,
+        isLosslessPreferred: Boolean = false,
     ): OutputNegotiationResult {
         val decoder = DecoderDescriptor(
             name = decoderName,
@@ -149,7 +155,7 @@ object OutputNegotiator {
         val route = RouteDescriptor(
             kind = routeKind,
             deviceName = deviceName,
-            isDirectUsbCapable = directUsbProbe?.isViable == true,
+            isDirectUsbCandidate = directUsbProbe?.isDirectUsbCandidate == true,
             advertisedEncodings = advertisedEncodings,
             advertisedSampleRates = advertisedSampleRates,
             directSupport = directSupport,
@@ -171,6 +177,7 @@ object OutputNegotiator {
             delegateSupportsFloat = delegateSupportsFloat,
             delegateSupportsPcm24 = delegateSupportsPcm24,
             knownSystemMixerRateHz = knownSystemMixerRateHz,
+            isLosslessPreferred = isLosslessPreferred,
         )
 
         return OutputNegotiationResult(
@@ -196,6 +203,7 @@ object OutputNegotiator {
         delegateSupportsFloat: Boolean,
         delegateSupportsPcm24: Boolean,
         knownSystemMixerRateHz: Int?,
+        isLosslessPreferred: Boolean,
     ): OutputDescriptor {
         val advertisesFloat = advertisedEncodings.contains(AudioFormat.ENCODING_PCM_FLOAT)
         val advertisesPcm24 = advertisedEncodings.contains(AudioFormat.ENCODING_PCM_24BIT_PACKED)
@@ -217,38 +225,28 @@ object OutputNegotiator {
                 encoding = PcmEncoding.PCM_16BIT,
                 sampleRateHz = sampleRateHz,
                 channelCount = channelCount,
-                isDirect = false,
+                isDirectCapable = false,
                 systemMixerRateHz = knownSystemMixerRateHz,
                 fallbackReason = fallbackReason,
                 fallbackDetail = fallbackDetail,
             )
         }
 
-        // 2. Direct USB Priority: userspace USB streaming if authorized and viable
-        val isDirectUsbViable = routeKind == AudioRouting.Kind.USB && directUsbProbe?.isViable == true
-        if (isDirectUsbViable) {
-            return OutputDescriptor(
-                transport = TransportType.DIRECT_USB,
-                encoding = PcmEncoding.PCM_FLOAT,
-                sampleRateHz = sampleRateHz,
-                channelCount = channelCount,
-                isDirect = true,
-                systemMixerRateHz = null, // Bypasses Android AudioFlinger entirely
-                fallbackReason = FallbackReason.NONE,
-                fallbackDetail = null,
-            )
-        }
+        // 2. Direct USB is only a *candidate* until a real userspace writer
+        // exists and reports isActive. The probe alone must never select a
+        // DIRECT_USB transport: audio is still written through AudioTrack.
+        // (TransportType.DIRECT_USB is retained for that future writer.)
 
         // 3. Android DIRECT Playback Evaluation (API 33+)
         // Priority 3A: Direct Float32
-        if (requestedMode == OutputPcmMode.FLOAT_32 && directSupport.supportsFloat && delegateSupportsFloat) {
+        if ((requestedMode == OutputPcmMode.FLOAT_32 || isLosslessPreferred) && directSupport.supportsFloat && delegateSupportsFloat) {
             return OutputDescriptor(
-                transport = TransportType.AUDIO_TRACK_DIRECT,
+                transport = TransportType.AUDIO_TRACK,
                 encoding = PcmEncoding.PCM_FLOAT,
                 sampleRateHz = sampleRateHz,
                 channelCount = channelCount,
-                isDirect = true,
-                systemMixerRateHz = null, // Direct hardware output bypasses mixer
+                isDirectCapable = true,
+                systemMixerRateHz = knownSystemMixerRateHz, // capability only; actual path unverified
                 fallbackReason = FallbackReason.NONE,
                 fallbackDetail = null,
             )
@@ -268,18 +266,37 @@ object OutputNegotiator {
                 null
             }
             return OutputDescriptor(
-                transport = TransportType.AUDIO_TRACK_DIRECT,
+                transport = TransportType.AUDIO_TRACK,
                 encoding = PcmEncoding.PCM_24BIT_PACKED,
                 sampleRateHz = sampleRateHz,
                 channelCount = channelCount,
-                isDirect = true,
-                systemMixerRateHz = null,
+                isDirectCapable = true,
+                systemMixerRateHz = knownSystemMixerRateHz,
                 fallbackReason = fallbackReason,
                 fallbackDetail = fallbackDetail,
             )
         }
 
-        // Priority 3C: Direct PCM16
+        // Priority 3B2: advertised Float32 before direct PCM16 for hi-res.
+        // A direct-16 profile must not truncate a >16-bit source when the
+        // route can carry it intact as float through the normal track.
+        val canUseAdvertisedFloat = AudioOutputPolicy.shouldUseFloatOutput(
+            requestedMode, routeKind, advertisesFloat, isLosslessPreferred,
+        ) && delegateSupportsFloat
+        if (isSourceHighRes && canUseAdvertisedFloat) {
+            return OutputDescriptor(
+                transport = TransportType.AUDIO_TRACK,
+                encoding = PcmEncoding.PCM_FLOAT,
+                sampleRateHz = sampleRateHz,
+                channelCount = channelCount,
+                isDirectCapable = false,
+                systemMixerRateHz = knownSystemMixerRateHz,
+                fallbackReason = FallbackReason.NONE,
+                fallbackDetail = null,
+            )
+        }
+
+        // Priority 3C: Direct PCM16 (capability only)
         if (directSupport.supportsPcm16) {
             val fallbackReason = when {
                 requestedMode == OutputPcmMode.PCM_16 -> FallbackReason.NONE
@@ -289,18 +306,18 @@ object OutputNegotiator {
             }
             val fallbackDetail = when {
                 requestedMode == OutputPcmMode.FLOAT_32 ->
-                    "Route does not expose direct Float32 or 24-bit PCM (using direct 16-bit PCM)"
+                    "Route does not expose direct Float32 or 24-bit PCM (using 16-bit PCM; direct-capable profile reported, actual path not verified)"
                 isSourceHighRes ->
-                    "Route does not expose direct 24-bit PCM (using direct 16-bit PCM)"
+                    "Route does not expose direct 24-bit PCM (using 16-bit PCM; direct-capable profile reported, actual path not verified)"
                 else -> null
             }
             return OutputDescriptor(
-                transport = TransportType.AUDIO_TRACK_DIRECT,
+                transport = TransportType.AUDIO_TRACK,
                 encoding = PcmEncoding.PCM_16BIT,
                 sampleRateHz = sampleRateHz,
                 channelCount = channelCount,
-                isDirect = true,
-                systemMixerRateHz = null,
+                isDirectCapable = true,
+                systemMixerRateHz = knownSystemMixerRateHz,
                 fallbackReason = fallbackReason,
                 fallbackDetail = fallbackDetail,
             )
@@ -308,7 +325,7 @@ object OutputNegotiator {
 
         // 4. External Route Advertised Capabilities (Normal AudioTrack with framework mixing)
         // Check Float32 advertised:
-        val canUseFloat = AudioOutputPolicy.shouldUseFloatOutput(requestedMode, routeKind, advertisesFloat) &&
+        val canUseFloat = AudioOutputPolicy.shouldUseFloatOutput(requestedMode, routeKind, advertisesFloat, isLosslessPreferred) &&
             delegateSupportsFloat
         if (canUseFloat) {
             return OutputDescriptor(
@@ -316,7 +333,7 @@ object OutputNegotiator {
                 encoding = PcmEncoding.PCM_FLOAT,
                 sampleRateHz = sampleRateHz,
                 channelCount = channelCount,
-                isDirect = false,
+                isDirectCapable = false,
                 systemMixerRateHz = knownSystemMixerRateHz,
                 fallbackReason = FallbackReason.NONE,
                 fallbackDetail = null,
@@ -340,7 +357,7 @@ object OutputNegotiator {
                 encoding = PcmEncoding.PCM_24BIT_PACKED,
                 sampleRateHz = sampleRateHz,
                 channelCount = channelCount,
-                isDirect = false,
+                isDirectCapable = false,
                 systemMixerRateHz = knownSystemMixerRateHz,
                 fallbackReason = fallbackReason,
                 fallbackDetail = fallbackDetail,
@@ -350,11 +367,7 @@ object OutputNegotiator {
         // 5. 16-bit PCM Fallback
         val (reason, detail) = when {
             routeKind == AudioRouting.Kind.USB -> {
-                val r = if (directUsbProbe?.isViable == false) {
-                    FallbackReason.DIRECT_USB_UNAVAILABLE
-                } else {
-                    FallbackReason.ROUTE_LIMITATION
-                }
+                val r = FallbackReason.ROUTE_LIMITATION
                 val d = directUsbProbe?.diagnosticReason
                     ?: "USB device advertises 16-bit PCM only"
                 Pair(r, d)
@@ -388,7 +401,7 @@ object OutputNegotiator {
             encoding = PcmEncoding.PCM_16BIT,
             sampleRateHz = sampleRateHz,
             channelCount = channelCount,
-            isDirect = false,
+            isDirectCapable = false,
             systemMixerRateHz = knownSystemMixerRateHz,
             fallbackReason = reason,
             fallbackDetail = detail,

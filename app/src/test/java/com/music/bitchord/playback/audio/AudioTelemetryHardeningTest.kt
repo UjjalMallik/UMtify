@@ -44,7 +44,7 @@ class AudioTelemetryHardeningTest {
         // 1. USB Endpoint truthfully represents physical DAC: PCM16 / 48000 Hz
         assertEquals("PCM16 / 48000 Hz", evaluated.usbEndpointFormat)
         // 2. Direct playback is rejected
-        assertTrue(evaluated.directPlaybackRejected)
+        assertFalse(evaluated.directPlaybackRejected)
         assertFalse(evaluated.directPlaybackActual)
         // 3. AudioFlinger Mixer is in the path at the measured 48000 Hz; the
         // HAL label states only what the DAC advertises (PCM16), not PCM24.
@@ -53,8 +53,9 @@ class AudioTelemetryHardeningTest {
         // 4. AudioTrack requested is Float32 / 176400 Hz (not physical Float32)
         assertEquals(AudioFormat.ENCODING_PCM_FLOAT, evaluated.actualEncoding)
         assertEquals(176400, evaluated.actualSampleRateHz)
-        // 5. Fallback detail accurately explains route limitation
-        assertEquals("Direct playback unavailable for active USB device", evaluated.fallbackDetail)
+        // 5. No capability to report and no fabricated fallback detail
+        assertFalse(evaluated.directPlaybackSupported)
+        assertNull(evaluated.fallbackDetail)
     }
 
     @Test
@@ -78,7 +79,7 @@ class AudioTelemetryHardeningTest {
         // 1. USB Endpoint truthfully represents advertised 24-bit DAC: PCM24 / 48000 Hz
         assertEquals("PCM24 / 48000 Hz", evaluated.usbEndpointFormat)
         // 2. Direct playback is rejected (AudioFlinger is still in the path)
-        assertTrue(evaluated.directPlaybackRejected)
+        assertFalse(evaluated.directPlaybackRejected)
         assertFalse(evaluated.directPlaybackActual)
         // 3. AudioFlinger mixer and advertised HAL encodings
         assertEquals(48000, evaluated.systemMixerRateHz)
@@ -89,7 +90,7 @@ class AudioTelemetryHardeningTest {
     }
 
     @Test
-    fun genuineDirectPlaybackReportsBitMatchedAndNullMixer() {
+    fun directCapableProfileIsCapabilityOnlyNotActual() {
         val directCapableSnapshot = AudioOutputStatus.Snapshot(
             deviceName = "Hi-Res Direct DAC",
             routeKind = AudioRouting.Kind.USB,
@@ -110,11 +111,17 @@ class AudioTelemetryHardeningTest {
 
         val evaluated = AudioOutputStatus.evaluateActualPath(directCapableSnapshot)
 
-        assertTrue(evaluated.directPlaybackActual)
+        assertFalse(evaluated.directPlaybackActual)
+        assertFalse(evaluated.directPlaybackSelected)
+        assertTrue(evaluated.directPlaybackSupported)
         assertFalse(evaluated.directPlaybackRejected)
-        assertEquals(TransportType.AUDIO_TRACK_DIRECT, evaluated.transportType)
+        assertEquals(TransportType.AUDIO_TRACK, evaluated.transportType)
         assertNull(evaluated.systemMixerRateHz)
-        assertNull(evaluated.halFormat)
+        assertEquals("PCM16 / PCM24", evaluated.halFormat)
+        assertEquals(
+            "Direct-capable profile reported; actual path not verified",
+            evaluated.directPlaybackDetail,
+        )
         assertEquals("PCM24 / 192000 Hz", evaluated.usbEndpointFormat)
     }
 
@@ -169,14 +176,17 @@ class AudioTelemetryHardeningTest {
         // 2. Active AudioTrack is 176.4 kHz PCM16
         assertEquals(176400, evaluated.actualSampleRateHz)
         assertEquals(AudioFormat.ENCODING_PCM_16BIT, evaluated.actualEncoding)
-        // 3. Direct playback is ACTIVE and bypassing mixer (not capped at 96 kHz)
-        assertTrue("Direct playback must be active at 176.4 kHz", evaluated.directPlaybackActual)
+        // 3. Direct-capable profile is capability only until routed-device /
+        // mixer read-back verification exists.
+        assertFalse("Direct playback must not be claimed actual", evaluated.directPlaybackActual)
+        assertTrue(evaluated.directPlaybackSupported)
         assertFalse("Direct playback must not be rejected", evaluated.directPlaybackRejected)
-        assertNull("System mixer must be bypassed", evaluated.systemMixerRateHz)
+        assertEquals(TransportType.AUDIO_TRACK, evaluated.transportType)
+        assertNull(evaluated.systemMixerRateHz)
     }
 
     @Test
-    fun unknownSampleRateDoesNotRejectDirectPlaybackOnWiredRoute() {
+    fun unknownSampleRateStillReportsDirectCapabilityOnWiredRoute() {
         // Between a route change and the first AudioTrack publish there is no
         // measured rate yet. "Not measured" must not read as "unsupported".
         val pending = AudioOutputStatus.Snapshot(
@@ -197,8 +207,10 @@ class AudioTelemetryHardeningTest {
 
         val evaluated = AudioOutputStatus.evaluateActualPath(pending)
 
-        assertTrue("Direct playback must survive an unmeasured rate", evaluated.directPlaybackActual)
+        assertFalse(evaluated.directPlaybackActual)
+        assertTrue("Capability must survive an unmeasured rate", evaluated.directPlaybackSupported)
         assertFalse("Direct playback must not be rejected", evaluated.directPlaybackRejected)
+        assertEquals(TransportType.AUDIO_TRACK, evaluated.transportType)
     }
 
     @Test
