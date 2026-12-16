@@ -277,6 +277,18 @@ fun LazyListScope.feedMoreSkeleton() {
 }
 
 /**
+ * Individual placeholders for the generated/smart shelves still loading,
+ * shown in the slot those shelves will occupy while the rest of the feed is
+ * already on screen — instead of blocking the whole feed on them, or letting
+ * them pop in and shove everything below down when they land.
+ */
+fun LazyListScope.smartShelfSkeletons(count: Int = 2) {
+    items(count, key = { "skeleton:smart:$it" }) { index ->
+        ShelfSkeleton(index = index)
+    }
+}
+
+/**
  * The Library page's row of Replay cards while the listening history is still
  * being read — two cards at the real ones' 300dp width, credit-card ratio and
  * corner, so the row lands in place rather than pushing the shelves down.

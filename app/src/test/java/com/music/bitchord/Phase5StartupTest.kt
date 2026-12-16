@@ -70,23 +70,25 @@ class Phase5StartupTest {
 
     @Test
     fun `home shelf ordering is strict and idempotent`() {
-        fun shelf(title: String) = HomeShelf(
+        // Generated shelves (Discover, New releases) need three cards to
+        // render; history shelves keep any size.
+        fun shelf(title: String, count: Int = 1) = HomeShelf(
             title = title,
-            items = listOf(
+            items = (1..count).map { index ->
                 ShelfItem(
-                    title = "Song $title",
+                    title = "Song $title $index",
                     subtitle = "Artist",
                     thumbnailUrl = null,
-                    videoId = "v-$title",
+                    videoId = "v-$title-$index",
                     browseId = null,
-                ),
-            ),
+                )
+            },
         )
         val shuffled = listOf(
             shelf("Listen again"),
-            shelf("Discover"),
+            shelf("Discover", count = 3),
             shelf("Recents"),
-            shelf("New releases"),
+            shelf("New releases", count = 3),
         )
         val ordered = orderHomeShelvesStrictly(shuffled)
         assertEquals(

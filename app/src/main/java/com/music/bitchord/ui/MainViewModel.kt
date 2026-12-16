@@ -430,6 +430,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _homeRecentlyPlayedLoading = MutableStateFlow(false)
 
+    /**
+     * Generated/smart shelves are still loading. Home holds their slot with
+     * per-shelf skeletons while none is on screen yet, instead of blocking
+     * the feed or letting them pop in. Counted, because load, refresh and
+     * the library collector can all have a smart refresh in flight at once
+     * and the first to finish must not clear the flag for the rest.
+     */
+    private val _homeSmartShelvesLoading = MutableStateFlow(false)
+    val homeSmartShelvesLoading: StateFlow<Boolean> = _homeSmartShelvesLoading.asStateFlow()
+    private val homeSmartShelvesInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun smartShelvesRefreshStarted() {
+        _homeSmartShelvesLoading.value = homeSmartShelvesInFlight.incrementAndGet() > 0
+    }
+
+    private fun smartShelvesRefreshFinished() {
+        _homeSmartShelvesLoading.value =
+            homeSmartShelvesInFlight.updateAndGet { (it - 1).coerceAtLeast(0) } > 0
+    }
+
     private val _selectedHomeCategory = MutableStateFlow(com.music.bitchord.ui.screens.HomeMusicCategory.ALL)
     val selectedHomeCategory: StateFlow<com.music.bitchord.ui.screens.HomeMusicCategory> = _selectedHomeCategory.asStateFlow()
 
@@ -1986,9 +2006,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         importedPlaylists = imported,
                         savedShelves = shelves,
                     )
+                    smartShelvesRefreshStarted()
                     com.music.bitchord.playback.smart.RecommendationEngine.refreshSmartShelvesAsync(
                         context = getApplication(),
                     ) {
+                        smartShelvesRefreshFinished()
                         val current = (_home.value as? UiState.Success)?.data.orEmpty()
                         if (current.isNotEmpty()) {
                             val updated = injectSmartShelves(current)
@@ -2577,8 +2599,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // Smart shelves refresh off the publish path and re-inject
                     // when they land.
                     launch {
-                        HomeRefreshPolicy.timed(HomeRefreshPolicy.SMART_SHELF_TIMEOUT_MS) {
-                            RecommendationEngine.refreshSmartShelves(getApplication())
+                        smartShelvesRefreshStarted()
+                        try {
+                            HomeRefreshPolicy.timed(HomeRefreshPolicy.SMART_SHELF_TIMEOUT_MS) {
+                                RecommendationEngine.refreshSmartShelves(getApplication())
+                            }
+                        } finally {
+                            smartShelvesRefreshFinished()
                         }
                         if (isCurrentHomeLoad(identity, generation)) {
                             refreshHomeWithRecents()
@@ -3019,11 +3046,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val generationTitles = java.util.Collections.synchronizedSet(HashSet<String>())
         val basePublished = java.util.concurrent.atomic.AtomicBoolean(false)
         viewModelScope.launch(Dispatchers.IO) {
-            HomeRefreshPolicy.timed(HomeRefreshPolicy.SMART_SHELF_TIMEOUT_MS) {
-                RecommendationEngine.refreshSmartShelves(
-                    context = getApplication(),
-                    rotateSeeds = true,
-                )
+            smartShelvesRefreshStarted()
+            try {
+                HomeRefreshPolicy.timed(HomeRefreshPolicy.SMART_SHELF_TIMEOUT_MS) {
+                    RecommendationEngine.refreshSmartShelves(
+                        context = getApplication(),
+                        rotateSeeds = true,
+                    )
+                }
+            } finally {
+                smartShelvesRefreshFinished()
             }
             if (identity == listenerKey()) refreshHomeWithRecents()
         }

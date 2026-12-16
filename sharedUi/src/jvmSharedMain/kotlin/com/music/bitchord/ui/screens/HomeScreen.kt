@@ -115,6 +115,8 @@ import com.music.bitchord.ui.components.FailedArtworkCache
 import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.HEADER_ART_PX
 import com.music.bitchord.data.model.HomeShelf
+import com.music.bitchord.data.model.isGeneratedHomeShelf
+import com.music.bitchord.data.model.isRenderableHomeShelf
 import com.music.bitchord.data.model.PodcastContentFilter
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.ShelfItem
@@ -139,6 +141,7 @@ import com.music.bitchord.ui.components.SignInBanner
 import com.music.bitchord.ui.components.feedMoreSkeleton
 import com.music.bitchord.ui.components.feedSkeleton
 import com.music.bitchord.ui.components.recentlyPlayedSkeleton
+import com.music.bitchord.ui.components.smartShelfSkeletons
 import com.music.bitchord.ui.components.heroCardWidth
 import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.components.liquidGlassCard
@@ -188,6 +191,10 @@ fun orderHomeShelvesStrictly(
         val filteredItems = rawShelf.items.filter { SongContentFilter.isAllowed(it) }
         if (filteredItems.isEmpty()) return@forEach
         val shelf = if (filteredItems.size == rawShelf.items.size) rawShelf else rawShelf.copy(items = filteredItems)
+        // A generated/smart shelf under three cards never renders as a
+        // near-empty row; history shelves (Recents, Listen again, the
+        // time-of-day mix) and feed shelves are exempt.
+        if (!shelf.isRenderableHomeShelf) return@forEach
         val title = shelf.title.trim()
         val titleLower = title.lowercase(Locale.ROOT)
         if (titleLower.isEmpty()) return@forEach
@@ -297,6 +304,12 @@ fun HomeScreen(
     onLoadMore: (() -> Unit)? = null,
     loadingMore: Boolean = false,
     recentlyPlayedLoading: Boolean = false,
+    /**
+     * The generated/smart shelves are still loading. While none of them is on
+     * screen yet, per-shelf skeleton placeholders hold their slot; shelves
+     * already showing are never replaced by placeholders on a refresh.
+     */
+    smartShelvesLoading: Boolean = false,
     /**
      * Whether the feed's first shelf gets the big full-bleed cards. The phone
      * leads with them; on a window as wide as a desktop's they are posters, so
@@ -491,6 +504,7 @@ fun HomeScreen(
                                 )
                             },
                             showTimeOfDayMixes = showTimeOfDayMixes,
+                            smartShelvesLoading = smartShelvesLoading,
                         )
                         if (loadingMore) feedMoreSkeleton()
                     }
@@ -522,6 +536,7 @@ fun HomeScreen(
                                 )
                             },
                             showTimeOfDayMixes = showTimeOfDayMixes,
+                            smartShelvesLoading = smartShelvesLoading,
                         )
                         if (loadingMore) feedMoreSkeleton()
                     }
@@ -590,14 +605,33 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     recentsViewType: LibraryViewType,
     onRecentsViewTypeToggle: () -> Unit,
     showTimeOfDayMixes: Boolean = true,
+    smartShelvesLoading: Boolean = false,
 ) {
     // [shelves] arrive already ordered by the caller, remembered there;
     // this builder runs inside the lazy list and cannot remember anything.
+    //
+    // While the generated/smart shelves load and none is on screen yet,
+    // per-shelf skeletons hold the slot they will land in — right after
+    // Recents in the strict order — so the feed below neither blocks on
+    // them nor jumps when they arrive. A refresh with generated shelves
+    // already showing gets no placeholders.
+    val showSmartSkeletons = smartShelvesLoading &&
+        shelves.none { it.isGeneratedHomeShelf }
+    var smartSkeletonsEmitted = false
+    fun emitSmartSkeletons() {
+        if (showSmartSkeletons && !smartSkeletonsEmitted) {
+            smartSkeletonsEmitted = true
+            smartShelfSkeletons()
+        }
+    }
     shelves.forEach { shelf ->
         // Never a header with an empty body.
         if (shelf.items.isEmpty()) return@forEach
         // Time-of-day mix is rendered as a slim pill at the top of the feed.
         if (isTimeOfDayShelf(shelf.title)) return@forEach
+        if (!shelf.title.equals(RECENTS_TITLE, ignoreCase = true)) {
+            emitSmartSkeletons()
+        }
         // Keyed by title rather than by position: the order is now stable, so a
         // section arriving late must not take the identity of the one below it
         // and re-compose it. Titles are unique after the ordering pass.
@@ -684,6 +718,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
             }
         }
     }
+    // Nothing but Recents (or nothing at all) above the generated slot yet.
+    emitSmartSkeletons()
 }
 
 /** Check if shelf is a Time-of-Day smart mix */
@@ -750,7 +786,7 @@ private fun CircularTopArtistsShelf(
         stableOccurrenceKeys(shelf.items) { "top-artist-${it.browseId ?: it.title}" }
     }
     Column(Modifier.padding(bottom = 18.dp)) {
-        SectionHeader(shelf.title, shelf.subtitle)
+        SectionHeader(shelf.title, shelf.headerSubtitle)
         ShelfRow(
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -884,7 +920,7 @@ private fun WideFeatureShelf(
     Column(Modifier.padding(bottom = 18.dp)) {
         SectionHeader(
             title = shelf.title,
-            subtitle = shelf.subtitle,
+            subtitle = shelf.headerSubtitle,
             onRefresh = onRefresh,
             isRefreshing = isRefreshing,
         )
@@ -1150,7 +1186,7 @@ private fun RecentShelf(
     Column(Modifier.padding(bottom = 18.dp)) {
         RecentSectionHeader(
             title = shelf.title,
-            subtitle = shelf.subtitle,
+            subtitle = shelf.headerSubtitle,
             viewType = viewType,
             onViewTypeToggle = onViewTypeToggle,
         )
@@ -1851,7 +1887,7 @@ private fun RankedTrendingShelf(
     val primary = MaterialTheme.colorScheme.primary
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     Column(Modifier.padding(bottom = 18.dp)) {
-        SectionHeader(shelf.title, shelf.subtitle)
+        SectionHeader(shelf.title, shelf.headerSubtitle)
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
         val itemKeys = remember(shelf.items) {
             stableOccurrenceKeys(shelf.items) { "ranked-${shelfItemId(it)}" }
@@ -1929,7 +1965,7 @@ private fun SpotlightDiscoverShelf(
     val leadPlaying = leadCurrent && isPlaying
 
     Column(Modifier.padding(bottom = 18.dp)) {
-        SectionHeader(shelf.title, shelf.subtitle)
+        SectionHeader(shelf.title, shelf.headerSubtitle)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2136,7 +2172,7 @@ private fun CompactTrackListShelf(
     isPlaying: Boolean = false,
 ) {
     Column(Modifier.padding(bottom = 18.dp)) {
-        SectionHeader(shelf.title, shelf.subtitle)
+        SectionHeader(shelf.title, shelf.headerSubtitle)
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
         val columns = remember(shelf.items) {
             shelf.items.take(HOME_HISTORY_LIMIT).chunked(3)
@@ -2360,7 +2396,7 @@ private fun HeroShelf(
     isPlaying: Boolean = false,
 ) {
     Column(Modifier.padding(bottom = 26.dp)) {
-        SectionHeader(shelf.title, shelf.subtitle)
+        SectionHeader(shelf.title, shelf.headerSubtitle)
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
         val itemKeys = remember(shelf.items) {
             stableOccurrenceKeys(shelf.items) { shelfItemId(it) }
@@ -2524,7 +2560,7 @@ internal fun Shelf(
     Column(Modifier.padding(bottom = 18.dp)) {
         SectionHeader(
             title = shelf.title,
-            subtitle = shelf.subtitle,
+            subtitle = shelf.headerSubtitle,
             onRefresh = onRefresh,
             isRefreshing = isRefreshing,
         )

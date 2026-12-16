@@ -492,7 +492,73 @@ data class HomeShelf(
     val subtitle: String = "",
     val moreBrowseId: String? = null,
     val moreParams: String? = null,
+    /**
+     * Seed metadata for a generated recommendation shelf — why it exists, as
+     * "Because you played <track or artist>" (see [becauseYouPlayedSubtitle]).
+     * Blank for feed/history shelves and for shelves cached before this field
+     * existed, which is why it defaults rather than being required.
+     */
+    val reason: String = "",
+) {
+    /** The one grey line under the heading: the seed reason when there is one. */
+    val headerSubtitle: String get() = reason.ifBlank { subtitle }
+}
+
+/** Seed labels that name nobody, so a reason built from one would be a lie. */
+private val NON_SEED_LABELS = setOf("unknown artist", "various artists", "youtube music")
+
+/**
+ * The reason subtitle for a generated shelf seeded from [seedLabel] — a track
+ * title or an artist the listener actually played. Blank when there is no
+ * honest seed to name, so the shelf keeps its generic [HomeShelf.subtitle].
+ */
+fun becauseYouPlayedSubtitle(seedLabel: String?): String {
+    val seed = seedLabel?.trim()?.replace(Regex("""\s+"""), " ").orEmpty()
+    if (seed.isEmpty() || seed.lowercase() in NON_SEED_LABELS) return ""
+    return "Because you played $seed"
+}
+
+/**
+ * Titles of the shelves UMtify generates itself for Home, as opposed to rows
+ * the feed served. Kept beside the model so the dedupe pass and the Home
+ * ordering pass agree on what "generated" means — including for shelves
+ * restored from the disk cache, which carry no [HomeShelf.reason] yet.
+ */
+private val GENERATED_HOME_SHELF_TITLES = setOf(
+    "song mixes",
+    "covers and remixes",
+    "trending songs for you",
+    "mixed for you",
+    "discover",
+    "popular albums and singles",
+    "new releases",
+    "recommended playlists",
+    "your favorite artists",
+    "your top artists",
+    "top artists",
 )
+
+/**
+ * Whether this shelf is one UMtify generated (smart/recommendation), by its
+ * seed [HomeShelf.reason] or by a generated title. The listener's own history
+ * shelves — Recents, Listen again, the time-of-day mix — are never generated
+ * in this sense, however they were built.
+ */
+val HomeShelf.isGeneratedHomeShelf: Boolean
+    get() = reason.isNotBlank() || title.trim().lowercase() in GENERATED_HOME_SHELF_TITLES
+
+/** A generated shelf needs at least this many cards to earn its row on Home. */
+const val MIN_GENERATED_SHELF_ITEMS = 3
+
+/**
+ * Whether this shelf may render on Home at its current size. A generated
+ * shelf that dedupe/language filtering shrank below
+ * [MIN_GENERATED_SHELF_ITEMS] is hidden rather than shown as a near-empty
+ * row; history and feed shelves render at any non-empty size.
+ */
+val HomeShelf.isRenderableHomeShelf: Boolean
+    get() = items.isNotEmpty() &&
+        (!isGeneratedHomeShelf || items.size >= MIN_GENERATED_SHELF_ITEMS)
 
 /**
  * These shelves minus any that mostly repeat one already on the page, or one earlier in this

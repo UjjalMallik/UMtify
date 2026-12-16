@@ -15,6 +15,8 @@ import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SongContentFilter
+import com.music.bitchord.data.model.becauseYouPlayedSubtitle
+import com.music.bitchord.data.model.isGeneratedHomeShelf
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ListeningStats
@@ -759,7 +761,13 @@ object RecommendationEngine {
             } else {
                 filteredItems
             }
-            if (shelfItems.isNotEmpty() && (!isPopulationShelf || shelfItems.size >= 3)) {
+            // A generated/smart shelf shrunk below three cards by the
+            // filtering above is hidden, not rendered as a near-empty row.
+            // History shelves (Recents, Listen again, time-of-day) and feed
+            // shelves keep whatever size they arrived with.
+            val isGeneratedShelf = isPopulationShelf || isArtistRow ||
+                rawShelf.isGeneratedHomeShelf
+            if (shelfItems.isNotEmpty() && (!isGeneratedShelf || shelfItems.size >= 3)) {
                 result.add(
                     if (shelfItems == rawShelf.items) rawShelf else rawShelf.copy(items = shelfItems),
                 )
@@ -1183,18 +1191,39 @@ object RecommendationEngine {
             .let { diversifyByArtist(it, maxPerArtist = 2, minArtistGap = 3) }
             .take(12)
 
+        // Seed metadata for the reason subtitle under each generated shelf's
+        // title. Every shelf here is built from the same taste pool, so each
+        // names a different played artist/track from that pool rather than
+        // repeating one name down the whole feed; a shelf whose seed cannot
+        // be named honestly keeps its generic subtitle instead.
+        fun seedArtist(index: Int): String? =
+            rotatedArtists.getOrNull(index % rotatedArtists.size.coerceAtLeast(1))
+        fun seedTrack(index: Int): String? =
+            seedTracks.getOrNull(index % seedTracks.size.coerceAtLeast(1))?.title
+
         buildList {
             listOf(
-                Triple("Song mixes", "Mixes based on your favorite artists and sounds", songMixItems),
-                Triple("Covers and remixes", "Versions related to the music you enjoy", coverSongs),
-                Triple("Trending songs for you", "Popular songs matched to your taste", trendingSongs),
-                Triple("Mixed for you", "A personal mix from your artists and listening history", mixedSongs),
-                Triple("Discover", "Fresh tracks outside your usual rotation", discover.toShelfItems()),
-                Triple("Popular albums and singles", "Releases tailored to your taste", albumItems),
-                Triple("New releases", "Recent releases from artists you listen to", newReleaseItems),
-                Triple("Recommended playlists", "Curated from your artists, languages and eras", playlistItems),
-            ).forEach { (title, subtitle, items) ->
-                if (items.size >= 3) add(HomeShelf(title, items.take(12), subtitle))
+                Triple("Song mixes", "Mixes based on your favorite artists and sounds", songMixItems) to
+                    becauseYouPlayedSubtitle(seedArtist(0)),
+                Triple("Covers and remixes", "Versions related to the music you enjoy", coverSongs) to
+                    becauseYouPlayedSubtitle(seedArtist(1)),
+                Triple("Trending songs for you", "Popular songs matched to your taste", trendingSongs) to
+                    becauseYouPlayedSubtitle(seedArtist(2)),
+                Triple("Mixed for you", "A personal mix from your artists and listening history", mixedSongs) to
+                    becauseYouPlayedSubtitle(seedTrack(0)),
+                Triple("Discover", "Fresh tracks outside your usual rotation", discover.toShelfItems()) to
+                    becauseYouPlayedSubtitle(secondaryArtists.firstOrNull() ?: seedArtist(3)),
+                Triple("Popular albums and singles", "Releases tailored to your taste", albumItems) to
+                    becauseYouPlayedSubtitle(seedArtist(3)),
+                Triple("New releases", "Recent releases from artists you listen to", newReleaseItems) to
+                    becauseYouPlayedSubtitle(seedArtist(4)),
+                Triple("Recommended playlists", "Curated from your artists, languages and eras", playlistItems) to
+                    becauseYouPlayedSubtitle(seedTrack(1)),
+            ).forEach { (shelf, reason) ->
+                val (title, subtitle, items) = shelf
+                if (items.size >= 3) {
+                    add(HomeShelf(title, items.take(12), subtitle, reason = reason))
+                }
             }
         }
     }

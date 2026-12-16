@@ -981,6 +981,7 @@ private fun BitChordApp(
     val homeState by viewModel.home.collectAsStateWithLifecycle()
     val homeLoadingMore by viewModel.homeLoadingMore.collectAsStateWithLifecycle()
     val homeRecentlyPlayedLoading by viewModel.homeRecentlyPlayedLoading.collectAsStateWithLifecycle()
+    val homeSmartShelvesLoading by viewModel.homeSmartShelvesLoading.collectAsStateWithLifecycle()
 
     // Home has two faces and the device decides which: no network takes it
     // offline by itself, and Settings can ask for the offline one while there is
@@ -3853,6 +3854,7 @@ private fun BitChordApp(
                                     onLoadMore = viewModel::loadMoreHome,
                                     loadingMore = homeLoadingMore,
                                     recentlyPlayedLoading = homeRecentlyPlayedLoading,
+                                    smartShelvesLoading = homeSmartShelvesLoading,
                                     onSearchClick = { onTabSelected(TAB_SEARCH) },
                                     onHistoryClick = {
                                         focusErroredDownloads = hasDownloadError
