@@ -103,8 +103,10 @@ data class SavedPlaylistEntry(
     val trackCount: Int = 0,
 )
 
+/** Dark-only: there is no light or system-following mode. A legacy persisted
+ * "LIGHT"/"SYSTEM" value no longer resolves and falls back to [DARK] on load. */
 enum class ThemeMode(val label: String) {
-    SYSTEM("System"), LIGHT("Light"), DARK("Dark"), DYNAMIC("Dynamic")
+    DARK("Dark"), DYNAMIC("Dynamic")
 }
 
 /**
@@ -426,8 +428,7 @@ object AppSettings {
 
     val playbackSpeed = MutableStateFlow(1.0f)
     val themeMode = MutableStateFlow(ThemeMode.DARK)
-    val amoledBlack = MutableStateFlow(false)
-    val allowLightTheme = MutableStateFlow(false)
+    val amoledBlack = MutableStateFlow(true)
     val showTimeOfDayMixes = MutableStateFlow(true)
     val likedPlaylistIds = MutableStateFlow<Set<String>>(emptySet())
     val savedPlaylists = MutableStateFlow<List<SavedPlaylistEntry>>(emptyList())
@@ -1116,7 +1117,10 @@ object AppSettings {
                 .apply()
         }
         playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
-        allowLightTheme.value = prefs.getBoolean(KEY_ALLOW_LIGHT_THEME, false)
+        // Dark-only: purge the orphaned light-theme opt-in from older installs.
+        if (prefs.contains("allow_light_theme")) {
+            prefs.edit().remove("allow_light_theme").apply()
+        }
         showTimeOfDayMixes.value = prefs.getBoolean(KEY_SHOW_TIME_OF_DAY_MIXES, true)
         likedPlaylistIds.value = prefs.getStringSet(KEY_LIKED_PLAYLIST_IDS, emptySet())?.toSet() ?: emptySet()
         savedPlaylists.value = runCatching {
@@ -1144,14 +1148,10 @@ object AppSettings {
                 }
             }
         }.getOrDefault(emptyList())
-        val loadedTheme = runCatching {
+        // A legacy "LIGHT"/"SYSTEM" value throws here and resolves to DARK.
+        themeMode.value = runCatching {
             ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DARK")
         }.getOrDefault(ThemeMode.DARK)
-        themeMode.value = if (!allowLightTheme.value && (loadedTheme == ThemeMode.SYSTEM || loadedTheme == ThemeMode.LIGHT)) {
-            ThemeMode.DARK
-        } else {
-            loadedTheme
-        }
         amoledBlack.value = prefs.getBoolean(KEY_AMOLED_BLACK, true)
         val savedDynamicVariant = prefs.getString(KEY_DYNAMIC_THEME_VARIANT, null)
         dynamicThemeVariant.value = if (savedDynamicVariant.isNullOrBlank() || savedDynamicVariant == "COVER_ART") {
@@ -1864,28 +1864,13 @@ object AppSettings {
     }
 
     fun setThemeMode(value: ThemeMode) {
-        val resolved = if (!allowLightTheme.value && (value == ThemeMode.SYSTEM || value == ThemeMode.LIGHT)) {
-            ThemeMode.DARK
-        } else {
-            value
-        }
-        themeMode.value = resolved
-        prefs.edit().putString(KEY_THEME, resolved.name).apply()
+        themeMode.value = value
+        prefs.edit().putString(KEY_THEME, value.name).apply()
     }
 
     fun setAmoledBlack(enabled: Boolean) {
         amoledBlack.value = enabled
         prefs.edit().putBoolean(KEY_AMOLED_BLACK, enabled).apply()
-    }
-
-    fun setAllowLightTheme(enabled: Boolean) {
-        allowLightTheme.value = enabled
-        prefs.edit().putBoolean(KEY_ALLOW_LIGHT_THEME, enabled).apply()
-        if (enabled) {
-            setThemeMode(ThemeMode.LIGHT)
-        } else if (themeMode.value == ThemeMode.LIGHT || themeMode.value == ThemeMode.SYSTEM) {
-            setThemeMode(ThemeMode.DARK)
-        }
     }
 
     fun setShowTimeOfDayMixes(enabled: Boolean) {
@@ -2707,12 +2692,32 @@ object AppSettings {
     fun setScanAllAudioFolders(enabled: Boolean) {
         scanAllAudioFolders.value = enabled
         prefs.edit().putBoolean(KEY_SCAN_ALL_AUDIO_FOLDERS, enabled).commit()
+        if (enabled) {
+            // Turning device-wide scanning on is a fresh start for folder
+            // visibility, whichever surface flips it (manager row, manager
+            // switch, Settings shortcut): previously removed/excluded
+            // folders come back. Custom folders and song exclusions are
+            // untouched.
+            if (removedAudioFolders.value.isNotEmpty()) {
+                setRemovedAudioFolders(emptySet())
+            }
+            if (localMusicExcludedFolders.value.isNotEmpty()) {
+                setLocalMusicExcludedFolders(emptySet())
+            }
+        }
     }
 
     fun toggleLocalMusicFolder(folderUriOrPath: String) {
         val current = localMusicFolders.value
-        val updated = if (folderUriOrPath in current) current - folderUriOrPath else current + folderUriOrPath
-        setLocalMusicFolders(updated)
+        val identity = com.music.bitchord.data.LocalMediaRepository
+            .folderIdentityKey(folderUriOrPath)
+        val existing = current.filter {
+            com.music.bitchord.data.LocalMediaRepository.folderIdentityKey(it) == identity
+        }
+        setLocalMusicFolders(
+            if (existing.isNotEmpty()) current - existing.toSet()
+            else current + folderUriOrPath,
+        )
     }
 
     fun setLocalMusicCustomFolders(values: Set<String>) {
@@ -2720,44 +2725,45 @@ object AppSettings {
         prefs.edit().putStringSet(KEY_LOCAL_MUSIC_CUSTOM_FOLDERS, values).commit()
     }
 
+    /**
+     * Add (or re-add) a picked folder. Identity-deduped: re-picking the
+     * same folder — e.g. to restore a lost SAF grant — refreshes the
+     * existing entry instead of duplicating it, and clears any
+     * removed/excluded record for that folder, including legacy
+     * name-only records, so delete → re-add restores visibility.
+     */
     fun addLocalMusicCustomFolder(uri: String) {
+        if (uri.isBlank()) return
         restoreRemovedAudioFolder(uri)
         removeLocalMusicExcludedFolder(uri)
-        val norm = uri.trim().replace('\\', '/').trimEnd('/').lowercase(java.util.Locale.ROOT)
-        val name = norm.substringAfterLast('/')
-        restoreRemovedAudioFolder(name)
-        restoreRemovedAudioFolder(norm)
 
-        val currentCustom = localMusicCustomFolders.value
-        val alreadyInCustom = currentCustom.any {
-            it == uri || it.trim().replace('\\', '/').trimEnd('/').lowercase(java.util.Locale.ROOT) == norm
-        }
-        if (!alreadyInCustom) {
-            setLocalMusicCustomFolders(currentCustom + uri)
-        }
-
-        val currentFolders = localMusicFolders.value
-        val alreadyInFolders = currentFolders.any {
-            it == uri || it.trim().replace('\\', '/').trimEnd('/').lowercase(java.util.Locale.ROOT) == norm
-        }
-        if (!alreadyInFolders) {
-            setLocalMusicFolders(currentFolders + uri)
-        }
+        val identity = com.music.bitchord.data.LocalMediaRepository
+            .folderIdentityKey(uri)
+        fun Set<String>.withoutIdentity(): Set<String> = filterNot {
+            com.music.bitchord.data.LocalMediaRepository.folderIdentityKey(it) == identity
+        }.toSet()
+        setLocalMusicCustomFolders(localMusicCustomFolders.value.withoutIdentity() + uri)
+        setLocalMusicFolders(localMusicFolders.value.withoutIdentity() + uri)
     }
 
     fun removeLocalMusicFolder(folderUriOrPath: String) {
-        val norm = folderUriOrPath.trim().replace('\\', '/').trimEnd('/').lowercase(java.util.Locale.ROOT)
+        val identity = com.music.bitchord.data.LocalMediaRepository
+            .folderIdentityKey(folderUriOrPath)
         setLocalMusicFolders(localMusicFolders.value.filterNot {
-            it == folderUriOrPath || it.trim().replace('\\', '/').trimEnd('/').lowercase(java.util.Locale.ROOT) == norm
+            com.music.bitchord.data.LocalMediaRepository.folderIdentityKey(it) == identity
         }.toSet())
     }
 
     fun removeLocalMusicCustomFolder(uri: String) {
-        setLocalMusicCustomFolders(localMusicCustomFolders.value - uri)
-        if (uri in localMusicFolders.value) {
-            setLocalMusicFolders(localMusicFolders.value - uri)
-        }
-        if (localMusicFolderUri.value == uri) {
+        val identity = com.music.bitchord.data.LocalMediaRepository
+            .folderIdentityKey(uri)
+        setLocalMusicCustomFolders(localMusicCustomFolders.value.filterNot {
+            com.music.bitchord.data.LocalMediaRepository.folderIdentityKey(it) == identity
+        }.toSet())
+        removeLocalMusicFolder(uri)
+        if (com.music.bitchord.data.LocalMediaRepository
+                .folderIdentityKey(localMusicFolderUri.value) == identity
+        ) {
             setLocalMusicFolderUri("")
         }
     }
@@ -2792,24 +2798,26 @@ object AppSettings {
         setLocalMusicExcludedSongs(updated)
     }
 
+    /**
+     * Re-include songs: clear their exclusion and nothing else.
+     * Individually selected songs are extra inclusions, not a whitelist,
+     * so including a folder track must not enrol it (and every other
+     * included track) into the selected set.
+     */
     fun includeLocalSongs(identifiers: Collection<String>) {
         val idSet = identifiers.toSet()
         val currentExcluded = localMusicExcludedSongs.value
         if (currentExcluded.any { it in idSet }) {
             setLocalMusicExcludedSongs(currentExcluded - idSet)
         }
-        val currentSelected = localMusicSelectedSongs.value
-        if (currentSelected.isNotEmpty()) {
-            setLocalMusicSelectedSongs(currentSelected + idSet)
-        }
     }
 
+    /** Exclude songs; exclusion also drops any individual selection. */
     fun excludeLocalSongs(identifiers: Collection<String>) {
         val idSet = identifiers.toSet()
-        val currentExcluded = localMusicExcludedSongs.value
-        setLocalMusicExcludedSongs(currentExcluded + idSet)
+        setLocalMusicExcludedSongs(localMusicExcludedSongs.value + idSet)
         val currentSelected = localMusicSelectedSongs.value
-        if (currentSelected.isNotEmpty()) {
+        if (currentSelected.any { it in idSet }) {
             setLocalMusicSelectedSongs(currentSelected - idSet)
         }
     }
@@ -2820,11 +2828,25 @@ object AppSettings {
     }
 
     fun addLocalMusicExcludedFolder(folderPath: String) {
-        setLocalMusicExcludedFolders(localMusicExcludedFolders.value + folderPath)
+        if (folderPath.isBlank()) return
+        val identity = com.music.bitchord.data.LocalMediaRepository
+            .folderIdentityKey(folderPath)
+        val kept = localMusicExcludedFolders.value.filterNot {
+            com.music.bitchord.data.LocalMediaRepository.folderIdentityKey(it) == identity
+        }
+        setLocalMusicExcludedFolders(kept.toSet() + folderPath)
     }
 
     fun removeLocalMusicExcludedFolder(folderPath: String) {
-        setLocalMusicExcludedFolders(localMusicExcludedFolders.value - folderPath)
+        val identity = com.music.bitchord.data.LocalMediaRepository
+            .folderIdentityKey(folderPath)
+        val displayName = com.music.bitchord.data.LocalMediaRepository
+            .folderIdentityKey(folderPath).substringAfterLast('/')
+        setLocalMusicExcludedFolders(localMusicExcludedFolders.value.filterNot { entry ->
+            com.music.bitchord.data.LocalMediaRepository.folderIdentityKey(entry) == identity ||
+                (com.music.bitchord.data.LocalMediaRepository.isNameOnlyFolderEntry(entry) &&
+                    entry.trim().lowercase(java.util.Locale.ROOT) == displayName)
+        }.toSet())
     }
 
     fun setRemovedAudioFolders(folders: Set<String>) {
@@ -2832,24 +2854,34 @@ object AppSettings {
         prefs.edit().putStringSet(KEY_REMOVED_AUDIO_FOLDERS, folders).commit()
     }
 
+    /**
+     * Record a removed folder by identity only. The display name is
+     * never stored: it would hide every same-named folder elsewhere.
+     */
     fun addRemovedAudioFolder(folderPath: String) {
-        val norm = folderPath.trim().replace('\\', '/').trimEnd('/').lowercase(java.util.Locale.ROOT)
-        val name = norm.substringAfterLast('/')
-        val set = removedAudioFolders.value.toMutableSet()
-        set.add(folderPath)
-        set.add(norm)
-        if (name.isNotBlank()) set.add(name)
-        setRemovedAudioFolders(set)
+        if (folderPath.isBlank()) return
+        val identity = com.music.bitchord.data.LocalMediaRepository
+            .folderIdentityKey(folderPath)
+        val kept = removedAudioFolders.value.filterNot {
+            com.music.bitchord.data.LocalMediaRepository.folderIdentityKey(it) == identity
+        }
+        setRemovedAudioFolders(kept.toSet() + folderPath)
     }
 
+    /**
+     * Un-remove a folder: its identity record plus any legacy name-only
+     * record for its name (which no longer blocks anything, but would
+     * otherwise linger forever).
+     */
     fun restoreRemovedAudioFolder(folderPath: String) {
-        val norm = folderPath.trim().replace('\\', '/').trimEnd('/').lowercase(java.util.Locale.ROOT)
-        val name = norm.substringAfterLast('/')
-        val set = removedAudioFolders.value.toMutableSet()
-        set.remove(folderPath)
-        set.remove(norm)
-        if (name.isNotBlank()) set.remove(name)
-        setRemovedAudioFolders(set)
+        val identity = com.music.bitchord.data.LocalMediaRepository
+            .folderIdentityKey(folderPath)
+        val displayName = identity.substringAfterLast('/')
+        setRemovedAudioFolders(removedAudioFolders.value.filterNot { entry ->
+            com.music.bitchord.data.LocalMediaRepository.folderIdentityKey(entry) == identity ||
+                (com.music.bitchord.data.LocalMediaRepository.isNameOnlyFolderEntry(entry) &&
+                    entry.trim().lowercase(java.util.Locale.ROOT) == displayName)
+        }.toSet())
     }
 
     fun runStorageMigrationIfNeeded(context: Context) {
@@ -2863,18 +2895,11 @@ object AppSettings {
                 java.io.File(context.filesDir, "local_tracks_index.json").delete()
                 java.io.File(context.cacheDir, "local_tracks_index.json").delete()
 
-                // 2. Prune localMusicExcludedSongs so invalid IDs/URIs are removed
-                val currentExcluded = localMusicExcludedSongs.value
-                val allLocal = com.music.bitchord.data.LocalMediaRepository.allLocalSongsFlow.value
-                if (allLocal.isNotEmpty() && currentExcluded.isNotEmpty()) {
-                    val validIds = allLocal.flatMap { listOfNotNull(it.videoId, it.localUri, it.localPath) }.toSet()
-                    val pruned = currentExcluded.filter { it in validIds }.toSet()
-                    if (pruned.size != currentExcluded.size) {
-                        setLocalMusicExcludedSongs(pruned)
-                    }
-                } else if (allLocal.isEmpty() && currentExcluded.isNotEmpty()) {
-                    setLocalMusicExcludedSongs(emptySet())
-                }
+                // Excluded songs are deliberately not pruned here: the
+                // included-only song list never contains them, so pruning
+                // against it (or clearing when it is empty) wiped every
+                // live exclusion. Refresh prunes against the discovered
+                // list, which does contain excluded tracks.
 
                 storageMigrationVersion.value = CURRENT_STORAGE_MIGRATION_VERSION
                 prefs.edit().putInt(KEY_STORAGE_MIGRATION_VERSION, CURRENT_STORAGE_MIGRATION_VERSION).apply()
@@ -3207,7 +3232,6 @@ object AppSettings {
     private const val KEY_SPEED = "playback_speed"
     private const val KEY_THEME = "theme_mode"
     private const val KEY_AMOLED_BLACK = "amoled_black"
-    private const val KEY_ALLOW_LIGHT_THEME = "allow_light_theme"
     private const val KEY_SHOW_TIME_OF_DAY_MIXES = "show_time_of_day_mixes"
     private const val KEY_LIKED_PLAYLIST_IDS = "liked_playlist_ids"
     private const val KEY_SAVED_PLAYLISTS = "saved_external_playlists"

@@ -223,8 +223,6 @@
     <string name="high">ज़्यादा</string>
     <string name="standard">मानक</string>
     <string name="lossless">लॉसलेस</string>
-    <string name="system">सिस्टम</string>
-    <string name="light">लाइट</string>
     <string name="dark">डार्क</string>
     <string name="full_screen_cover_art_subtitle">चौकोर स्लीव के बजाय कवर को प्लेयर के किनारों तक ले जाता है</string>
     <string name="animated_cover_art_subtitle">स्थिर स्लीव के बजाय कुछ रिलीज़ में मौजूद लूपिंग वीडियो चलाता है</string>
@@ -1410,8 +1408,6 @@
     <string name="cache_used_of_limit">Used: %1$s / %2$s</string>
     <string name="cache_used">Used: %1$s</string>
     <string name="cache_free_amount">Free %1$s</string>
-    <string name="allow_light_theme">हल्की थीम की अनुमति दें</string>
-    <string name="allow_light_theme_subtitle">ऊपर थीम विकल्पों में हल्की जोड़ता है</string>
     <string name="amoled_black">AMOLED काला</string>
     <string name="amoled_black_subtitle">डार्क थीम में शुद्ध काली पृष्ठभूमि</string>
     <string name="lossless_streaming">लॉसलेस स्ट्रीमिंग</string>

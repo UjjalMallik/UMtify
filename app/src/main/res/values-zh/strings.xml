@@ -218,8 +218,6 @@
     <string name="high">高</string>
     <string name="standard">标准</string>
     <string name="lossless">无损</string>
-    <string name="system">跟随系统</string>
-    <string name="light">浅色</string>
     <string name="dark">深色</string>
     <string name="full_screen_cover_art_subtitle">让封面延伸至播放器边缘，而不是显示为方形</string>
     <string name="animated_cover_art_subtitle">播放部分发行版自带的循环视频，而不是静态封面</string>
@@ -1380,8 +1378,6 @@
     <string name="cache_used_of_limit">Used: %1$s / %2$s</string>
     <string name="cache_used">Used: %1$s</string>
     <string name="cache_free_amount">Free %1$s</string>
-    <string name="allow_light_theme">Allow light theme</string>
-    <string name="allow_light_theme_subtitle">Adds Light to the theme choices above</string>
     <string name="amoled_black">AMOLED black</string>
     <string name="amoled_black_subtitle">Pure black background in the Dark theme</string>
     <string name="lossless_streaming">Lossless streaming</string>

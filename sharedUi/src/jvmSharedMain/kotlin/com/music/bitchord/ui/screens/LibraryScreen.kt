@@ -1,6 +1,7 @@
 package com.music.bitchord.ui.screens
 
 import androidx.compose.foundation.border
+import coil3.request.crossfade
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -86,6 +87,12 @@ import com.music.bitchord.ui.components.libraryGrid
 import com.music.bitchord.ui.components.SongRow
 import com.music.bitchord.ui.components.librarySkeleton
 import coil3.compose.AsyncImage
+import com.music.bitchord.data.model.ROW_ART_PX
+import com.music.bitchord.data.model.artworkAt
+import com.music.bitchord.ui.components.DefaultCoverTile
+import com.music.bitchord.ui.components.FailedArtworkCache
+import com.music.bitchord.ui.components.LocalArtworkImage
+import com.music.bitchord.ui.components.isLocalArtUrl
 
 private var cachedLibraryPage: LibraryPage? = null
 
@@ -461,7 +468,7 @@ private fun MostPlayedLibrarySection(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         repeat(2) { column ->
-                            val art = songs.getOrNull(row * 2 + column)?.song?.thumbnailUrl
+                            val entry = songs.getOrNull(row * 2 + column)
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -469,11 +476,9 @@ private fun MostPlayedLibrarySection(
                                     .background(MaterialTheme.colorScheme.surfaceVariant),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (art != null) {
-                                    AsyncImage(
-                                        model = art,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
+                                if (entry != null) {
+                                    MostPlayedArt(
+                                        song = entry.song,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 } else {
@@ -532,6 +537,70 @@ private fun MostPlayedLibrarySection(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
+        }
+    }
+}
+
+/**
+ * Most Played cover: resolved like every track row (custom -> sidecar ->
+ * embedded -> online title+artist cover -> high-res remote thumbnail at
+ * [ROW_ART_PX]), never a raw thumbnail URL — a local/history row's stored
+ * thumbnail may be a stale file, a folder-grouped albumart URI, or a tiny
+ * `w60-h60` hint, and each of those drew a blank or wrong cover here.
+ */
+@Composable
+private fun MostPlayedArt(song: Song, modifier: Modifier = Modifier) {
+    val remoteArt = com.music.bitchord.ui.player.rememberRemoteArtworkUrl(song)
+    val localUri = song.localUri ?: song.localPath
+    val isRemoteArt = remoteArt?.startsWith("http://") == true ||
+        remoteArt?.startsWith("https://") == true
+    val isLocal = !isRemoteArt && (isLocalArtUrl(remoteArt) || !localUri.isNullOrBlank())
+    val isBrokenOrBlank = (remoteArt.isNullOrBlank() && localUri.isNullOrBlank()) ||
+        (!isLocal && FailedArtworkCache.isFailed(remoteArt))
+    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {
+        when {
+            isBrokenOrBlank -> DefaultCoverTile(
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                title = song.title,
+            )
+            isLocal -> LocalArtworkImage(
+                url = remoteArt ?: localUri.orEmpty(),
+                localUri = localUri,
+                title = song.title,
+                artist = song.artist,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                fallback = {
+                    DefaultCoverTile(
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        title = song.title,
+                    )
+                },
+            )
+            else -> {
+                val context = coil3.compose.LocalPlatformContext.current
+                val imageRequest = remember(remoteArt) {
+                    coil3.request.ImageRequest.Builder(context)
+                        .data(remoteArt.artworkAt(ROW_ART_PX))
+                        .size(ROW_ART_PX, ROW_ART_PX)
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    onState = { state ->
+                        if (state is coil3.compose.AsyncImagePainter.State.Error) {
+                            FailedArtworkCache.markFailed(remoteArt)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
@@ -630,10 +699,8 @@ private fun MostPlayedDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AsyncImage(
-                            model = entry.song.thumbnailUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
+                        MostPlayedArt(
+                            song = entry.song,
                             modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)),
                         )
                         Column(modifier = Modifier.weight(1f)) {

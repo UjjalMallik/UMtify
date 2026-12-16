@@ -252,8 +252,6 @@
     <string name="high">Cao</string>
     <string name="standard">Tiêu chuẩn</string>
     <string name="lossless">Lossless</string>
-    <string name="system">Hệ thống</string>
-    <string name="light">Sáng</string>
     <string name="dark">Tối</string>
     <string name="full_screen_cover_art_subtitle">Mở rộng ảnh bìa ra các cạnh của trình phát thay vì khung vuông</string>
     <string name="animated_cover_art_subtitle">Phát video vòng lặp mà một số bản phát hành cung cấp thay vì ảnh tĩnh</string>
@@ -1309,8 +1307,6 @@
     <string name="cache_used_of_limit">Used: %1$s / %2$s</string>
     <string name="cache_used">Used: %1$s</string>
     <string name="cache_free_amount">Free %1$s</string>
-    <string name="allow_light_theme">Allow light theme</string>
-    <string name="allow_light_theme_subtitle">Adds Light to the theme choices above</string>
     <string name="amoled_black">AMOLED black</string>
     <string name="amoled_black_subtitle">Pure black background in the Dark theme</string>
     <string name="lossless_streaming">Lossless streaming</string>

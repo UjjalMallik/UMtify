@@ -224,8 +224,6 @@
     <string name="high">Élevée</string>
     <string name="standard">Standard</string>
     <string name="lossless">Sans perte</string>
-    <string name="system">Système</string>
-    <string name="light">Clair</string>
     <string name="dark">Sombre</string>
     <string name="full_screen_cover_art_subtitle">Étend la pochette jusqu\'aux bords du lecteur au lieu d\'un carré</string>
     <string name="animated_cover_art_subtitle">Lit la vidéo en boucle que proposent certaines sorties au lieu d\'une pochette fixe</string>
@@ -1404,8 +1402,6 @@
     <string name="cache_used_of_limit">Used: %1$s / %2$s</string>
     <string name="cache_used">Used: %1$s</string>
     <string name="cache_free_amount">Free %1$s</string>
-    <string name="allow_light_theme">Allow light theme</string>
-    <string name="allow_light_theme_subtitle">Adds Light to the theme choices above</string>
     <string name="amoled_black">AMOLED black</string>
     <string name="amoled_black_subtitle">Pure black background in the Dark theme</string>
     <string name="lossless_streaming">Lossless streaming</string>

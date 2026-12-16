@@ -460,31 +460,24 @@ class MainActivity : AppCompatActivity() {
             }
             val player = rememberPlayerState(controller)
             val dynamicVariant by AppSettings.dynamicThemeVariant.collectAsStateWithLifecycle()
-            val allowLightTheme by AppSettings.allowLightTheme.collectAsStateWithLifecycle()
             val variantColor = remember(dynamicVariant) { resolveVariantColor(dynamicVariant) }
-            val darkTheme = when {
-                !allowLightTheme -> true
-                theme == ThemeMode.LIGHT -> false
-                theme == ThemeMode.DARK -> true
-                else -> !allowLightTheme
-            }
-            LaunchedEffect(allowLightTheme) {
+            // Dark-only: night mode and the dark window floor are unconditional,
+            // whatever the system setting or a legacy persisted theme says.
+            LaunchedEffect(Unit) {
                 androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
-                    if (allowLightTheme) androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO
-                    else androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES,
+                    androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES,
                 )
                 window.setBackgroundDrawable(
                     android.graphics.drawable.ColorDrawable(
-                        if (allowLightTheme) android.graphics.Color.WHITE
-                        else android.graphics.Color.parseColor("#110E13"),
+                        android.graphics.Color.parseColor("#110E13"),
                     ),
                 )
             }
             val dynamicScheme = if (theme == ThemeMode.DYNAMIC) {
                 if (variantColor != null) {
-                    rememberColorSeedScheme(variantColor, darkTheme)
+                    rememberColorSeedScheme(variantColor)
                 } else {
-                    rememberCoverColorScheme(player.song, darkTheme = darkTheme)
+                    rememberCoverColorScheme(player.song)
                 }
             } else {
                 null
@@ -501,7 +494,6 @@ class MainActivity : AppCompatActivity() {
             }
             val amoledBlack by AppSettings.amoledBlack.collectAsState()
             BitChordTheme(
-                darkTheme = darkTheme,
                 // The AMOLED toggle decides; Dark no longer forces pure
                 // black over it (the pref defaults on, preserving the
                 // previous Dark appearance until changed).
@@ -575,7 +567,6 @@ class MainActivity : AppCompatActivity() {
                     // factor the density was counted down by, the limit stays the
                     // width it was drawn for at every scale.
                     BitChordApp(
-                        darkTheme = darkTheme,
                         windowWidth = maxWidth,
                         windowHeight = maxHeight,
                         floatingBarMaxWidth = FLOATING_BAR_MAX_WIDTH / appDisplayScale,
@@ -651,7 +642,6 @@ class MainActivity : AppCompatActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BitChordApp(
-    darkTheme: Boolean,
     /** The width of the window this is laid out in — see the call site. */
     windowWidth: Dp,
     /**
@@ -983,17 +973,13 @@ private fun BitChordApp(
     var activeRadioSeed by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     // The modal player owns light status glyphs and its own contrast scrim.
-    // Every other surface follows the theme; Replay's page and stories remain
-    // dark artwork either way. So is the welcome, drawn over all of it.
+    // Every surface is dark, so the glyphs are always the light ones.
     val onboardingComplete by AppSettings.onboardingComplete.collectAsStateWithLifecycle()
     // Held through the slide away as well, so the glyphs don't turn dark over
     // the mesh while it is still on its way off the screen.
     val onboardingShown = remember { MutableTransitionState(!onboardingComplete) }
     onboardingShown.targetState = !onboardingComplete
-    val onboardingVisible = onboardingShown.currentState || onboardingShown.targetState
-    SystemBarIcons(
-        dark = !darkTheme && !showNowPlaying && !showReplay && replayStory == null && !onboardingVisible,
-    )
+    SystemBarIcons(dark = false)
 
     val homeState by viewModel.home.collectAsStateWithLifecycle()
     val homeLoadingMore by viewModel.homeLoadingMore.collectAsStateWithLifecycle()

@@ -220,8 +220,6 @@
     <string name="high">Wysokie</string>
     <string name="standard">Standard</string>
     <string name="lossless">Lossless</string>
-    <string name="system">System</string>
-    <string name="light">Jasny</string>
     <string name="dark">Ciemny</string>
     <string name="full_screen_cover_art_subtitle">Wyświetla okładkę na całym ekranie odtwarzacza zamiast kwadratowej okładki</string>
     <string name="animated_cover_art_subtitle">Odtwarza animowaną okładkę dostępną w niektórych wydaniach zamiast statycznej</string>
@@ -1442,8 +1440,6 @@
     <string name="cache_used_of_limit">Used: %1$s / %2$s</string>
     <string name="cache_used">Used: %1$s</string>
     <string name="cache_free_amount">Free %1$s</string>
-    <string name="allow_light_theme">Allow light theme</string>
-    <string name="allow_light_theme_subtitle">Adds Light to the theme choices above</string>
     <string name="amoled_black">AMOLED black</string>
     <string name="amoled_black_subtitle">Pure black background in the Dark theme</string>
     <string name="lossless_streaming">Lossless streaming</string>

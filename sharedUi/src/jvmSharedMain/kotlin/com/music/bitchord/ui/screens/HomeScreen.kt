@@ -789,7 +789,7 @@ private fun CircularTopArtistsShelf(
         stableOccurrenceKeys(shelf.items) { "top-artist-${it.browseId ?: it.title}" }
     }
     Column(Modifier.padding(bottom = 18.dp)) {
-        SectionHeader(shelf.title, shelf.headerSubtitle)
+        SectionHeader(shelf.title, shelf.subtitle)
         ShelfRow(
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -923,7 +923,7 @@ private fun WideFeatureShelf(
     Column(Modifier.padding(bottom = 18.dp)) {
         SectionHeader(
             title = shelf.title,
-            subtitle = shelf.headerSubtitle,
+            subtitle = shelf.subtitle,
             onRefresh = onRefresh,
             isRefreshing = isRefreshing,
         )
@@ -1189,7 +1189,7 @@ private fun RecentShelf(
     Column(Modifier.padding(bottom = 18.dp)) {
         RecentSectionHeader(
             title = shelf.title,
-            subtitle = shelf.headerSubtitle,
+            subtitle = shelf.subtitle,
             viewType = viewType,
             onViewTypeToggle = onViewTypeToggle,
         )
@@ -1953,7 +1953,7 @@ private fun RankedTrendingShelf(
     val primary = MaterialTheme.colorScheme.primary
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     Column(Modifier.padding(bottom = 18.dp)) {
-        SectionHeader(shelf.title, shelf.headerSubtitle)
+        SectionHeader(shelf.title, shelf.subtitle)
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
         val itemKeys = remember(shelf.items) {
             stableOccurrenceKeys(shelf.items) { "ranked-${shelfItemId(it)}" }
@@ -2031,7 +2031,7 @@ private fun SpotlightDiscoverShelf(
     val leadPlaying = leadCurrent && isPlaying
 
     Column(Modifier.padding(bottom = 18.dp)) {
-        SectionHeader(shelf.title, shelf.headerSubtitle)
+        SectionHeader(shelf.title, shelf.subtitle)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2238,7 +2238,7 @@ private fun CompactTrackListShelf(
     isPlaying: Boolean = false,
 ) {
     Column(Modifier.padding(bottom = 18.dp)) {
-        SectionHeader(shelf.title, shelf.headerSubtitle)
+        SectionHeader(shelf.title, shelf.subtitle)
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
         val columns = remember(shelf.items) {
             shelf.items.take(HOME_HISTORY_LIMIT).chunked(3)
@@ -2462,7 +2462,7 @@ private fun HeroShelf(
     isPlaying: Boolean = false,
 ) {
     Column(Modifier.padding(bottom = 26.dp)) {
-        SectionHeader(shelf.title, shelf.headerSubtitle)
+        SectionHeader(shelf.title, shelf.subtitle)
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
         val itemKeys = remember(shelf.items) {
             stableOccurrenceKeys(shelf.items) { shelfItemId(it) }
@@ -2626,7 +2626,7 @@ internal fun Shelf(
     Column(Modifier.padding(bottom = 18.dp)) {
         SectionHeader(
             title = shelf.title,
-            subtitle = shelf.headerSubtitle,
+            subtitle = shelf.subtitle,
             onRefresh = onRefresh,
             isRefreshing = isRefreshing,
         )

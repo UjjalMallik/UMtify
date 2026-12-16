@@ -15,7 +15,7 @@ import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SongContentFilter
-import com.music.bitchord.data.model.becauseYouPlayedSubtitle
+import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.model.isGeneratedHomeShelf
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.stats.ArtistFacts
@@ -94,7 +94,7 @@ object RecommendationEngine {
             searchCache[key]?.takeIf {
                 SystemClock.elapsedRealtime() - it.atMs < SEARCH_CACHE_TTL_MS
             }?.rows ?: withTimeoutOrNull(6_000) {
-                searchRows(query, filter)
+                YtMusicRepository.search(query, filter).getOrNull().orEmpty()
             }.orEmpty()
         }
         if (rows.isNotEmpty()) {
@@ -415,6 +415,162 @@ object RecommendationEngine {
         LATE_NIGHT("Your Late Night Mix", "Atmospheric sounds for the late hours", 22, 4);
     }
 
+    /** A YouTube catalogue id: 11 chars of the video-id alphabet. */
+    internal fun isCatalogueTrackId(id: String?): Boolean {
+        val trimmed = id?.trim().orEmpty()
+        return trimmed.length == 11 &&
+            trimmed.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+    }
+
+    /**
+     * Whether artwork is a remote (http/https) cover. Local artwork —
+     * `local_art://`, `file://`, `content://`, a bare filesystem path, or
+     * the folder-grouped MediaStore albumart URI — is never an online
+     * track's cover. A missing cover is fine: the catalogue id itself
+     * yields the track's own `hqdefault` art.
+     */
+    internal fun isRemoteArtworkUrl(url: String?): Boolean {
+        val trimmed = url?.trim().orEmpty()
+        if (trimmed.isEmpty()) return true
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower.contains("/audio/albumart")) return false
+        return lower.startsWith("https://") || lower.startsWith("http://")
+    }
+
+    /**
+     * Strict online-streaming test for Time-of-Day mixes: a catalogue id,
+     * no on-device file/folder identity of any kind, and no local artwork.
+     * Downloaded copies (catalogue id + localUri), Local Music rows,
+     * WebDAV/module rows and history rows carrying a file identity all
+     * fail; they may seed the mix as taste evidence but are never
+     * inserted into it as songs.
+     */
+    fun isOnlineStreamingSong(song: Song): Boolean =
+        song.localUri.isNullOrBlank() &&
+            song.localPath.isNullOrBlank() &&
+            song.folderUri.isNullOrBlank() &&
+            isCatalogueTrackId(song.videoId) &&
+            isRemoteArtworkUrl(song.thumbnailUrl)
+
+    /** [isOnlineStreamingSong] for a Home card, used by the dedupe pass. */
+    internal fun isOnlineStreamingItem(item: ShelfItem): Boolean =
+        item.localUri.isNullOrBlank() &&
+            item.localPath.isNullOrBlank() &&
+            isCatalogueTrackId(item.videoId) &&
+            isRemoteArtworkUrl(item.thumbnailUrl)
+
+    /**
+     * Mood vocabulary for a slot: the vibe-tag names
+     * [UserTasteEngine.moodKeywords] can actually match (upbeat, romantic,
+     * ambient…) plus the descriptive words used in search queries.
+     */
+    fun timeSlotMoodKeywords(slot: TimeSlot): List<String> = when (slot) {
+        TimeSlot.MORNING -> listOf(
+            "upbeat", "pop", "dance", "energizing", "feel-good", "morning energy",
+        )
+        TimeSlot.AFTERNOON -> listOf(
+            "pop", "indie", "upbeat", "focus", "flow", "afternoon",
+        )
+        TimeSlot.EVENING -> listOf(
+            "romantic", "acoustic", "soulful", "chill", "evening chill", "unwind",
+        )
+        TimeSlot.LATE_NIGHT -> listOf(
+            "ambient", "lo-fi", "acoustic", "soulful", "late night", "sleep", "atmospheric",
+        )
+    }
+
+    /** Search phrases for a slot, rotated through artist/language queries. */
+    internal fun timeSlotMoodQueries(slot: TimeSlot): List<String> = when (slot) {
+        TimeSlot.MORNING -> listOf("morning energizing feel-good", "upbeat morning", "feel-good")
+        TimeSlot.AFTERNOON -> listOf("afternoon focus flow", "focus", "daytime flow")
+        TimeSlot.EVENING -> listOf("evening chill romantic", "chill acoustic", "romantic unwind")
+        TimeSlot.LATE_NIGHT -> listOf("late night chill", "sleep atmospheric", "midnight lo-fi")
+    }
+
+    /**
+     * Words that disqualify a candidate for a slot however well it ranks:
+     * sleep music never opens the morning, club music never closes the
+     * night.
+     */
+    internal fun timeSlotNegativeKeywords(slot: TimeSlot): List<String> = when (slot) {
+        TimeSlot.MORNING -> listOf("sleep", "lullaby", "sad", "heartbreak", "melancholy")
+        TimeSlot.AFTERNOON -> listOf("sleep", "lullaby")
+        TimeSlot.EVENING -> listOf("club", "party", "edm", "workout")
+        TimeSlot.LATE_NIGHT -> listOf("club", "party", "dance", "workout", "upbeat")
+    }
+
+    internal fun matchesSlotGuardrails(song: Song, slot: TimeSlot): Boolean {
+        val text = "${song.title} ${song.artist} ${song.albumName.orEmpty()}"
+            .lowercase(Locale.ROOT)
+        return timeSlotNegativeKeywords(slot).none { it in text }
+    }
+
+    /**
+     * Pure Time-of-Day selection seam: takes candidates already ranked by
+     * affinity (see [scoreAndRankCandidates]) and produces the final mix.
+     * Drops every non-online row, disliked/skipped ids, wrong-language and
+     * guardrail-breaking tracks; boosts tracks the listener actually
+     * plays in this slot; dedupes by id and title|artist signature; caps
+     * any artist at two tracks; interleaves artists. Local plays arrive
+     * only as [inSlotPlayCounts] evidence keyed by catalogue id or
+     * signature — never as candidate songs that survive.
+     */
+    internal fun selectTimeOfDayCandidates(
+        ranked: List<Song>,
+        slot: TimeSlot,
+        inSlotPlayCounts: Map<String, Int> = emptyMap(),
+        dislikedIds: Set<String> = emptySet(),
+        skippedIds: Set<String> = emptySet(),
+        allowedLanguages: Set<String> = emptySet(),
+        limit: Int = 20,
+    ): List<Song> {
+        val eligible = ranked.filter { song ->
+            isOnlineStreamingSong(song) &&
+                SongContentFilter.isAllowed(song) &&
+                !isAiSlop(song.title, song.artist, song.albumName) &&
+                song.videoId !in dislikedIds &&
+                song.videoId !in skippedIds &&
+                matchesSlotGuardrails(song, slot) &&
+                LanguageTrackFilter.isAllowedFor(
+                    allowedLanguages, song.title, song.artist, song.albumName,
+                )
+        }
+        fun inSlotBonus(song: Song): Int =
+            (inSlotPlayCounts[song.videoId] ?: 0) +
+                (inSlotPlayCounts[UserTasteEngine.trackSignature(song.title, song.artist)] ?: 0)
+        // Stable bonus ordering: in-slot evidence lifts a track, the
+        // affinity rank breaks every other tie.
+        val ordered = eligible.withIndex()
+            .sortedWith(
+                compareByDescending<IndexedValue<Song>> { inSlotBonus(it.value) }
+                    .thenBy { it.index },
+            )
+            .map { it.value }
+        val seenIds = HashSet<String>()
+        val seenSignatures = HashSet<String>()
+        val artistCounts = HashMap<String, Int>()
+        val selected = mutableListOf<Song>()
+        for (song in ordered) {
+            if (selected.size >= limit) break
+            if (!seenIds.add(song.videoId)) continue
+            val signature = UserTasteEngine.trackSignature(song.title, song.artist)
+            if (!signature.startsWith("|") && !seenSignatures.add(signature)) continue
+            val artistKey = UserTasteEngine.normalizePrimaryArtist(song.artist)
+            if (artistKey.isNotBlank()) {
+                val count = artistCounts.getOrDefault(artistKey, 0)
+                if (count >= 2) continue
+                artistCounts[artistKey] = count + 1
+            }
+            selected += song
+        }
+        return interleaveByArtist(selected)
+    }
+
+    /** The track's own high-resolution cover, never a neighbour's. */
+    internal fun onlineArtworkFor(song: Song): String =
+        song.artworkAt(544)?.takeIf { isRemoteArtworkUrl(it) && it.isNotBlank() }
+            ?: "https://i.ytimg.com/vi/${song.videoId.trim()}/hqdefault.jpg"
+
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -545,7 +701,13 @@ object RecommendationEngine {
         return TimeSlot.entries.any { it.title.equals(trimmed, ignoreCase = true) }
     }
 
-    fun getTimeOfDayTracks(): List<Song> = currentTimeOfDayTracks
+    /**
+     * The Time-of-Day queue behind Auto Mix. Online streaming rows only —
+     * re-filtered on the way out so a stale/local row can never leak into
+     * the queue even if an older generation put one there.
+     */
+    fun getTimeOfDayTracks(): List<Song> =
+        currentTimeOfDayTracks.filter(::isOnlineStreamingSong)
 
     /**
      * Synchronously returns whatever smart shelves are ready in memory so Home renders immediately.
@@ -575,7 +737,10 @@ object RecommendationEngine {
             // empty is cleared rather than retained stale forever.
             supervisorScope {
                 val timeOfDay = async {
-                    withTimeoutOrNull(6_000) { generateTimeOfDayShelf(context) }
+                    // Online-only generation resolves local/history seeds
+                    // through search + radio, so it needs the same budget
+                    // as the taste shelves, not the old local-pool 6s.
+                    withTimeoutOrNull(20_000) { generateTimeOfDayShelf(context) }
                 }
                 val topArtists = async {
                     withTimeoutOrNull(6_000) { generateTopArtistsShelf(context) }
@@ -667,25 +832,27 @@ object RecommendationEngine {
             val isArtistRow = titleLower == "your favorite artists" ||
                 titleLower == "your top artists" ||
                 titleLower == "top artists"
-            // Recents, the Time-of-Day Flow and Listen again are the listener's
-            // own history: that history is the evidence the language filter is
-            // built from, so it must never be filtered by it.
+            // Recents and Listen again are the listener's own history: that
+            // history is the evidence the language filter is built from, so
+            // it must never be filtered by it. The Time-of-Day mix is NOT
+            // history any more — it is an online-only personalized shelf,
+            // so it gets no exemption: language/AI/skip rules, the artist
+            // ceiling and global dedupe all apply, and any local row that
+            // somehow reaches it is dropped outright below.
             val isTimeOfDayShelf = isTimeOfDayTitle(titleLower)
             val isHistoryShelf = titleLower == "recents" ||
-                titleLower == "listen again" ||
-                isTimeOfDayShelf
-            // History shelves never *lose* a row to an earlier shelf: the
-            // Time-of-Day shelf is built from the same history and ordered
-            // before Recents, so global dedupe used to claim every recent
-            // track for the (pill-only) Time-of-Day shelf and leave Recents
-            // with a header and an empty body. History rows still register,
-            // so later generated shelves dedupe against them. The
-            // Time-of-Day shelf itself registers nothing — it renders as a
-            // pill, not cards.
+                titleLower == "listen again"
+            // History shelves never *lose* a row to an earlier shelf, so
+            // Recents keeps its rows even when the Time-of-Day mix (ordered
+            // before it) claimed the same tracks first. History rows still
+            // register, so later generated shelves dedupe against them.
             val shelfSeenIds = HashSet<String>()
             val shelfSeenSignatures = HashSet<String>()
 
             val filteredItems = rawShelf.items.filter { item ->
+                // Time-of-Day mixes are online streaming only: a local,
+                // downloaded or otherwise on-device row never renders.
+                if (isTimeOfDayShelf && !isOnlineStreamingItem(item)) return@filter false
                 if (!SongContentFilter.isAllowed(item)) return@filter false
                 if (!isHistoryShelf && isAiSlop(item) &&
                     !(isCoversShelf && isValidCoverRemixItem(item))
@@ -735,7 +902,7 @@ object RecommendationEngine {
                         if (sig.isNotBlank() && !sig.startsWith("|") &&
                             !seenTrackSignatures.add(sig)
                         ) return@filter false
-                    } else if (!isTimeOfDayShelf) {
+                    } else {
                         seenTrackIds.add(trackId)
                         if (sig.isNotBlank() && !sig.startsWith("|")) seenTrackSignatures.add(sig)
                     }
@@ -753,7 +920,7 @@ object RecommendationEngine {
                     if (!shelfSeenIds.add(dedupeKey)) return@filter false
                     if (!isHistoryShelf) {
                         if (!seenBrowseIds.add(dedupeKey)) return@filter false
-                    } else if (!isTimeOfDayShelf) {
+                    } else {
                         seenBrowseIds.add(dedupeKey)
                     }
                     if (!isArtistRow && !isHistoryShelf && !isPopulationShelf &&
@@ -772,10 +939,11 @@ object RecommendationEngine {
             }
             // A generated/smart shelf shrunk below three cards by the
             // filtering above is hidden, not rendered as a near-empty row.
-            // History shelves (Recents, Listen again, time-of-day) and feed
-            // shelves keep whatever size they arrived with.
+            // History shelves (Recents, Listen again) and feed shelves keep
+            // whatever size they arrived with; the online-only Time-of-Day
+            // mix is generated, so it obeys the three-card floor too.
             val isGeneratedShelf = isPopulationShelf || isArtistRow ||
-                rawShelf.isGeneratedHomeShelf
+                isTimeOfDayShelf || rawShelf.isGeneratedHomeShelf
             if (shelfItems.isNotEmpty() && (!isGeneratedShelf || shelfItems.size >= 3)) {
                 result.add(
                     if (shelfItems == rawShelf.items) rawShelf else rawShelf.copy(items = shelfItems),
@@ -1200,38 +1368,19 @@ object RecommendationEngine {
             .let { diversifyByArtist(it, maxPerArtist = 2, minArtistGap = 3) }
             .take(12)
 
-        // Seed metadata for the reason subtitle under each generated shelf's
-        // title. Every shelf here is built from the same taste pool, so each
-        // names a different played artist/track from that pool rather than
-        // repeating one name down the whole feed; a shelf whose seed cannot
-        // be named honestly keeps its generic subtitle instead.
-        fun seedArtist(index: Int): String? =
-            rotatedArtists.getOrNull(index % rotatedArtists.size.coerceAtLeast(1))
-        fun seedTrack(index: Int): String? =
-            seedTracks.getOrNull(index % seedTracks.size.coerceAtLeast(1))?.title
-
         buildList {
             listOf(
-                Triple("Song mixes", "Mixes based on your favorite artists and sounds", songMixItems) to
-                    becauseYouPlayedSubtitle(seedArtist(0)),
-                Triple("Covers and remixes", "Versions related to the music you enjoy", coverSongs) to
-                    becauseYouPlayedSubtitle(seedArtist(1)),
-                Triple("Trending songs for you", "Popular songs matched to your taste", trendingSongs) to
-                    becauseYouPlayedSubtitle(seedArtist(2)),
-                Triple("Mixed for you", "A personal mix from your artists and listening history", mixedSongs) to
-                    becauseYouPlayedSubtitle(seedTrack(0)),
-                Triple("Discover", "Fresh tracks outside your usual rotation", discover.toShelfItems()) to
-                    becauseYouPlayedSubtitle(secondaryArtists.firstOrNull() ?: seedArtist(3)),
-                Triple("Popular albums and singles", "Releases tailored to your taste", albumItems) to
-                    becauseYouPlayedSubtitle(seedArtist(3)),
-                Triple("New releases", "Recent releases from artists you listen to", newReleaseItems) to
-                    becauseYouPlayedSubtitle(seedArtist(4)),
-                Triple("Recommended playlists", "Curated from your artists, languages and eras", playlistItems) to
-                    becauseYouPlayedSubtitle(seedTrack(1)),
-            ).forEach { (shelf, reason) ->
-                val (title, subtitle, items) = shelf
+                Triple("Song mixes", "Mixes based on your favorite artists and sounds", songMixItems),
+                Triple("Covers and remixes", "Versions related to the music you enjoy", coverSongs),
+                Triple("Trending songs for you", "Popular songs matched to your taste", trendingSongs),
+                Triple("Mixed for you", "A personal mix from your artists and listening history", mixedSongs),
+                Triple("Discover", "Fresh tracks outside your usual rotation", discover.toShelfItems()),
+                Triple("Popular albums and singles", "Releases tailored to your taste", albumItems),
+                Triple("New releases", "Recent releases from artists you listen to", newReleaseItems),
+                Triple("Recommended playlists", "Curated from your artists, languages and eras", playlistItems),
+            ).forEach { (title, subtitle, items) ->
                 if (items.size >= 3) {
-                    add(HomeShelf(title, items.take(12), subtitle, reason = reason))
+                    add(HomeShelf(title, items.take(12), subtitle))
                 }
             }
         }
@@ -1555,12 +1704,36 @@ object RecommendationEngine {
     }
 
     /**
-     * Generates active Time-of-Day greeting shelf ("Evening Chill", etc.)
-     * STRICTLY from the user's own played tracks only (never unplayed radio tracks),
-     * with dynamic rotating window across top-played and recently played favorite tracks.
+     * Generates the active Time-of-Day mix ("Morning Energy", "Afternoon
+     * Flow", "Evening Chill", "Your Late Night Mix") as an ONLINE-ONLY
+     * personalized shelf.
+     *
+     * Local/on-device tracks are never inserted — not from Local Music,
+     * not from Downloads/cache, not from history rows carrying a file
+     * identity, and there is no local fallback when offline or when the
+     * online pool is thin. Everything the listener plays (top-played and
+     * high-affinity tracks, in-slot log entries, device recents, listening
+     * stats, cached/downloaded rows and local play records) is taste
+     * *evidence*: it seeds catalogue-id rows directly, resolves
+     * title+artist through online search, feeds radio, and supplies the
+     * favorite artists and languages that slot-mood queries are built
+     * from. Candidates are ranked by affinity with the slot's mood
+     * keywords, boosted by in-slot plays, guardrail/language/AI/disliked/
+     * skip filtered, capped at two per artist, and given each track's own
+     * high-resolution cover.
      */
     suspend fun generateTimeOfDayShelf(context: Context): HomeShelf? = withContext(Dispatchers.IO) {
+        // Offline means no Time-of-Day mix at all — never a local stand-in.
+        if (AppSettings.isOffline) {
+            currentTimeOfDayTracks = emptyList()
+            return@withContext null
+        }
         val slot = getCurrentTimeSlot()
+        val moodKeywords = timeSlotMoodKeywords(slot)
+        val moodQueries = timeSlotMoodQueries(slot)
+        val allowedLanguages = UserTasteEngine.allowedLanguages()
+        val dislikedIds = UserTasteEngine.dislikedIds()
+
         val inSlotEntries = timeOfDayLogs.filter { entry ->
             when (slot) {
                 TimeSlot.MORNING -> entry.hourOfDay in 5..11
@@ -1569,100 +1742,232 @@ object RecommendationEngine {
                 TimeSlot.LATE_NIGHT -> entry.hourOfDay >= 22 || entry.hourOfDay <= 4
             }
         }
-
-        val trackCountMap = inSlotEntries.groupingBy { it.trackId }.eachCount()
-        val sortedSlotEntries = inSlotEntries.distinctBy { it.trackId }
-            .sortedByDescending { trackCountMap[it.trackId] ?: 0 }
-
-        val playedPool = mutableListOf<Song>()
-        val seenTrackIds = mutableSetOf<String>()
-        val seenSignatures = mutableSetOf<String>()
-
-        fun tryAddPlayed(song: Song): Boolean {
-            val trackId = song.videoId.trim()
-            if (trackId.isBlank() ||
-                !SongContentFilter.isAllowed(song) ||
-                isAiSlop(song.title, song.artist, song.albumName) ||
-                isRecentlySkipped(trackId)
-            ) return false
-            val signature = UserTasteEngine.trackSignature(song.title, song.artist)
-            if (trackId in seenTrackIds || (signature.isNotBlank() && signature in seenSignatures)) {
-                return false
+        // In-slot evidence keyed both ways: a local play of a catalogue
+        // track boosts its online row by id, and a local file with no
+        // catalogue id boosts the resolved online row by signature.
+        val inSlotPlayCounts = HashMap<String, Int>()
+        for (entry in inSlotEntries) {
+            if (isCatalogueTrackId(entry.trackId)) {
+                inSlotPlayCounts[entry.trackId] =
+                    (inSlotPlayCounts[entry.trackId] ?: 0) + 1
             }
-            seenTrackIds.add(trackId)
-            if (signature.isNotBlank()) seenSignatures.add(signature)
-            playedPool.add(song)
-            return true
+            val signature = UserTasteEngine.trackSignature(entry.title, entry.artist)
+            if (!signature.startsWith("|")) {
+                inSlotPlayCounts[signature] = (inSlotPlayCounts[signature] ?: 0) + 1
+            }
         }
+        val sortedSlotEntries = inSlotEntries
+            .distinctBy { UserTasteEngine.trackSignature(it.title, it.artist) }
+            .sortedByDescending {
+                inSlotPlayCounts[UserTasteEngine.trackSignature(it.title, it.artist)] ?: 0
+            }
 
-        // 1. User's most-played tracks (playCount >= 2 with high completion / explicit engagement)
-        UserTasteEngine.topPlayedSongs(40, minPlays = 2).forEach { tryAddPlayed(it) }
-
-        // 2. Time-slot listening history
-        sortedSlotEntries.forEach { entry ->
-            tryAddPlayed(
-                Song(
-                    videoId = entry.trackId,
-                    title = entry.title,
-                    artist = entry.artist,
-                    thumbnailUrl = entry.artworkUrl,
-                ),
-            )
-        }
-
-        // 2b. The device's own history, most played first and then newest, so
-        // a listener whose taste profile is still thin fills the 15-20 card
-        // greeting carousel instead of getting a two-card shelf.
-        RecentPlays.frequentSongs(60).forEach { tryAddPlayed(it) }
-        RecentPlays.songs.value.take(60).forEach { tryAddPlayed(it) }
-
-        // 3. Recently played high-listen tracks from ListeningStats & AudioCache
-        val statsSummary = runCatching {
-            ListeningStats.summary(ReplayPeriod.THIS_MONTH)?.songs.orEmpty() +
-                ListeningStats.summary(ReplayPeriod.ALL_TIME)?.songs.orEmpty()
+        // ── Taste evidence (seeds only; local rows never enter the mix) ──
+        val statsSongs = runCatching {
+            (ListeningStats.summary(ReplayPeriod.THIS_MONTH)?.songs.orEmpty() +
+                ListeningStats.summary(ReplayPeriod.ALL_TIME)?.songs.orEmpty())
+                .filter { it.plays >= 1 }
+                .map { it.song }
         }.getOrDefault(emptyList())
-        statsSummary.filter { it.plays >= 1 }.forEach { tryAddPlayed(it.song) }
-        AudioCache.cachedSongs().forEach { tryAddPlayed(it.song) }
+        val localPlayEvidence = localPlayMap.values
+            .sortedByDescending { it.plays }
+            .map { record ->
+                Song(
+                    videoId = record.id,
+                    title = record.title,
+                    artist = record.artist,
+                    thumbnailUrl = record.artworkUrl,
+                    localUri = record.localUri,
+                )
+            }
+        val evidenceSongs = (
+            UserTasteEngine.topPlayedSongs(40, minPlays = 2) +
+                UserTasteEngine.topAffinitySongs(40) +
+                UserTasteEngine.recommendationHistorySongs(48) +
+                sortedSlotEntries.map { entry ->
+                    Song(
+                        videoId = entry.trackId,
+                        title = entry.title,
+                        artist = entry.artist,
+                        thumbnailUrl = entry.artworkUrl,
+                    )
+                } +
+                RecentPlays.frequentSongs(40) +
+                RecentPlays.songs.value.take(40) +
+                statsSongs +
+                runCatching { AudioCache.cachedSongs().map { it.song } }
+                    .getOrDefault(emptyList()) +
+                localPlayEvidence
+            ).filter { it.title.isNotBlank() }
 
-        // 4. Local device music fallback if user has no online plays yet
-        if (playedPool.isEmpty()) {
-            runCatching { LocalMediaRepository.getLocalMusic(context).take(20) }
-                .getOrDefault(emptyList())
-                .forEach { tryAddPlayed(it) }
+        // Favorite/top artists: taste profile first, then the artists
+        // behind the evidence (local plays included) by play weight.
+        val evidenceArtists = evidenceSongs
+            .groupingBy { UserTasteEngine.normalizePrimaryArtist(it.artist) }
+            .eachCount()
+            .entries
+            .filter { it.key.isNotBlank() && it.key !in NON_ARTIST_KEYS }
+            .sortedByDescending { it.value }
+            .mapNotNull { (key, _) ->
+                evidenceSongs.firstOrNull {
+                    UserTasteEngine.normalizePrimaryArtist(it.artist) == key
+                }?.artist?.substringBefore(",")?.substringBefore("&")?.trim()
+            }
+        val favoriteArtists = (
+            UserTasteEngine.topArtistNames(10) + evidenceArtists
+            ).map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { UserTasteEngine.normalizePrimaryArtist(it) }
+            .take(10)
+
+        // No taste evidence at all: no personalized mix, rather than a
+        // generic chart or a local-folder dump.
+        if (evidenceSongs.isEmpty() && favoriteArtists.isEmpty()) {
+            currentTimeOfDayTracks = emptyList()
+            return@withContext null
         }
 
-        if (playedPool.isEmpty()) return@withContext null
-
-        // Rotate a window over the played pool so Evening Chill refreshes dynamically.
-        // Diversify by artist, then top up from the rotated pool when the artist
-        // cap leaves the greeting carousel under 15 cards.
-        val rotatedPool = rotateSongs(playedPool, timeOfDayRotationOffset)
-        val diversified = diversifyByArtist(rotatedPool, maxPerArtist = 2)
-        val toppedUp = if (diversified.size < 15) {
-            val seen = diversified.mapTo(HashSet()) { it.videoId }
-            diversified + rotatedPool.filterNot { it.videoId in seen }
-        } else {
-            diversified
-        }
-        val mixSongs = toppedUp.take(20).ifEmpty { rotatedPool.take(20) }
-
-        currentTimeOfDayTracks = mixSongs
-
-        val leadCover = mixSongs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
-        val shelfItems = mixSongs.map { song ->
-            ShelfItem(
-                title = song.title,
-                subtitle = song.artist,
-                thumbnailUrl = song.thumbnailUrl ?: leadCover,
-                videoId = song.videoId,
-                browseId = null,
+        // ── Direct online rows from evidence ──
+        // A seed that already is a catalogue track becomes its online row
+        // (file identity stripped, own cover at 544/hqdefault). A seed
+        // with no catalogue id (a local file) contributes nothing here;
+        // it is resolved by title+artist search below.
+        fun onlineRowOf(seed: Song): Song? {
+            if (!isCatalogueTrackId(seed.videoId)) return null
+            val online = seed.copy(
+                thumbnailUrl = null,
+                localUri = null,
+                localPath = null,
+                folderUri = null,
+            )
+            return online.copy(
+                thumbnailUrl = seed.thumbnailUrl
+                    ?.takeIf { isRemoteArtworkUrl(it) && it.isNotBlank() }
+                    ?.artworkAt(544)
+                    ?: onlineArtworkFor(online),
             )
         }
+        val directOnline = evidenceSongs.mapNotNull(::onlineRowOf)
+
+        // ── Online resolution + discovery, in parallel ──
+        // Local/history seeds without a catalogue id, strongest in-slot
+        // evidence first, resolved by normalized title+artist search.
+        val unresolvedSeeds = (
+            sortedSlotEntries.map { it.title to it.artist } +
+                localPlayEvidence.map { it.title to it.artist } +
+                evidenceSongs
+                    .filterNot { isCatalogueTrackId(it.videoId) }
+                    .map { it.title to it.artist }
+            ).filter { (title, artist) -> title.isNotBlank() && artist.isNotBlank() }
+            .distinctBy { (title, artist) ->
+                UserTasteEngine.trackSignature(title, artist)
+            }
+            .take(6)
+
+        val rotatedArtists = rotateStrings(favoriteArtists, timeOfDayRotationOffset)
+        val languageLabels = allowedLanguageLabels()
+        val searchQueries = buildList {
+            // Favorite artists × slot mood.
+            rotatedArtists.take(6).forEachIndexed { index, artist ->
+                add("$artist ${moodQueries[index % moodQueries.size]} songs")
+            }
+            // Listener's languages × slot mood.
+            languageLabels.take(2).forEachIndexed { index, language ->
+                add("$language ${moodQueries[index % moodQueries.size]} songs")
+            }
+            // Title+artist resolution for local/history evidence.
+            unresolvedSeeds.forEach { (title, artist) -> add("$title $artist") }
+        }.filter { it.isNotBlank() }.distinct().take(14)
+
+        // Radio seeded from the strongest evidence, local seeds matched
+        // onto YouTube by youtubeSeedFor before the radio request.
+        val radioSeedSongs = (
+            UserTasteEngine.topPlayedSongs(12, minPlays = 2) +
+                UserTasteEngine.topAffinitySongs(12) +
+                sortedSlotEntries.take(6).map { entry ->
+                    Song(entry.trackId, entry.title, entry.artist, entry.artworkUrl)
+                } +
+                localPlayEvidence.take(4)
+            ).distinctBy { UserTasteEngine.trackSignature(it.title, it.artist) }
+            .take(6)
+
+        val discovered = coroutineScope {
+            val searchDeferred = searchQueries.map { query ->
+                async {
+                    runCatching { searchSongs(query) }.getOrDefault(emptyList())
+                }
+            }
+            val radioDeferred = radioSeedSongs.map { seed ->
+                async {
+                    val seedId = runCatching { youtubeSeedFor(seed) }.getOrNull()
+                    if (seedId.isNullOrBlank()) {
+                        emptyList()
+                    } else {
+                        runCatching {
+                            YtMusicRepository.radio(seedId).getOrNull().orEmpty()
+                        }.getOrDefault(emptyList())
+                    }
+                }
+            }
+            searchDeferred.awaitAll().flatten() + radioDeferred.awaitAll().flatten()
+        }
+
+        // ── Rank: affinity + slot mood, then the pure selection seam ──
+        val seedArtistKeys = favoriteArtists.mapTo(HashSet()) {
+            UserTasteEngine.normalizePrimaryArtist(it)
+        }
+        val candidates = deduplicateSongs(directOnline + discovered)
+            .filter { song ->
+                isOnlineStreamingSong(song) &&
+                    SongContentFilter.isAllowed(song) &&
+                    !isAiSlop(song.title, song.artist, song.albumName) &&
+                    song.videoId !in dislikedIds &&
+                    !isRecentlySkipped(song.videoId) &&
+                    matchesSlotGuardrails(song, slot) &&
+                    LanguageTrackFilter.isAllowedFor(
+                        allowedLanguages, song.title, song.artist, song.albumName,
+                    )
+            }
+        if (candidates.isEmpty()) {
+            currentTimeOfDayTracks = emptyList()
+            return@withContext null
+        }
+        val ranked = scoreAndRankCandidates(
+            candidates,
+            seedArtists = seedArtistKeys,
+            seedVibes = moodKeywords,
+        )
+        val mixSongs = selectTimeOfDayCandidates(
+            ranked = ranked,
+            slot = slot,
+            inSlotPlayCounts = inSlotPlayCounts,
+            dislikedIds = dislikedIds,
+            skippedIds = recentSkipIds(),
+            allowedLanguages = allowedLanguages,
+            limit = 20,
+        ).map { song -> song.copy(thumbnailUrl = onlineArtworkFor(song)) }
+
+        if (mixSongs.isEmpty()) {
+            currentTimeOfDayTracks = emptyList()
+            return@withContext null
+        }
+        currentTimeOfDayTracks = mixSongs
 
         HomeShelf(
             title = slot.title,
             subtitle = slot.subtitle,
-            items = shelfItems,
+            items = mixSongs.map { song ->
+                ShelfItem(
+                    title = song.title,
+                    subtitle = song.artist,
+                    // Each card carries its own track's cover; a missing
+                    // one falls back to that track's hqdefault, never to
+                    // a lead/neighbour cover.
+                    thumbnailUrl = onlineArtworkFor(song),
+                    videoId = song.videoId,
+                    browseId = null,
+                )
+            },
         )
     }
 
@@ -1813,7 +2118,9 @@ object RecommendationEngine {
 
         // 3. Recent favourites and the current greeting-carousel pool.
         UserTasteEngine.topAffinitySongs(MAX_INSTANT_MIX_TRACKS).forEach { add(it) }
-        currentTimeOfDayTracks.forEach { add(it) }
+        // Online-only by construction (and re-filtered on read), so Auto
+        // Mix inherits a clean streaming queue from the Time-of-Day mix.
+        getTimeOfDayTracks().forEach { add(it) }
 
         // 4. This month's actual plays.
         runCatching { ListeningStats.summary(ReplayPeriod.THIS_MONTH)?.songs.orEmpty() }

@@ -13,7 +13,7 @@
     </style>
 
     <!-- Compose owns all theming; this just gives an edge-to-edge, action-bar-free window. -->
-    <style name="Theme.BitChord.Main" parent="Theme.AppCompat.DayNight.NoActionBar">
+    <style name="Theme.BitChord.Main" parent="Theme.AppCompat.NoActionBar">
         <item name="android:windowBackground">@android:color/black</item>
     </style>
 </resources>

@@ -1053,78 +1053,110 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
-            val picBytes = mediaMetadata.artworkData
-            if (picBytes != null && picBytes.isNotEmpty()) {
-                val exoPlayer = player ?: return
-                val currentMediaItem = exoPlayer.currentMediaItem
-                val currentSong = currentMediaItem?.toSong()
-                val key = currentSong?.localUri ?: currentSong?.localPath ?: currentSong?.videoId ?: currentMediaItem?.mediaId
-                if (key != null && (key.startsWith("content://") || key.startsWith("/") || key.startsWith("file://"))) {
-                    val artFile = com.music.bitchord.data.LocalMediaRepository.getLocalArtFile(this@PlaybackService, key)
-                    if (!artFile.exists() || artFile.length() == 0L) {
-                        runCatching {
-                            val tmp = java.io.File(artFile.parentFile, "${artFile.name}.tmp")
-                            tmp.writeBytes(picBytes)
-                            if (!tmp.renameTo(artFile)) {
-                                runCatching { tmp.copyTo(artFile, overwrite = true); tmp.delete() }
-                            }
+            // artworkData here has no provenance: it may be the file's
+            // embedded picture, bytes fetched from an https thumbnail, a
+            // folder-grouped system cover, or UMtify's own default sleeve
+            // published for a coverless track. Persisting it as the
+            // track's cover is how a sleeve/folder-mate cover became
+            // permanent. So the bytes are only a hint to look: what gets
+            // persisted is re-extracted strictly from this track's own
+            // file (embedded picture only), and nothing is written when
+            // the file carries none.
+            if (mediaMetadata.artworkData?.isEmpty() != false) return
+            val exoPlayer = player ?: return
+            val currentMediaItem = exoPlayer.currentMediaItem ?: return
+            val currentSong = currentMediaItem.toSong()
+            val key = currentSong?.localUri ?: currentSong?.localPath
+                ?: currentSong?.videoId ?: currentMediaItem.mediaId
+            if (key == null ||
+                !(key.startsWith("content://") || key.startsWith("/") ||
+                    key.startsWith("file://")) ||
+                com.music.bitchord.ui.components.isAlbumArtUri(key)
+            ) {
+                return
+            }
+            val mediaId = currentMediaItem.mediaId
+            scope.launch(Dispatchers.IO) {
+                val picBytes = com.music.bitchord.ui.components
+                    .extractEmbeddedPictureBytes(this@PlaybackService, key)
+                if (picBytes == null || picBytes.isEmpty()) {
+                    // No embedded picture: fetch the original online cover
+                    // by title + artist instead of persisting whatever
+                    // artworkData happened to carry.
+                    if (currentSong != null) {
+                        com.music.bitchord.data.artwork.OnlineArtworkStore
+                            .requestTrackArt(this@PlaybackService, currentSong, key)
+                    }
+                    return@launch
+                }
+                val artFile = com.music.bitchord.data.LocalMediaRepository
+                    .getLocalArtFile(this@PlaybackService, key)
+                if (!artFile.exists() || artFile.length() == 0L) {
+                    runCatching {
+                        val tmp = java.io.File(artFile.parentFile, "${artFile.name}.tmp")
+                        tmp.writeBytes(picBytes!!)
+                        if (!tmp.renameTo(artFile)) {
+                            runCatching { tmp.copyTo(artFile, overwrite = true); tmp.delete() }
                         }
                     }
-                    // Sync 128x128 thumbnail back to permanent filesDir and shared LocalArtworkCache
-                    com.music.bitchord.ui.components.LocalArtworkCache.saveAndCacheThumbnail(
-                        this@PlaybackService,
-                        key,
-                        picBytes,
-                        title = currentSong?.title,
-                        artist = currentSong?.artist,
-                    )
-                    // No title-keyed universal cache write (same-title collisions).
-                    currentSong?.videoId?.let { vId ->
-                        if (vId != key) {
-                            com.music.bitchord.ui.components.LocalArtworkCache.saveAndCacheThumbnail(
-                                this@PlaybackService,
-                                vId,
-                                picBytes,
-                            )
-                        }
+                }
+                com.music.bitchord.ui.components.LocalArtworkCache.saveAndCacheThumbnail(
+                    this@PlaybackService,
+                    key,
+                    picBytes,
+                    title = currentSong?.title,
+                    artist = currentSong?.artist,
+                )
+                currentSong?.videoId?.let { vId ->
+                    if (vId != key) {
+                        com.music.bitchord.ui.components.LocalArtworkCache
+                            .saveAndCacheThumbnail(this@PlaybackService, vId, picBytes)
                     }
-                    currentSong?.localUri?.let { lUri ->
-                        if (lUri != key) {
-                            com.music.bitchord.ui.components.LocalArtworkCache.saveAndCacheThumbnail(
-                                this@PlaybackService,
-                                lUri,
-                                picBytes,
-                            )
-                        }
+                }
+                currentSong?.localUri?.let { lUri ->
+                    if (lUri != key) {
+                        com.music.bitchord.ui.components.LocalArtworkCache
+                            .saveAndCacheThumbnail(this@PlaybackService, lUri, picBytes)
                     }
-                    val artUri = "file://${artFile.absolutePath}"
-                    val thumbUri = com.music.bitchord.data.LocalMediaRepository.getCachedLocalArtThumbUri(this@PlaybackService, key) ?: artUri
-
-                    // Force UI & Replay Sync: bump artwork version and update ListeningStats / local songs cache
-                    com.music.bitchord.ui.components.LocalArtworkCache.bumpArtworkVersion()
-                    com.music.bitchord.data.stats.ListeningStats.updateTrackArtwork(key, thumbUri)
-                    currentSong?.videoId?.let { com.music.bitchord.data.stats.ListeningStats.updateTrackArtwork(it, thumbUri) }
-                    currentSong?.title?.let { com.music.bitchord.data.stats.ListeningStats.updateTrackArtwork(it, thumbUri) }
-
-                    val allLocal = com.music.bitchord.data.LocalMediaRepository.allLocalSongsFlow.value
-                    val matchIdx = allLocal.indexOfFirst {
-                        it.videoId == currentSong?.videoId || it.localUri == key || it.localPath == key
-                    }
-                    if (matchIdx >= 0 && (allLocal[matchIdx].thumbnailUrl == null || !allLocal[matchIdx].thumbnailUrl!!.startsWith("file://"))) {
-                        val updated = allLocal.toMutableList()
-                        updated[matchIdx] = updated[matchIdx].copy(thumbnailUrl = thumbUri)
-                        com.music.bitchord.data.LocalMediaRepository.allLocalSongsFlow.value = updated
-                        com.music.bitchord.data.LocalMediaRepository.saveCachedIndex(this@PlaybackService, updated)
-                    }
-
-                    if (exoPlayer.mediaMetadata.artworkUri == null || exoPlayer.mediaMetadata.artworkUri?.scheme == "local_art") {
-                        val metaBuilder = exoPlayer.mediaMetadata.buildUpon()
+                }
+                val artUri = "file://${artFile.absolutePath}"
+                val thumbUri = com.music.bitchord.data.LocalMediaRepository
+                    .getCachedLocalArtThumbUri(this@PlaybackService, key) ?: artUri
+                com.music.bitchord.ui.components.LocalArtworkCache.bumpArtworkVersion()
+                // By track id only — never by title.
+                com.music.bitchord.data.stats.ListeningStats.updateTrackArtwork(key, thumbUri)
+                currentSong?.videoId?.let {
+                    com.music.bitchord.data.stats.ListeningStats.updateTrackArtwork(it, thumbUri)
+                }
+                val allLocal = com.music.bitchord.data.LocalMediaRepository.allLocalSongsFlow.value
+                val matchIdx = allLocal.indexOfFirst {
+                    it.videoId == currentSong?.videoId || it.localUri == key || it.localPath == key
+                }
+                if (matchIdx >= 0 &&
+                    (allLocal[matchIdx].thumbnailUrl == null ||
+                        !allLocal[matchIdx].thumbnailUrl!!.startsWith("file://"))
+                ) {
+                    val updated = allLocal.toMutableList()
+                    updated[matchIdx] = updated[matchIdx].copy(thumbnailUrl = thumbUri)
+                    com.music.bitchord.data.LocalMediaRepository.allLocalSongsFlow.value = updated
+                    com.music.bitchord.data.LocalMediaRepository
+                        .saveCachedIndex(this@PlaybackService, updated)
+                }
+                withContext(Dispatchers.Main) {
+                    val active = player ?: return@withContext
+                    if (active.currentMediaItem?.mediaId != mediaId) return@withContext
+                    if (active.mediaMetadata.artworkUri == null ||
+                        active.mediaMetadata.artworkUri?.scheme == "local_art"
+                    ) {
+                        val metaBuilder = active.mediaMetadata.buildUpon()
                             .setArtworkUri(android.net.Uri.parse(artUri))
                         val localBytes = loadLocalArtworkBytes(artFile.absolutePath)
                         if (localBytes != null) {
-                            metaBuilder.setArtworkData(localBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                            metaBuilder.setArtworkData(
+                                localBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER,
+                            )
                         }
-                        exoPlayer.playlistMetadata = metaBuilder.build()
+                        active.playlistMetadata = metaBuilder.build()
                         triggerNotificationUpdate()
                     }
                 }

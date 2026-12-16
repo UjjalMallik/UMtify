@@ -12,7 +12,7 @@ sealed interface LocalArtState {
 }
 
 fun isLocalArtUrl(url: String?): Boolean {
-    if (url.isNullOrBlank()) return false
+    if (url.isNullOrBlank() || isAlbumArtUri(url)) return false
     val clean = url.trim()
     return clean.startsWith("file://") || clean.startsWith("/") ||
         clean.startsWith("local_art://") || clean.startsWith("content://")
@@ -71,25 +71,22 @@ enum class ArtworkProvenance {
     /** A saved per-track sidecar/thumbnail (e.g. `download-artwork/<hash>.jpg`). */
     SIDECAR,
 
-    /** `ContentResolver.loadThumbnail` — folder/album grouped on Android. */
-    SYSTEM_THUMBNAIL,
-
-    /** `albumart/<album_id>` — folder grouped, see [isAlbumArtUri]. */
-    ALBUM_ART,
+    /**
+     * The original cover fetched from the online catalogue by this track's
+     * own title + artist and persisted per title+artist (`online-art/`).
+     */
+    ONLINE,
 }
 
 /**
- * Only embedded/sidecar art may be written into the per-track cache. System
- * thumbnail / album art may be shown transiently for ordinary local files,
- * but persisting it under a track's key poisons that track permanently
- * (the cache is write-if-missing), and for `Music/UMtify` downloads it must
- * not be used at all — see [mayUseSystemArtwork].
+ * Only art with per-track provenance may be written into a per-track cache,
+ * and every value here has it by construction.
+ * Folder-grouped system art (`ContentResolver.loadThumbnail`,
+ * `albumart/<album_id>`) has no provenance value at all any more: it is
+ * forbidden everywhere, for ordinary local files exactly as for
+ * `Music/UMtify` downloads, because one `album_id` covers a whole folder
+ * and its cover bleeding onto folder-mates is the bug this prevents.
  */
-fun mayPersistArtwork(provenance: ArtworkProvenance): Boolean =
-    provenance == ArtworkProvenance.EMBEDDED || provenance == ArtworkProvenance.SIDECAR
-
-/** System (folder-grouped) art is never acceptable for a UMtify download. */
-fun mayUseSystemArtwork(isUmtifyDownload: Boolean): Boolean = !isUmtifyDownload
 
 /**
  * The identity every artwork surface keys on: catalogue id *and* the actual
@@ -118,6 +115,7 @@ fun chooseInitialLocalArtwork(
     thumbnailUrl: String?,
     cachedLocal: String?,
     localKey: String?,
+    onlineArt: String? = null,
 ): String? {
     if (!custom.isNullOrBlank()) return custom
     val thumb = thumbnailUrl?.takeIf { it.isNotBlank() && !isAlbumArtUri(it) }
@@ -129,8 +127,13 @@ fun chooseInitialLocalArtwork(
     ) {
         return thumb
     }
-    if (!cachedLocal.isNullOrBlank()) return cachedLocal
-    if (!localKey.isNullOrBlank()) return "local_art://$localKey"
+    if (!cachedLocal.isNullOrBlank() && !isAlbumArtUri(cachedLocal)) return cachedLocal
+    // A persisted online cover (fetched by this track's title + artist)
+    // outranks an embedded-extraction attempt whose outcome is unknown;
+    // callers that have already extracted successfully pass that art as
+    // [cachedLocal], which still wins above.
+    if (!onlineArt.isNullOrBlank() && !isAlbumArtUri(onlineArt)) return onlineArt
+    if (!localKey.isNullOrBlank() && !isAlbumArtUri(localKey)) return "local_art://$localKey"
     return thumb
 }
 

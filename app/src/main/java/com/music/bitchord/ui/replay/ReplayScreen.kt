@@ -71,6 +71,7 @@ import com.music.bitchord.ui.components.LocalArtworkImage
 import com.music.bitchord.ui.components.UmifyWordmark
 import com.music.bitchord.ui.components.isLocalArtUrl
 import com.music.bitchord.ui.components.rememberRemoteArtworkUrl
+import com.music.bitchord.ui.components.rememberOnlineAlbumArtworkUrl
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
@@ -468,13 +469,11 @@ private fun SectionTitle(text: String, dark: Boolean) {
 private fun ReplayRowThumbnail(
     row: ReplayRow,
     shape: androidx.compose.ui.graphics.Shape,
+    circular: Boolean = false,
     size: androidx.compose.ui.unit.Dp = 48.dp,
 ) {
     val context = LocalContext.current
     val localSongs by LocalMediaRepository.allLocalSongsFlow.collectAsStateWithLifecycle()
-    val universalFile = remember(row.title) {
-        com.music.bitchord.ui.components.findUniversalArtFile(context, row.title)
-    }
     // Song rows resolve like every other track row — download sidecar,
     // then embedded art, then the high-resolution remote thumbnail — over
     // artwork the summary already repaired against the device (sidecar /
@@ -482,12 +481,29 @@ private fun ReplayRowThumbnail(
     // pictures are only ever an artist row's fallback, never a song's:
     // the artist's face is not this track's cover.
     val songArt = row.song?.let { rememberRemoteArtworkUrl(it) }
-    val artUrl = remember(row.key, row.artworkUrl, localSongs, universalFile, songArt) {
+    // Album rows (not songs, not circular artist rows) fetch the original
+    // album cover online by album title + artist when they have none.
+    val albumOnlineArt = rememberOnlineAlbumArtworkUrl(
+        title = row.title,
+        artist = row.subtitle,
+        needsOnlineArt = row.song == null && !circular &&
+            row.artworkUrl.isNullOrBlank(),
+    )
+    val artUrl = remember(row.key, row.artworkUrl, localSongs, songArt, albumOnlineArt, circular) {
         songArt?.takeIf { it.isNotBlank() }
-            ?: universalFile?.let { "file://${it.absolutePath}" }
-            ?: row.artworkUrl?.takeIf { it.isNotBlank() }
+            ?: row.artworkUrl?.takeIf {
+                it.isNotBlank() &&
+                    !com.music.bitchord.ui.components.isAlbumArtUri(it)
+            }
+            ?: albumOnlineArt
             ?: if (row.song == null) {
-                com.music.bitchord.data.stats.ArtistFacts.imageFor(row.title)
+                // Artist pictures only for artist rows: never an album's
+                // cover by album title, never a song's.
+                if (circular) {
+                    com.music.bitchord.data.stats.ArtistFacts.imageFor(row.title)
+                } else {
+                    null
+                }
             } else {
                 val match = localSongs.firstOrNull { it.videoId == row.key }
                     ?: localSongs.firstOrNull {
@@ -561,7 +577,7 @@ private fun ReplayChartRow(row: ReplayRow, circular: Boolean, dark: Boolean, onC
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RankBadge(row.rank, AccentRed)
-        ReplayRowThumbnail(row, shape, 48.dp)
+        ReplayRowThumbnail(row, shape, circular, 48.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(

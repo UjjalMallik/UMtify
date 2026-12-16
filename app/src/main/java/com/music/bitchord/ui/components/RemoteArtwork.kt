@@ -14,6 +14,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.remote.RemoteArtworkStore
+import com.music.bitchord.data.artwork.OnlineArtworkStore
 import com.music.bitchord.download.MediaTagger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -91,6 +92,14 @@ fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String
     }
 
     var resolved by remember(identity) { mutableStateOf(initialArt) }
+    // Set once embedded extraction has actually come back empty: only then
+    // may the online title+artist cover stand in, so a track whose own
+    // embedded picture exists never shows a catalogue edition instead.
+    var extractionFailed by remember(identity) { mutableStateOf(false) }
+    val onlineRevision by OnlineArtworkStore.revision.collectAsStateWithLifecycle()
+    val cachedOnline = remember(identity, onlineRevision) {
+        song?.let { OnlineArtworkStore.cachedTrackArt(context, it) }
+    }
 
     LaunchedEffect(identity, custom) {
         if (custom != null) {
@@ -109,10 +118,31 @@ fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String
             val art = withContext(Dispatchers.IO) {
                 LocalMediaRepository.extractAndCacheLocalArt(context, localKey, localKey)
             }
-            // Embedded/sidecar art wins; the track's own remote thumbnail is
-            // the fallback when the file has no picture — never a
-            // folder-mate's cover.
-            resolved = art ?: remoteFallback ?: resolved
+            // Embedded/sidecar art wins; then the track's own remote
+            // thumbnail; then the original online cover fetched by
+            // title + artist — never a folder-mate's cover.
+            if (art == null && remoteFallback == null) {
+                extractionFailed = true
+                if (cachedOnline != null) {
+                    resolved = cachedOnline
+                } else if (song != null) {
+                    OnlineArtworkStore.requestTrackArt(context, song, localKey)
+                }
+            } else {
+                resolved = art ?: remoteFallback ?: resolved
+            }
+            return@LaunchedEffect
+        }
+        if (song != null && thumbnail == null && sidecar == null &&
+            !song.videoId.startsWith("webdav:") && !song.videoId.startsWith("smb:")
+        ) {
+            // History/cached/catalogue row with no thumbnail of its own:
+            // fetch the original cover by title + artist.
+            if (cachedOnline != null) {
+                resolved = cachedOnline
+            } else {
+                OnlineArtworkStore.requestTrackArt(context, song, localKey)
+            }
             return@LaunchedEffect
         }
         if (song != null && thumbnail == null &&
@@ -126,5 +156,58 @@ fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String
             resolved = thumbnail
         }
     }
+    // An online cover that landed after extraction failed replaces the
+    // unresolved local_art:// attempt (which would draw the placeholder).
+    LaunchedEffect(identity, cachedOnline, extractionFailed) {
+        val awaitingOnline = extractionFailed ||
+            (!isLocal && thumbnail == null)
+        if (awaitingOnline && cachedOnline != null && custom == null && sidecar == null) {
+            resolved = cachedOnline
+        }
+    }
     return custom ?: resolved
+}
+
+/**
+ * The persisted online cover for an album (fetched by album title + artist
+ * when the group has no concrete art of its own), triggering the fetch when
+ * [needsOnlineArt] and returning the `file://` URI once it lands.
+ */
+@Composable
+fun rememberOnlineAlbumArtworkUrl(
+    title: String?,
+    artist: String?,
+    needsOnlineArt: Boolean = true,
+): String? {
+    val context = LocalContext.current
+    val revision by OnlineArtworkStore.revision.collectAsStateWithLifecycle()
+    val cached = remember(title, artist, revision) {
+        OnlineArtworkStore.cachedAlbumArt(context, title, artist)
+    }
+    LaunchedEffect(title, artist, needsOnlineArt, cached) {
+        if (needsOnlineArt && cached == null) {
+            OnlineArtworkStore.requestAlbumArt(context, title, artist)
+        }
+    }
+    return cached
+}
+
+/** As [rememberOnlineAlbumArtworkUrl], for a track by title + artist. */
+@Composable
+fun rememberOnlineTrackArtworkUrl(
+    title: String?,
+    artist: String?,
+    needsOnlineArt: Boolean = true,
+): String? {
+    val context = LocalContext.current
+    val revision by OnlineArtworkStore.revision.collectAsStateWithLifecycle()
+    val cached = remember(title, artist, revision) {
+        OnlineArtworkStore.cachedTrackArt(context, title, artist)
+    }
+    LaunchedEffect(title, artist, needsOnlineArt, cached) {
+        if (needsOnlineArt && cached == null) {
+            OnlineArtworkStore.requestTrackArt(context, title, artist)
+        }
+    }
+    return cached
 }

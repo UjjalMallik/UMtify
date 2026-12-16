@@ -371,8 +371,6 @@
     <string name="high">উচ্চ</string>
     <string name="standard">স্ট্যান্ডার্ড</string>
     <string name="lossless">লসলেস</string>
-    <string name="system">সিস্টেম</string>
-    <string name="light">আলো</string>
     <string name="dark">অন্ধকার</string>
     <string name="dynamic">ডায়নামিক</string>
     <string name="full_screen_cover_art_subtitle">বর্গাকার হাতার পরিবর্তে প্লেয়ারের প্রান্তে কভারটি চালান</string>
@@ -1205,8 +1203,6 @@
     <string name="cache_used_of_limit">ব্যবহৃত: %1$s / %2$s</string>
     <string name="cache_used">ব্যবহৃত: %1$s</string>
     <string name="cache_free_amount">%1$s খালি হবে</string>
-    <string name="allow_light_theme">হালকা থিম অনুমতি দিন</string>
-    <string name="allow_light_theme_subtitle">উপরের থিম পছন্দে হালকা যোগ করে</string>
     <string name="amoled_black">AMOLED কালো</string>
     <string name="amoled_black_subtitle">ডার্ক থিমে খাঁটি কালো পটভূমি</string>
     <string name="lossless_streaming">লসলেস স্ট্রিমিং</string>

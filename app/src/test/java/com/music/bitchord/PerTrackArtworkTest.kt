@@ -7,9 +7,8 @@ import com.music.bitchord.ui.components.artworkIdentityKey
 import com.music.bitchord.ui.components.chooseInitialLocalArtwork
 import com.music.bitchord.ui.components.isAlbumArtUri
 import com.music.bitchord.ui.components.isUmtifyDownloadPath
-import com.music.bitchord.ui.components.mayPersistArtwork
 import com.music.bitchord.ui.components.isLocalImageFileUrl
-import com.music.bitchord.ui.components.mayUseSystemArtwork
+import com.music.bitchord.ui.components.isLocalArtUrl as isLocalArtUrlForTest
 import com.music.bitchord.ui.components.noArtVetoApplies
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -62,14 +61,25 @@ class PerTrackArtworkTest {
     }
 
     @Test
-    fun `only embedded or sidecar art may be persisted`() {
-        assertTrue(mayPersistArtwork(ArtworkProvenance.EMBEDDED))
-        assertTrue(mayPersistArtwork(ArtworkProvenance.SIDECAR))
-        assertFalse(mayPersistArtwork(ArtworkProvenance.SYSTEM_THUMBNAIL))
-        assertFalse(mayPersistArtwork(ArtworkProvenance.ALBUM_ART))
-        // System art is never acceptable for a UMtify download at all.
-        assertFalse(mayUseSystemArtwork(isUmtifyDownload = true))
-        assertTrue(mayUseSystemArtwork(isUmtifyDownload = false))
+    fun `system art is forbidden for every local file, not just downloads`() {
+        // No provenance value exists for folder-grouped system art any
+        // more: loadThumbnail/albumart cannot be represented, let alone
+        // persisted, for ordinary local files or UMtify downloads alike.
+        assertEquals(
+            listOf("EMBEDDED", "SIDECAR", "ONLINE"),
+            ArtworkProvenance.entries.map { it.name },
+        )
+        // An albumart thumbnail is discarded and extraction is per-file.
+        assertEquals(
+            "local_art://content://media/external/audio/media/7",
+            chooseInitialLocalArtwork(
+                null,
+                "content://media/external/audio/albumart/999",
+                null,
+                "content://media/external/audio/media/7",
+            ),
+        )
+        assertFalse(isLocalArtUrlForTest("content://media/external/audio/albumart/999"))
     }
 
     @Test
@@ -119,6 +129,20 @@ class PerTrackArtworkTest {
         assertEquals(
             "file:///custom.jpg",
             chooseInitialLocalArtwork("file:///custom.jpg", sidecar, null, "content://media/1"),
+        )
+        // Persisted online cover outranks an extraction attempt, but not
+        // extracted/sidecar art already in hand.
+        val online = "file:///data/files/online-art/abc.jpg"
+        assertEquals(
+            online,
+            chooseInitialLocalArtwork(null, null, null, "content://media/1", onlineArt = online),
+        )
+        assertEquals(
+            "file:///cache/extracted.jpg",
+            chooseInitialLocalArtwork(
+                null, null, "file:///cache/extracted.jpg", "content://media/1",
+                onlineArt = online,
+            ),
         )
     }
 

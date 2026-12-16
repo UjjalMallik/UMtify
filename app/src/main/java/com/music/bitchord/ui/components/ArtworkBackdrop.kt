@@ -81,10 +81,10 @@ fun ArtworkBackdrop(
                     .blur(72.dp, BlurredEdgeTreatment.Unbounded),
             )
         }
-        val isDark = androidx.compose.foundation.isSystemInDarkTheme()
-        val alpha0 = if (isDark) 0.40f else 0.08f
-        val alpha1 = if (isDark) 0.55f else 0.25f
-        val alpha2 = if (isDark) 0.85f else 0.72f
+        // Dark-only wash alphas.
+        val alpha0 = 0.40f
+        val alpha1 = 0.55f
+        val alpha2 = 0.85f
 
         Box(
             Modifier

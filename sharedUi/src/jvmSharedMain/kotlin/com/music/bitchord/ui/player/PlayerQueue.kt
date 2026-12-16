@@ -814,7 +814,13 @@ private fun InlineQueueRow(
         }
         val remoteArt = rememberRemoteArtworkUrl(song)
         val localUri = song?.localUri ?: song?.localPath
-        val isLocal = com.music.bitchord.ui.components.isLocalArtUrl(remoteArt) || !localUri.isNullOrBlank()
+        // An https fallback (remote thumbnail / online cover) draws
+        // through Coil even for a local track; handing it to the local
+        // extractor turned that fallback into a placeholder.
+        val isRemoteArt = remoteArt?.startsWith("http://") == true ||
+            remoteArt?.startsWith("https://") == true
+        val isLocal = !isRemoteArt &&
+            (com.music.bitchord.ui.components.isLocalArtUrl(remoteArt) || !localUri.isNullOrBlank())
         val isBrokenOrBlank = (remoteArt.isNullOrBlank() && localUri.isNullOrBlank()) || (!isLocal && com.music.bitchord.ui.components.FailedArtworkCache.isFailed(remoteArt))
         if (isBrokenOrBlank) {
             com.music.bitchord.ui.components.DefaultCoverTile(

@@ -2,7 +2,6 @@ package com.music.bitchord
 
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.ShelfItem
-import com.music.bitchord.data.model.becauseYouPlayedSubtitle
 import com.music.bitchord.data.model.isGeneratedHomeShelf
 import com.music.bitchord.data.model.isRenderableHomeShelf
 import com.music.bitchord.playback.smart.RecommendationEngine
@@ -13,9 +12,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Home feed polish: "Because you played X" reason subtitles on generated
- * shelves, and generated/smart shelves under three items never rendering —
- * while the listener's own history shelves keep any size.
+ * Home feed polish: generated shelves carry only their generic subtitle (no
+ * seed-reason line), and generated/smart shelves under three items never
+ * render — while the listener's own history shelves keep any size.
  */
 class HomeShelfPolishTest {
 
@@ -31,59 +30,27 @@ class HomeShelfPolishTest {
         title: String,
         count: Int,
         subtitle: String = "",
-        reason: String = "",
     ) = HomeShelf(
         title = title,
         items = (1..count).map { item("$title-$it") },
         subtitle = subtitle,
-        reason = reason,
     )
 
     @Test
-    fun reasonSubtitleNamesTheSeedTrackOrArtist() {
-        assertEquals(
-            "Because you played Arijit Singh",
-            becauseYouPlayedSubtitle("Arijit Singh"),
-        )
-        assertEquals(
-            "Because you played Tum Hi Ho",
-            becauseYouPlayedSubtitle("Tum Hi Ho"),
-        )
-    }
-
-    @Test
-    fun reasonSubtitleTrimsAndCollapsesWhitespace() {
-        assertEquals(
-            "Because you played Fossils",
-            becauseYouPlayedSubtitle("  Fossils  "),
-        )
-        assertEquals(
-            "Because you played Shreya Ghoshal",
-            becauseYouPlayedSubtitle("Shreya\n  Ghoshal"),
-        )
-    }
-
-    @Test
-    fun reasonSubtitleIsBlankWithoutAnHonestSeed() {
-        assertEquals("", becauseYouPlayedSubtitle(null))
-        assertEquals("", becauseYouPlayedSubtitle(""))
-        assertEquals("", becauseYouPlayedSubtitle("   "))
-        assertEquals("", becauseYouPlayedSubtitle("Unknown Artist"))
-        assertEquals("", becauseYouPlayedSubtitle("various artists"))
-    }
-
-    @Test
-    fun headerSubtitlePrefersReasonOverGenericSubtitle() {
+    fun generatedShelfSubtitleIsTheGenericOneOnly() {
         val generated = shelf(
             "Mixed for you",
             count = 3,
             subtitle = "A personal mix from your artists and listening history",
-            reason = becauseYouPlayedSubtitle("Tum Hi Ho"),
         )
-        assertEquals("Because you played Tum Hi Ho", generated.headerSubtitle)
+        assertEquals(
+            "A personal mix from your artists and listening history",
+            generated.subtitle,
+        )
+        assertFalse(generated.subtitle.contains("Because you played", ignoreCase = true))
 
         val unseeded = shelf("Discover", count = 3, subtitle = "Fresh tracks")
-        assertEquals("Fresh tracks", unseeded.headerSubtitle)
+        assertEquals("Fresh tracks", unseeded.subtitle)
     }
 
     @Test
@@ -91,11 +58,6 @@ class HomeShelfPolishTest {
         assertFalse(shelf("Discover", count = 2).isRenderableHomeShelf)
         assertFalse(shelf("Mixed for you", count = 1).isRenderableHomeShelf)
         assertFalse(shelf("Your favorite artists", count = 2).isRenderableHomeShelf)
-        // A reason marks a shelf as generated whatever its title.
-        assertFalse(
-            shelf("Evening picks", count = 2, reason = "Because you played Fossils")
-                .isRenderableHomeShelf,
-        )
         assertTrue(shelf("Discover", count = 3).isRenderableHomeShelf)
         assertTrue(shelf("Mixed for you", count = 12).isRenderableHomeShelf)
     }
@@ -112,13 +74,12 @@ class HomeShelfPolishTest {
     }
 
     @Test
-    fun generatedClassificationCoversCachedTitlesAndReasons() {
-        // Cached shelves from before the reason field existed: title decides.
+    fun generatedClassificationIsByTitleOnly() {
+        // Cached shelves and freshly generated ones alike: title decides.
         assertTrue(shelf("New releases", count = 3).isGeneratedHomeShelf)
-        assertTrue(
-            shelf("Anything", count = 3, reason = "Because you played Fossils")
-                .isGeneratedHomeShelf,
-        )
+        assertTrue(shelf("Mixed for you", count = 3).isGeneratedHomeShelf)
+        assertTrue(shelf("  discover  ", count = 3).isGeneratedHomeShelf)
+        assertFalse(shelf("Evening picks", count = 3).isGeneratedHomeShelf)
         assertFalse(shelf("Recents", count = 3).isGeneratedHomeShelf)
         assertFalse(shelf("Charts", count = 3).isGeneratedHomeShelf)
     }
@@ -129,7 +90,7 @@ class HomeShelfPolishTest {
             listOf(
                 shelf("Discover", count = 2),
                 shelf("Recents", count = 1),
-                shelf("Mixed for you", count = 2, reason = "Because you played Fossils"),
+                shelf("Mixed for you", count = 2),
                 shelf("New releases", count = 3),
                 shelf("Listen again", count = 2),
                 shelf("Your favorite artists", count = 2),
@@ -151,7 +112,6 @@ class HomeShelfPolishTest {
                 HomeShelf(
                     "Mixed for you",
                     recents.take(3) + item("fresh"),
-                    reason = "Because you played Song v1",
                 ),
                 HomeShelf("Discover", (1..3).map { item("d$it") }),
             ),

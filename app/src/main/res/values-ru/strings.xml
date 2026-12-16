@@ -233,8 +233,6 @@
     <string name="high">Высокое</string>
     <string name="standard">Стандартное</string>
     <string name="lossless">Без потерь</string>
-    <string name="system">Системная</string>
-    <string name="light">Светлая</string>
     <string name="dark">Тёмная</string>
     <string name="full_screen_cover_art_subtitle">Растягивает обложку до краёв плеера вместо квадратного варианта</string>
     <string name="animated_cover_art_subtitle">Воспроизводит зацикленное видео, которое есть у некоторых релизов вместо неподвижной обложки</string>
@@ -1435,8 +1433,6 @@
     <string name="cache_used_of_limit">Used: %1$s / %2$s</string>
     <string name="cache_used">Used: %1$s</string>
     <string name="cache_free_amount">Free %1$s</string>
-    <string name="allow_light_theme">Allow light theme</string>
-    <string name="allow_light_theme_subtitle">Adds Light to the theme choices above</string>
     <string name="amoled_black">AMOLED black</string>
     <string name="amoled_black_subtitle">Pure black background in the Dark theme</string>
     <string name="lossless_streaming">Lossless streaming</string>

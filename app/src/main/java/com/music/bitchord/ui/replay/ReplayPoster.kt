@@ -96,21 +96,24 @@ suspend fun renderReplayPoster(
     val localSongs = LocalMediaRepository.allLocalSongsFlow.value
     val downloads = runCatching { Downloads.getDownloadedSongs(context) }.getOrDefault(emptyList())
 
+    // Title + artist only, never title alone: a same-titled track by
+    // another artist (or another album with the same name) must not lend
+    // its cover. The persisted online cover for this exact title+artist /
+    // album+artist is tried before borrowing a matched file's art.
+    fun songMatches(candidate: com.music.bitchord.data.model.Song, title: String, artist: String?): Boolean =
+        com.music.bitchord.data.sources.TrackMatcher.matches(
+            candidate, title, artist.orEmpty(),
+        ) || (candidate.title.equals(title, ignoreCase = true) &&
+            !artist.isNullOrBlank() &&
+            com.music.bitchord.data.sources.TrackMatcher.sharesArtist(artist, candidate.artist))
+
     for (song in songs) {
         val artUrl = song.artworkUrl
         if (artUrl == null || rawCovers[artUrl] == null) {
-            val universalFile = com.music.bitchord.ui.components.findUniversalArtFile(context, song.title)
-            if (universalFile != null && universalFile.length() > 0) {
-                val bmp = com.music.bitchord.ui.components.decodeSampledBitmapFromFile(universalFile.absolutePath, 256)
-                if (bmp != null) {
-                    if (artUrl != null) rawCovers[artUrl] = bmp
-                    rawCovers[song.key] = bmp
-                    continue
-                }
-            }
-            val metaFile = com.music.bitchord.ui.components.localThumbFileByTitleArtist(context, song.title, song.subtitle)
-            if (metaFile != null && metaFile.length() > 0) {
-                val bmp = com.music.bitchord.ui.components.decodeSampledBitmapFromFile(metaFile.absolutePath, 256)
+            val onlineFile = com.music.bitchord.data.artwork.OnlineArtworkStore
+                .cachedTrackArt(context, song.title, song.subtitle)
+            if (onlineFile != null) {
+                val bmp = loadBitmap(context, onlineFile)
                 if (bmp != null) {
                     if (artUrl != null) rawCovers[artUrl] = bmp
                     rawCovers[song.key] = bmp
@@ -118,22 +121,25 @@ suspend fun renderReplayPoster(
                 }
             }
             val match = localSongs.firstOrNull { it.videoId == song.key }
-                ?: localSongs.firstOrNull { it.title.equals(song.title, ignoreCase = true) }
+                ?: localSongs.firstOrNull { songMatches(it, song.title, song.subtitle) }
                 ?: downloads.firstOrNull { it.videoId == song.key }
-                ?: downloads.firstOrNull { it.title.equals(song.title, ignoreCase = true) }
+                ?: downloads.firstOrNull { songMatches(it, song.title, song.subtitle) }
 
             if (match != null) {
                 val key = match.localUri ?: match.localPath ?: match.videoId
-                val resolvedUrl = match.thumbnailUrl ?: LocalMediaRepository.getCachedLocalArtThumbUri(context, key)
+                val resolvedUrl = match.thumbnailUrl
+                    ?.takeUnless { com.music.bitchord.ui.components.isAlbumArtUri(it) }
+                    ?: LocalMediaRepository.getCachedLocalArtThumbUri(context, key)
                 val bmp = (resolvedUrl?.let { loadBitmap(context, it) })
                     ?: com.music.bitchord.ui.components.decodeSampledBitmap(context, key, 256)
-                    ?: com.music.bitchord.ui.components.localThumbFileByTitleArtist(context, match.title, match.artist)?.let {
-                        com.music.bitchord.ui.components.decodeSampledBitmapFromFile(it.absolutePath, 256)
-                    }
                 if (bmp != null) {
                     if (artUrl != null) rawCovers[artUrl] = bmp
                     rawCovers[song.key] = bmp
                 }
+            }
+            if (rawCovers[song.key] == null) {
+                com.music.bitchord.data.artwork.OnlineArtworkStore
+                    .requestTrackArt(context, song.title, song.subtitle)
             }
         }
     }
@@ -141,38 +147,40 @@ suspend fun renderReplayPoster(
     for (album in albums) {
         val artUrl = album.artworkUrl
         if (artUrl == null || rawCovers[artUrl] == null) {
-            val universalFile = com.music.bitchord.ui.components.findUniversalArtFile(context, album.title)
-            if (universalFile != null && universalFile.length() > 0) {
-                val bmp = com.music.bitchord.ui.components.decodeSampledBitmapFromFile(universalFile.absolutePath, 256)
+            val onlineFile = com.music.bitchord.data.artwork.OnlineArtworkStore
+                .cachedAlbumArt(context, album.title, album.subtitle)
+            if (onlineFile != null) {
+                val bmp = loadBitmap(context, onlineFile)
                 if (bmp != null) {
                     if (artUrl != null) rawCovers[artUrl] = bmp
                     rawCovers[album.key] = bmp
                     continue
                 }
             }
-            val metaFile = com.music.bitchord.ui.components.localThumbFileByTitleArtist(context, album.title, album.subtitle)
-            if (metaFile != null && metaFile.length() > 0) {
-                val bmp = com.music.bitchord.ui.components.decodeSampledBitmapFromFile(metaFile.absolutePath, 256)
-                if (bmp != null) {
-                    if (artUrl != null) rawCovers[artUrl] = bmp
-                    rawCovers[album.key] = bmp
-                    continue
-                }
-            }
-            val match = localSongs.firstOrNull { it.albumName?.equals(album.title, ignoreCase = true) == true }
-                ?: downloads.firstOrNull { it.albumName?.equals(album.title, ignoreCase = true) == true }
+            // Album title + artist; no artist-picture fallback by album
+            // title — an artist's face is not the album's cover.
+            fun albumMatches(candidate: com.music.bitchord.data.model.Song): Boolean =
+                candidate.albumName?.equals(album.title, ignoreCase = true) == true &&
+                    (album.subtitle.isNullOrBlank() ||
+                        com.music.bitchord.data.sources.TrackMatcher
+                            .sharesArtist(album.subtitle.orEmpty(), candidate.artist))
+            val match = localSongs.firstOrNull { albumMatches(it) }
+                ?: downloads.firstOrNull { albumMatches(it) }
             if (match != null) {
                 val key = match.localUri ?: match.localPath ?: match.videoId
-                val resolvedUrl = match.thumbnailUrl ?: LocalMediaRepository.getCachedLocalArtThumbUri(context, key)
+                val resolvedUrl = match.thumbnailUrl
+                    ?.takeUnless { com.music.bitchord.ui.components.isAlbumArtUri(it) }
+                    ?: LocalMediaRepository.getCachedLocalArtThumbUri(context, key)
                 val bmp = (resolvedUrl?.let { loadBitmap(context, it) })
                     ?: com.music.bitchord.ui.components.decodeSampledBitmap(context, key, 256)
-                    ?: com.music.bitchord.ui.components.localThumbFileByTitleArtist(context, match.title, match.artist)?.let {
-                        com.music.bitchord.ui.components.decodeSampledBitmapFromFile(it.absolutePath, 256)
-                    }
                 if (bmp != null) {
                     if (artUrl != null) rawCovers[artUrl] = bmp
                     rawCovers[album.key] = bmp
                 }
+            }
+            if (rawCovers[album.key] == null) {
+                com.music.bitchord.data.artwork.OnlineArtworkStore
+                    .requestAlbumArt(context, album.title, album.subtitle)
             }
         }
     }
@@ -202,11 +210,25 @@ suspend fun renderReplayPoster(
     // Secondary fallback for songs: match against loaded album artwork
     for (song in songs) {
         if (rawCovers[song.key] == null && (song.artworkUrl == null || rawCovers[song.artworkUrl] == null)) {
-            val match = localSongs.firstOrNull { it.videoId == song.key || it.title.equals(song.title, ignoreCase = true) }
-                ?: downloads.firstOrNull { it.videoId == song.key || it.title.equals(song.title, ignoreCase = true) }
-            val albumName = match?.albumName ?: song.subtitle
+            val match = localSongs.firstOrNull {
+                it.videoId == song.key ||
+                    com.music.bitchord.data.sources.TrackMatcher.matches(
+                        it, song.title, song.subtitle.orEmpty(),
+                    )
+            } ?: downloads.firstOrNull {
+                it.videoId == song.key ||
+                    com.music.bitchord.data.sources.TrackMatcher.matches(
+                        it, song.title, song.subtitle.orEmpty(),
+                    )
+            }
+            val albumName = match?.albumName
             if (!albumName.isNullOrBlank()) {
-                val albumMatch = albums.firstOrNull { it.title.equals(albumName, ignoreCase = true) }
+                val albumMatch = albums.firstOrNull {
+                    it.title.equals(albumName, ignoreCase = true) &&
+                        (it.subtitle.isNullOrBlank() || match == null ||
+                            com.music.bitchord.data.sources.TrackMatcher
+                                .sharesArtist(it.subtitle.orEmpty(), match.artist))
+                }
                 val albumBmp = albumMatch?.let { rawCovers[it.artworkUrl] ?: rawCovers[it.key] }
                 if (albumBmp != null) {
                     song.artworkUrl?.let { rawCovers[it] = albumBmp }
@@ -1376,6 +1398,8 @@ internal class Fonts(context: Context) {
 }
 
 internal suspend fun loadBitmap(context: Context, url: String): Bitmap? = withContext(Dispatchers.IO) {
+    // Folder-grouped albumart is never a track's or album's cover.
+    if (com.music.bitchord.ui.components.isAlbumArtUri(url)) return@withContext null
     runCatching {
         val cleanPath = when {
             url.startsWith("file://") -> url.removePrefix("file://")
@@ -1389,7 +1413,7 @@ internal suspend fun loadBitmap(context: Context, url: String): Bitmap? = withCo
                 val bmp = BitmapFactory.decodeFile(file.absolutePath)
                 if (bmp != null) return@withContext bmp
             }
-            val hash = cleanPath.hashCode().toUInt().toString()
+            val hash = com.music.bitchord.ui.components.localArtHash(cleanPath)
             val thumb = File(File(context.filesDir, "local_art_thumb"), "$hash.jpg")
             if (thumb.exists() && thumb.length() > 0) {
                 val bmp = BitmapFactory.decodeFile(thumb.absolutePath)
@@ -1411,7 +1435,7 @@ internal suspend fun loadBitmap(context: Context, url: String): Bitmap? = withCo
         }
 
         val request = ImageRequest.Builder(context)
-            .data(url.artworkAt(400))
+            .data(url.artworkAt(544) ?: return@runCatching null)
             // Palette needs pixel access, and a hardware bitmap cannot be drawn
             // into a software canvas at all — which is the whole of this file.
             .allowHardware(false)

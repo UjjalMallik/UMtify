@@ -201,5 +201,30 @@ class ReplaySourceResolutionTest {
                 entryArtFileExists = false,
             ),
         )
+        // Online title+artist cover beats matched/entry thumbnails and
+        // folder-grouped albumart never wins any slot.
+        val online = "file:///data/files/online-art/abc.jpg"
+        assertEquals(
+            online,
+            ReplaySourceResolution.chooseArtwork(
+                sidecar = "content://media/external/audio/albumart/999",
+                embeddedOrCachedLocal = null,
+                matchedCopyArt = "https://example.com/a.jpg",
+                cachedCopyArt = null,
+                entryArt = "https://example.com/c.jpg",
+                onlineArt = online,
+            ),
+        )
+        assertEquals(
+            "local_art:///storage/Patola.mp3",
+            ReplaySourceResolution.chooseArtwork(
+                sidecar = null,
+                embeddedOrCachedLocal = "local_art:///storage/Patola.mp3",
+                matchedCopyArt = null,
+                cachedCopyArt = null,
+                entryArt = null,
+                onlineArt = online,
+            ),
+        )
     }
 }

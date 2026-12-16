@@ -88,6 +88,7 @@ import com.music.bitchord.ui.components.LocalArtworkImage
 import com.music.bitchord.ui.components.SongRow
 import com.music.bitchord.ui.components.isLocalArtUrl
 import com.music.bitchord.ui.components.rememberRemoteArtworkUrl
+import com.music.bitchord.ui.components.rememberOnlineAlbumArtworkUrl
 import com.music.bitchord.ui.components.liquidGlassCard
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
@@ -664,13 +665,32 @@ private fun AlbumCard(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            val art = group.thumbnailUrl.artworkAt(CARD_ART_PX)
+            val groupArt = group.thumbnailUrl.artworkAt(CARD_ART_PX)
+            val hasConcreteArt = !groupArt.isNullOrBlank() &&
+                !groupArt.startsWith("local_art://")
+            // No concrete cover of its own: fetch the original album art
+            // online by album title + artist (persisted in online-art/).
+            val onlineArt = rememberOnlineAlbumArtworkUrl(
+                title = group.title,
+                artist = group.subtitle,
+                needsOnlineArt = !hasConcreteArt && group.type == BrowseType.ALBUM,
+            )
+            val art = if (hasConcreteArt) groupArt else onlineArt ?: groupArt
             if (!art.isNullOrBlank() && isLocalArtUrl(art)) {
                 // Saved sidecar / embedded extraction, not a Coil URL.
+                // The localUri is the track whose art this is, not blindly
+                // the group's first track.
+                val artSong = group.songs.firstOrNull { it.thumbnailUrl == group.thumbnailUrl }
+                    ?: group.songs.firstOrNull {
+                        !it.thumbnailUrl.isNullOrBlank() &&
+                            !it.thumbnailUrl!!.startsWith("local_art://")
+                    }
+                    ?: group.songs.firstOrNull()
                 LocalArtworkImage(
                     url = art,
-                    localUri = group.songs.firstOrNull()?.localUri,
+                    localUri = artSong?.localUri ?: artSong?.localPath,
                     title = group.title,
+                    artist = group.subtitle,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

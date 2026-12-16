@@ -3596,7 +3596,13 @@ fun NowPlayingScreen(
 
                             if (!artIsGone) {
                                 val localUri = song?.localUri ?: song?.localPath
-                                if ((isLocal && art.url != null) || !localUri.isNullOrBlank()) {
+                                // An https fallback draws through Coil even
+                                // for a local track (see SongRow).
+                                val isRemoteArt = art.url?.startsWith("http://") == true ||
+                                    art.url?.startsWith("https://") == true
+                                if (!isRemoteArt &&
+                                    ((isLocal && art.url != null) || !localUri.isNullOrBlank())
+                                ) {
                                     com.music.bitchord.ui.components.LocalArtworkImage(
                                         url = art.url ?: localUri.orEmpty(),
                                         localUri = localUri,

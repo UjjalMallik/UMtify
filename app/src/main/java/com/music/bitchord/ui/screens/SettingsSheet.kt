@@ -385,16 +385,40 @@ fun SettingsScreen(
         ActivityResultContracts.OpenDocumentTree(),
     ) { folder ->
         if (folder == null) return@rememberLauncherForActivityResult
-        try {
-            // Write as well as read: multi-select delete in Local Music
-            // removes files from picked folders, which a read-only grant
-            // refuses.
+        // Persist the grant so the folder survives restarts. Write as
+        // well as read: multi-select delete in Local Music removes files
+        // from picked folders, which a read-only grant refuses. Some
+        // providers only offer read — retry read-only before giving up.
+        // Re-picking an existing folder lands here too and simply
+        // refreshes its grant. A folder whose grant cannot be persisted
+        // is not added: silently listing an unpersisted folder made it
+        // vanish (or scan as zero) after the next restart.
+        val persisted = try {
             context.contentResolver.takePersistableUriPermission(
                 folder,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
-        } catch (_: SecurityException) { /* fallback if already granted */ }
+            true
+        } catch (_: SecurityException) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    folder,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                true
+            } catch (_: SecurityException) {
+                false
+            }
+        }
+        if (!persisted) {
+            Toast.makeText(
+                context,
+                "Couldn't keep access to that folder. Please pick it again.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return@rememberLauncherForActivityResult
+        }
         AppSettings.addLocalMusicCustomFolder(folder.toString())
         backupScope.launch(Dispatchers.IO) {
             LocalMediaRepository.refreshLocalMusic(context)
@@ -1085,19 +1109,11 @@ fun SettingsScreen(
             forceExpanded = searchQuery.isNotBlank(),
         ) {
             val themeTitle = stringResource(R.string.theme)
-            val allowLightTheme by AppSettings.allowLightTheme.collectAsStateWithLifecycle()
             val amoledBlack by AppSettings.amoledBlack.collectAsStateWithLifecycle()
-            // Light exists in the theme engine but was unreachable: the
-            // segmented control only ever offered Dark/Dynamic and nothing
-            // could flip allowLightTheme. The toggle below is that switch;
-            // turning it on adds Light here (and selects it, per
-            // AppSettings.setAllowLightTheme).
-            val visibleThemeModes = if (allowLightTheme) {
-                listOf(ThemeMode.LIGHT, ThemeMode.DARK, ThemeMode.DYNAMIC)
-            } else {
-                listOf(ThemeMode.DARK, ThemeMode.DYNAMIC)
-            }
-            row(themeTitle, "dark mode", "amoled", "pure black", "light mode", "dynamic theme", "cover art") {
+            // Dark-only: the only choices are the fixed dark palette and the
+            // cover-derived dynamic one, both dark.
+            val visibleThemeModes = listOf(ThemeMode.DARK, ThemeMode.DYNAMIC)
+            row(themeTitle, "dark mode", "amoled", "pure black", "dynamic theme", "cover art") {
                 SettingsRow(icon = Icons.Rounded.Brightness4, title = themeTitle)
                 SegmentedControl(
                     options = visibleThemeModes.map { it.localizedLabel() },
@@ -1119,22 +1135,6 @@ fun SettingsScreen(
                         modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
                     )
                 }
-                SettingsRow(
-                    icon = Icons.Rounded.Brightness4,
-                    title = stringResource(R.string.allow_light_theme),
-                    subtitle = stringResource(R.string.allow_light_theme_subtitle),
-                    trailing = {
-                        Switch(
-                            checked = allowLightTheme,
-                            onCheckedChange = AppSettings::setAllowLightTheme,
-                            colors = SwitchDefaults.colors(
-                                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                checkedBorderColor = MaterialTheme.colorScheme.primary,
-                            ),
-                        )
-                    },
-                    onClick = { AppSettings.setAllowLightTheme(!allowLightTheme) },
-                )
                 SettingsRow(
                     icon = Icons.Rounded.Brightness4,
                     title = stringResource(R.string.amoled_black),
@@ -3053,8 +3053,6 @@ private fun DownloadQuality.localizedLabel(): String = stringResource(
 @Composable
 private fun ThemeMode.localizedLabel(): String = stringResource(
     when (this) {
-        ThemeMode.SYSTEM -> R.string.system
-        ThemeMode.LIGHT -> R.string.light
         ThemeMode.DARK -> R.string.dark
         ThemeMode.DYNAMIC -> R.string.dynamic
     },

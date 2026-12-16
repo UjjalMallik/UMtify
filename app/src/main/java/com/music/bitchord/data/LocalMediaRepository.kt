@@ -148,6 +148,197 @@ object LocalMediaRepository {
 
     typealias LocalAudioFolder = DeviceFolder
 
+    // ── Folder identity (pure; unit-tested) ────────────────────────────────
+    //
+    // A folder is identified by where it is, never by its display name:
+    // two different "Music" folders are two folders, and removing one
+    // must not hide the other. SAF tree/document URIs, their plain
+    // storage paths and legacy path entries for the same directory all
+    // canonicalize to one identity key.
+
+    /** Canonical identity for a folder path or SAF tree/document URI. */
+    fun folderIdentityKey(pathOrUri: String?): String {
+        val raw = pathOrUri?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        val decoded = runCatching {
+            java.net.URLDecoder.decode(raw, "UTF-8")
+        }.getOrDefault(raw)
+        val lower = decoded.replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
+        if (lower.startsWith("content://")) {
+            // …/tree/<documentId>[/document/<documentId>] — the document
+            // id is the identity, the provider/route is not.
+            val docId = when {
+                "/document/" in lower -> lower.substringAfterLast("/document/")
+                "/tree/" in lower -> lower.substringAfterLast("/tree/")
+                    .substringBefore("/document/")
+                else -> lower.substringAfterLast('/')
+            }.trim('/')
+            return documentIdIdentityKey(docId)
+        }
+        if (lower.startsWith("file://")) {
+            return lower.removePrefix("file://").trimEnd('/')
+        }
+        return lower
+    }
+
+    /** `primary:Music/X` → `/storage/emulated/0/music/x`, etc. */
+    internal fun documentIdIdentityKey(documentId: String): String {
+        val docId = documentId.trim().trim('/').lowercase(Locale.ROOT)
+        if (docId.startsWith("raw:")) {
+            return docId.removePrefix("raw:").trimEnd('/')
+        }
+        val volume = docId.substringBefore(':', "")
+        val relative = docId.substringAfter(':', "").trim('/')
+        if (volume.isEmpty()) return docId
+        val root = if (volume == "primary") {
+            "/storage/emulated/0"
+        } else {
+            "/storage/$volume"
+        }
+        return listOf(root, relative).filter { it.isNotBlank() }.joinToString("/")
+    }
+
+    /**
+     * Legacy removed/excluded entries stored only a display name
+     * ("music"). A name identifies nothing — it must never block a
+     * same-named folder elsewhere — so name-only entries match nothing
+     * and are cleaned up when the folder is re-added.
+     */
+    internal fun isNameOnlyFolderEntry(entry: String): Boolean {
+        val trimmed = entry.trim()
+        return trimmed.isNotEmpty() &&
+            '/' !in trimmed && '\\' !in trimmed && ':' !in trimmed
+    }
+
+    /** Whether a stored removed/excluded [entry] names [pathOrUri]. */
+    internal fun folderEntryMatches(entry: String, pathOrUri: String?): Boolean {
+        if (isNameOnlyFolderEntry(entry)) return false
+        val identity = folderIdentityKey(pathOrUri)
+        return identity.isNotEmpty() && folderIdentityKey(entry) == identity
+    }
+
+    /** Identity-based removed/excluded test; display names never block. */
+    internal fun isFolderBlocked(
+        pathOrUri: String?,
+        excludedFolders: Set<String>,
+        removedFolders: Set<String>,
+    ): Boolean =
+        excludedFolders.any { folderEntryMatches(it, pathOrUri) } ||
+            removedFolders.any { folderEntryMatches(it, pathOrUri) }
+
+    /** Dedupe folders by identity, keeping the custom/higher-count row. */
+    internal fun dedupeDeviceFolders(folders: List<DeviceFolder>): List<DeviceFolder> {
+        val byIdentity = LinkedHashMap<String, DeviceFolder>()
+        for (folder in folders) {
+            val identity = folderIdentityKey(folder.path)
+                .ifBlank { folder.path.lowercase(Locale.ROOT) }
+            val existing = byIdentity[identity]
+            byIdentity[identity] = when {
+                existing == null -> folder
+                folder.isCustom && !existing.isCustom ->
+                    folder.copy(songCount = maxOf(folder.songCount, existing.songCount))
+                folder.songCount > existing.songCount ->
+                    existing.copy(songCount = folder.songCount)
+                else -> existing
+            }
+        }
+        return byIdentity.values.toList()
+    }
+
+    /** Every identity a song can be excluded/selected under. */
+    internal fun songIdentityKeys(song: Song): Set<String> =
+        listOfNotNull(song.videoId, song.localUri, song.localPath)
+            .filter { it.isNotBlank() }
+            .toSet()
+
+    internal fun isSongExcluded(song: Song, excludedSongs: Set<String>): Boolean =
+        excludedSongs.isNotEmpty() && songIdentityKeys(song).any { it in excludedSongs }
+
+    /**
+     * Excluded songs survive a refresh: pruning may only drop entries
+     * whose file was not discovered at all this scan. (Pruning against
+     * the post-exclusion song list — the old behaviour — deleted every
+     * exclusion, because excluded songs are by construction absent
+     * from that list, so they reappeared on the next scan and could
+     * never be re-included from the drill-down.)
+     */
+    internal fun retainExcludedSongs(
+        excludedSongs: Set<String>,
+        discoveredSongKeys: Set<String>,
+    ): Set<String> = excludedSongs.filter { it in discoveredSongKeys }.toSet()
+
+    /**
+     * Scan-mode gate, pure: `All audio folders` OFF means custom/selected
+     * folders and individually selected songs only — nothing discovered
+     * device-wide survives, however it got into the list. ON keeps all.
+     */
+    internal fun filterSongsForScanMode(
+        songs: List<Song>,
+        scanAll: Boolean,
+        customFolders: Set<String>,
+        selectedSongs: Set<String>,
+    ): List<Song> {
+        if (scanAll) return songs
+        if (customFolders.isEmpty() && selectedSongs.isEmpty()) return emptyList()
+        return songs.filter { song ->
+            songIdentityKeys(song).any { it in selectedSongs } ||
+                customFolders.any { folder ->
+                    folderEntryMatches(folder, song.folderUri) ||
+                        isInSelectedFolder(song.localPath, folder) ||
+                        isInSelectedFolder(song.localUri, folder)
+                }
+        }
+    }
+
+    /**
+     * Assign each song to the most specific folder containing it, so a
+     * parent custom folder and a child device folder never double-count
+     * the child's tracks. Returns counts keyed by folder identity.
+     */
+    internal fun assignFolderSongCounts(
+        folders: List<DeviceFolder>,
+        songs: List<Song>,
+    ): Map<String, Int> {
+        val counts = HashMap<String, Int>()
+        if (folders.isEmpty() || songs.isEmpty()) return counts
+        val identities = folders.map { folderIdentityKey(it.path) }
+        for (song in songs) {
+            var bestIndex = -1
+            var bestLength = -1
+            folders.forEachIndexed { index, folder ->
+                val matches = folderEntryMatches(folder.path, song.folderUri) ||
+                    isInSelectedFolder(song.localPath, folder.path) ||
+                    isInSelectedFolder(song.localUri, folder.path)
+                if (matches && identities[index].length > bestLength) {
+                    bestIndex = index
+                    bestLength = identities[index].length
+                }
+            }
+            if (bestIndex >= 0) {
+                val identity = identities[bestIndex]
+                counts[identity] = (counts[identity] ?: 0) + 1
+            }
+        }
+        return counts
+    }
+
+    /**
+     * SAF eligibility parity with the MediaStore gate: the same audio
+     * extensions, never a video container, whatever the provider's MIME
+     * type claims.
+     */
+    internal fun isEligibleSafAudioFile(name: String, mimeType: String?): Boolean {
+        val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (mimeType?.startsWith("video/", ignoreCase = true) == true) return false
+        if (extension !in localMusicExtensions) return false
+        // mp4/webm are audio only when the provider says so; MediaStore
+        // files the video ones under Video, a picked folder does not.
+        if (extension == "mp4" || extension == "webm") {
+            return mimeType?.startsWith("audio/", ignoreCase = true) == true
+        }
+        return true
+    }
+
     data class ExtractedMeta(
         val title: String? = null,
         val artist: String? = null,
@@ -160,6 +351,14 @@ object LocalMediaRepository {
     val detectedAudioFolders = MutableStateFlow<List<DeviceFolder>>(emptyList())
     val activeAudioFoldersFlow = MutableStateFlow<List<DeviceFolder>>(emptyList())
     val allLocalSongsFlow = MutableStateFlow<List<Song>>(emptyList())
+
+    /**
+     * Every song the last scan discovered, excluded ones included. The
+     * manager's drill-down lists from here so an excluded track stays
+     * visible (unchecked) and can be re-included; [allLocalSongsFlow]
+     * remains the included-only list the library plays from.
+     */
+    val discoveredLocalSongsFlow = MutableStateFlow<List<Song>>(emptyList())
     val isScanningFlow = MutableStateFlow<Boolean>(false)
 
     private const val LOCAL_TRACKS_INDEX_FILE = "local_tracks_index.json"
@@ -544,6 +743,13 @@ object LocalMediaRepository {
             allLocalSongsFlow.value = updated
             saveCachedIndex(context, updated)
         }
+        // A deleted file is gone from discovery too (unlike an excluded
+        // one, which stays listed in the drill-down).
+        discoveredLocalSongsFlow.value = discoveredLocalSongsFlow.value.filterNot { song ->
+            song.videoId in keys ||
+                (song.localUri != null && song.localUri in keys) ||
+                (song.localPath != null && song.localPath in keys)
+        }
         val selected = AppSettings.localMusicSelectedSongs.value
         if (selected.any { it in keys }) {
             AppSettings.setLocalMusicSelectedSongs(selected - keys)
@@ -590,8 +796,25 @@ object LocalMediaRepository {
         if (allLocalSongsFlow.value.isEmpty()) {
             val cached = loadCachedIndex(context)
             if (cached.isNotEmpty()) {
-                allLocalSongsFlow.value = cached
-                updateActiveFolders(context, cached)
+                // The cache may predate the current scan mode: with
+                // `All audio folders` OFF, device-wide rows from an older
+                // scan must not resurrect before the first refresh.
+                val gated = filterSongsForScanMode(
+                    cached,
+                    scanAll = AppSettings.scanAllAudioFolders.value,
+                    customFolders = getCustomFolderUris(),
+                    selectedSongs = AppSettings.localMusicSelectedSongs.value,
+                ).filterNot {
+                    isSongExcluded(it, AppSettings.localMusicExcludedSongs.value) ||
+                        isFolderBlocked(
+                            it.folderUri,
+                            AppSettings.localMusicExcludedFolders.value,
+                            AppSettings.removedAudioFolders.value,
+                        )
+                }
+                discoveredLocalSongsFlow.value = gated
+                allLocalSongsFlow.value = gated
+                updateActiveFolders(context, gated)
             }
         }
         registerContentObserver(context.applicationContext)
@@ -758,13 +981,19 @@ object LocalMediaRepository {
             picBytes = com.music.bitchord.ui.components.extractFlacPicture(context, fileUri, directPath)
         }
 
+        // 3b. Tag-parser fallback (ID3/FLAC/MP4/Ogg-Opus Vorbis picture) for
+        // files whose embedded art MediaMetadataRetriever does not expose —
+        // still strictly this file's own picture, read from its own path.
+        if (picBytes == null || picBytes.isEmpty()) {
+            picBytes = com.music.bitchord.ui.components.extractEmbeddedPictureBytes(context, uriStr)
+        }
+
         // No loadThumbnail / albumart fallback here: both are folder-grouped
         // (one album_id for everything in Music/UMtify), and this path
         // persists what it finds under the track's own key — that is what
         // stuck the first downloaded track's cover on every later track.
-        // Only the file's own embedded picture is cached per-track; a
-        // transient system-art display fallback lives in LocalArtworkImage
-        // for ordinary local files, and never for UMtify downloads.
+        // Only the file's own embedded picture is cached per-track; system
+        // folder art is forbidden for every local file.
 
         // 4. Write bytes atomically to filesDir/local_art_full/<hash>.jpg and filesDir/local_art_thumb/<hash>.jpg
         val artworkBytes = picBytes?.takeIf { it.isNotEmpty() }
@@ -893,14 +1122,29 @@ object LocalMediaRepository {
                 }
 
                 if (batchResults.isNotEmpty() && isActive) {
+                    // SAF rows arrive without a duration; once enrichment
+                    // knows one, the same sub-30s non-music gate the
+                    // MediaStore scan applies removes notification-length
+                    // files from picked folders too.
+                    fun enrichedList(current: List<Song>): List<Song> = current
+                        .map { batchResults[it.videoId] ?: it }
+                        .filter { song ->
+                            com.music.bitchord.data.model.SongContentFilter.isAllowed(song) &&
+                                !(AppSettings.filterNonMusicAudio.value &&
+                                    (durationTextMillis(song.durationText)
+                                        ?.let { it in 1 until MIN_LOCAL_MUSIC_DURATION_MS }
+                                        == true))
+                        }
                     val current = allLocalSongsFlow.value
                     val hasChanges = current.any { batchResults.containsKey(it.videoId) && batchResults[it.videoId] != it }
                     if (hasChanges) {
-                        val updated = current
-                            .map { batchResults[it.videoId] ?: it }
-                            .filter { com.music.bitchord.data.model.SongContentFilter.isAllowed(it) }
+                        val updated = enrichedList(current)
                         allLocalSongsFlow.value = updated
                         saveCachedIndex(appContext, updated)
+                    }
+                    val discovered = discoveredLocalSongsFlow.value
+                    if (discovered.any { batchResults.containsKey(it.videoId) }) {
+                        discoveredLocalSongsFlow.value = enrichedList(discovered)
                     }
                 }
             }
@@ -908,23 +1152,57 @@ object LocalMediaRepository {
     }
 
     fun hasCustomFolders(): Boolean =
-        AppSettings.localMusicCustomFolders.value.isNotEmpty() ||
-        AppSettings.localMusicSelectedSongs.value.isNotEmpty()
+        getCustomFolderUris().isNotEmpty() ||
+            AppSettings.localMusicSelectedSongs.value.isNotEmpty()
 
-    fun getCustomFolderUris(): Set<String> =
-        (AppSettings.localMusicCustomFolders.value + AppSettings.localMusicFolders.value)
-            .filterNot { it.isBlank() }
-            .toSet()
+    /**
+     * Every user-chosen folder: SAF picks, the legacy single-folder
+     * selection and legacy folder entries, deduplicated by identity
+     * (a SAF URI wins over a plain path for the same directory, since
+     * only the URI carries a persistable grant).
+     */
+    fun getCustomFolderUris(): Set<String> {
+        val all = (
+            AppSettings.localMusicCustomFolders.value +
+                AppSettings.localMusicFolders.value +
+                listOf(AppSettings.localMusicFolderUri.value)
+            ).filter { it.isNotBlank() }
+        val byIdentity = LinkedHashMap<String, String>()
+        for (entry in all.sortedByDescending { it.startsWith("content://") }) {
+            byIdentity.putIfAbsent(folderIdentityKey(entry), entry)
+        }
+        return byIdentity.values.toSet()
+    }
 
+    /**
+     * Identity-based exclusion: [name] is accepted for call-site
+     * compatibility but never consulted — a removed "Music" folder must
+     * not hide every other folder that happens to share the name.
+     */
     fun isFolderExcludedOrRemoved(path: String?, name: String?): Boolean {
         if (path.isNullOrBlank()) return false
-        val excludedFolders = AppSettings.localMusicExcludedFolders.value.map { it.normalizedPath() }.toSet()
-        val removedFolders = AppSettings.removedAudioFolders.value.map { it.trim().replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT) }.toSet()
-        val norm = path.normalizedPath()
-        val lower = path.replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
-        val nameLower = (name ?: path.substringAfterLast('/')).lowercase(Locale.ROOT)
-        return path in excludedFolders || norm in excludedFolders ||
-            path in removedFolders || norm in removedFolders || lower in removedFolders || nameLower in removedFolders
+        return isFolderBlocked(
+            path,
+            AppSettings.localMusicExcludedFolders.value,
+            AppSettings.removedAudioFolders.value,
+        )
+    }
+
+    /**
+     * Whether the persisted SAF read grant for [uriString] is still
+     * held. A custom folder whose grant was lost (provider reset, card
+     * swap) scans as an accurate zero and is restored by re-picking it
+     * through Add folder, which re-takes the grant.
+     */
+    fun hasPersistedReadGrant(context: Context, uriString: String): Boolean {
+        if (!uriString.startsWith("content://")) return true
+        val identity = folderIdentityKey(uriString)
+        return runCatching {
+            context.contentResolver.persistedUriPermissions.any { permission ->
+                permission.isReadPermission &&
+                    folderIdentityKey(permission.uri.toString()) == identity
+            }
+        }.getOrDefault(false)
     }
 
     fun getFolderDisplayName(context: Context, uriOrPath: String): String {
@@ -968,16 +1246,20 @@ object LocalMediaRepository {
         listOf(volumeRoot, relative).filter { it.isNotBlank() }.joinToString("/")
     }.getOrNull()
 
-    private val safAudioExtensions = setOf(
-        "mp3", "flac", "m4a", "aac", "wav", "ogg", "opus", "alac", "wma",
-    )
-    private val safVideoExtensions = setOf(
-        "mp4", "mkv", "avi", "mov", "wmv", "3gp", "ts", "flv", "webm",
-    )
+    /**
+     * Whether a subdirectory of a picked folder is a non-music bucket
+     * (alarms, recordings, …) that the MediaStore gate would also skip.
+     * The picked root itself is always scanned — the user chose it.
+     */
+    private fun isIgnoredSafSubfolder(name: String): Boolean =
+        isIgnoredAudioFolder("/picked/$name")
 
     fun scanSafFolderFast(context: Context, treeUriString: String): List<Song> {
+        if (!treeUriString.startsWith("content://")) return emptyList()
         val songs = mutableListOf<Song>()
-        val seenInFolder = mutableSetOf<String>()
+        // Dedupe by document identity only: two different files that
+        // share a name and size are two songs.
+        val seenDocuments = mutableSetOf<String>()
         val visitedDirs = mutableSetOf<String>()
 
         runCatching {
@@ -992,7 +1274,6 @@ object LocalMediaRepository {
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
                 DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-                DocumentsContract.Document.COLUMN_SIZE,
             )
 
             while (queue.isNotEmpty()) {
@@ -1003,31 +1284,22 @@ object LocalMediaRepository {
                     val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                     val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
                     val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-                    val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
 
                     while (cursor.moveToNext()) {
                         val docId = cursor.getString(idCol) ?: continue
                         val mime = cursor.getString(mimeCol).orEmpty()
                         val name = cursor.getString(nameCol).orEmpty()
-                        val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
 
                         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            if (isIgnoredSafSubfolder(name)) continue
                             if (visitedDirs.add(docId)) {
                                 queue.add(docId)
                             }
-                        } else {
-                            val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                            if (ext in safVideoExtensions || mime.startsWith("video/")) continue
-                            val isAudio = mime.startsWith("audio/") || ext in safAudioExtensions
-                            if (isAudio) {
-                                val normName = name.lowercase().trim()
-                                val dedupKey = if (size > 0) "$normName:$size" else "$docId:$normName"
-                                if (!seenInFolder.add(docId) || !seenInFolder.add(dedupKey)) continue
-
-                                val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                                val modTime = if (modCol >= 0 && !cursor.isNull(modCol)) cursor.getLong(modCol) / 1000 else null
-                                songs.add(buildSongFast(context, fileUri, docId, name, modTime, folderUri = treeUriString))
-                            }
+                        } else if (isEligibleSafAudioFile(name, mime)) {
+                            val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            if (!seenDocuments.add(fileUri.toString())) continue
+                            val modTime = if (modCol >= 0 && !cursor.isNull(modCol)) cursor.getLong(modCol) / 1000 else null
+                            songs.add(buildSongFast(context, fileUri, docId, name, modTime, folderUri = treeUriString))
                         }
                     }
                 }
@@ -1050,29 +1322,23 @@ object LocalMediaRepository {
         val uri = Uri.parse(treeUriString)
         val root = runCatching { DocumentFile.fromTreeUri(context, uri) }.getOrNull() ?: return emptyList()
         val songs = mutableListOf<Song>()
-        val seenInFolder = mutableSetOf<String>()
+        val seenDocuments = mutableSetOf<String>()
+        val visitedDirs = mutableSetOf<String>()
         val queue = ArrayDeque<DocumentFile>()
         queue.add(root)
+        visitedDirs.add(root.uri.toString())
 
         while (queue.isNotEmpty()) {
             val dir = queue.removeFirst()
             val files = runCatching { dir.listFiles() }.getOrNull() ?: continue
             for (file in files) {
                 if (file.isDirectory) {
-                    queue.add(file)
+                    if (isIgnoredSafSubfolder(file.name.orEmpty())) continue
+                    if (visitedDirs.add(file.uri.toString())) queue.add(file)
                 } else if (file.isFile) {
                     val name = file.name.orEmpty()
-                    val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                    val mime = file.type?.lowercase(Locale.ROOT)
-
-                    if (ext in safVideoExtensions || mime?.startsWith("video/") == true) continue
-                    val isAudio = (mime?.startsWith("audio/") == true) || (ext in safAudioExtensions)
-                    if (!isAudio) continue
-
-                    val size = file.length()
-                    val normName = name.lowercase().trim()
-                    val dedupKey = if (size > 0) "$normName:$size" else "${file.uri}:$normName"
-                    if (!seenInFolder.add(file.uri.toString()) || !seenInFolder.add(dedupKey)) continue
+                    if (!isEligibleSafAudioFile(name, file.type)) continue
+                    if (!seenDocuments.add(file.uri.toString())) continue
 
                     val modified = file.lastModified().takeIf { it > 0 }?.div(1000)
                     songs.add(buildSongFast(context, file.uri, file.uri.toString(), name, modified, folderUri = treeUriString))
@@ -1131,39 +1397,58 @@ object LocalMediaRepository {
             registerContentObserver(appContext)
 
             val targetDirs = mutableSetOf<File>()
+            val scanAll = AppSettings.scanAllAudioFolders.value
+            val customFolders = getCustomFolderUris()
 
-            // 1. Standard public music dirs
-            runCatching {
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)?.takeIf { it.exists() }?.let {
-                    targetDirs.add(it)
+            if (scanAll) {
+                // 1. Standard public music dirs
+                runCatching {
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)?.takeIf { it.exists() }?.let {
+                        targetDirs.add(it)
+                    }
                 }
-            }
-            runCatching {
-                val root = Environment.getExternalStorageDirectory()
-                if (root != null && root.exists()) {
-                    listOf("Music", "My Music", "Download", "Audio").forEach { sub ->
-                        val dir = File(root, sub)
-                        if (dir.exists() && dir.isDirectory) targetDirs.add(dir)
+                runCatching {
+                    val root = Environment.getExternalStorageDirectory()
+                    if (root != null && root.exists()) {
+                        listOf("Music", "My Music", "Download", "Audio").forEach { sub ->
+                            val dir = File(root, sub)
+                            if (dir.exists() && dir.isDirectory) targetDirs.add(dir)
+                        }
+                    }
+                }
+
+                // 2. Active and detected device folders
+                (activeAudioFoldersFlow.value + detectedAudioFolders.value).forEach { folder ->
+                    if (folder.path.startsWith("/")) {
+                        val f = File(folder.path)
+                        if (f.exists() && f.isDirectory) targetDirs.add(f)
                     }
                 }
             }
 
-            // 2. Active, detected, and custom folders
-            activeAudioFoldersFlow.value.forEach { folder ->
-                if (folder.path.startsWith("/")) {
-                    val f = File(folder.path)
-                    if (f.exists() && f.isDirectory) targetDirs.add(f)
+            // Custom folders are always rescanned; with `All audio
+            // folders` OFF they are the *only* directories touched, so a
+            // force rescan never re-indexes the whole device behind the
+            // user's back.
+            customFolders.forEach { entry ->
+                val path = if (entry.startsWith("content://")) {
+                    runCatching { safUriToStoragePath(Uri.parse(entry)) }.getOrNull()
+                } else {
+                    entry
                 }
-            }
-            detectedAudioFolders.value.forEach { folder ->
-                if (folder.path.startsWith("/")) {
-                    val f = File(folder.path)
+                if (path != null && path.startsWith("/")) {
+                    val f = File(path)
                     if (f.exists() && f.isDirectory) targetDirs.add(f)
                 }
             }
 
-            // 3. Known song parent folders
-            allLocalSongsFlow.value.forEach { song ->
+            // 3. Known song parent folders, gated by the same scan mode
+            filterSongsForScanMode(
+                allLocalSongsFlow.value,
+                scanAll = scanAll,
+                customFolders = customFolders,
+                selectedSongs = AppSettings.localMusicSelectedSongs.value,
+            ).forEach { song ->
                 val p = song.localPath
                 if (p != null && p.startsWith("/")) {
                     val parent = File(p).parentFile
@@ -1227,34 +1512,65 @@ object LocalMediaRepository {
     suspend fun getLocalMusic(context: Context): List<Song> = withContext(Dispatchers.IO) {
         val scanAll = AppSettings.scanAllAudioFolders.value
         val customUris = getCustomFolderUris()
+        val selectedSongs = AppSettings.localMusicSelectedSongs.value
+        val excludedSongs = AppSettings.localMusicExcludedSongs.value
+        fun gated(songs: List<Song>): List<Song> = filterSongsForScanMode(
+            songs,
+            scanAll = scanAll,
+            customFolders = customUris,
+            selectedSongs = selectedSongs,
+        ).filterNot { song ->
+            isSongExcluded(song, excludedSongs) ||
+                isFolderBlocked(
+                    song.folderUri,
+                    AppSettings.localMusicExcludedFolders.value,
+                    AppSettings.removedAudioFolders.value,
+                )
+        }
         val current = allLocalSongsFlow.value
         if (current.isNotEmpty()) {
-            if (!scanAll && customUris.isNotEmpty()) {
-                val filtered = current.filter { song ->
-                    customUris.any { uri -> song.folderUri == uri || isInSelectedFolder(song.localPath, uri) || isInSelectedFolder(song.localUri, uri) }
-                }
-                if (filtered.size != current.size) {
-                    allLocalSongsFlow.value = filtered
-                    saveCachedIndex(context, filtered)
-                    updateActiveFolders(context, filtered)
-                    return@withContext filtered
-                }
+            // OFF with no custom folders/selected songs gates to empty —
+            // the old code only filtered when custom folders existed, so
+            // turning `All audio folders` off kept the whole library.
+            val filtered = gated(current)
+            if (filtered.size != current.size) {
+                allLocalSongsFlow.value = filtered
+                saveCachedIndex(context, filtered)
+                updateActiveFolders(context, filtered)
             }
-            return@withContext current
+            return@withContext filtered
         }
         val cached = loadCachedIndex(context)
         if (cached.isNotEmpty()) {
-            val toUse = if (!scanAll && customUris.isNotEmpty()) {
-                cached.filter { song ->
-                    customUris.any { uri -> song.folderUri == uri || isInSelectedFolder(song.localPath, uri) || isInSelectedFolder(song.localUri, uri) }
-                }
-            } else cached
+            val toUse = gated(cached)
+            discoveredLocalSongsFlow.value = toUse
             allLocalSongsFlow.value = toUse
             updateActiveFolders(context, toUse)
             return@withContext toUse
         }
         refreshLocalMusic(context)
     }
+
+    /**
+     * Every discovered track in one folder, excluded ones included, for
+     * the manager drill-down. Falls back to scanning the folder itself
+     * when the last refresh did not cover it (e.g. a folder whose songs
+     * are all excluded, or a plain device folder before any scan).
+     */
+    suspend fun getFolderSongsRaw(context: Context, folderPath: String): List<Song> =
+        withContext(Dispatchers.IO) {
+            fun inFolder(song: Song): Boolean =
+                folderEntryMatches(folderPath, song.folderUri) ||
+                    isInSelectedFolder(song.localPath, folderPath) ||
+                    isInSelectedFolder(song.localUri, folderPath)
+            val discovered = discoveredLocalSongsFlow.value.filter(::inFolder)
+            if (discovered.isNotEmpty()) return@withContext discovered
+            if (folderPath.startsWith("content://")) {
+                return@withContext scanSafFolderFast(context, folderPath)
+            }
+            refreshLocalMusic(context)
+            discoveredLocalSongsFlow.value.filter(::inFolder)
+        }
 
     suspend fun refreshLocalMusic(context: Context): List<Song> = scanMutex.withLock {
         withScanning {
@@ -1266,77 +1582,83 @@ object LocalMediaRepository {
             val selectedIndividualSongs = AppSettings.localMusicSelectedSongs.value
 
             if (!scanAll && customUris.isEmpty() && selectedIndividualSongs.isEmpty()) {
-                val existingActive = activeAudioFoldersFlow.value.ifEmpty { detectedAudioFolders.value }
-                if (existingActive.isNotEmpty()) {
-                    val survivingFolders = existingActive.filterNot { isFolderExcludedOrRemoved(it.path, it.name) }
-                    if (survivingFolders.isNotEmpty()) {
-                        activeAudioFoldersFlow.value = survivingFolders
-                        detectedAudioFolders.value = survivingFolders
-                        val filteredSongs = allLocalSongsFlow.value.filter { song ->
-                            survivingFolders.any { f ->
-                                song.folderUri == f.path || isInSelectedFolder(song.localPath, f.path) || isInSelectedFolder(song.localUri, f.path)
-                            }
-                        }
-                        if (filteredSongs.isNotEmpty()) {
-                            allLocalSongsFlow.value = filteredSongs
-                            return@withContext filteredSongs
-                        }
-                    }
-                }
+                // `All audio folders` OFF with nothing chosen means an
+                // empty local library. The old early-return resurrected
+                // whatever folders/songs were already in memory, so
+                // turning the switch off changed nothing.
+                activeAudioFoldersFlow.value = emptyList()
                 detectedAudioFolders.value = emptyList()
+                discoveredLocalSongsFlow.value = emptyList()
                 allLocalSongsFlow.value = emptyList()
                 saveCachedIndex(context, emptyList())
                 return@withContext emptyList()
             }
             if (!hasPerm && customUris.isEmpty() && selectedIndividualSongs.isEmpty()) {
                 val extra = extraLocalMusic?.invoke(context, emptyList()) ?: emptyList()
+                discoveredLocalSongsFlow.value = extra
                 allLocalSongsFlow.value = extra
                 saveCachedIndex(context, extra)
                 return@withContext extra
             }
 
+            // Prune phantom custom entries: UMtify's own downloads folder
+            // and legacy plain paths that no longer exist. A SAF folder
+            // with a lost grant is kept — it lists at an accurate zero
+            // and re-picking it restores access.
             val currentCustom = AppSettings.localMusicCustomFolders.value
             val cleanedCustom = currentCustom
-                .filterNot { isIgnoredAudioFolder(it) }
-                .distinctBy { it.normalizedPath() }
+                .filterNot { entry ->
+                    isUmtifyPath(entry) ||
+                        (entry.startsWith("/") && !File(entry).exists())
+                }
+                .distinctBy { folderIdentityKey(it) }
                 .toSet()
-            if (cleanedCustom.size != currentCustom.size) {
+            if (cleanedCustom != currentCustom) {
                 AppSettings.setLocalMusicCustomFolders(cleanedCustom)
             }
+            val currentFolders = AppSettings.localMusicFolders.value
+            val cleanedFolders = currentFolders
+                .filterNot { entry ->
+                    isUmtifyPath(entry) ||
+                        (entry.startsWith("/") && !File(entry).exists())
+                }
+                .distinctBy { folderIdentityKey(it) }
+                .toSet()
+            if (cleanedFolders != currentFolders) {
+                AppSettings.setLocalMusicFolders(cleanedFolders)
+            }
 
+            // Discovered = everything found, excluded included; the
+            // included list is derived at the end. Excluded songs stay
+            // discovered so their exclusion survives and the drill-down
+            // can offer them back.
             val collectedSongs = mutableListOf<Song>()
-            val foldersList = mutableListOf<DeviceFolder>()
             val seenKeys = mutableSetOf<String>()
-            val excludedSongs = AppSettings.localMusicExcludedSongs.value
-            val excludedFolders = AppSettings.localMusicExcludedFolders.value.map { it.normalizedPath() }.toSet()
-            val removedFolders = AppSettings.removedAudioFolders.value.map { it.trim().replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT) }.toSet()
+            val excludedFolders = AppSettings.localMusicExcludedFolders.value
+            val removedFolders = AppSettings.removedAudioFolders.value
             val filterNonMusic = AppSettings.filterNonMusicAudio.value
+            // Legacy plain-path folders are served from MediaStore rows
+            // under that path (below), not by pretending the path is a
+            // SAF tree.
+            val plainPathFolders = customUris.filter { it.startsWith("/") }
+            val safFolders = customUris.filter { it.startsWith("content://") }
 
-            // 1. Scan custom SAF folders
-            for (uriStr in customUris) {
-                val displayName = getFolderDisplayName(context, uriStr)
-                val normU = uriStr.normalizedPath()
-                val lowerU = uriStr.replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
-                val nameLower = displayName.lowercase(Locale.ROOT)
-                if (uriStr in excludedFolders || normU in excludedFolders || uriStr in removedFolders || normU in removedFolders || lowerU in removedFolders || nameLower in removedFolders) continue
-                if (isIgnoredAudioFolder(uriStr) || isIgnoredAudioFolder(displayName)) continue
+            // 1. Scan custom SAF folders. An explicitly picked folder is
+            // scanned even if its name is a non-music bucket elsewhere
+            // (the user chose it); only UMtify's own folder and an
+            // identity-matched removal/exclusion block it. A lost grant
+            // scans as zero and the folder still lists at zero.
+            for (uriStr in safFolders) {
+                if (isFolderBlocked(uriStr, excludedFolders, removedFolders)) continue
+                if (isUmtifyPath(uriStr)) continue
                 val safSongs = scanSafFolderFast(context, uriStr).filterNot {
                     isUmtifyPath(it.localPath) || isUmtifyPath(it.localUri)
                 }
-                foldersList.add(DeviceFolder(name = displayName, path = uriStr, songCount = safSongs.size, isCustom = true))
-
                 for (safSong in safSongs) {
-                    val songIdentifier = safSong.localPath ?: safSong.localUri ?: safSong.videoId
                     val normPath = safSong.localPath?.normalizedPath()
-
                     if (normPath != null && normPath in seenKeys) continue
                     if (safSong.localUri != null && safSong.localUri in seenKeys) continue
                     if (safSong.videoId in seenKeys) continue
-
-                    if (excludedSongs.isNotEmpty() && (songIdentifier in excludedSongs || safSong.localUri in excludedSongs || safSong.videoId in excludedSongs)) {
-                        continue
-                    }
-
                     collectedSongs.add(safSong)
                     normPath?.let { seenKeys.add(it) }
                     safSong.localUri?.let { seenKeys.add(it) }
@@ -1344,12 +1666,12 @@ object LocalMediaRepository {
                 }
             }
 
-            // 2. Scan individually selected songs (if any)
+            // 2. Individually selected songs: extra inclusions on top of
+            // whatever folders provide, never a whitelist over them.
             for (songUriStr in selectedIndividualSongs) {
                 if (isUmtifyPath(songUriStr)) continue
                 val normPath = songUriStr.normalizedPath()
                 if (normPath in seenKeys || songUriStr in seenKeys) continue
-                if (excludedSongs.isNotEmpty() && (songUriStr in excludedSongs || normPath in excludedSongs)) continue
 
                 runCatching {
                     val uri = Uri.parse(songUriStr)
@@ -1362,8 +1684,10 @@ object LocalMediaRepository {
                 }
             }
 
-            // 3. Scan MediaStore if scanAllAudioFolders is true and permission is granted
-            if (scanAll && hasPerm) {
+            // 3. Scan MediaStore when `All audio folders` is on, or to
+            // serve legacy plain-path custom folders (rows outside those
+            // folders are dropped below when scanAll is off).
+            if ((scanAll || plainPathFolders.isNotEmpty()) && hasPerm) {
                 val videoIdByUri = Downloads.saved.value.entries.associate { (id, uri) -> uri to id }
                 val projection = mutableListOf(
                     MediaStore.Audio.Media._ID,
@@ -1371,7 +1695,6 @@ object LocalMediaRepository {
                     MediaStore.Audio.Media.TITLE,
                     MediaStore.Audio.Media.ARTIST,
                     MediaStore.Audio.Media.ALBUM,
-                    MediaStore.Audio.Media.ALBUM_ID,
                     MediaStore.Audio.Media.DURATION,
                     MediaStore.Audio.Media.DATA,
                     MediaStore.Audio.Media.DATE_ADDED,
@@ -1408,7 +1731,6 @@ object LocalMediaRepository {
                     null
                 }
                 val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
-                val mediaStoreFolderCounts = mutableMapOf<String, Int>()
 
                 runCatching {
                     context.contentResolver.query(
@@ -1423,7 +1745,6 @@ object LocalMediaRepository {
                         val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
                         val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
                         val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-                        val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
                         val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                         val dataCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
                         val dateAddedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
@@ -1442,7 +1763,6 @@ object LocalMediaRepository {
                             val rawTitle = cursor.getString(titleCol)
                             val rawArtist = cursor.getString(artistCol)
                             val rawAlbum = cursor.getString(albumCol)
-                            val albumId = cursor.getLong(albumIdCol)
                             val durationMs = cursor.getLong(durationCol)
                             val path = cursor.getString(dataCol)
                             val bucketName = if (bucketNameCol >= 0 && !cursor.isNull(bucketNameCol)) cursor.getString(bucketNameCol) else null
@@ -1454,16 +1774,21 @@ object LocalMediaRepository {
                             val folderPath = path?.let { File(it).parent }
                                 ?: relPath?.let { "/storage/emulated/0/${it.trim('/')}" }
                                 ?: bucketName
+                            // With scanAll OFF this query exists only for
+                            // legacy plain-path custom folders.
+                            val inPlainCustomFolder = plainPathFolders.any { folder ->
+                                isInSelectedFolder(path, folder) ||
+                                    isInSelectedFolder(folderPath, folder)
+                            }
+                            if (!scanAll && !inPlainCustomFolder) continue
                             if (folderPath != null) {
-                                val folderDisplayName = bucketName ?: folderPath.substringAfterLast('/').ifBlank { "Storage" }
-                                val normF = folderPath.normalizedPath()
-                                val lowerF = folderPath.replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
-                                val nameLower = folderDisplayName.lowercase(Locale.ROOT)
-                                if (folderPath in excludedFolders || normF in excludedFolders || folderPath in removedFolders || normF in removedFolders || lowerF in removedFolders || nameLower in removedFolders) {
+                                if (isFolderBlocked(folderPath, excludedFolders, removedFolders)) {
                                     continue
                                 }
-                                if (!isIgnoredAudioFolder(folderPath) && !isIgnoredAudioFolder(folderDisplayName)) {
-                                    mediaStoreFolderCounts[folderPath] = (mediaStoreFolderCounts[folderPath] ?: 0) + 1
+                                // Non-music buckets stay out of a device-wide
+                                // scan; an explicitly chosen folder is kept.
+                                if (!inPlainCustomFolder && isIgnoredAudioFolder(folderPath)) {
+                                    continue
                                 }
                             }
 
@@ -1474,11 +1799,6 @@ object LocalMediaRepository {
                             if (contentUri in seenKeys) continue
 
                             val videoId = videoIdByUri[contentUri] ?: contentUri
-                            val songIdentifier = path ?: contentUri
-
-                            if (excludedSongs.isNotEmpty() && (songIdentifier in excludedSongs || contentUri in excludedSongs || videoId in excludedSongs)) {
-                                continue
-                            }
 
                             val (title, artist) = resolveTitleAndArtist(rawTitle, rawArtist, path ?: displayName)
                             if (durationMs in 1 until MIN_LOCAL_MUSIC_DURATION_MS) continue
@@ -1513,39 +1833,37 @@ object LocalMediaRepository {
                         }
                     }
                 }.onFailure { Log.w(TAG, "Failed scanning device local music: ${it.message}") }
-
-                mediaStoreFolderCounts.forEach { (path, count) ->
-                    if (isIgnoredAudioFolder(path)) return@forEach
-                    val norm = path.normalizedPath()
-                    if (path !in excludedFolders && norm !in excludedFolders && foldersList.none { it.path.normalizedPath() == norm }) {
-                        val name = path.substringAfterLast('/').ifBlank { "Storage" }
-                        if (!isIgnoredAudioFolder(name)) {
-                            foldersList.add(DeviceFolder(name, path, count, isCustom = false))
-                        }
-                    }
-                }
             }
 
-            // Prune phantom excluded songs not matching any discovered song
+            // Prune only exclusions whose file was not discovered at
+            // all. Discovered includes excluded songs, so a live
+            // exclusion always survives its own refresh.
             val currentExcluded = AppSettings.localMusicExcludedSongs.value
             if (currentExcluded.isNotEmpty() && collectedSongs.isNotEmpty()) {
-                val validIds = collectedSongs.flatMap { listOfNotNull(it.videoId, it.localUri, it.localPath) }.toSet()
-                val pruned = currentExcluded.filter { it in validIds }.toSet()
-                if (pruned.size != currentExcluded.size) {
-                    AppSettings.setLocalMusicExcludedSongs(pruned)
+                val discoveredKeys = collectedSongs
+                    .flatMap { songIdentityKeys(it) }
+                    .toSet()
+                val retained = retainExcludedSongs(currentExcluded, discoveredKeys)
+                if (retained.size != currentExcluded.size) {
+                    AppSettings.setLocalMusicExcludedSongs(retained)
                 }
             }
 
-            allLocalSongsFlow.value = collectedSongs
-            saveCachedIndex(context, collectedSongs)
+            val includedSongs = collectedSongs.filterNot { song ->
+                isSongExcluded(song, AppSettings.localMusicExcludedSongs.value)
+            }
+            discoveredLocalSongsFlow.value = collectedSongs
+            allLocalSongsFlow.value = includedSongs
+            saveCachedIndex(context, includedSongs)
 
-            // Unify folders source of truth: compute and update active audio folders
-            updateActiveFolders(context, collectedSongs)
+            // Folder counts count included tracks, assigned to the most
+            // specific containing folder (no parent/child double-count).
+            updateActiveFolders(context, includedSongs)
 
             // Trigger background Pass 2 enrichment
-            triggerEnrichmentPass(context, collectedSongs)
+            triggerEnrichmentPass(context, includedSongs)
 
-            extraLocalMusic?.invoke(context, collectedSongs) ?: collectedSongs
+            extraLocalMusic?.invoke(context, includedSongs) ?: includedSongs
         }
     }
 }
@@ -1554,99 +1872,86 @@ object LocalMediaRepository {
         val customFolders = getCustomFolderUris()
         val scanAll = AppSettings.scanAllAudioFolders.value
         val hasPerm = hasStoragePermission(context)
+        val excludedFolders = AppSettings.localMusicExcludedFolders.value
+        val removedFolders = AppSettings.removedAudioFolders.value
 
-        val list = mutableListOf<DeviceFolder>()
-        val seenNormPaths = mutableSetOf<String>()
-        val seenNames = mutableSetOf<String>()
+        val candidates = mutableListOf<DeviceFolder>()
 
-        // 1. Process custom SAF folders
+        // 1. Custom folders always list — including at an accurate zero
+        // when the SAF grant was lost or the folder is empty — deduped
+        // by identity, never by display name. Legacy plain paths that
+        // no longer exist are phantoms and do not list.
         for (uri in customFolders) {
-            val name = getFolderDisplayName(context, uri)
-            if (isFolderExcludedOrRemoved(uri, name)) continue
-            if (isIgnoredAudioFolder(uri) || isIgnoredAudioFolder(name)) continue
-            val norm = uri.normalizedPath()
-            val lower = uri.replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
-            val nameLower = name.lowercase(Locale.ROOT)
-            val fsPath = selectedFolder(uri)?.absolutePath?.normalizedPath()
-
-            if (norm in seenNormPaths || lower in seenNormPaths || nameLower in seenNames) continue
-
-            val matchingSongs = songs.filter {
-                it.folderUri == uri || isInSelectedFolder(it.localPath, uri) || isInSelectedFolder(it.localUri, uri)
-            }
-            list.add(DeviceFolder(name = name, path = uri, songCount = matchingSongs.size, isCustom = true))
-            seenNormPaths.add(norm)
-            seenNormPaths.add(lower)
-            fsPath?.let { seenNormPaths.add(it) }
-            seenNames.add(nameLower)
+            if (isFolderBlocked(uri, excludedFolders, removedFolders)) continue
+            if (isUmtifyPath(uri)) continue
+            if (uri.startsWith("/") && !File(uri).exists()) continue
+            candidates.add(
+                DeviceFolder(
+                    name = getFolderDisplayName(context, uri),
+                    path = uri,
+                    songCount = 0,
+                    isCustom = true,
+                ),
+            )
         }
 
-        // 2. If scanAll is ON, or if there are songs not belonging to custom folders:
-        val remainingSongs = songs.filter { song ->
-            customFolders.none { uri ->
-                song.folderUri == uri || isInSelectedFolder(song.localPath, uri) || isInSelectedFolder(song.localUri, uri)
+        // 2. Device folders from the songs themselves — only when
+        // `All audio folders` is ON. OFF lists custom folders only;
+        // individually selected songs create no folder rows.
+        if (scanAll) {
+            val groupedPaths = LinkedHashMap<String, String>()
+            for (song in songs) {
+                val fPath = song.folderUri?.takeIf { !it.startsWith("content://") }
+                    ?: song.localPath?.takeIf { it.startsWith("/") }
+                        ?.let { File(it).parent }
+                    ?: continue
+                if (isFolderBlocked(fPath, excludedFolders, removedFolders)) continue
+                if (isIgnoredAudioFolder(fPath)) continue
+                groupedPaths.putIfAbsent(folderIdentityKey(fPath), fPath)
             }
-        }
-
-        val folderSongGroups = mutableMapOf<String, MutableList<Song>>()
-        val folderNames = mutableMapOf<String, String>()
-
-        for (song in remainingSongs) {
-            val fPath = song.folderUri?.takeIf { !it.startsWith("content://") }
-                ?: song.localPath?.let { File(it).parent }
-                ?: song.localUri?.let { runCatching { Uri.parse(it).path?.let { p -> File(p).parent } }.getOrNull() }
-                ?: continue
-
-            val fName = fPath.substringAfterLast('/').ifBlank { "Storage" }
-            if (isFolderExcludedOrRemoved(fPath, fName)) continue
-            if (isIgnoredAudioFolder(fPath) || isIgnoredAudioFolder(fName)) continue
-            val norm = fPath.normalizedPath()
-            val lower = fPath.replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
-            val nameLower = fName.lowercase(Locale.ROOT)
-
-            // Deduplication: check if this matches an already added custom folder by name or path
-            if (norm in seenNormPaths || lower in seenNormPaths || nameLower in seenNames) {
-                continue
+            for (fPath in groupedPaths.values) {
+                candidates.add(
+                    DeviceFolder(
+                        name = fPath.substringAfterLast('/').ifBlank { "Storage" },
+                        path = fPath,
+                        songCount = 0,
+                        isCustom = false,
+                    ),
+                )
             }
 
-            folderSongGroups.getOrPut(fPath) { mutableListOf() }.add(song)
-            folderNames[fPath] = fName
-        }
-
-        for ((fPath, fSongs) in folderSongGroups) {
-            val fName = folderNames[fPath] ?: fPath.substringAfterLast('/')
-            list.add(DeviceFolder(name = fName, path = fPath, songCount = fSongs.size, isCustom = false))
-            seenNormPaths.add(fPath.normalizedPath())
-            seenNormPaths.add(fPath.replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT))
-            seenNames.add(fName.lowercase(Locale.ROOT))
-        }
-
-        // 3. If scanAll is ON, also discover and merge all device audio folders with MediaStore
-        if (scanAll && hasPerm) {
-            val discovered = queryDeviceAudioFolders(context)
-            for (df in discovered) {
-                if (isFolderExcludedOrRemoved(df.path, df.name)) continue
-                if (isIgnoredAudioFolder(df.path) || isIgnoredAudioFolder(df.name)) continue
-                val norm = df.path.normalizedPath()
-                val lower = df.path.replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
-                val nameNorm = df.name.lowercase(Locale.ROOT)
-                if (norm in seenNormPaths || lower in seenNormPaths || nameNorm in seenNames) continue
-
-                // Check actual matching songs count in allLocalSongs
-                val actualCount = songs.count {
-                    it.folderUri == df.path || isInSelectedFolder(it.localPath, df.path) || isInSelectedFolder(it.localUri, df.path)
+            // 3. Device folders MediaStore knows about even before/without
+            // a song scan (counts reconciled below).
+            if (hasPerm) {
+                for (df in queryDeviceAudioFolders(context)) {
+                    if (isFolderBlocked(df.path, excludedFolders, removedFolders)) continue
+                    if (isIgnoredAudioFolder(df.path)) continue
+                    candidates.add(df)
                 }
-                val count = if (actualCount > 0) actualCount else df.songCount
-                list.add(df.copy(songCount = count))
-                seenNormPaths.add(norm)
-                seenNormPaths.add(lower)
-                seenNames.add(nameNorm)
             }
         }
 
-        return list.sortedWith(
+        val deduped = dedupeDeviceFolders(candidates)
+        // Counts: each included song assigned to the most specific
+        // containing folder, so same-name folders keep their own counts
+        // and parent/child folders never double-count. Pre-scan (no
+        // songs yet) a discovered folder keeps its MediaStore count.
+        val assigned = assignFolderSongCounts(deduped, songs)
+        val counted = deduped.map { folder ->
+            val identity = folderIdentityKey(folder.path)
+            folder.copy(
+                songCount = when {
+                    songs.isNotEmpty() -> assigned[identity] ?: 0
+                    folder.isCustom -> 0
+                    else -> folder.songCount
+                },
+            )
+        }
+        return counted.sortedWith(
             compareByDescending<DeviceFolder> { it.isCustom }
                 .thenByDescending { it.songCount }
+                .thenBy { it.name.lowercase(Locale.ROOT) }
+                .thenBy { folderIdentityKey(it.path) },
         )
     }
 
@@ -1657,22 +1962,34 @@ object LocalMediaRepository {
     }
 
     fun getVisibleFolders(context: Context): List<DeviceFolder> {
+        val scanAll = AppSettings.scanAllAudioFolders.value
         val active = activeAudioFoldersFlow.value
-        if (active.isNotEmpty()) return active
+        if (active.isNotEmpty()) {
+            // A stale device-wide list must not show with scanAll OFF.
+            return if (scanAll) {
+                active
+            } else {
+                dedupeDeviceFolders(active.filter { it.isCustom })
+            }
+        }
         val computed = computeActiveFolders(context, allLocalSongsFlow.value)
         if (computed.isNotEmpty()) {
             activeAudioFoldersFlow.value = computed
             return computed
         }
-        return queryDeviceAudioFolders(context)
+        // Device-wide discovery is a scanAll-only surface.
+        return if (scanAll) queryDeviceAudioFolders(context) else emptyList()
     }
 
     fun queryDeviceAudioFolders(context: Context): List<DeviceFolder> {
+        // Device-wide discovery belongs to `All audio folders` ON only.
+        if (!AppSettings.scanAllAudioFolders.value) return emptyList()
         if (!hasStoragePermission(context)) return emptyList()
         val foldersMap = mutableMapOf<String, Int>()
+        val folderPathsMap = mutableMapOf<String, String>()
         val folderNamesMap = mutableMapOf<String, String>()
-        val excludedFolders = AppSettings.localMusicExcludedFolders.value.map { it.normalizedPath() }.toSet()
-        val removedFolders = AppSettings.removedAudioFolders.value.map { it.trim().replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT) }.toSet()
+        val excludedFolders = AppSettings.localMusicExcludedFolders.value
+        val removedFolders = AppSettings.removedAudioFolders.value
         val filterNonMusic = AppSettings.filterNonMusicAudio.value
 
         val projection = mutableListOf(
@@ -1734,22 +2051,25 @@ object LocalMediaRepository {
                         ?: folderPath.substringAfterLast('/').ifBlank { "Storage" }
                     if (isIgnoredAudioFolder(displayName)) continue
 
-                    val norm = folderPath.normalizedPath()
-                    val lower = folderPath.replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
-                    val nameLower = displayName.lowercase(Locale.ROOT)
-                    if (folderPath in excludedFolders || norm in excludedFolders || folderPath in removedFolders || norm in removedFolders || lower in removedFolders || nameLower in removedFolders) {
+                    if (isFolderBlocked(folderPath, excludedFolders, removedFolders)) {
                         continue
                     }
 
-                    foldersMap[folderPath] = (foldersMap[folderPath] ?: 0) + 1
-                    folderNamesMap[folderPath] = displayName
+                    // Keyed by identity: same-name folders in different
+                    // places are distinct rows with distinct counts.
+                    val identity = folderIdentityKey(folderPath)
+                    foldersMap[identity] = (foldersMap[identity] ?: 0) + 1
+                    folderPathsMap.putIfAbsent(identity, folderPath)
+                    folderNamesMap.putIfAbsent(identity, displayName)
                 }
             }
         }
 
-        val result = foldersMap.map { (path, count) ->
+        val result = foldersMap.map { (identity, count) ->
+            val path = folderPathsMap[identity] ?: identity
             DeviceFolder(
-                name = folderNamesMap[path] ?: path.substringAfterLast('/').ifBlank { "Storage" },
+                name = folderNamesMap[identity]
+                    ?: path.substringAfterLast('/').ifBlank { "Storage" },
                 path = path,
                 songCount = count,
                 isCustom = false,
@@ -1764,15 +2084,31 @@ object LocalMediaRepository {
 
     suspend fun getAllDeviceAudioFolders(context: Context): List<DeviceFolder> = withContext(Dispatchers.IO) {
         val current = detectedAudioFolders.value
-        if (current.isNotEmpty()) current else {
+        val gated = if (AppSettings.scanAllAudioFolders.value) {
+            current
+        } else {
+            current.filter { it.isCustom }
+        }
+        if (gated.isNotEmpty()) gated else {
             refreshLocalMusic(context)
-            detectedAudioFolders.value
+            if (AppSettings.scanAllAudioFolders.value) {
+                detectedAudioFolders.value
+            } else {
+                detectedAudioFolders.value.filter { it.isCustom }
+            }
         }
     }
 
     suspend fun getAllLocalSongsRaw(context: Context): List<Song> = withContext(Dispatchers.IO) {
         val current = allLocalSongsFlow.value
-        if (current.isNotEmpty()) current else {
+        if (current.isNotEmpty()) {
+            filterSongsForScanMode(
+                current,
+                scanAll = AppSettings.scanAllAudioFolders.value,
+                customFolders = getCustomFolderUris(),
+                selectedSongs = AppSettings.localMusicSelectedSongs.value,
+            )
+        } else {
             refreshLocalMusic(context)
         }
     }
@@ -1786,7 +2122,9 @@ object LocalMediaRepository {
 
     fun foldersSummaryLabel(folderUris: Set<String>, singleUri: String): String? {
         val customFolders = AppSettings.localMusicCustomFolders.value
-        val all = (folderUris + singleUri + customFolders).filter { it.isNotBlank() }
+        val all = (folderUris + singleUri + customFolders)
+            .filter { it.isNotBlank() }
+            .distinctBy { folderIdentityKey(it) }
         if (all.isEmpty()) return null
         if (all.size == 1) {
             val item = all.first()
@@ -1795,28 +2133,36 @@ object LocalMediaRepository {
         return "${all.size} folders"
     }
 
+    /**
+     * Whether [path] (plain path, file/content URI) is [treeUri] or
+     * inside it, on a path-segment boundary: `/Music2` is not inside
+     * `/Music`, and `primary:Music2` is not inside `primary:Music`.
+     * Identity canonicalization makes a SAF folder and its plain path
+     * interchangeable here.
+     */
     internal fun isInSelectedFolder(path: String?, treeUri: String): Boolean {
-        if (treeUri.isBlank()) return true
-        if (path.isNullOrBlank()) return false
-
-        if (path.equals(treeUri, ignoreCase = true) || path.startsWith(treeUri, ignoreCase = true)) return true
-
-        if (treeUri.startsWith("/")) {
-            val candidate = path.normalizedPath()
-            val norm = treeUri.normalizedPath()
-            return candidate == norm || candidate.startsWith("$norm/")
+        if (treeUri.isBlank() || path.isNullOrBlank()) return false
+        val folderIdentity = folderIdentityKey(treeUri)
+        if (folderIdentity.isEmpty()) return false
+        val candidateIdentity = folderIdentityKey(path)
+        if (candidateIdentity == folderIdentity ||
+            candidateIdentity.startsWith("$folderIdentity/")
+        ) {
+            return true
         }
-        val folder = selectedFolder(treeUri)
-        if (folder != null) {
-            val candidate = path.normalizedPath()
-            if (candidate == folder.absolutePath || candidate.startsWith("${folder.absolutePath}/")) {
-                return true
-            }
-        }
+        // A document URI inside the tree whose provider id does not
+        // canonicalize to a storage path: compare document ids on a
+        // segment boundary.
         if (path.startsWith("content://") && treeUri.startsWith("content://")) {
-            val treeId = runCatching { DocumentsContract.getTreeDocumentId(Uri.parse(treeUri)) }.getOrNull()
-            val docId = runCatching { DocumentsContract.getDocumentId(Uri.parse(path)) }.getOrNull()
-            if (treeId != null && docId != null && docId.startsWith(treeId)) {
+            val treeId = runCatching {
+                DocumentsContract.getTreeDocumentId(Uri.parse(treeUri))
+            }.getOrNull()?.lowercase(Locale.ROOT)
+            val docId = runCatching {
+                DocumentsContract.getDocumentId(Uri.parse(path))
+            }.getOrNull()?.lowercase(Locale.ROOT)
+            if (treeId != null && docId != null &&
+                (docId == treeId || docId.startsWith("$treeId/"))
+            ) {
                 return true
             }
         }
@@ -1824,15 +2170,15 @@ object LocalMediaRepository {
     }
 
     fun isInSelectedFolders(path: String?, folderUris: Set<String>, singleUri: String): Boolean {
-        if (AppSettings.scanAllAudioFolders.value && folderUris.isEmpty() && singleUri.isBlank()) {
-            return true
+        val all = (folderUris + singleUri + getCustomFolderUris())
+            .filter { it.isNotBlank() }
+            .distinctBy { folderIdentityKey(it) }
+        if (all.isEmpty()) {
+            // Nothing chosen: only a device-wide scan includes the path.
+            return AppSettings.scanAllAudioFolders.value
         }
-        val all = (folderUris + singleUri + AppSettings.localMusicCustomFolders.value).filter { it.isNotBlank() }
-        if (all.isEmpty()) return true
-        val candidate = path?.normalizedPath() ?: return false
-        return all.any { uriOrPath ->
-            isInSelectedFolder(path, uriOrPath)
-        }
+        if (path.isNullOrBlank()) return false
+        return all.any { uriOrPath -> isInSelectedFolder(path, uriOrPath) }
     }
 
 
@@ -1894,13 +2240,20 @@ object LocalMediaRepository {
         }
     }
 
-    private fun isAudioFileName(name: String): Boolean {
-        val lower = name.lowercase(Locale.ROOT)
-        return lower.endsWith(".mp3") || lower.endsWith(".m4a") ||
-            lower.endsWith(".flac") || lower.endsWith(".wav") ||
-            lower.endsWith(".ogg") || lower.endsWith(".opus") ||
-            lower.endsWith(".aac") || lower.endsWith(".webm") ||
-            lower.endsWith(".3gp")
+    private fun isAudioFileName(name: String): Boolean =
+        name.substringAfterLast('.', "").lowercase(Locale.ROOT) in localMusicExtensions
+
+    /** `m:ss` / `h:mm:ss` back to milliseconds; null when unparseable. */
+    internal fun durationTextMillis(durationText: String?): Long? {
+        val parts = durationText?.trim()?.split(':') ?: return null
+        if (parts.size !in 2..3) return null
+        val values = parts.map { it.toLongOrNull() ?: return null }
+        val seconds = if (values.size == 2) {
+            values[0] * 60 + values[1]
+        } else {
+            values[0] * 3600 + values[1] * 60 + values[2]
+        }
+        return seconds * 1000
     }
 
     /**

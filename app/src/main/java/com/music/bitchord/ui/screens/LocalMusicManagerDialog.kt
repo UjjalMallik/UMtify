@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
@@ -35,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
@@ -109,11 +111,11 @@ fun LocalMusicManagerDialog(
     val singleFolderUri by AppSettings.localMusicFolderUri.collectAsStateWithLifecycle()
     val excludedSongs by AppSettings.localMusicExcludedSongs.collectAsStateWithLifecycle()
     val excludedFolders by AppSettings.localMusicExcludedFolders.collectAsStateWithLifecycle()
-    val selectedSongs by AppSettings.localMusicSelectedSongs.collectAsStateWithLifecycle()
 
     val detectedFolders by LocalMediaRepository.detectedAudioFolders.collectAsStateWithLifecycle()
     val activeFolders by LocalMediaRepository.activeAudioFoldersFlow.collectAsStateWithLifecycle()
     val allLocalSongs by LocalMediaRepository.allLocalSongsFlow.collectAsStateWithLifecycle()
+    val discoveredSongs by LocalMediaRepository.discoveredLocalSongsFlow.collectAsStateWithLifecycle()
     val isScanning by LocalMediaRepository.isScanningFlow.collectAsStateWithLifecycle()
 
     val infiniteTransition = rememberInfiniteTransition(label = "scanning_rotation")
@@ -129,7 +131,6 @@ fun LocalMusicManagerDialog(
 
     var folderSongSearchQuery by remember { mutableStateOf("") }
     var drilledFolder by remember { mutableStateOf<LocalMediaRepository.DeviceFolder?>(null) }
-    var loading by remember { mutableStateOf(false) }
 
     val storagePermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -147,6 +148,63 @@ fun LocalMusicManagerDialog(
         }
     }
 
+    // Fallback picker when the host did not supply one: same SAF flow —
+    // persist the grant (read+write, read-only retry), never add an
+    // unpersisted folder, scan immediately.
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { folder ->
+        if (folder == null) return@rememberLauncherForActivityResult
+        val persisted = try {
+            context.contentResolver.takePersistableUriPermission(
+                folder,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+            true
+        } catch (_: SecurityException) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    folder,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                true
+            } catch (_: SecurityException) {
+                false
+            }
+        }
+        if (!persisted) {
+            Toast.makeText(
+                context,
+                if (isBn) "এই ফোল্ডারের অনুমতি রাখা যায়নি। আবার বেছে নিন।"
+                else "Couldn't keep access to that folder. Please pick it again.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return@rememberLauncherForActivityResult
+        }
+        AppSettings.addLocalMusicCustomFolder(folder.toString())
+        scope.launch(Dispatchers.IO) {
+            LocalMediaRepository.refreshLocalMusic(context)
+        }
+    }
+    val addFolder: () -> Unit = {
+        val hostAddFolder = onAddFolder
+        if (hostAddFolder != null) hostAddFolder() else folderPickerLauncher.launch(null)
+    }
+
+    // One toggle path for the row and the switch, so they can never
+    // disagree about side effects. Enabling clears removed/excluded
+    // folders inside AppSettings.setScanAllAudioFolders.
+    fun setScanAll(enabled: Boolean) {
+        AppSettings.setScanAllAudioFolders(enabled)
+        if (enabled && !LocalMediaRepository.hasStoragePermission(context)) {
+            storagePermissionLauncher.launch(storagePermission)
+        }
+        scope.launch(Dispatchers.IO) {
+            LocalMediaRepository.refreshLocalMusic(context)
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (scanAllAudioFolders && !LocalMediaRepository.hasStoragePermission(context)) {
             storagePermissionLauncher.launch(storagePermission)
@@ -154,9 +212,23 @@ fun LocalMusicManagerDialog(
         LocalMediaRepository.refreshLocalMusic(context)
     }
 
-    // Display folders: clean, deduplicated, and unified with LocalMediaRepository
-    val displayFolders = remember(activeFolders, customFolders, detectedFolders, scanAllAudioFolders, allLocalSongs, excludedFolders) {
-        if (activeFolders.isNotEmpty()) activeFolders else LocalMediaRepository.getVisibleFolders(context)
+    // Display folders: identity-deduped, scan-mode gated (OFF shows
+    // custom folders only, never a stale device-wide list).
+    val displayFolders = remember(activeFolders, customFolders, localFolders, singleFolderUri, detectedFolders, scanAllAudioFolders, allLocalSongs, excludedFolders) {
+        val folders = if (activeFolders.isNotEmpty()) {
+            activeFolders
+        } else {
+            LocalMediaRepository.getVisibleFolders(context)
+        }
+        LocalMediaRepository.dedupeDeviceFolders(
+            if (scanAllAudioFolders) folders else folders.filter { it.isCustom },
+        )
+    }
+    val duplicateFolderNames = remember(displayFolders) {
+        displayFolders.groupingBy { it.name.lowercase(Locale.ROOT) }
+            .eachCount()
+            .filterValues { it > 1 }
+            .keys
     }
 
     ModalBottomSheet(
@@ -244,36 +316,47 @@ fun LocalMusicManagerDialog(
                 }
             }
 
+            // Add folder lives in the header, the empty state and the
+            // footer, in both scan modes — it is the primary action of
+            // this manager, not a hidden host callback.
+            AddFolderButton(
+                isBn = isBn,
+                onClick = addFolder,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
             Spacer(Modifier.height(10.dp))
 
             val currentDrill = drilledFolder
             if (currentDrill != null) {
-                // Folder Drill-Down View (Songs checklist)
-                var localFolderSongs by remember(currentDrill) { mutableStateOf<List<Song>>(emptyList()) }
-
-                LaunchedEffect(currentDrill, allLocalSongs) {
-                    val inMemory = allLocalSongs.filter {
-                        it.folderUri == currentDrill.path ||
-                        LocalMediaRepository.isInSelectedFolder(it.localPath, currentDrill.path) ||
-                        LocalMediaRepository.isInSelectedFolder(it.localUri, currentDrill.path)
+                // Folder Drill-Down View (Songs checklist). Lists every
+                // discovered track in the folder — excluded ones included,
+                // shown unchecked so they can be re-included. (Listing
+                // from the included-only flow made excluded tracks vanish
+                // from the one place that could bring them back.)
+                var scannedFolderSongs by remember(currentDrill) {
+                    mutableStateOf<List<Song>>(emptyList())
+                }
+                LaunchedEffect(currentDrill) {
+                    val loaded = withContext(Dispatchers.IO) {
+                        LocalMediaRepository.getFolderSongsRaw(context, currentDrill.path)
                     }
-                    if (inMemory.isNotEmpty()) {
-                        localFolderSongs = inMemory
-                    } else {
-                        withContext(Dispatchers.IO) {
-                            val loaded = if (currentDrill.path.startsWith("content://")) {
-                                LocalMediaRepository.scanSafFolderFast(context, currentDrill.path)
-                            } else {
-                                LocalMediaRepository.getAllLocalSongsRaw(context).filter {
-                                    it.folderUri == currentDrill.path ||
-                                    LocalMediaRepository.isInSelectedFolder(it.localPath, currentDrill.path) ||
-                                    LocalMediaRepository.isInSelectedFolder(it.localUri, currentDrill.path)
-                                }
-                            }
-                            withContext(Dispatchers.Main) {
-                                localFolderSongs = loaded
-                            }
-                        }
+                    scannedFolderSongs = loaded
+                }
+                val localFolderSongs = remember(discoveredSongs, scannedFolderSongs, currentDrill) {
+                    val inFolder = discoveredSongs.filter { song ->
+                        LocalMediaRepository.folderEntryMatches(currentDrill.path, song.folderUri) ||
+                            LocalMediaRepository.isInSelectedFolder(song.localPath, currentDrill.path) ||
+                            LocalMediaRepository.isInSelectedFolder(song.localUri, currentDrill.path)
+                    }
+                    (inFolder + scannedFolderSongs)
+                        .distinctBy { it.localUri ?: it.localPath ?: it.videoId }
+                        .sortedBy { it.title.lowercase(Locale.ROOT) }
+                }
+                val includedFolderCount = remember(localFolderSongs, excludedSongs) {
+                    localFolderSongs.count { song ->
+                        setOfNotNull(song.localPath, song.localUri, song.videoId)
+                            .none { it in excludedSongs }
                     }
                 }
 
@@ -321,7 +404,12 @@ fun LocalMusicManagerDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${localFolderSongs.size} ${if (isBn) "টি গান" else "tracks"}",
+                            text = if (includedFolderCount == localFolderSongs.size) {
+                                "${localFolderSongs.size} ${if (isBn) "টি গান" else "tracks"}"
+                            } else {
+                                "$includedFolderCount/${localFolderSongs.size} " +
+                                    (if (isBn) "টি গান চালু" else "tracks included")
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.55f),
                             maxLines = 1,
@@ -418,8 +506,10 @@ fun LocalMusicManagerDialog(
                 ) {
                     items(filteredFolderSongs, key = { it.localPath ?: it.localUri ?: it.videoId }) { song ->
                         val songKeys = setOfNotNull(song.localPath, song.localUri, song.videoId)
-                        val isIncluded = songKeys.none { it in excludedSongs } &&
-                            (selectedSongs.isEmpty() || songKeys.any { it in selectedSongs })
+                        // Included = not excluded. Individually selected
+                        // songs are extra inclusions, not a whitelist that
+                        // unchecks every folder track.
+                        val isIncluded = songKeys.none { it in excludedSongs }
 
                         Box(
                             modifier = Modifier
@@ -539,16 +629,7 @@ fun LocalMusicManagerDialog(
                         .clip(RoundedCornerShape(18.dp))
                         .background(Color.White.copy(alpha = 0.05f))
                         .border(0.8.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
-                        .clickable {
-                            val newScanAll = !scanAllAudioFolders
-                            AppSettings.setScanAllAudioFolders(newScanAll)
-                            if (newScanAll && !LocalMediaRepository.hasStoragePermission(context)) {
-                                storagePermissionLauncher.launch(storagePermission)
-                            }
-                            scope.launch(Dispatchers.IO) {
-                                LocalMediaRepository.refreshLocalMusic(context)
-                            }
-                        }
+                        .clickable { setScanAll(!scanAllAudioFolders) }
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
                     Row(
@@ -583,7 +664,16 @@ fun LocalMusicManagerDialog(
                                     color = Color.White,
                                 )
                                 Text(
-                                    text = if (isBn) "সকল ডিভাইস ফোল্ডার স্ক্যান করবে" else "Scan and include all device audio folders",
+                                    text = when {
+                                        isScanning ->
+                                            if (isBn) "স্ক্যান চলছে…" else "Scanning…"
+                                        scanAllAudioFolders ->
+                                            if (isBn) "সকল ডিভাইস ফোল্ডার স্ক্যান করবে"
+                                            else "Scan and include all device audio folders"
+                                        else ->
+                                            if (isBn) "শুধু যুক্ত করা ফোল্ডার স্ক্যান হবে"
+                                            else "Only folders you add are scanned"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.60f),
                                 )
@@ -591,19 +681,7 @@ fun LocalMusicManagerDialog(
                         }
                         Switch(
                             checked = scanAllAudioFolders,
-                            onCheckedChange = { checked ->
-                                AppSettings.setScanAllAudioFolders(checked)
-                                if (checked) {
-                                    AppSettings.setRemovedAudioFolders(emptySet())
-                                    AppSettings.setLocalMusicExcludedFolders(emptySet())
-                                    if (!LocalMediaRepository.hasStoragePermission(context)) {
-                                        storagePermissionLauncher.launch(storagePermission)
-                                    }
-                                }
-                                scope.launch(Dispatchers.IO) {
-                                    LocalMediaRepository.refreshLocalMusic(context)
-                                }
-                            },
+                            onCheckedChange = { checked -> setScanAll(checked) },
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
@@ -625,8 +703,11 @@ fun LocalMusicManagerDialog(
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                 )
 
-                // List of folders
-                if (displayFolders.isEmpty() && !loading) {
+                // List of folders. While a scan is running an empty list
+                // is a loading state, not an empty state — no flash of
+                // "no folders" between adding a folder and its tracks
+                // landing.
+                if (displayFolders.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -634,14 +715,44 @@ fun LocalMusicManagerDialog(
                             .padding(vertical = 24.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = if (isBn) "কোনো অডিও ফোল্ডার সক্রিয় নেই। আপনার ডিভাইসের গান স্ক্যান করতে উপরে 'সকল অডিও ফোল্ডার' চালু করুন।"
-                            else "No audio folders active. Toggle 'All audio folders' above to scan your device music.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.5f),
-                            textAlign = TextAlign.Center,
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.padding(horizontal = 24.dp),
-                        )
+                        ) {
+                            if (isScanning) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .graphicsLayer { rotationZ = rotationAngle },
+                                )
+                                Text(
+                                    text = if (isBn) "ফোল্ডার স্ক্যান চলছে…"
+                                    else "Scanning folders…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    textAlign = TextAlign.Center,
+                                )
+                            } else {
+                                Text(
+                                    text = when {
+                                        scanAllAudioFolders ->
+                                            if (isBn) "কোনো অডিও ফোল্ডার পাওয়া যায়নি। একটি ফোল্ডার যুক্ত করুন।"
+                                            else "No audio folders found. Add a folder to get started."
+                                        else ->
+                                            if (isBn) "এখনো কোনো ফোল্ডার যুক্ত করা হয়নি। আপনার গানের ফোল্ডার যুক্ত করুন।"
+                                            else "No folders added yet. Add the folder your music lives in."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White.copy(alpha = 0.5f),
+                                    textAlign = TextAlign.Center,
+                                )
+                                AddFolderButton(isBn = isBn, onClick = addFolder)
+                            }
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -685,10 +796,28 @@ fun LocalMusicManagerDialog(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            val grantLost = folder.isCustom &&
+                                                folder.path.startsWith("content://") &&
+                                                !LocalMediaRepository.hasPersistedReadGrant(
+                                                    context, folder.path,
+                                                )
                                             Text(
-                                                text = "${folder.songCount} ${if (isBn) "টি গান" else "tracks"} · ${if (isBn) "গান দেখতে স্পর্শ করুন" else "tap to view tracks"}",
+                                                text = when {
+                                                    grantLost ->
+                                                        if (isBn) "অনুমতি হারিয়ে গেছে · ফিরে পেতে 'ফোল্ডার যুক্ত করুন' দিয়ে আবার বেছে নিন"
+                                                        else "Access lost · re-pick via Add folder to restore"
+                                                    folder.name.lowercase(Locale.ROOT) in duplicateFolderNames ->
+                                                        "${folder.songCount} ${if (isBn) "টি গান" else "tracks"} · " +
+                                                            LocalMediaRepository.folderIdentityKey(folder.path)
+                                                    else ->
+                                                        "${folder.songCount} ${if (isBn) "টি গান" else "tracks"} · ${if (isBn) "গান দেখতে স্পর্শ করুন" else "tap to view tracks"}"
+                                                },
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = Color.White.copy(alpha = 0.55f),
+                                                color = if (grantLost) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    Color.White.copy(alpha = 0.55f)
+                                                },
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
@@ -703,18 +832,34 @@ fun LocalMusicManagerDialog(
                                     Spacer(Modifier.width(8.dp))
                                     IconButton(
                                         onClick = {
-                                            if (folder.isCustom) {
+                                            if (folder.isCustom &&
+                                                folder.path.startsWith("content://")
+                                            ) {
+                                                // Release both halves of the
+                                                // persisted grant.
+                                                runCatching {
+                                                    context.contentResolver.releasePersistableUriPermission(
+                                                        Uri.parse(folder.path),
+                                                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                                                    )
+                                                }
                                                 runCatching {
                                                     context.contentResolver.releasePersistableUriPermission(
                                                         Uri.parse(folder.path),
                                                         Intent.FLAG_GRANT_READ_URI_PERMISSION,
                                                     )
                                                 }
+                                            }
+                                            if (folder.isCustom) {
                                                 AppSettings.removeLocalMusicCustomFolder(folder.path)
                                             }
                                             AppSettings.removeLocalMusicFolder(folder.path)
+                                            // Identity only — never the display
+                                            // name, which would hide same-named
+                                            // folders elsewhere. Re-adding this
+                                            // folder clears both records.
                                             AppSettings.addRemovedAudioFolder(folder.path)
-                                            AppSettings.addRemovedAudioFolder(folder.name)
                                             AppSettings.addLocalMusicExcludedFolder(folder.path)
                                             scope.launch(Dispatchers.IO) {
                                                 LocalMediaRepository.refreshLocalMusic(context)
@@ -736,30 +881,87 @@ fun LocalMusicManagerDialog(
                 }
             }
 
-            // Bottom Done Button
-            Button(
-                onClick = {
-                    scope.launch(Dispatchers.IO) {
-                        LocalMediaRepository.refreshLocalMusic(context)
-                    }
-                    onDismiss()
-                },
+            // Footer: Add folder beside Done (Done alone in drill-down).
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp)
-                    .height(48.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                ),
+                    .padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = stringResource(R.string.done),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.Black,
-                )
+                if (drilledFolder == null) {
+                    AddFolderButton(
+                        isBn = isBn,
+                        onClick = addFolder,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Button(
+                    onClick = {
+                        scope.launch(Dispatchers.IO) {
+                            LocalMediaRepository.refreshLocalMusic(context)
+                        }
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                    ),
+                ) {
+                    Text(
+                        text = stringResource(R.string.done),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Black,
+                    )
+                }
             }
         }
+    }
+}
+
+/** The manager's primary action, shared by header, empty state and footer. */
+@Composable
+private fun AddFolderButton(
+    isBn: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier.height(48.dp),
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Color.White.copy(alpha = 0.10f),
+            contentColor = Color.White,
+        ),
+        border = androidx.compose.foundation.BorderStroke(
+            0.8.dp,
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+        ),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Add,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            imageVector = Icons.Rounded.Folder,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = if (isBn) "ফোল্ডার যুক্ত করুন" else "Add folder",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+        )
     }
 }

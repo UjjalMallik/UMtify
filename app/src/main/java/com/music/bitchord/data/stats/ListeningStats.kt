@@ -10,12 +10,16 @@ import com.music.bitchord.download.MediaTagger
 import com.music.bitchord.playback.AudioCache
 import com.music.bitchord.playback.ReplaySourceResolution
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.artwork.OnlineArtworkStore
+import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.ui.components.isAlbumArtUri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -28,6 +32,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * What this device has listened to, kept on this device.
@@ -113,6 +118,7 @@ object ListeningStats {
         val version: Long,
         val facts: Int,
         val day: LocalDate,
+        val artRevision: Int,
         val summary: ReplaySummary,
     )
 
@@ -143,24 +149,28 @@ object ListeningStats {
 
     private fun sanitizePermanentArt(song: Song): String? {
         val art = song.thumbnailUrl?.takeIf { it.isNotBlank() } ?: return null
+        // Folder-grouped albumart is never a track's cover and is never
+        // persisted into listening history.
+        if (isAlbumArtUri(art)) return null
         if (art.startsWith("http://") || art.startsWith("https://")) return art
-        if (art.contains("files/local_art_") || art.contains("filesDir")) return art
+        if (art.startsWith("local_art://")) return art
         if (art.contains("/cache/") || art.contains("cacheDir")) {
             if (::appContext.isInitialized) {
                 val key = song.localUri ?: song.localPath ?: song.videoId
-                val permanent = LocalMediaRepository.getCachedLocalArtThumbUri(appContext, key)
+                return LocalMediaRepository.getCachedLocalArtThumbUri(appContext, key)
                     ?: LocalMediaRepository.getCachedLocalArtUri(appContext, key)
-                if (permanent != null) return permanent
             }
+            return null
         }
-        return art
+        // A concrete image file (sidecar / extracted cache / online-art).
+        if (art.startsWith("file://") || art.startsWith("/")) return art
+        return null
     }
 
     private fun isBetterArt(newArt: String, oldArt: String?): Boolean {
-        if (oldArt.isNullOrBlank()) return true
-        if ((newArt.startsWith("https://") || newArt.contains("files/local_art_")) &&
-            (oldArt.contains("/cache/") || oldArt.contains("cacheDir"))
-        ) return true
+        if (isAlbumArtUri(newArt)) return false
+        if (oldArt.isNullOrBlank() || isAlbumArtUri(oldArt)) return true
+        if (artworkRank(newArt) > artworkRank(oldArt)) return true
         if (newArt.startsWith("file://") || newArt.startsWith("/")) {
             val newFile = File(newArt.removePrefix("file://"))
             val oldFile = File(oldArt.removePrefix("file://"))
@@ -170,13 +180,36 @@ object ListeningStats {
     }
 
     /**
+     * An online cover landed for a top song/album: drop the cached summary
+     * and refresh the flows, debounced so a batch of fetches recomputes
+     * once. The recompute reads the persisted online-art file, so it does
+     * not re-trigger the fetch that just finished.
+     */
+    private val artRefreshScheduled = AtomicBoolean(false)
+
+    private fun scheduleArtRefresh() {
+        synchronized(lock) { cached = null }
+        if (!artRefreshScheduled.compareAndSet(false, true)) return
+        writer.launch {
+            delay(1_500L)
+            artRefreshScheduled.set(false)
+            runCatching {
+                _summaryFlow.value = summary(ReplayPeriod.THIS_YEAR)
+                _mostPlayedFlow.value = mostPlayedSongs()
+            }
+        }
+    }
+
+    /**
      * Cover art for the top Replay rows, resolved against the device as it
      * is now. An entry's stored art can name a download that has since
      * been deleted, and a remote thumbnail is no use offline, so each top
      * entry is re-answered in order: the saved download sidecar, embedded
      * or cached local art from a matched Downloads/Local copy, that copy's
-     * thumbnail, a cached song's thumbnail, and only then the entry's own
-     * online thumbnail. A stale `file://` that no longer exists is dropped
+     * thumbnail, the original online cover fetched by title + artist
+     * ([OnlineArtworkStore]), a cached song's thumbnail, and only then the
+     * entry's own online thumbnail. A stale `file://` that no longer
+     * exists is dropped
      * rather than left to draw a blank note icon. Fixing it here, at
      * summary level, fixes the chart rows, stories, poster and cards at
      * once, since they all read the same summary.
@@ -221,17 +254,25 @@ object ListeningStats {
                 continue
             }
             val entryArtUsable = !entry.art.isNullOrBlank() &&
+                !isAlbumArtUri(entry.art) &&
                 !entry.art!!.contains("/cache/") &&
                 (entry.art!!.startsWith("http://") || entry.art!!.startsWith("https://") ||
                     entry.art!!.startsWith("local_art://") || entryArtFileExists)
-            if (entryArtUsable &&
-                (entry.art!!.startsWith("local_art://") || entryArtFileExists ||
-                    !AppSettings.isOffline)
+            val cachedOnline = OnlineArtworkStore.cachedTrackArt(context, entry.title, entry.artist)
+            if (entryArtFileExists && entryArtUsable) continue
+            if (entryArtUsable && !AppSettings.isOffline &&
+                (entry.art!!.startsWith("http://") || entry.art!!.startsWith("https://"))
             ) {
-                // Already a permanent on-device cover, or a remote
-                // thumbnail while online — either draws at row quality.
-                // Offline a remote thumbnail is chased down to a local
-                // copy below instead of being left to fail.
+                // A remote thumbnail while online draws at row quality.
+                continue
+            }
+            // A local_art:// entry only *attempts* embedded extraction; if
+            // that file has no picture the row is a placeholder. Verify by
+            // extracting (matched copy below, or the entry's own device
+            // file), and let a persisted online cover stand in when the
+            // file carries nothing.
+            if (cachedOnline != null && !entryArtUsable) {
+                entry.art = cachedOnline
                 continue
             }
 
@@ -248,6 +289,10 @@ object ListeningStats {
                     ?: copy.localUri?.let {
                         LocalMediaRepository.extractAndCacheLocalArt(context, it, key)
                     }
+            } ?: entry.id.takeIf { ReplaySourceResolution.isDeviceFileId(it) }?.let { deviceId ->
+                LocalMediaRepository.getCachedLocalArtThumbUri(context, deviceId)
+                    ?: LocalMediaRepository.getCachedLocalArtUri(context, deviceId)
+                    ?: LocalMediaRepository.extractAndCacheLocalArt(context, deviceId, deviceId)
             }
             val cachedMatch = if (matched == null && !entryArtUsable) {
                 ReplaySourceResolution.exactMatch(entrySong, cachedPool())
@@ -263,19 +308,83 @@ object ListeningStats {
                 cachedCopyArt = cachedMatch?.thumbnailUrl,
                 entryArt = entry.art,
                 entryArtFileExists = entryArtFileExists,
+                onlineArt = cachedOnline,
             )
+            // Nothing on device and no usable thumbnail: fetch the
+            // original cover online by title + artist. When it lands the
+            // summary recomputes and this row draws it (and keeps drawing
+            // it offline from online-art/).
+            val art = entry.art
+            val needsOnline = art.isNullOrBlank() || isAlbumArtUri(art) ||
+                (AppSettings.isOffline &&
+                    (art?.startsWith("http://") == true ||
+                        art?.startsWith("https://") == true)) ||
+                art?.startsWith("local_art://") == true
+            if (needsOnline && cachedOnline == null) {
+                val localKey = matched?.localUri ?: matched?.localPath
+                    ?: entry.id.takeIf { ReplaySourceResolution.isDeviceFileId(it) }
+                OnlineArtworkStore.requestTrackArt(
+                    context, entry.title, entry.artist, localKey,
+                ) { scheduleArtRefresh() }
+            } else if (needsOnline && cachedOnline != null &&
+                (art.isNullOrBlank() || art?.startsWith("local_art://") == true ||
+                    art?.startsWith("http") == true)
+            ) {
+                entry.art = cachedOnline
+            }
+        }
+    }
+
+    /**
+     * Album counterpart of [resolveTopSongsArt]: a top album whose stored
+     * art is missing, stale, folder-grouped, or a remote thumbnail while
+     * offline gets the persisted online album cover (fetched by album
+     * title + artist), triggering that fetch when online. Better art that
+     * arrives later replaces the first-play art — see [NameEntry.absorb]
+     * and the album update in [record].
+     */
+    private fun resolveTopAlbumsArt(context: Context, albumEntries: Collection<NameEntry>) {
+        val candidates = albumEntries.sortedByDescending { it.ms }.take(50)
+        for (entry in candidates) {
+            val artist = entry.sub.orEmpty()
+            val cachedOnline = OnlineArtworkStore.cachedAlbumArt(context, entry.name, artist)
+            val art = entry.art
+            val fileExists = art?.let {
+                when {
+                    it.startsWith("file://") -> File(it.removePrefix("file://")).exists()
+                    it.startsWith("/") -> File(it).exists()
+                    else -> false
+                }
+            } ?: false
+            val usable = !art.isNullOrBlank() && !isAlbumArtUri(art) &&
+                !art.contains("/cache/") &&
+                (fileExists || art.startsWith("local_art://") ||
+                    ((art.startsWith("http://") || art.startsWith("https://")) &&
+                        !AppSettings.isOffline))
+            if (usable && !art!!.startsWith("local_art://")) continue
+            if (cachedOnline != null) {
+                if (!usable || art!!.startsWith("local_art://")) entry.art = cachedOnline
+                continue
+            }
+            if (!usable || art!!.startsWith("local_art://")) {
+                OnlineArtworkStore.requestAlbumArt(context, entry.name, artist) {
+                    scheduleArtRefresh()
+                }
+            }
         }
     }
 
     private val ready: Boolean get() = this::directory.isInitialized
 
     fun updateTrackArtwork(key: String, artUri: String) {
-        if (!ready || artUri.isBlank() || key.isBlank()) return
+        // Matched by track id only, never by title: same-titled tracks by
+        // different artists must not inherit each other's cover.
+        if (!ready || artUri.isBlank() || key.isBlank() || isAlbumArtUri(artUri)) return
         synchronized(lock) {
             val bucket = open ?: runCatching { bucketFor(YearMonth.now()) }.getOrNull() ?: return
             var changed = false
             bucket.tracks.values.forEach { track ->
-                if (track.id == key || track.title.equals(key, ignoreCase = true)) {
+                if (track.id == key) {
                     if (track.art != artUri) {
                         track.art = artUri
                         changed = true
@@ -365,15 +474,15 @@ object ListeningStats {
                 ArtistFacts.noticed(name)
                 val officialPhoto = com.music.bitchord.data.ArtistAvatarCache.get(name) ?: ArtistFacts.imageFor(name)
                 val artist = bucket.artists.getOrPut(name.lowercase(Locale.ROOT)) {
-                    NameEntry(name = name, art = officialPhoto ?: song.thumbnailUrl)
+                    NameEntry(name = name, art = officialPhoto ?: permanentArt)
                 }
                 artist.ms += playedMs
                 if (countsAsPlay) artist.plays++
                 if (artist.id == null) artist.id = song.artistId
                 if (!officialPhoto.isNullOrBlank()) {
                     artist.art = officialPhoto
-                } else if (artist.art.isNullOrBlank() && !song.thumbnailUrl.isNullOrBlank()) {
-                    artist.art = song.thumbnailUrl
+                } else if (permanentArt != null && isBetterArt(permanentArt, artist.art)) {
+                    artist.art = permanentArt
                 }
 
                 // Day-level sub-bucket for the artist.
@@ -393,11 +502,20 @@ object ListeningStats {
                 // release, and merging every one of them into a single row is
                 // how a compilation nobody owns tops the album chart.
                 val album = bucket.albums.getOrPut(albumKey(name, song.artist)) {
-                    NameEntry(name = name, sub = song.artist, art = song.thumbnailUrl)
+                    NameEntry(name = name, sub = song.artist, art = permanentArt)
                 }
                 album.ms += playedMs
                 if (countsAsPlay) album.plays++
                 if (album.id == null) album.id = song.albumId
+                // Better art replaces first-play art: an album first heard
+                // as a local file with no cover must not stay coverless
+                // (or keep a stale file path) once a real sleeve is known.
+                if (permanentArt != null && isBetterArt(permanentArt, album.art)) {
+                    album.art = permanentArt
+                }
+                if (album.sub.isNullOrBlank() && song.artist.isNotBlank()) {
+                    album.sub = song.artist
+                }
 
                 // Day-level sub-bucket for the album.
                 val albumDay = bucket.albumDays.computeIfAbsent(dayKey) { DayStats() }
@@ -511,8 +629,10 @@ object ListeningStats {
         // month" and "this year" are relative — what day it is. Opening the
         // Library tab asks for this, so it is asked often and usually for an
         // answer that has not changed.
+        val artRevision = OnlineArtworkStore.revision.value
         cached?.takeIf {
-            it.period == period && it.version == version && it.facts == facts && it.day == today
+            it.period == period && it.version == version && it.facts == facts &&
+                it.day == today && it.artRevision == artRevision
         }?.let {
             if (period == ReplayPeriod.THIS_YEAR && _summaryFlow.value == null) {
                 _summaryFlow.value = it.summary
@@ -538,7 +658,7 @@ object ListeningStats {
             }
         }
         merged.toSummary(period, today).also {
-            cached = Cached(period, version, facts, today, it)
+            cached = Cached(period, version, facts, today, artRevision, it)
             if (period == ReplayPeriod.THIS_YEAR) {
                 _summaryFlow.value = it
             }
@@ -819,14 +939,19 @@ object ListeningStats {
         }
 
         suspend fun toSummary(period: ReplayPeriod, today: LocalDate): ReplaySummary {
+            // Same recording heard under catalogue, download, SAF and path
+            // ids is one row with summed plays (persisted buckets are
+            // untouched; this merge is read-level only).
+            val mergedTracks = mergeSameRecordings(tracks.values.toList())
             if (::appContext.isInitialized) {
-                resolveTopSongsArt(appContext, tracks.values)
+                resolveTopSongsArt(appContext, mergedTracks)
+                resolveTopAlbumsArt(appContext, albums.values)
             }
             // For weekly mode, compute per-entity totals from day-level sub-buckets.
             val weekRange = if (period.needsDayFilter()) period.range(today) else null
 
             val rankedSongs = if (weekRange != null) {
-                tracks.values
+                mergedTracks
                     .mapNotNull { entry ->
                         val (ms, plays) = entry.weekRange(weekRange)
                         if (ms > 0) entry to (ms to plays) else null
@@ -851,7 +976,7 @@ object ListeningStats {
                         )
                     }
             } else {
-                tracks.values
+                mergedTracks
                     .sortedWith(compareByDescending<TrackEntry> { it.ms }.thenByDescending { it.plays })
                     .map {
                         RankedSong(
@@ -1069,7 +1194,7 @@ data class TrackEntry(
         if (album == null) album = other.album
         if (albumId == null) albumId = other.albumId
         if (artistId == null) artistId = other.artistId
-        if (art.isNullOrBlank() && !other.art.isNullOrBlank()) art = other.art
+        art = betterArtwork(art, other.art)
         // Merge per-day sub-buckets.
         if (other.days.isNotEmpty()) {
             other.days.forEach { (dateKey, stats) ->
@@ -1117,7 +1242,7 @@ data class TrackEntry(
 @Serializable
 data class NameEntry(
     val name: String = "",
-    val sub: String? = null,
+    var sub: String? = null,
     var art: String? = null,
     var id: String? = null,
     var ms: Long = 0L,
@@ -1129,7 +1254,7 @@ data class NameEntry(
     fun absorb(other: NameEntry) {
         ms += other.ms
         plays += other.plays
-        if (art.isNullOrBlank() && !other.art.isNullOrBlank()) art = other.art
+        art = betterArtwork(art, other.art)
         if (id == null) id = other.id
         // Merge per-day sub-buckets.
         if (other.days.isNotEmpty()) {
@@ -1292,4 +1417,89 @@ data class ReplaySummary(
         .filter { it.value > 0 }
         .maxByOrNull { it.value }
         ?.index
+}
+
+
+/**
+ * How good a stored artwork reference is, for choosing between two.
+ * Folder-grouped albumart and cache paths are worthless; a concrete
+ * on-device image file (sidecar / extracted / online-art) is best because
+ * it draws offline; a remote thumbnail next; a `local_art://` extraction
+ * attempt (which may find nothing) last.
+ */
+internal fun artworkRank(art: String?): Int = when {
+    art.isNullOrBlank() || isAlbumArtUri(art) -> 0
+    art.contains("/cache/") || art.contains("cacheDir") -> 0
+    art.startsWith("file://") || art.startsWith("/") -> 4
+    art.startsWith("https://") || art.startsWith("http://") -> 3
+    art.startsWith("local_art://") -> 2
+    else -> 1
+}
+
+/** The better of two artwork references; ties keep [current]. */
+internal fun betterArtwork(current: String?, candidate: String?): String? =
+    if (artworkRank(candidate) > artworkRank(current)) candidate else current
+
+/**
+ * Identity of a recording across the ids it can be heard under: normalized
+ * title core + version markers (remix/live/acoustic are different
+ * recordings and must not merge) + lead artist. Null when title or artist
+ * cannot identify a recording — those entries merge only by their own id.
+ */
+internal fun recordingKey(title: String, artist: String): String? {
+    if (title.isBlank() || artist.isBlank()) return null
+    val lead = OnlineArtworkStore.primaryArtistKey(artist)
+    if (lead.isEmpty() || lead == "unknownartist" || lead == "variousartists") return null
+    val parts = TrackMatcher.parseTitle(title, artist)
+    if (parts.core.isBlank()) return null
+    return parts.core + "|" + parts.versions.sorted().joinToString(",") + "|" + lead
+}
+
+private fun isCatalogueId(id: String): Boolean =
+    id.isNotBlank() && !ReplaySourceResolution.isDeviceFileId(id) &&
+        !id.startsWith("webdav:") && !id.startsWith("smb:") &&
+        !id.startsWith("local:")
+
+/**
+ * Merge entries that are the same recording heard under different ids
+ * (catalogue id, download URI, SAF URI, raw path): plays and milliseconds
+ * sum, last-played takes the max, per-day buckets merge, the best art
+ * wins, and the representative row prefers a catalogue id so tapping it
+ * streams/downloads cleanly. Read-level only — persisted buckets keep
+ * their per-id entries. Remix/live/version variants and different
+ * artists never merge (see [recordingKey]).
+ */
+internal fun mergeSameRecordings(entries: List<TrackEntry>): List<TrackEntry> {
+    if (entries.size < 2) return entries.map { it.copy(days = it.days.toMutableMap()) }
+    val groups = LinkedHashMap<String, MutableList<TrackEntry>>()
+    for (entry in entries) {
+        val key = recordingKey(entry.title, entry.artist)?.let { "rec:$it" }
+            ?: "id:${entry.id}"
+        groups.getOrPut(key) { mutableListOf() } += entry
+    }
+    return groups.values.map { group ->
+        if (group.size == 1) {
+            group.single().copy(days = group.single().days.toMutableMap())
+        } else {
+            val representative = group.sortedWith(
+                compareByDescending<TrackEntry> { isCatalogueId(it.id) }
+                    .thenByDescending { artworkRank(it.art) }
+                    .thenByDescending { it.plays }
+                    .thenByDescending { it.ms },
+            ).first()
+            val merged = representative.copy(days = representative.days.toMutableMap())
+            // absorb() sums ms/plays and merges days/art/album; start from
+            // zeroed counters so the representative is not double-counted.
+            merged.ms = 0L
+            merged.plays = 0
+            merged.days.clear()
+            var bestArt: String? = null
+            for (entry in group) {
+                bestArt = betterArtwork(bestArt, entry.art)
+                merged.absorb(entry.copy(days = entry.days.toMutableMap()))
+            }
+            merged.art = bestArt
+            merged
+        }
+    }
 }

@@ -67,13 +67,9 @@ fun colorSeedMeshPalette(seed: Color): MeshPalette {
 }
 
 @Composable
-fun rememberColorSeedScheme(seedColor: Color, darkTheme: Boolean = true): ColorScheme {
+fun rememberColorSeedScheme(seedColor: Color): ColorScheme {
     val animatedSeed = animateColorAsState(seedColor, tween(450), label = "dynamicSeed").value
-    return remember(animatedSeed, darkTheme) {
-        if (darkTheme) {
-            dynamicDarkScheme(dominant = animatedSeed, accent = animatedSeed)
-        } else {
-            dynamicLightScheme(dominant = animatedSeed, accent = animatedSeed)
-        }
+    return remember(animatedSeed) {
+        dynamicDarkScheme(dominant = animatedSeed, accent = animatedSeed)
     }
 }

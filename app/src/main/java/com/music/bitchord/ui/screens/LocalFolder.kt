@@ -8,7 +8,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -790,7 +789,6 @@ internal fun LocalFolderSelectionBar(
     fun chosen() = songs.filter { it.videoId in state.selectedIds }.also { state.clear() }
     var confirmDelete by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
-    val dark = isSystemInDarkTheme()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -807,19 +805,19 @@ internal fun LocalFolderSelectionBar(
             Icon(
                 Icons.Rounded.Check,
                 contentDescription = null,
-                tint = if (dark) Color.White else MaterialTheme.colorScheme.primary,
+                tint = Color.White,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(4.dp))
             Text(
                 stringResource(R.string.select_all),
-                color = if (dark) Color.White else MaterialTheme.colorScheme.primary,
+                color = Color.White,
             )
         }
         Text(
             text = "$count ${stringResource(R.string.selected)}",
             style = MaterialTheme.typography.titleSmall,
-            color = if (dark) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = Color.White,
             modifier = Modifier.weight(1f),
         )
         folder.onUpload?.let { upload ->
@@ -889,7 +887,6 @@ internal fun PlaylistSelectionBar(
     val count = state.selectedIds.size
     val allSelected = songs.isNotEmpty() && songs.all { it.videoId in state.selectedIds }
     val shape = RoundedCornerShape(14.dp)
-    val dark = isSystemInDarkTheme()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -906,19 +903,19 @@ internal fun PlaylistSelectionBar(
             Icon(
                 Icons.Rounded.Check,
                 contentDescription = null,
-                tint = if (dark) Color.White else MaterialTheme.colorScheme.primary,
+                tint = Color.White,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(4.dp))
             Text(
                 stringResource(R.string.select_all),
-                color = if (dark) Color.White else MaterialTheme.colorScheme.primary,
+                color = Color.White,
             )
         }
         Text(
             text = "$count ${stringResource(R.string.selected)}",
             style = MaterialTheme.typography.titleSmall,
-            color = if (dark) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = Color.White,
             modifier = Modifier.weight(1f),
         )
         SelectionAction(

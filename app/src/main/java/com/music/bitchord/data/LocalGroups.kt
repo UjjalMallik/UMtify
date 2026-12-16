@@ -143,7 +143,12 @@ object LocalGroups {
                     browseId = albumPageId(folderId, name),
                     title = name,
                     subtitle = group.firstOrNull()?.artist.orEmpty(),
-                    thumbnailUrl = group.firstNotNullOfOrNull { it.thumbnailUrl },
+                    // First track WITH its own concrete art, not blindly
+                    // track #1: a local_art:// thumbnail only attempts
+                    // embedded extraction and may draw a placeholder while
+                    // a later track's sidecar/embedded cover exists.
+                    // Folder-grouped albumart never qualifies.
+                    thumbnailUrl = albumCoverArt(group),
                     type = BrowseType.ALBUM,
                     songs = group.sortedForAlbum(),
                 )
@@ -222,4 +227,21 @@ fun List<Song>.useTrackTags(): Boolean {
     if (isEmpty() || none { it.trackNumber != null }) return false
     val album = first().albumName ?: return false
     return all { it.albumName == album }
+}
+
+
+/**
+ * An album group's cover from its tracks, best first: a concrete image
+ * file (sidecar/extracted/online-art), then a remote thumbnail, then a
+ * `local_art://` embedded-extraction attempt from the first track that
+ * has one. Folder-grouped `albumart/<album_id>` art is discarded.
+ */
+fun albumCoverArt(songs: List<Song>): String? {
+    fun usable(art: String?): String? = art?.takeIf {
+        it.isNotBlank() && !it.lowercase(Locale.ROOT).contains("/audio/albumart/")
+    }
+    val arts = songs.mapNotNull { usable(it.thumbnailUrl) }
+    return arts.firstOrNull { it.startsWith("file://") || it.startsWith("/") }
+        ?: arts.firstOrNull { it.startsWith("https://") || it.startsWith("http://") }
+        ?: arts.firstOrNull()
 }

@@ -25,6 +25,7 @@ import com.music.bitchord.data.model.PLAYER_ART_PX
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.image.DefaultCoverArt
+import com.music.bitchord.ui.components.isAlbumArtUri
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
@@ -466,7 +467,8 @@ internal object MediaWidgetArt {
     // ---- artwork ----
 
     private suspend fun loadArtwork(context: Context, url: String?, longestSidePx: Int): Bitmap? {
-        if (url.isNullOrBlank()) return null
+        // Folder-grouped albumart is never a track's cover.
+        if (url.isNullOrBlank() || isAlbumArtUri(url)) return null
         val px = artPxFor(longestSidePx)
         // Second choice, and only when the first misses: the size the media
         // session itself asked for. A widget wider than [NOTIFICATION_ART_PX]
@@ -486,9 +488,10 @@ internal object MediaWidgetArt {
             // Through the app's own size ladder, so this shares a disk-cache
             // entry with the rows, cards, headers and player already drawing the
             // same cover instead of pulling a widget-sized copy of its own over
-            // the wire. Local artwork (content://…/albumart/…) carries no size
-            // hint and passes through untouched.
-            .data(url.artworkAt(px) ?: url)
+            // the wire. Local artwork carries no size hint and passes
+            // through untouched; albumart was rejected in loadArtwork, and
+            // artworkAt returning null must never resurrect the raw URL.
+            .data(url.artworkAt(px) ?: return null)
             .size(px)
             .allowHardware(false) // the blur below reads pixels
             .build()

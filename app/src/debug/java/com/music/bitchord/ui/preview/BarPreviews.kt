@@ -1,6 +1,5 @@
 package com.music.bitchord.ui.preview
 
-import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -179,20 +178,14 @@ private fun ChromeStack(scrolled: Boolean, withMiniPlayer: Boolean) {
 @Preview(name = "Chrome · dark", device = "id:pixel_8", showBackground = true)
 @Composable
 private fun ChromeDarkPreview() {
-    BitChordTheme(darkTheme = true) { ChromeStack(scrolled = true, withMiniPlayer = false) }
-}
-
-@Preview(name = "Chrome · light", device = "id:pixel_8", showBackground = true)
-@Composable
-private fun ChromeLightPreview() {
-    BitChordTheme(darkTheme = false) { ChromeStack(scrolled = true, withMiniPlayer = false) }
+    BitChordTheme() { ChromeStack(scrolled = true, withMiniPlayer = false) }
 }
 
 /** The taller scrim, which the mini player's arrival grows it into. */
 @Preview(name = "Chrome · mini player", device = "id:pixel_8", showBackground = true)
 @Composable
 private fun ChromeMiniPlayerPreview() {
-    BitChordTheme(darkTheme = true) { ChromeStack(scrolled = true, withMiniPlayer = true) }
+    BitChordTheme() { ChromeStack(scrolled = true, withMiniPlayer = true) }
 }
 
 /**
@@ -205,12 +198,6 @@ private fun ChromeMiniPlayerPreview() {
  * is the shape and the spacing inside it.
  */
 @Preview(name = "Mini player · dark", widthDp = 400, heightDp = 260)
-@Preview(
-    name = "Mini player · light",
-    widthDp = 400,
-    heightDp = 260,
-    uiMode = Configuration.UI_MODE_NIGHT_NO,
-)
 @Composable
 private fun MiniPlayerPreview() {
     BitChordTheme {
@@ -257,12 +244,6 @@ private fun MiniPlayerPreview() {
  * banding would be visible in. Judge it here before judging it there.
  */
 @Preview(name = "Scrim ramp · dark", widthDp = 300, heightDp = 260)
-@Preview(
-    name = "Scrim ramp · light",
-    widthDp = 300,
-    heightDp = 260,
-    uiMode = Configuration.UI_MODE_NIGHT_NO,
-)
 @Composable
 private fun ScrimRampPreview() {
     BitChordTheme {
@@ -290,7 +271,7 @@ private fun ScrimRampPreview() {
 @Preview(name = "Top bar · backdrops", device = "id:pixel_8", showBackground = true)
 @Composable
 private fun TopBarBackdropPreview() {
-    BitChordTheme(darkTheme = true) {
+    BitChordTheme() {
         Column(
             Modifier
                 .fillMaxSize()

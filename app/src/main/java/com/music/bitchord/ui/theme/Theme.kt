@@ -1,11 +1,9 @@
 package com.music.bitchord.ui.theme
 
 import android.app.Activity
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -52,19 +50,7 @@ private val AmoledDarkColors = darkColorScheme(
     outlineVariant = Color(0x29FFFFFF),
 )
 
-val LocalAmoledBlack = compositionLocalOf { false }
-
-private val LightColors = lightColorScheme(
-    primary = Color.Black,
-    onPrimary = Color.White,
-    background = Color.White,
-    onBackground = Color.Black,
-    surface = Color(0xFFF7F7F9),
-    onSurface = Color.Black,
-    surfaceVariant = Color(0xFFF2F2F7),
-    onSurfaceVariant = Color(0xFF6E6E73),
-    outline = Color(0xFFE5E5EA),
-)
+val LocalAmoledBlack = compositionLocalOf { true }
 
 /**
  * Plus Jakarta Sans, a clean geometric sans in the same spirit as the
@@ -147,23 +133,19 @@ private fun Typography.withFamily(family: FontFamily) = Typography(
     labelSmall = labelSmall.copy(fontFamily = family),
 )
 
+/** Dark-only theme: AMOLED pure black by default, otherwise the fixed dark
+ * palette, unless a cover-derived dynamic [colorScheme] is supplied. */
 @Composable
 fun BitChordTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    amoledBlack: Boolean = false,
+    amoledBlack: Boolean = true,
     /** The cover-derived scheme of the dynamic theme, or null for the fixed palettes. */
     colorScheme: ColorScheme? = null,
     /** [appTypography] with the listener's imported face, or the theme's own. */
     typography: Typography = BitChordTypography,
     content: @Composable () -> Unit,
 ) {
-    val isAmoled = darkTheme && amoledBlack
-    val resolvedScheme = colorScheme ?: when {
-        isAmoled -> AmoledDarkColors
-        darkTheme -> DarkColors
-        else -> LightColors
-    }
-    CompositionLocalProvider(LocalAmoledBlack provides isAmoled) {
+    val resolvedScheme = colorScheme ?: if (amoledBlack) AmoledDarkColors else DarkColors
+    CompositionLocalProvider(LocalAmoledBlack provides amoledBlack) {
         MaterialTheme(
             colorScheme = resolvedScheme,
             typography = typography,
@@ -176,11 +158,9 @@ fun BitChordTheme(
  * Draws the status and navigation bar glyphs dark or light.
  *
  * `enableEdgeToEdge()` decides this from the *system* dark-mode setting, which
- * is the wrong input the moment the in-app theme disagrees with it: Light theme
- * on a phone in dark mode left white icons on a white bar, invisible. The bars
- * have to follow the content the app is actually painting. The player supplies
- * its own stable light-icon value and paints contrast behind it; every other
- * surface follows the theme. Hence a parameter rather than reading it here.
+ * is the wrong input for a dark-only app on a phone in light mode: dark glyphs
+ * on the app's dark bars, invisible. The bars have to follow the content the
+ * app is actually painting. Hence a parameter rather than reading it here.
  */
 @Composable
 fun SystemBarIcons(dark: Boolean) {

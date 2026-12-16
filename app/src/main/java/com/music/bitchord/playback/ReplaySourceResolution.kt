@@ -126,12 +126,18 @@ object ReplaySourceResolution {
         cachedCopyArt: String?,
         entryArt: String?,
         entryArtFileExists: Boolean = false,
+        onlineArt: String? = null,
     ): String? {
         fun usable(art: String?): String? = art?.takeIf {
-            it.isNotBlank() && !it.contains("/cache/") && !it.contains("cacheDir")
+            it.isNotBlank() && !it.contains("/cache/") && !it.contains("cacheDir") &&
+                !it.lowercase().contains("/audio/albumart/")
         }
         usable(sidecar)?.let { return it }
         usable(embeddedOrCachedLocal)?.let { return it }
+        // The original cover fetched online by this track's title + artist
+        // and persisted on device: it outranks a matched copy's thumbnail
+        // (which may be a remote URL that cannot draw offline).
+        usable(onlineArt)?.let { return it }
         usable(matchedCopyArt)?.takeUnless {
             (it.startsWith("file://") || it.startsWith("/")) && !entryArtFileExists &&
                 it == entryArt

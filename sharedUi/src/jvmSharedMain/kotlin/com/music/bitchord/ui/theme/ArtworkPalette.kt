@@ -7,7 +7,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -280,11 +279,9 @@ private const val TONE_FADE_MS = 360
 fun rememberCoverColorScheme(
     song: Song?,
     artPx: Int = CARD_ART_PX,
-    darkTheme: Boolean = true,
 ): ColorScheme = rememberArtworkColorScheme(
     rememberRemoteArtworkUrl(song),
     artPx,
-    darkTheme,
     trackKey = song?.let {
         com.music.bitchord.ui.components.artworkIdentityKey(
             it.videoId, it.localUri, it.localPath, it.thumbnailUrl,
@@ -308,7 +305,6 @@ fun rememberCoverColorScheme(
 fun rememberArtworkColorScheme(
     imageUrl: String?,
     artPx: Int = CARD_ART_PX,
-    darkTheme: Boolean = true,
     trackKey: String? = null,
 ): ColorScheme {
     val reduceAnimation by PlayerPlatform.host.settings.reduceAnimation.collectAsStateWithLifecycle()
@@ -326,8 +322,8 @@ fun rememberArtworkColorScheme(
     val accent = animateColorAsState(shown.vibrant, spec, label = "themeAccent").value
     // Rebuilt from the animated seeds rather than animating 36 roles, so the
     // whole scheme moves together and keeps every tonal relationship.
-    return remember(base, accent, darkTheme) {
-        if (darkTheme) dynamicDarkScheme(base, accent) else dynamicLightScheme(base, accent)
+    return remember(base, accent) {
+        dynamicDarkScheme(base, accent)
     }
 }
 
@@ -427,65 +423,6 @@ internal fun dynamicDarkScheme(dominant: Color, accent: Color): ColorScheme {
         surfaceContainerHighest = dimSurfaceContainerHighest,
         surfaceContainerLow = dimSurfaceContainerLow,
         surfaceContainerLowest = dimSurfaceContainerLowest,
-    )
-}
-
-internal fun dynamicLightScheme(dominant: Color, accent: Color): ColorScheme {
-    fun Color.hasChroma() = chroma() >= TINT_MIN_CHROMA
-    val base = when {
-        dominant.hasChroma() -> dominant
-        accent.hasChroma() -> accent
-        else -> NEUTRAL_SEED.dominant
-    }
-    val highlight = if (accent.hasChroma()) accent else base
-    val secondarySource = highlight.withHsl(hue = { it + SECONDARY_HUE_SHIFT })
-    val tertiarySource = highlight.withHsl(hue = { it + TERTIARY_HUE_SHIFT })
-
-    fun Color.tone(minimum: Float, maximum: Float, lightness: Float) = withHsl(
-        saturation = { adaptedArtworkSaturation(it, minimum, maximum) },
-        lightness = { lightness },
-    )
-
-    val primary = highlight.tone(0.65f, 0.95f, 0.40f)
-    val secondary = secondarySource.tone(0.35f, 0.65f, 0.45f)
-    val tertiary = tertiarySource.tone(0.35f, 0.65f, 0.45f)
-    return lightColorScheme(
-        primary = primary,
-        onPrimary = Color.White,
-        primaryContainer = highlight.tone(0.30f, 0.60f, 0.90f),
-        onPrimaryContainer = highlight.tone(0.60f, 0.90f, 0.15f),
-        inversePrimary = highlight.tone(0.50f, 0.85f, 0.75f),
-        secondary = secondary,
-        onSecondary = Color.White,
-        secondaryContainer = secondarySource.tone(0.25f, 0.50f, 0.90f),
-        onSecondaryContainer = secondarySource.tone(0.30f, 0.60f, 0.15f),
-        tertiary = tertiary,
-        onTertiary = Color.White,
-        tertiaryContainer = tertiarySource.tone(0.25f, 0.50f, 0.90f),
-        onTertiaryContainer = tertiarySource.tone(0.30f, 0.60f, 0.15f),
-        background = base.tone(0.04f, 0.08f, 0.985f),
-        onBackground = base.tone(0.04f, 0.08f, 0.10f),
-        surface = base.tone(0.06f, 0.12f, 0.965f),
-        onSurface = base.tone(0.04f, 0.08f, 0.12f),
-        surfaceVariant = base.tone(0.08f, 0.16f, 0.91f),
-        onSurfaceVariant = base.tone(0.06f, 0.12f, 0.30f),
-        surfaceTint = primary,
-        inverseSurface = base.tone(0.04f, 0.08f, 0.15f),
-        inverseOnSurface = base.tone(0.04f, 0.08f, 0.95f),
-        error = Color(0xFFBA1A1A),
-        onError = Color.White,
-        errorContainer = Color(0xFFFFDAD6),
-        onErrorContainer = Color(0xFF410002),
-        outline = base.tone(0.08f, 0.16f, 0.55f),
-        outlineVariant = base.tone(0.06f, 0.14f, 0.82f),
-        scrim = Color.Black,
-        surfaceBright = Color.White,
-        surfaceDim = base.tone(0.06f, 0.10f, 0.93f),
-        surfaceContainer = base.tone(0.06f, 0.12f, 0.95f),
-        surfaceContainerHigh = base.tone(0.07f, 0.14f, 0.92f),
-        surfaceContainerHighest = base.tone(0.08f, 0.16f, 0.89f),
-        surfaceContainerLow = base.tone(0.05f, 0.10f, 0.97f),
-        surfaceContainerLowest = Color.White,
     )
 }
 

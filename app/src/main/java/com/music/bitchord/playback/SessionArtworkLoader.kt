@@ -15,6 +15,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.music.bitchord.data.model.NOTIFICATION_ART_PX
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.image.DefaultCoverArt
+import com.music.bitchord.ui.components.isAlbumArtUri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.guava.future
@@ -28,6 +29,8 @@ import java.io.IOException
  * bypassing network loaders and Coil for local music covers.
  */
 internal fun decodeLocalBitmap(pathOrUri: String, maxDim: Int = NOTIFICATION_ART_PX): Bitmap? {
+    // Folder-grouped albumart is never a track's cover.
+    if (isAlbumArtUri(pathOrUri)) return null
     return runCatching {
         val path = if (pathOrUri.startsWith("file://")) {
             Uri.parse(pathOrUri).path ?: pathOrUri.removePrefix("file://")
@@ -119,6 +122,11 @@ internal class SessionArtworkLoader(
         }
 
     override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> = scope.future(Dispatchers.IO) {
+        // Folder-grouped albumart never reaches a system surface as this
+        // track's cover; the default sleeve stands in for display only.
+        if (isAlbumArtUri(uri.toString())) {
+            return@future DefaultCoverArt.bitmap(context, NOTIFICATION_ART_PX)
+        }
         val uriStr = uri.toString()
         if (uri.scheme == "file" || uri.scheme == null || uriStr.startsWith("file://") || uriStr.startsWith("/")) {
             val path = uri.path ?: uriStr.removePrefix("file://")
@@ -190,6 +198,9 @@ internal class SessionArtworkLoader(
  */
 internal suspend fun sessionArtworkBytes(context: Context, uri: Uri): ByteArray? =
     withContext(Dispatchers.IO) {
+        // Never encode folder-grouped albumart as artworkData: those bytes
+        // would be persisted downstream as the track's own cover.
+        if (isAlbumArtUri(uri.toString())) return@withContext null
         val uriStr = uri.toString()
         if (uri.scheme == "file" || uri.scheme == null || uriStr.startsWith("file://") || uriStr.startsWith("/")) {
             val path = uri.path ?: uriStr.removePrefix("file://")
@@ -265,6 +276,7 @@ internal suspend fun defaultSessionArtworkBytes(context: Context): ByteArray? =
  */
 internal suspend fun sessionArtworkBitmap(context: Context, uri: Uri, px: Int): Bitmap? =
     withContext(Dispatchers.IO) {
+        if (isAlbumArtUri(uri.toString())) return@withContext null
         val request = ImageRequest.Builder(context)
             .data(uri)
             .size(px)
