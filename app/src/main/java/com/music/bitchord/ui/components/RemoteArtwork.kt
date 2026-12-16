@@ -11,7 +11,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.SongEditStore
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.ROW_ART_PX
+import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.remote.RemoteArtworkStore
+import com.music.bitchord.download.MediaTagger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -64,10 +67,19 @@ fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String
     }
 
     val thumbnail = song?.thumbnailUrl?.takeIf { it.isNotBlank() && !isAlbumArtUri(it) }
+    // Saved per-track sidecar (`download-artwork/<trackId>` or the
+    // thumbnail-hash file) — first priority for every track list, so a
+    // downloaded Opus/WebM row draws its saved cover even when its
+    // metadata kept only a remote URL and embedded extraction fails.
+    val sidecar = remember(identity) {
+        song?.let { MediaTagger.sidecarFor(context, it.thumbnailUrl, it.videoId) }
+    }
     val remoteFallback = thumbnail?.takeIf {
         it.startsWith("http://") || it.startsWith("https://")
-    }
-    val initialArt = if (isLocal) {
+    }?.artworkAt(ROW_ART_PX)
+    val initialArt = if (sidecar != null) {
+        sidecar
+    } else if (isLocal) {
         chooseInitialLocalArtwork(
             custom = null,
             thumbnailUrl = thumbnail,
@@ -75,7 +87,7 @@ fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String
             localKey = localKey,
         )
     } else {
-        thumbnail
+        thumbnail?.artworkAt(ROW_ART_PX) ?: thumbnail
     }
 
     var resolved by remember(identity) { mutableStateOf(initialArt) }
@@ -83,6 +95,10 @@ fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String
     LaunchedEffect(identity, custom) {
         if (custom != null) {
             if (resolved != custom) resolved = custom
+            return@LaunchedEffect
+        }
+        if (sidecar != null) {
+            if (resolved != sidecar) resolved = sidecar
             return@LaunchedEffect
         }
         if (isLocal && localKey != null) {

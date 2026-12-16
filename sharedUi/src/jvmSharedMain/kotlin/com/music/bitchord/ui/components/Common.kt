@@ -632,7 +632,15 @@ private fun SongRowContent(
             Box(Modifier.size(52.dp)) {
                 val remoteArt = com.music.bitchord.ui.player.rememberRemoteArtworkUrl(song)
                 val localUri = song.localUri ?: song.localPath
-                val isLocal = isLocalArtUrl(remoteArt) || !localUri.isNullOrBlank()
+                // Priority is sidecar -> embedded -> high-res remote. When
+                // the resolver lands on the remote/cached thumbnail, draw
+                // it with Coil (upgraded below) even for a local track —
+                // handing an https URL to the local extractor is what
+                // turned that fallback into a placeholder.
+                val isRemoteArt = remoteArt?.startsWith("http://") == true ||
+                    remoteArt?.startsWith("https://") == true
+                val isLocal = !isRemoteArt &&
+                    (isLocalArtUrl(remoteArt) || !localUri.isNullOrBlank())
                 val isBrokenOrBlank = (remoteArt.isNullOrBlank() && localUri.isNullOrBlank()) || (!isLocal && FailedArtworkCache.isFailed(remoteArt))
                 if (isBrokenOrBlank) {
                     DefaultCoverTile(
@@ -672,7 +680,7 @@ private fun SongRowContent(
                     val imageRequest = remember(remoteArt) {
                         coil3.request.ImageRequest.Builder(context)
                             .data(remoteArt.artworkAt(ROW_ART_PX))
-                            .size(256, 256)
+                            .size(ROW_ART_PX, ROW_ART_PX)
                             .crossfade(false)
                             .build()
                     }

@@ -4,6 +4,8 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.download.DownloadProgress
 import com.music.bitchord.download.DownloadSession
 import com.music.bitchord.download.DownloadTarget
+import com.music.bitchord.download.DownloadReconciliation
+import com.music.bitchord.download.DownloadStore
 import com.music.bitchord.download.Downloads
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -337,5 +339,66 @@ class DownloadSessionTest {
         assertNull(Downloads.recordIdOf("VLPL1"))
         // A prefix with nothing behind it names no record.
         assertNull(Downloads.recordIdOf(Downloads.PLAYLIST_PREFIX))
+    }
+
+    // ---- Auto playlists and batch selections create no card ----------------
+
+    @Test
+    fun `Liked Music auto playlist downloads record no collection card`() {
+        val liked = DownloadTarget(
+            id = "VLLM",
+            title = "Liked Music",
+            subtitle = "Auto playlist",
+            playlist = true,
+        )
+        Downloads.rememberCollection(liked, listOf(onDisk("a"), onDisk("b")))
+
+        assertTrue(Downloads.collections.value.isEmpty())
+        assertTrue(Downloads.savedReleases(onDiskMap("a", "b")).isEmpty())
+        assertTrue(
+            Downloads.collectionsAmong(listOf(onDisk("a"), onDisk("b"))).isEmpty(),
+        )
+        assertFalse(Downloads.shouldRecordCollection(liked))
+    }
+
+    @Test
+    fun `auto playlist ids are recognised and genuine releases are not`() {
+        assertTrue(Downloads.isAutoPlaylistCollection("LM", "Liked Music", ""))
+        assertTrue(Downloads.isAutoPlaylistCollection("VLLM", "Liked Music", "Auto playlist"))
+        assertTrue(Downloads.isAutoPlaylistCollection("VLRD123", "Mix", ""))
+        assertTrue(Downloads.isAutoPlaylistCollection("VLSE", "Episodes", ""))
+        assertTrue(Downloads.isAutoPlaylistCollection("VLPL9", "Whatever", "Auto playlist"))
+        // A user playlist that happens to be called Liked Music, and albums.
+        assertFalse(Downloads.isAutoPlaylistCollection("VLPL123", "Liked Music", "Ujjal"))
+        assertFalse(Downloads.isAutoPlaylistCollection("MPREb1", "Motion", "Calvin Harris"))
+        assertFalse(Downloads.isAutoPlaylistCollection("OLAK5uy_x", "Album", "Artist"))
+    }
+
+    @Test
+    fun `batch-selected tracks from a playlist create no playlist entry`() {
+        val selection = DownloadTarget(
+            id = "VLPL123",
+            title = "Late night drive",
+            playlist = true,
+            recordCollection = false,
+        )
+        Downloads.rememberCollection(selection, listOf(onDisk("a"), onDisk("b")))
+
+        assertFalse(Downloads.shouldRecordCollection(selection))
+        assertTrue(Downloads.collections.value.isEmpty())
+        assertTrue(Downloads.savedReleases(onDiskMap("a", "b")).isEmpty())
+    }
+
+    @Test
+    fun `downloads save flatly into the single Music UMtify folder`() {
+        assertEquals("Music/UMtify", DownloadStore.RELATIVE_PATH)
+        assertTrue(DownloadReconciliation.isCanonicalRelativePath("Music/UMtify"))
+        // No playlist/album subfolder is canonical.
+        assertFalse(
+            DownloadReconciliation.isCanonicalRelativePath("Music/UMtify/Liked Music"),
+        )
+        assertFalse(
+            DownloadReconciliation.isCanonicalRelativePath("Music/UMtify/Late night drive"),
+        )
     }
 }

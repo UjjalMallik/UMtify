@@ -71,6 +71,7 @@ import com.music.bitchord.data.model.MostPlayedSong
 import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.playingRowMatcher
 import com.music.bitchord.data.model.UiState
 import com.music.bitchord.data.settings.LibrarySort
 import com.music.bitchord.ui.AppUi
@@ -82,6 +83,7 @@ import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.PullToRefresh
 import com.music.bitchord.ui.components.SHELF_CARD_WIDTH
 import com.music.bitchord.ui.components.libraryGrid
+import com.music.bitchord.ui.components.SongRow
 import com.music.bitchord.ui.components.librarySkeleton
 import coil3.compose.AsyncImage
 
@@ -153,6 +155,20 @@ fun LibraryScreen(
      * compiling; the app passes its offline state here.
      */
     isOffline: Boolean = false,
+    /**
+     * Every offline-available song — Downloads, Local Music and Cached
+     * songs, deduped by file — drawn as playable rows on the offline
+     * Library, read off disk with no network dependency. Empty online.
+     */
+    offlineSongs: List<Song> = emptyList(),
+    /** True while the offline snapshot is still being read off disk. */
+    offlineSongsLoading: Boolean = false,
+    /** Heading over [offlineSongs], localised by the app. */
+    offlineSongsLabel: String = "",
+    currentSong: Song? = null,
+    isPlaying: Boolean = false,
+    onPlayOfflineSongs: (List<Song>, Int) -> Unit = { _, _ -> },
+    onOfflineSongMenu: ((Song) -> Unit)? = null,
 ) {
     val pinnedPlaylists by AppUi.host.pinnedPlaylists.collectAsStateWithLifecycle()
     var showingMostPlayed by rememberSaveable { mutableStateOf(false) }
@@ -204,7 +220,43 @@ fun LibraryScreen(
                     )
                 }
             }
-            if (links.isEmpty() && deviceItems.isEmpty()) {
+            // All offline-available songs, directly playable here — the
+            // Library tab offline is not just a set of folder doors.
+            if (offlineSongs.isNotEmpty()) {
+                item(key = "offline_songs_header", contentType = "header") {
+                    Text(
+                        text = if (offlineSongsLabel.isBlank()) {
+                            stringResource(Res.string.on_device)
+                        } else {
+                            offlineSongsLabel
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
+                    )
+                }
+                val isCurrent = playingRowMatcher(offlineSongs, currentSong)
+                itemsIndexed(
+                    items = offlineSongs,
+                    key = { index, song ->
+                        "offline-song-" +
+                            (song.localUri ?: song.localPath ?: song.videoId) + "-$index"
+                    },
+                    contentType = { _, _ -> "offline_song_row" },
+                ) { index, song ->
+                    SongRow(
+                        song = song,
+                        onClick = { onPlayOfflineSongs(offlineSongs, index) },
+                        onLongPress = onOfflineSongMenu?.let { menu -> { menu(song) } },
+                        onMore = onOfflineSongMenu?.let { menu -> { menu(song) } },
+                        isCurrent = isCurrent(song),
+                        isPlaying = isCurrent(song) && isPlaying,
+                    )
+                }
+            } else if (offlineSongsLoading) {
+                librarySkeleton()
+            } else if (links.isEmpty() && deviceItems.isEmpty()) {
                 item(key = "offline_empty", contentType = "message") {
                     MessageState(stringResource(Res.string.on_device))
                 }

@@ -31,7 +31,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bolt
@@ -63,7 +62,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -86,7 +84,10 @@ import com.music.bitchord.ui.OfflineHome
 import com.music.bitchord.ui.OfflineHomeDerivation
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.components.LocalArtworkImage
 import com.music.bitchord.ui.components.SongRow
+import com.music.bitchord.ui.components.isLocalArtUrl
+import com.music.bitchord.ui.components.rememberRemoteArtworkUrl
 import com.music.bitchord.ui.components.liquidGlassCard
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
@@ -102,7 +103,9 @@ private enum class OfflineSegment { ALL_SONGS, ALBUMS, DOWNLOADS, LOCAL_FOLDERS 
  *
  * A single quick-access row (Liked collage, Downloads, Local, Cached — each
  * once), then a segmented [All Songs | Albums | Downloads | Local Folders]
- * browser with in-place search over everything on the device. It never asks
+ * browser. There is deliberately no search bar on this screen — the bottom
+ * navigation's Search button opens the offline search input directly. It
+ * never asks
  * for the network; every list is read off disk by
  * [com.music.bitchord.ui.MainViewModel.loadOfflineHome].
  */
@@ -124,7 +127,6 @@ fun OfflineHomeScreen(
     onShuffleAll: (songs: List<Song>, source: String) -> Unit,
     currentSong: Song?,
     isPlaying: Boolean,
-    onSearchClick: (() -> Unit)? = null,
     /** Row ⋮ / long-press menu. Null hides the affordance until wired. */
     onSongMenu: ((Song) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -141,7 +143,6 @@ fun OfflineHomeScreen(
     var segmentName by rememberSaveable { mutableStateOf(OfflineSegment.ALL_SONGS.name) }
     val segment = OfflineSegment.entries.firstOrNull { it.name == segmentName }
         ?: OfflineSegment.ALL_SONGS
-    var query by rememberSaveable { mutableStateOf("") }
 
     val offlineHomeBg = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)
     LazyColumn(
@@ -151,7 +152,7 @@ fun OfflineHomeScreen(
             .background(offlineHomeBg),
         contentPadding = contentPadding,
     ) {
-        item(key = "offline-title", contentType = "header") { OfflineTitle(title, onSearchClick) }
+        item(key = "offline-title", contentType = "header") { OfflineTitle(title) }
         item(key = "offline-network-chip") {
             OfflineChip(
                 networkAvailable = networkAvailable,
@@ -217,16 +218,6 @@ fun OfflineHomeScreen(
             }
         }
 
-        item(key = "offline-search", contentType = "search") {
-            OfflineSearchField(
-                query = query,
-                onQueryChange = { query = it },
-                modifier = Modifier
-                    .padding(horizontal = PAGE_GUTTER)
-                    .padding(bottom = 12.dp),
-            )
-        }
-
         item(key = "offline-segments", contentType = "segments") {
             OfflineSegmentedControl(
                 segment = segment,
@@ -248,7 +239,7 @@ fun OfflineHomeScreen(
             OfflineSegment.DOWNLOADS -> snapshot.downloads
             else -> emptyList()
         }
-        val filteredSongs = OfflineHomeDerivation.filterSongs(segmentSongs, query)
+        val filteredSongs = segmentSongs
         val sourceLabel = if (segment == OfflineSegment.DOWNLOADS) downloadsLabel else allSongsLabel
 
         if (segment == OfflineSegment.ALL_SONGS || segment == OfflineSegment.DOWNLOADS) {
@@ -278,7 +269,7 @@ fun OfflineHomeScreen(
             }
             if (filteredSongs.isEmpty()) {
                 item(key = "offline-no-results") {
-                    MessageState(stringResource(R.string.search_offline_no_results, query.trim()))
+                    MessageState(nothingLabel)
                 }
             } else {
                 val isCurrent = playingRowMatcher(filteredSongs, currentSong)
@@ -302,21 +293,10 @@ fun OfflineHomeScreen(
         }
 
         if (segment == OfflineSegment.ALBUMS) {
-            val term = query.trim()
-            val albums = if (term.isEmpty()) {
-                snapshot.albums
-            } else {
-                snapshot.albums.filter {
-                    it.title.contains(term, ignoreCase = true) ||
-                        it.subtitle.contains(term, ignoreCase = true)
-                }
-            }
+            val albums = snapshot.albums
             if (albums.isEmpty()) {
                 item(key = "offline-albums-empty") {
-                    MessageState(
-                        if (term.isEmpty()) nothingLabel
-                        else stringResource(R.string.search_offline_no_results, term),
-                    )
+                    MessageState(nothingLabel)
                 }
             } else {
                 items(
@@ -345,21 +325,10 @@ fun OfflineHomeScreen(
         }
 
         if (segment == OfflineSegment.LOCAL_FOLDERS) {
-            val term = query.trim()
-            val folders = if (term.isEmpty()) {
-                snapshot.folders
-            } else {
-                snapshot.folders.filter {
-                    it.name.contains(term, ignoreCase = true) ||
-                        it.path.contains(term, ignoreCase = true)
-                }
-            }
+            val folders = snapshot.folders
             if (folders.isEmpty()) {
                 item(key = "offline-folders-empty") {
-                    MessageState(
-                        if (term.isEmpty()) nothingLabel
-                        else stringResource(R.string.search_offline_no_results, term),
-                    )
+                    MessageState(nothingLabel)
                 }
             } else {
                 items(
@@ -400,53 +369,6 @@ fun OfflineHomeScreen(
         }
 
         item(key = "offline-bottom-spacer") { Spacer(Modifier.height(24.dp)) }
-    }
-}
-
-/** In-place search over the hub, glass pill like the header's. */
-@Composable
-private fun OfflineSearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(44.dp)
-            .liquidGlassCard(shape = RoundedCornerShape(percent = 50), isLight = isLight)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Search,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(10.dp))
-        Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.offline_search_hint),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
 }
 
@@ -731,7 +653,17 @@ private fun AlbumCard(
             contentAlignment = Alignment.Center,
         ) {
             val art = group.thumbnailUrl.artworkAt(CARD_ART_PX)
-            if (!art.isNullOrBlank()) {
+            if (!art.isNullOrBlank() && isLocalArtUrl(art)) {
+                // Saved sidecar / embedded extraction, not a Coil URL.
+                LocalArtworkImage(
+                    url = art,
+                    localUri = group.songs.firstOrNull()?.localUri,
+                    title = group.title,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (!art.isNullOrBlank()) {
                 AsyncImage(
                     model = art,
                     contentDescription = null,
@@ -846,14 +778,25 @@ private fun FolderCard(
 
 @Composable
 private fun MosaicTile(song: Song, modifier: Modifier = Modifier) {
-    val art = song.thumbnailUrl ?: song.artworkAt(CARD_ART_PX)
+    // Same resolver as track rows: sidecar -> embedded -> high-res remote.
+    val art = rememberRemoteArtworkUrl(song)?.artworkAt(CARD_ART_PX)
     Box(
         modifier = modifier
             .fillMaxHeight()
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        if (!art.isNullOrBlank()) {
+        if (!art.isNullOrBlank() && isLocalArtUrl(art)) {
+            LocalArtworkImage(
+                url = art,
+                localUri = song.localUri ?: song.localPath,
+                title = song.title,
+                artist = song.artist,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (!art.isNullOrBlank()) {
             AsyncImage(
                 model = art,
                 contentDescription = null,
@@ -872,71 +815,23 @@ private fun MosaicTile(song: Song, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun OfflineTitle(title: String, onSearchClick: (() -> Unit)? = null) {
+private fun OfflineTitle(title: String) {
     val style = MaterialTheme.typography.displayLarge
-    val pillShape = RoundedCornerShape(percent = 50)
     Column(Modifier.padding(horizontal = PAGE_GUTTER).padding(top = 2.dp, bottom = 8.dp)) {
-        Row(
+        // Wordmark only — no search pill beside it. Offline search lives
+        // behind the bottom navigation's Search button, which opens the
+        // search input directly.
+        val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+        Image(
+            painter = painterResource(R.drawable.ic_umtify_wordmark),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(if (isLight) Color(0xFF121212) else Color.White),
+            contentScale = ContentScale.FillHeight,
             modifier = Modifier
                 .padding(bottom = 14.dp)
-                .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-            Image(
-                painter = painterResource(R.drawable.ic_umtify_wordmark),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(if (isLight) Color(0xFF121212) else Color.White),
-                contentScale = ContentScale.FillHeight,
-                modifier = Modifier
-                    .height(36.dp)
-                    .aspectRatio(WORDMARK_ASPECT),
-            )
-            if (onSearchClick != null) {
-                Spacer(Modifier.width(12.dp))
-                val searchBorder = remember(isLight) {
-                    if (isLight) {
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.Black.copy(alpha = 0.18f),
-                                Color.Black.copy(alpha = 0.10f),
-                            ),
-                        )
-                    } else {
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.45f),
-                                Color.White.copy(alpha = 0.12f),
-                            ),
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(36.dp)
-                        .liquidGlassCard(shape = pillShape, isLight = isLight)
-                        .clickable(onClick = onSearchClick)
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = if (isLight) Color(0xFF1E1E1E) else Color.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.offline_search_hint),
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = if (isLight) Color(0xFF1E1E1E) else Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
+                .height(36.dp)
+                .aspectRatio(WORDMARK_ASPECT),
+        )
         Text(text = title, style = style, color = MaterialTheme.colorScheme.onBackground)
     }
 }

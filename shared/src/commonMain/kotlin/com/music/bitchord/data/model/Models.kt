@@ -320,11 +320,21 @@ fun String?.artworkAt(px: Int): String? {
     val lower = lowercase()
     if (lower.contains("/audio/albumart/") || lower.endsWith("/audio/albumart")) return null
     if (this.startsWith("file://") || this.startsWith("local_art://") || this.startsWith("content://") || this.startsWith("/")) return this
-    val source = if (px >= 1080) {
-        replace("hqdefault", "maxresdefault")
+    // YouTube video thumbnails: never leave a row/card on the tiny
+    // default/mqdefault renditions. At card size and up ask for the
+    // high-resolution endpoint; below that hqdefault (480x360) is the
+    // safe upgrade, since maxresdefault does not exist for every video.
+    val source = when {
+        px >= 1080 -> replace("hqdefault", "maxresdefault")
+            .replace("mqdefault", "maxresdefault")
+            .replace("sddefault", "maxresdefault")
             .replace("/default.jpg", "/maxresdefault.jpg")
-    } else {
-        this
+        // Row/card size: hqdefault (480x360) is crisp and always exists,
+        // where maxresdefault 404s for videos without a high-res upload —
+        // and a failed row load is cached as a placeholder.
+        px >= 256 -> replace("mqdefault", "hqdefault")
+            .replace("/default.jpg", "/hqdefault.jpg")
+        else -> this
     }
     val sized = source.replace(SIZE_HINT, "w$px-h$px")
     return if (isGoogleImageHost(source)) {
@@ -349,14 +359,15 @@ private val SIZE_HINT = Regex("""w\d+-h\d+""")
 private val PARAM_SIZE_HINT = Regex("""=s\d+""")
 
 /**
- * Artwork for a list row — 52dp at most, so about 140px on a 3x screen.
- * Rounded up, and one value for every row in the app rather than one per
- * row height, so they share a cache entry instead of each fetching its own.
+ * Artwork for a list row. 544px — YouTube's own high-resolution square —
+ * so a `w60-h60`/`w120-h120` thumbnail hint is always upgraded to a crisp
+ * `w544-h544` instead of being stretched over the row, and every row in
+ * the app shares the one cache entry.
  */
-const val ROW_ART_PX = 256
+const val ROW_ART_PX = 544
 
-/** Artwork for a shelf card: 166dp wide, so a little under 450px at 3x. */
-const val CARD_ART_PX = 480
+/** Artwork for a shelf card, at the same high-resolution square as rows. */
+const val CARD_ART_PX = 544
 
 /** Artwork for a page header, drawn near enough full width. */
 const val HEADER_ART_PX = 720

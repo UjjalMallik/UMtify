@@ -183,12 +183,26 @@ object Downloads {
 
         _saved.value = cleanedSaved
         _savedMetadata.value = cleanedMeta
-        _collections.value = rawCollections
+        // Auto playlists (Liked Music and friends) never become a downloaded
+        // collection card — purge any record an earlier build wrote, so the
+        // "Liked Music (Auto playlist)" card leaves Library's On Device
+        // shelf and the Offline Albums segment for good. The tracks
+        // themselves stay flat in Music/UMtify, untouched.
+        val cleanedCollections = rawCollections.filterValues { record ->
+            !isAutoPlaylistCollection(record.id, record.title, record.subtitle)
+        }
+        _collections.value = cleanedCollections
 
-        if (cleanedMeta.size != rawMeta.size || cleanedSaved.size != rawSaved.size) {
+        if (cleanedMeta.size != rawMeta.size || cleanedSaved.size != rawSaved.size ||
+            cleanedCollections.size != rawCollections.size
+        ) {
             prefs.edit()
                 .putString(KEY_SAVED, json.encodeToString(serializer, cleanedSaved))
                 .putString(KEY_SAVED_METADATA, json.encodeToString(metadataSerializer, cleanedMeta))
+                .putString(
+                    KEY_SAVED_COLLECTIONS,
+                    json.encodeToString(collectionSerializer, cleanedCollections),
+                )
                 .apply()
         }
 
@@ -480,8 +494,39 @@ object Downloads {
      * tracks is actually on disk is answered where it is read — see
      * [collectionsAmong].
      */
+    /**
+     * True for a YouTube auto playlist — Liked Music (`LM`/`VLLM`) and the
+     * generated mixes (`SE…`, `RD…`, with or without the `VL` browse
+     * prefix) — or anything YouTube bills as an "Auto playlist".
+     *
+     * Such a list is not a release the listener chose to keep whole, so
+     * downloading tracks from it must not create a playlist/album card:
+     * the tracks save flatly into `Music/UMtify` like every other download,
+     * with no auto-playlist entry grouping them. Matched on id/subtitle,
+     * never title alone — a genuine user playlist may be called
+     * "Liked Music", and real playlists (`VLPL…`) and albums (`MPRE…`)
+     * keep grouping exactly as before.
+     */
+    fun isAutoPlaylistCollection(id: String, title: String, subtitle: String): Boolean {
+        if (subtitle.trim().equals("Auto playlist", ignoreCase = true)) return true
+        val bare = id.trim().uppercase(Locale.ROOT).removePrefix("VL")
+        return bare == "LM" || bare.startsWith("SE") && bare.length <= 4 ||
+            bare.startsWith("RD")
+    }
+
+    /**
+     * Whether [target] should be recorded as a downloaded collection at
+     * all: whole releases yes, auto playlists never, and a batch
+     * *selection* from a playlist no — picking some tracks out of a list
+     * is not downloading the list, so no playlist entry is created for it.
+     */
+    fun shouldRecordCollection(target: DownloadTarget): Boolean =
+        target.recordCollection &&
+            !isAutoPlaylistCollection(target.id, target.title, target.subtitle)
+
     fun rememberCollection(target: DownloadTarget, songs: List<Song>) {
         if (songs.isEmpty()) return
+        if (!shouldRecordCollection(target)) return
         val ids = songs.map { it.videoId }.distinct()
         recordCollections { current ->
             val existing = current[target.id]
@@ -588,6 +633,9 @@ object Downloads {
     fun savedReleases(onDisk: Map<String, String> = _saved.value): List<SavedCollection> {
         if (_collections.value.isEmpty()) return emptyList()
         return _collections.value.values
+            .filter { record ->
+                !isAutoPlaylistCollection(record.id, record.title, record.subtitle)
+            }
             .filter { record -> record.videoIds.any { it in onDisk } }
             .sortedBy { it.title.lowercase(Locale.ROOT) }
     }
@@ -614,6 +662,9 @@ object Downloads {
         val byUri = songs.mapNotNull { song -> song.localUri?.let { it to song } }.toMap()
         val uris = _saved.value
         return _collections.value.values
+            .filter { record ->
+                !isAutoPlaylistCollection(record.id, record.title, record.subtitle)
+            }
             .mapNotNull { record ->
                 val tracks = record.videoIds
                     .mapNotNull { id -> byId[id] ?: uris[id]?.let(byUri::get) }
@@ -695,11 +746,19 @@ object Downloads {
         // is both, and an album page's rows are neither.
         val album = fetched.albumName?.takeIf { it.isNotBlank() }
             ?: asked.albumName?.takeIf { it.isNotBlank() }
+        // Never downgrade a saved per-track sidecar to a remote URL:
+        // adoption (already-on-disk) reaches here with no artwork of its
+        // own, and overwriting the sidecar URI is what orphaned covers
+        // that were sitting in download-artwork/ all along.
+        val existingSidecar = ids.firstNotNullOfOrNull { id ->
+            _savedMetadata.value[id]?.thumbnailUrl?.takeIf(::isLocalArtwork)
+        }
         val metaAsked = SavedSongMetadata(
             videoId = asked.videoId,
             title = asked.title,
             artist = asked.artist,
-            thumbnailUrl = savedArtwork ?: artworkUri ?: asked.thumbnailUrl,
+            thumbnailUrl = savedArtwork ?: artworkUri ?: existingSidecar
+                ?: asked.thumbnailUrl,
             durationText = asked.durationText,
             albumName = album,
             uri = uri.toString(),
@@ -710,7 +769,8 @@ object Downloads {
             videoId = fetched.videoId,
             title = fetched.title,
             artist = fetched.artist,
-            thumbnailUrl = savedArtwork ?: artworkUri ?: fetched.thumbnailUrl,
+            thumbnailUrl = savedArtwork ?: artworkUri ?: existingSidecar
+                ?: fetched.thumbnailUrl,
             durationText = fetched.durationText,
             albumName = album,
             uri = uri.toString(),
@@ -1261,7 +1321,12 @@ object Downloads {
                     videoId = meta.videoId,
                     title = meta.title,
                     artist = meta.artist,
-                    thumbnailUrl = meta.thumbnailUrl,
+                    // Sidecar first: repair rows whose metadata kept only
+                    // the remote URL (or nothing) while the cover sits in
+                    // download-artwork/ — see MediaTagger.sidecarFor.
+                    thumbnailUrl = meta.thumbnailUrl?.takeIf(::isLocalArtwork)
+                        ?: MediaTagger.sidecarFor(context, meta.thumbnailUrl, meta.videoId)
+                        ?: meta.thumbnailUrl,
                     durationText = meta.durationText,
                     albumName = meta.albumName,
                     localUri = meta.uri,
@@ -1334,7 +1399,9 @@ object Downloads {
                     videoId = videoId,
                     title = meta.title,
                     artist = meta.artist,
-                    thumbnailUrl = meta.thumbnailUrl,
+                    thumbnailUrl = meta.thumbnailUrl?.takeIf(::isLocalArtwork)
+                        ?: MediaTagger.sidecarFor(context, meta.thumbnailUrl, videoId)
+                        ?: meta.thumbnailUrl,
                     durationText = meta.durationText,
                     albumName = meta.albumName,
                     localUri = uriString,
@@ -1752,6 +1819,14 @@ object Downloads {
                 // sidecars for exactly the same lyrics and full-resolution cover.
                 if (route.taggable && MediaTagger.carriesTags(route.extension)) {
                     lyrics = async { LyricsTag.forTrack(track) }
+                }
+                // Artwork is fetched for every route, taggable or not: an
+                // Opus/MP3 download cannot carry the cover in a container
+                // Android reliably reads back, so the per-track sidecar
+                // persisted below is the only cover its row will ever
+                // have offline. Gating this on carriesTags is what left
+                // downloaded Opus tracks with a generic note.
+                if (!track.thumbnailUrl.isNullOrBlank()) {
                     artwork = async { MediaTagger.artworkFor(context, track) }
                 }
 
@@ -1805,7 +1880,7 @@ object Downloads {
                     Log.w(TAG, "post-download tagging failed for $name (keeping audio): ${err.message}")
                 }
                 val artworkUri = runCatching {
-                    MediaTagger.persistArtwork(context, track.thumbnailUrl, cover)
+                    MediaTagger.persistArtwork(context, track.thumbnailUrl, cover, track.videoId)
                 }.getOrNull()
                 val savedUri = destination.commit()
                 pending = null
@@ -2517,6 +2592,13 @@ data class DownloadTarget(
     val thumbnailUrl: String? = null,
     /** Playlists and albums are grouped alike but not billed alike. */
     val playlist: Boolean = false,
+    /**
+     * Whether this ask should be recorded as a downloaded collection.
+     * False for a batch selection picked out of a playlist: those tracks
+     * save flatly into `Music/UMtify` with no playlist/album entry, while
+     * the target still carries the cover used to stamp rows that lack one.
+     */
+    val recordCollection: Boolean = true,
 )
 
 /**

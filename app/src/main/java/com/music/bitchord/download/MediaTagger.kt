@@ -133,8 +133,18 @@ object MediaTagger {
      * draw a downloaded Opus track. The same sidecar also gives downloaded
      * album and playlist records an image that remains available offline.
      */
-    internal fun persistArtwork(context: Context, sourceUrl: String?, artwork: Artwork?): String? {
-        if (artwork == null || artwork.bytes.isEmpty()) return null
+    internal fun persistArtwork(
+        context: Context,
+        sourceUrl: String?,
+        artwork: Artwork?,
+        trackId: String? = null,
+    ): String? {
+        if (artwork == null || artwork.bytes.isEmpty()) {
+            // Nothing new fetched, but a sidecar saved by an earlier
+            // download of this track is still its cover — hand that back
+            // rather than orphaning it behind a remote URL.
+            return sidecarFor(context, sourceUrl, trackId)
+        }
         return runCatching {
             val folder = File(context.filesDir, "download-artwork")
             val target = artworkFile(context, sourceUrl, artwork)
@@ -156,10 +166,60 @@ object MediaTagger {
                     }
                 }
             }
+            // Also file it under the track's own id
+            // (`download-artwork/<trackId>.jpg`), so a track row can find
+            // its sidecar by identity alone, without knowing which
+            // thumbnail URL variant the download happened to carry.
+            trackSidecarFile(context, trackId)?.let { byTrack ->
+                if (byTrack != target) {
+                    synchronized(artworkFileLock) {
+                        runCatching { target.copyTo(byTrack, overwrite = true) }
+                    }
+                }
+            }
             Uri.fromFile(target).toString()
         }.onFailure {
             Log.w(TAG, "could not save artwork sidecar: ${it.message}")
         }.getOrNull()
+    }
+
+    /** `download-artwork/<trackId>.jpg`, when [trackId] is filename-safe. */
+    internal fun trackSidecarFile(context: Context, trackId: String?): File? {
+        val id = trackId?.trim().orEmpty()
+        if (id.isEmpty() || !id.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
+            return null
+        }
+        return File(File(context.filesDir, "download-artwork"), "$id.jpg")
+    }
+
+    /**
+     * The saved per-track sidecar for a download, if one exists: by track
+     * id first, then by the hash of the thumbnail URL it was saved under
+     * (and its high-resolution variants, since the recorded URL's size
+     * hint may differ from the one at download time). This is the repair
+     * path for rows whose metadata lost the sidecar URI — adoption,
+     * Opus/MP3 routes that never persisted one, older builds.
+     */
+    internal fun sidecarFor(
+        context: Context,
+        sourceUrl: String?,
+        trackId: String? = null,
+    ): String? {
+        trackSidecarFile(context, trackId)
+            ?.takeIf { it.isFile && it.length() > 0 }
+            ?.let { return Uri.fromFile(it).toString() }
+        if (sourceUrl.isNullOrBlank()) return null
+        if (sourceUrl.startsWith("file://") || sourceUrl.startsWith("/")) return null
+        val candidates = listOfNotNull(
+            sourceUrl,
+            sourceUrl.artworkAt(1200),
+            sourceUrl.artworkAt(544),
+        ).distinct()
+        for (candidate in candidates) {
+            val file = artworkFile(context, candidate)
+            if (file.isFile && file.length() > 0) return Uri.fromFile(file).toString()
+        }
+        return null
     }
 
     /** Fetch and persist a collection cover before its remote URL goes stale. */

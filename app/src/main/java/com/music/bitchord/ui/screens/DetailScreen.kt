@@ -1048,7 +1048,7 @@ private fun ReleaseHeader(
                             }
                         }
                     } else if (previewSongs.isNotEmpty()) {
-                        val art = previewSongs.first().thumbnailUrl ?: previewSongs.first().artworkAt(ROW_ART_PX)
+                        val art = previewSongs.first().artworkAt(ROW_ART_PX)
                         if (!art.isNullOrBlank()) {
                             AsyncImage(
                                 model = art,
@@ -1313,7 +1313,7 @@ private fun ReleaseHeader(
 
 @Composable
 private fun MiniMosaicTile(song: Song, modifier: Modifier = Modifier) {
-    val art = song.thumbnailUrl ?: song.artworkAt(ROW_ART_PX)
+    val art = song.artworkAt(ROW_ART_PX)
     Box(
         modifier = modifier
             .fillMaxHeight()

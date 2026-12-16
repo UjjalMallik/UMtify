@@ -134,6 +134,29 @@ fun chooseInitialLocalArtwork(
     return thumb
 }
 
+/**
+ * Whether the persisted "no embedded art" verdict may short-circuit a row
+ * to its placeholder. It may not when a saved per-track sidecar image file
+ * exists or a bitmap is already cached: extraction failing on an
+ * Opus/WebM container says nothing about the sidecar saved beside the
+ * download, and letting the veto win is what left downloaded tracks with
+ * a generic note while their cover sat in `download-artwork/`.
+ */
+fun noArtVetoApplies(
+    isKnownNoArt: Boolean,
+    hasSidecarFile: Boolean,
+    hasCachedBitmap: Boolean,
+): Boolean = isKnownNoArt && !hasSidecarFile && !hasCachedBitmap
+
+/** True when [url] names a local image file (a sidecar/custom cover). */
+fun isLocalImageFileUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val clean = cleanLocalArtPath(url.trim())
+    if (!clean.startsWith("/")) return false
+    return clean.endsWith(".jpg", true) || clean.endsWith(".jpeg", true) ||
+        clean.endsWith(".png", true) || clean.endsWith(".webp", true)
+}
+
 @Composable
 expect fun LocalArtworkImage(
     url: String,

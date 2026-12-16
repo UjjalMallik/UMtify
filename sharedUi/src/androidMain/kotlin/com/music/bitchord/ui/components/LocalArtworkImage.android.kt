@@ -1173,6 +1173,12 @@ actual fun LocalArtworkImage(
     val artworkVersion by LocalArtworkCache.artworkVersionFlow.collectAsState()
     val isFullHd = maxSizePx > 256
 
+    // A saved per-track sidecar image file outranks the persisted
+    // "no embedded art" verdict — see noArtVetoApplies.
+    val hasSidecarFile = remember(fallbackKey) {
+        isLocalImageFileUrl(fallbackKey) &&
+            File(fallbackKey).let { it.isFile && it.length() > 0 }
+    }
     val isKnownNoArt = remember(primaryKey, fallbackKey) {
         LocalArtworkCache.isNoArt(context, primaryKey) ||
             LocalArtworkCache.isNoArt(context, fallbackKey)
@@ -1201,10 +1207,14 @@ actual fun LocalArtworkImage(
         initialValue = when {
             loadedBitmapRef[0] != null -> LocalArtState.Loaded(loadedBitmapRef[0]!!)
             initialCached != null -> LocalArtState.Loaded(initialCached)
-            isKnownNoArt -> LocalArtState.Missing
+            noArtVetoApplies(isKnownNoArt, hasSidecarFile, initialCached != null) ->
+                LocalArtState.Missing
             else -> LocalArtState.Loading
         },
         stableProdKey,
+        // A sidecar arriving for the same file re-runs resolution instead
+        // of leaving the row on its placeholder.
+        fallbackKey,
         maxSizePx,
         needsVersionRefresh,
     ) {
@@ -1213,7 +1223,7 @@ actual fun LocalArtworkImage(
             onLoadingStateChanged?.invoke(false, true)
             return@produceState
         }
-        if (isKnownNoArt && initialCached == null) {
+        if (noArtVetoApplies(isKnownNoArt, hasSidecarFile, initialCached != null)) {
             value = LocalArtState.Missing
             onLoadingStateChanged?.invoke(false, false)
             return@produceState
@@ -1246,7 +1256,14 @@ actual fun LocalArtworkImage(
 
         val loaded = withContext(localImageDispatcher) {
             if (isFullHd) {
-                val hdBitmap = extractFullArtworkOnDemand(context, fallbackKey, localUri ?: primaryKey, maxSizePx, title)
+                // Sidecar first, then embedded extraction.
+                val sidecarBitmap = if (hasSidecarFile) {
+                    decodeSampledBitmap(context, fallbackKey, maxSizePx)
+                } else {
+                    null
+                }
+                val hdBitmap = sidecarBitmap
+                    ?: extractFullArtworkOnDemand(context, fallbackKey, localUri ?: primaryKey, maxSizePx, title)
                 if (hdBitmap != null) {
                     val img = hdBitmap.asImageBitmap()
                     LocalArtworkCache.putFullHd(primaryKey, img)

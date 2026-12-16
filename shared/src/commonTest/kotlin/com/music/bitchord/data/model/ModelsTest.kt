@@ -40,6 +40,24 @@ class ModelsTest {
             "https://example.test/cover=w1200-h1200-l90-rj",
             "https://example.test/cover=w120-h120-l90-rj".artworkAt(1200),
         )
+        // Row/card size: low-res hints upgrade to the 544 square, and
+        // tiny ytimg renditions to hqdefault (maxres may not exist).
+        assertEquals(
+            "https://example.test/w544-h544.jpg",
+            "https://example.test/w60-h60.jpg".artworkAt(544),
+        )
+        assertEquals(
+            "https://example.test/w544-h544.jpg",
+            "https://example.test/w120-h120.jpg".artworkAt(544),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/example/hqdefault.jpg",
+            "https://i.ytimg.com/vi/example/default.jpg".artworkAt(544),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/example/hqdefault.jpg",
+            "https://i.ytimg.com/vi/example/mqdefault.jpg".artworkAt(544),
+        )
         assertEquals("https://example.test/cover.jpg", "https://example.test/cover.jpg".artworkAt(720))
         assertEquals(
             "https://yt3.ggpht.com/ytc/AIdro_x123=s512-c-k-c0x00ffffff-no-rj",

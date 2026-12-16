@@ -8,7 +8,9 @@ import com.music.bitchord.ui.components.chooseInitialLocalArtwork
 import com.music.bitchord.ui.components.isAlbumArtUri
 import com.music.bitchord.ui.components.isUmtifyDownloadPath
 import com.music.bitchord.ui.components.mayPersistArtwork
+import com.music.bitchord.ui.components.isLocalImageFileUrl
 import com.music.bitchord.ui.components.mayUseSystemArtwork
+import com.music.bitchord.ui.components.noArtVetoApplies
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -117,6 +119,63 @@ class PerTrackArtworkTest {
         assertEquals(
             "file:///custom.jpg",
             chooseInitialLocalArtwork("file:///custom.jpg", sidecar, null, "content://media/1"),
+        )
+    }
+
+    @Test
+    fun `saved sidecar outranks the persisted no-art verdict`() {
+        // The Banjaara/Patola/Pagol/Elo Elo case: embedded extraction
+        // failed on Opus/WebM and was persisted, but the sidecar exists.
+        assertFalse(
+            noArtVetoApplies(isKnownNoArt = true, hasSidecarFile = true, hasCachedBitmap = false),
+        )
+        assertFalse(
+            noArtVetoApplies(isKnownNoArt = true, hasSidecarFile = false, hasCachedBitmap = true),
+        )
+        assertTrue(
+            noArtVetoApplies(isKnownNoArt = true, hasSidecarFile = false, hasCachedBitmap = false),
+        )
+        assertFalse(
+            noArtVetoApplies(isKnownNoArt = false, hasSidecarFile = false, hasCachedBitmap = false),
+        )
+    }
+
+    @Test
+    fun `sidecar image files are recognised by track id and hash names`() {
+        assertTrue(isLocalImageFileUrl("file:///data/files/download-artwork/patola123.jpg"))
+        assertTrue(isLocalImageFileUrl("/data/files/download-artwork/abc.png"))
+        assertFalse(isLocalImageFileUrl("https://example.test/cover.jpg"))
+        assertFalse(isLocalImageFileUrl("content://media/external/audio/media/42"))
+        assertFalse(isLocalImageFileUrl("local_art://content://media/external/audio/media/42"))
+        assertFalse(isLocalImageFileUrl(null))
+    }
+
+    @Test
+    fun `low resolution remote thumbnails upgrade to 544`() {
+        assertEquals(
+            "https://example.test/w544-h544.jpg",
+            "https://example.test/w60-h60.jpg".artworkAt(544),
+        )
+        assertEquals(
+            "https://example.test/w544-h544.jpg",
+            "https://example.test/w120-h120.jpg".artworkAt(544),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/example/hqdefault.jpg",
+            "https://i.ytimg.com/vi/example/default.jpg".artworkAt(544),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/example/hqdefault.jpg",
+            "https://i.ytimg.com/vi/example/mqdefault.jpg".artworkAt(544),
+        )
+        // hqdefault already exists for every video; maxres is player-size.
+        assertEquals(
+            "https://i.ytimg.com/vi/example/hqdefault.jpg",
+            "https://i.ytimg.com/vi/example/hqdefault.jpg".artworkAt(544),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/example/maxresdefault.jpg",
+            "https://i.ytimg.com/vi/example/default.jpg".artworkAt(1080),
         )
     }
 }

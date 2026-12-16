@@ -188,6 +188,11 @@ import com.music.bitchord.ui.screens.PartyServerEditor
 import com.music.bitchord.ui.screens.SignatureApiEditor
 import com.music.bitchord.ui.screens.SettingsScreen
 import com.music.bitchord.ui.screens.OfflineHomeScreen
+import com.music.bitchord.ui.TAB_EXPLORE
+import com.music.bitchord.ui.TAB_HOME
+import com.music.bitchord.ui.TAB_LIBRARY
+import com.music.bitchord.ui.TAB_SEARCH
+import com.music.bitchord.ui.resolveTabTap
 import com.music.bitchord.ui.screens.SourceEditorAlert
 import com.music.bitchord.ui.screens.SourcesScreen
 import com.music.bitchord.ui.screens.SpotifyCanvasAuthScreen
@@ -931,11 +936,17 @@ private fun BitChordApp(
         val nowMs = System.currentTimeMillis()
         val isSearchDoubleTap = index == TAB_EXPLORE && (nowMs - lastSearchTabTapMs) <= 300L
         lastSearchTabTapMs = if (index == TAB_EXPLORE) nowMs else 0L
-        val targetTab = if (index == TAB_EXPLORE && (wasOnExplore || isSearchDoubleTap)) {
-            TAB_SEARCH
-        } else {
-            index
-        }
+        // Offline (Offline Mode on, or no connection), the Search button
+        // bypasses Explore completely and lands directly on the active
+        // offline search input; online it opens Explore first, exactly as
+        // before. See resolveTabTap.
+        val targetTab = resolveTabTap(
+            tapped = index,
+            selectedTab = selectedTab,
+            isOffline = AppSettings.isOffline,
+            exploreRetap = wasOnExplore,
+            searchDoubleTap = isSearchDoubleTap,
+        )
 
         viewModel.clearDetail()
         viewModel.closeMoodGenre()
@@ -951,8 +962,9 @@ private fun BitChordApp(
         libraryShowAll = null
         selectedTab = targetTab
 
-        // Re-tap on Explore or double-tap on Search from anywhere opens the active
-        // search screen, resets/focuses the field, and opens the soft keyboard.
+        // Landing on the active search screen — re-tap/double-tap online, or
+        // the Search button at all while offline — resets/focuses the field
+        // (FocusRequester in the top bar) and opens the soft keyboard.
         if (targetTab == TAB_SEARCH) {
             viewModel.onQueryChange("")
             searchFocusRequested = true
@@ -1436,10 +1448,15 @@ private fun BitChordApp(
     val queueLabel = stringResource(R.string.queue)
     val sharedLinkLabel = stringResource(R.string.shared_link)
     val tabs = remember(homeLabel, exploreLabel, libraryLabel, searchLabel) {
+        // Home -> Library -> Search, profile avatar on the far right: the
+        // fourth entry is the dummy slot both bars render as the profile
+        // circle, and Search sits beside it for right-thumb reach. The
+        // indices are TAB_HOME/TAB_LIBRARY/TAB_EXPLORE/TAB_SEARCH — see
+        // TabNavigation.
         listOf(
             BottomTab(homeLabel, BitChordIcons.Home),
-            BottomTab(searchLabel, BitChordIcons.TabSearch),
             BottomTab(libraryLabel, BitChordIcons.TabLibrary),
+            BottomTab(searchLabel, BitChordIcons.TabSearch),
             BottomTab(searchLabel, BitChordIcons.TabSearch),
         )
     }
@@ -2200,7 +2217,9 @@ private fun BitChordApp(
                 songs.forEach {
                     Downloads.enqueue(context, it, from?.title, formatOption = options[it.videoId])
                 }
-                if (from != null) Downloads.markRequested(from.id, songs.map { it.videoId })
+                if (from != null && Downloads.shouldRecordCollection(from)) {
+                    Downloads.markRequested(from.id, songs.map { it.videoId })
+                }
             }
             // The one case where refusing is fatal: below API 29 there is no
             // other way to reach the Music folder.
@@ -2584,7 +2603,7 @@ private fun BitChordApp(
         // that release, and the point of the record is to group them. Skipped
         // only when the whole batch was refused, since then there will be
         // nothing on disk for it to group.
-        if (from != null && !blocked) {
+        if (from != null && !blocked && Downloads.shouldRecordCollection(from)) {
             Downloads.rememberCollection(from, requested)
             // A collection cover is not part of any audio file. Cache the
             // header image separately so its Downloads card still has artwork
@@ -3701,6 +3720,11 @@ private fun BitChordApp(
                                             subtitle = page.subtitle.orEmpty(),
                                             thumbnailUrl = page.thumbnailUrl,
                                             playlist = true,
+                                            // A selection picked out of a playlist
+                                            // is not the playlist: tracks save
+                                            // flatly into Music/UMtify with no
+                                            // playlist/album entry created.
+                                            recordCollection = false,
                                         ),
                                     )
                                 }
@@ -3752,7 +3776,6 @@ private fun BitChordApp(
                                     },
                                     currentSong = player.song,
                                     isPlaying = player.isPlaying,
-                                    onSearchClick = { onTabSelected(TAB_SEARCH) },
                                     onSongMenu = openSongMenu,
                                 )
                             } else {
@@ -4196,8 +4219,41 @@ private fun BitChordApp(
                             onRefresh = { viewModel.refresh(MainViewModel.Feed.LIBRARY) },
                             pullState = libraryPull,
                             contentPadding = homeListPadding,
-                            links = libraryLinks(),
+                            // Offline, only the on-device folders: WebDAV/SMB/
+                            // Spotify links would need the network this mode
+                            // promises not to use.
+                            links = libraryLinks().let { all ->
+                                if (showOfflineHome) {
+                                    all.filter {
+                                        it.item.browseId?.startsWith("local:") == true
+                                    }
+                                } else {
+                                    all
+                                }
+                            },
                             deviceItems = libraryDeviceItems(downloadedReleases) + localPlaylistItems,
+                            // All offline-available songs (Downloads + Local
+                            // Music + Cached), playable directly on Library.
+                            offlineSongs = if (showOfflineHome) {
+                                offlineHome?.allSongs.orEmpty()
+                            } else {
+                                emptyList()
+                            },
+                            offlineSongsLoading = showOfflineHome && offlineHome == null,
+                            offlineSongsLabel = stringResource(R.string.offline_all_songs),
+                            currentSong = player.song,
+                            isPlaying = player.isPlaying,
+                            onPlayOfflineSongs = { songs, index ->
+                                playFrom(
+                                    songs,
+                                    index,
+                                    QueueSource(
+                                        context.getString(R.string.offline_all_songs),
+                                        PlaybackSourceType.BROWSE,
+                                    ),
+                                )
+                            },
+                            onOfflineSongMenu = openSongMenu,
                             mostPlayed = mostPlayedTracks,
                             onPlayMostPlayed = { songs, index ->
                                 AppSettings.setShuffleEnabled(false)
@@ -4496,7 +4552,10 @@ private fun BitChordApp(
                                 onQueryChange = viewModel::onQueryChange,
                                 onSubmit = viewModel::submitSearch,
                                 focusRequester = searchFieldFocus,
-                                placeholder = org.jetbrains.compose.resources.stringResource(
+                                placeholder = if (showOfflineHome) {
+                                    // Direct offline search: say what it searches.
+                                    stringResource(R.string.offline_search_hint)
+                                } else org.jetbrains.compose.resources.stringResource(
                                     if (searchSource == SearchSource.LIBRARY) {
                                         SharedRes.string.search_library_hint
                                     } else if (searchSource == SearchSource.ADDONS) {
@@ -5908,7 +5967,7 @@ private fun BitChordApp(
                                 confirmingProfile = false
                                 if (accepted) {
                                     webSession = null
-                                    if (mode == WebSessionMode.SIGN_IN) selectedTab = 2
+                                    if (mode == WebSessionMode.SIGN_IN) selectedTab = TAB_LIBRARY
                                 } else {
                                     captureFailed = true
                                 }
@@ -6623,10 +6682,8 @@ private fun isSameSong(a: Song?, b: Song?): Boolean {
     return false
 }
 
-private const val TAB_HOME = 0
-private const val TAB_EXPLORE = 1
-private const val TAB_LIBRARY = 2
-private const val TAB_SEARCH = 3
+// Tab indices (TAB_HOME/TAB_LIBRARY/TAB_EXPLORE/TAB_SEARCH) live in
+// ui/TabNavigation.kt, with the tap-routing rule.
 
 /**
  * What a tab's key is prefixed with in the content switcher above.
