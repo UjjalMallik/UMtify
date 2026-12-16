@@ -108,10 +108,11 @@ import com.music.bitchord.playback.contextEntryKey
 import com.music.bitchord.playback.StreamChoice
 import com.music.bitchord.ui.screens.CACHE_FOLDER_BROWSE_ID
 import com.music.bitchord.data.LocalGroups
+import com.music.bitchord.data.OFFLINE_STAR_BROWSE_ID
+import com.music.bitchord.data.OfflineStarLogic
+import com.music.bitchord.data.OfflineStarStore
 import com.music.bitchord.data.matchesSearch
 import com.music.bitchord.data.stats.debouncedTasteActions
-import org.json.JSONArray
-import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -144,8 +145,8 @@ data class OfflineHome(
     val albums: List<LocalGroup> = emptyList(),
     /** Local folders derived from the local songs' own locations. */
     val folders: List<OfflineFolder> = emptyList(),
-    /** Liked songs that are on this device, as their offline copies. */
-    val likedOffline: List<Song> = emptyList(),
+    /** Starred Downloads/Local Music files, as their current on-device copies. */
+    val starred: List<Song> = emptyList(),
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -218,10 +219,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
         val localAlbums = LocalGroups.albumsOf("local:all", local, emptyList())
         val allSongs = OfflineHomeDerivation.allSongs(downloads, cached, local)
-        // The live library wins when it has loaded; before that (cold start
-        // offline) the persisted liked list is what the collage reads.
-        val liked = (_library.value as? UiState.Success)?.data?.likedSongs
-            ?: readPersistedLikedSongs()
         OfflineHome(
             downloads = downloads,
             downloadedAlbums = downloadedAlbums,
@@ -231,70 +228,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             allSongs = allSongs,
             albums = OfflineHomeDerivation.albums(downloadedAlbums, localAlbums),
             folders = OfflineHomeDerivation.folders(local),
-            likedOffline = OfflineHomeDerivation.likedOffline(liked, allSongs),
+            // Downloads + Local only, never the cache: a star names a
+            // permanent file, and a cached copy must not resurrect it.
+            starred = OfflineStarLogic.resolve(OfflineStarStore.records.value, downloads, local),
         )
-    }
-
-    /**
-     * Liked songs persisted for the offline hub, account-scoped by
-     * [listenerKey]. Only identity + display fields are kept — enough to
-     * intersect with the device's files and draw the collage cold, offline,
-     * before any library fetch could run.
-     */
-    private fun likedPrefs() =
-        getApplication<Application>().getSharedPreferences("umtify_offline_liked", Context.MODE_PRIVATE)
-
-    private fun persistLikedSongs(songs: List<Song>) {
-        val array = JSONArray()
-        songs.take(200).forEach { song ->
-            if (song.videoId.isBlank()) return@forEach
-            array.put(
-                JSONObject()
-                    .put("videoId", song.videoId)
-                    .put("title", song.title)
-                    .put("artist", song.artist)
-                    .put("thumbnailUrl", song.thumbnailUrl ?: JSONObject.NULL)
-                    .put("albumName", song.albumName ?: JSONObject.NULL),
-            )
-        }
-        likedPrefs().edit()
-            .putString("liked:${listenerKey() ?: "guest"}", array.toString())
-            .apply()
-    }
-
-    private fun readPersistedLikedSongs(): List<Song> {
-        val prefs = likedPrefs()
-        val raw = prefs.getString("liked:${listenerKey() ?: "guest"}", null)
-            // Cold start before the account scope resolves: a single stored
-            // account is unambiguous, several are not guessed between.
-            ?: prefs.all.entries
-                .filter { it.key.startsWith("liked:") }
-                .singleOrNull()?.value as? String
-            ?: return emptyList()
-        return runCatching {
-            val array = JSONArray(raw)
-            (0 until array.length()).mapNotNull { index ->
-                val obj = array.optJSONObject(index) ?: return@mapNotNull null
-                val videoId = obj.optString("videoId").takeIf { it.isNotBlank() }
-                    ?: return@mapNotNull null
-                Song(
-                    videoId = videoId,
-                    title = obj.optString("title"),
-                    artist = obj.optString("artist"),
-                    thumbnailUrl = obj.optString("thumbnailUrl").takeIf {
-                        it.isNotBlank() && it != "null"
-                    },
-                    albumName = obj.optString("albumName").takeIf {
-                        it.isNotBlank() && it != "null"
-                    },
-                )
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    /** Sign-out/account switch: no account inherits another's liked collage. */
-    private fun clearPersistedLikedSongs() {
-        likedPrefs().edit().clear().apply()
     }
 
     /**
@@ -304,6 +241,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun loadOfflineHome() {
         viewModelScope.launch { _offlineHome.value = readOfflineHome() }
+    }
+
+    /**
+     * The player's star: flip [song] in Offline Star, persist it at once,
+     * and refresh every surface that lists it — the offline hub's card and,
+     * when it is open, the Offline Star playlist page itself.
+     */
+    fun toggleOfflineStar(song: Song) {
+        OfflineStarStore.toggle(song)
+        loadOfflineHome()
+        if (_detailStack.value.any { it.browseId == OFFLINE_STAR_BROWSE_ID }) {
+            reloadLocalDetail(OFFLINE_STAR_BROWSE_ID)
+        }
+    }
+
+    /** Open the Offline Star playlist, empty state and all. */
+    fun openOfflineStar() {
+        openDetail(
+            OFFLINE_STAR_BROWSE_ID,
+            text(R.string.offline_star),
+            "",
+            _offlineHome.value?.starred?.firstOrNull()?.thumbnailUrl,
+            BrowseType.PLAYLIST,
+        )
     }
 
     /**
@@ -3238,7 +3199,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
         if (identity == listenerKey()) {
             _library.value = next
-            (next as? UiState.Success)?.data?.likedSongs?.let { persistLikedSongs(it) }
         }
     }
 
@@ -4050,6 +4010,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     ?.takeIf { !it.playlist }
                     ?.let { BrowseType.ALBUM }
                     ?: BrowseType.PLAYLIST
+            browseId == OFFLINE_STAR_BROWSE_ID -> BrowseType.PLAYLIST
             browseId.startsWith(LocalGroups.PREFIX) -> LocalGroups.typeOf(browseId) ?: fallback
             browseId.startsWith("UC") -> BrowseType.ARTIST
             browseId.startsWith("MPREb") || browseId.startsWith("VLOLAK") || browseId.startsWith("OLAK") -> BrowseType.ALBUM
@@ -4617,6 +4578,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         return when {
+            browseId == OFFLINE_STAR_BROWSE_ID -> {
+                // Resolved fresh from Downloads + Local Music, so a file
+                // deleted since it was starred drops out of the playlist
+                // (its record stays, ready to revive on re-download) and a
+                // cached copy never stands in for the permanent file.
+                val snapshot = readOfflineHome()
+                nonEmpty(snapshot.starred) { text(R.string.offline_star_empty) }
+            }
             Downloads.recordIdOf(browseId) != null ->
                 nonEmpty(downloadedPlaylist(browseId)) { text(R.string.downloaded_playlist_empty) }
             browseId == "local:downloads" -> {
@@ -5149,7 +5118,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearListenerState(restoreCached: Boolean = false) {
-        clearPersistedLikedSongs()
         _account.value = null
         likedSyncJob?.cancel()
         LikeState.clear()
@@ -5198,7 +5166,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         authStore.signOut()
-        clearPersistedLikedSongs()
         Innertube.cookie = null
         // The mirror image: verdicts reached with a session in hand say nothing
         // about what an anonymous walk will be told, and the clients stood down

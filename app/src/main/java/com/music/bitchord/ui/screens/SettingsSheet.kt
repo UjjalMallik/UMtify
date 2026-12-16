@@ -2465,58 +2465,28 @@ fun SettingsScreen(
 
                     Spacer(Modifier.height(10.dp))
 
-                    // Support: talk to the developer on the app the listener
-                    // already has. The app intent is addressed to an explicit
-                    // package so Android does not put a chooser in front of a
-                    // button whose label already names the destination, and
-                    // the browser URL is the fallback when that app is not
-                    // installed (or its deep link is not resolvable).
+                    // The official community: announcements on the channel,
+                    // conversation in the discussion group. Plain t.me
+                    // ACTION_VIEW links, so Android routes them to Telegram
+                    // when it is installed and to the browser when it is not.
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SupportLinkButton(
-                            label = "WhatsApp",
-                            icon = Icons.Rounded.Chat,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                val url = "https://wa.me/pingujjal"
-                                val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                    .setPackage("com.whatsapp")
-                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                try {
-                                    if (appIntent.resolveActivity(context.packageManager) != null) {
-                                        context.startActivity(appIntent)
-                                    } else {
-                                        context.startActivity(browserIntent)
-                                    }
-                                } catch (_: ActivityNotFoundException) {
-                                    context.startActivity(browserIntent)
-                                }
-                            },
-                        )
-                        SupportLinkButton(
-                            label = "Telegram",
+                            label = "Official Channel",
                             icon = Icons.Rounded.Send,
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                val appIntent = Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("tg://resolve?domain=ujjalmallik"),
-                                )
-                                val browserIntent = Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("https://t.me/ujjalmallik"),
-                                )
-                                try {
-                                    if (appIntent.resolveActivity(context.packageManager) != null) {
-                                        context.startActivity(appIntent)
-                                    } else {
-                                        context.startActivity(browserIntent)
-                                    }
-                                } catch (_: ActivityNotFoundException) {
-                                    context.startActivity(browserIntent)
-                                }
+                                openCommunityLink(context, UMTIFY_OFFICIAL_CHANNEL_URL)
+                            },
+                        )
+                        SupportLinkButton(
+                            label = "Discussion Group",
+                            icon = Icons.Rounded.Chat,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                openCommunityLink(context, UMTIFY_DISCUSSION_GROUP_URL)
                             },
                         )
                     }
@@ -3090,10 +3060,29 @@ private fun ThemeMode.localizedLabel(): String = stringResource(
     },
 )
 
+/** UMtify's official Telegram channel: announcements and releases. */
+internal const val UMTIFY_OFFICIAL_CHANNEL_URL = "https://t.me/umtify"
+
+/** UMtify's official Telegram discussion group. */
+internal const val UMTIFY_DISCUSSION_GROUP_URL = "https://t.me/umtifydiscussion"
+
 /**
- * One of the two support destinations in the About card. Kept small and
- * identical for both so the choice is about the person you reach, not about
- * which button happens to be styled more prominently.
+ * Opens an official community link with a plain [Intent.ACTION_VIEW], so
+ * Telegram claims the t.me URL when installed and the browser does when it
+ * is not. A device with neither simply stays in Settings.
+ */
+private fun openCommunityLink(context: Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (_: ActivityNotFoundException) {
+        // No Telegram and no browser: nothing to open the link with.
+    }
+}
+
+/**
+ * One of the two official community destinations in the About card. Kept
+ * small and identical for both so the choice is about where you are going,
+ * not about which button happens to be styled more prominently.
  */
 @Composable
 private fun SupportLinkButton(
@@ -3128,6 +3117,8 @@ private fun SupportLinkButton(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

@@ -888,7 +888,8 @@
     <string name="offline_quick_access">দ্রুত অ্যাক্সেস</string>
     <string name="offline_all_songs">সব গান</string>
     <string name="offline_local_folders">লোকাল ফোল্ডার</string>
-    <string name="offline_liked_music">পছন্দের গান</string>
+    <string name="offline_star">Offline Star</string>
+    <string name="offline_star_empty">এখনো কোনো স্টার করা গান নেই। প্লেয়ারে ডাউনলোড করা বা লোকাল গানে স্টার দিন, সেটি এখানে থাকবে।</string>
     <string name="offline_on_device_storage">অন-ডিভাইস স্টোরেজ থেকে চলছে</string>
     <string name="offline_no_songs_yet">কোনো গান নেই</string>
     <string name="offline_play_all">সব প্লে করুন</string>
@@ -898,6 +899,7 @@
     <string name="offline_search_hint">অফলাইন · কেবল ফোনে থাকা গান</string>
     <string name="search_offline_no_results">"%1$s" এই ফোনে পাওয়া যায়নি.</string>
     <string name="offline_playback_blocked">অফলাইন মোড চালু থাকায় স্ট্রিম করা যাবে না. সেটিংসে বন্ধ করুন.</string>
+    <string name="replay_unavailable_offline">এই গানটি এই ডিভাইসে ডাউনলোড করা, লোকাল মিউজিকে বা ক্যাশে নেই, তাই অফলাইনে বাজানো যাবে না।</string>
     <string name="listen_together">একসাথে শুনুন</string>
     <string name="listen_together_subtitle">কোড শেয়ার করে একই সাথে গান শুনুন</string>
     <string name="listen_together_in_party">একটি পার্টিতে ·%1$s</string>

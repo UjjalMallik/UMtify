@@ -73,6 +73,8 @@ import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -749,6 +751,14 @@ fun NowPlayingScreen(
     accountName: String?,
     likeStatus: LikeStatus,
     onToggleLike: () -> Unit,
+    /**
+     * Offline Star: shown only for permanent on-device files (Downloads /
+     * Local Music), never for cached songs or online streams. The host
+     * decides — see `Song.isOfflineStarEligible` in the app module.
+     */
+    starVisible: Boolean = false,
+    isStarred: Boolean = false,
+    onToggleStar: () -> Unit = {},
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -2110,6 +2120,9 @@ fun NowPlayingScreen(
                                     likeStatus = likeStatus,
                                     onShare = onShare,
                                     onToggleLike = onToggleLike,
+                                    starVisible = starVisible,
+                                    isStarred = isStarred,
+                                    onToggleStar = onToggleStar,
                                     onOpenAlbum = onOpenAlbum,
                                     onOpenArtist = onOpenArtist,
                                 )
@@ -2360,6 +2373,9 @@ fun NowPlayingScreen(
                             playerActions = { _ -> playerActions() },
                             onToggleLike = onToggleLike,
                             onShare = onShare,
+                            starVisible = starVisible,
+                            isStarred = isStarred,
+                            onToggleStar = onToggleStar,
                             onPlayPause = onPlayPause,
                             onNext = onNext,
                             onPrevious = onPrevious,
@@ -3930,6 +3946,27 @@ fun NowPlayingScreen(
                             // it is the way back out.
                             val lyricShareMode = lyricsOpen && collapseDone && lyricsShareEnabled &&
                                 !lyrics.isNullOrEmpty() && (!lyricsControlsOpen || lyricPicker.picking)
+                            // Offline Star sits immediately left of Share, and
+                            // only for a permanent on-device file: a cached
+                            // song or an online stream never shows it.
+                            if (starVisible) {
+                                PlayerSurfaceButton(
+                                    icon = if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                    contentDescription = stringResource(
+                                        if (isStarred) {
+                                            Res.string.remove_from_offline_star
+                                        } else {
+                                            Res.string.add_to_offline_star
+                                        },
+                                    ),
+                                    onClick = onToggleStar,
+                                    active = isStarred,
+                                    haptic = if (isStarred) Haptic.ToggleOff else Haptic.ToggleOn,
+                                )
+                                if (lyricShareMode || song.hasShareableVideoId || song.localUri == null) {
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                            }
                             if (lyricShareMode) {
                                 PlayerSurfaceButton(
                                     icon = if (lyricPicker.picking) {

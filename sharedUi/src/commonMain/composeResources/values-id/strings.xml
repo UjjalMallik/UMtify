@@ -109,6 +109,8 @@
     <string name="playing_radio">Memutar Radio %1$s</string>
     <string name="queue">Antrean</string>
     <string name="remove_from_liked">Hapus dari Musik yang Disukai</string>
+    <string name="add_to_offline_star">Add to Offline Star</string>
+    <string name="remove_from_offline_star">Remove from Offline Star</string>
     <string name="remove_from_queue">Hapus dari antrean</string>
     <string name="repeat_all">Ulangi semua</string>
     <string name="repeat_off">Ulangi nonaktif</string>

@@ -975,6 +975,7 @@ object AppSettings {
         this.authStore = authStore
         lowRamDevice = context.isLowRamDevice()
         com.music.bitchord.data.spotify.LocalPlaylistStore.init(context)
+        com.music.bitchord.data.OfflineStarStore.init(context)
         readAll()
         watchConnection(context)
     }

@@ -13,6 +13,7 @@ import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.data.stats.ReplayPeriod
 import com.music.bitchord.data.stats.ReplaySummary
+import com.music.bitchord.data.model.Song
 import com.music.bitchord.playback.PlaybackService
 import com.music.bitchord.R
 import kotlinx.coroutines.Dispatchers
@@ -332,6 +333,8 @@ data class ReplayRow(
     val artworkUrl: String?,
     val ms: Long,
     val plays: Int,
+    /** The track itself on song rows, so cover art resolves like a track row's. */
+    val song: Song? = null,
 )
 
 fun ReplaySummary.songRows(limit: Int): List<ReplayRow> =
@@ -344,6 +347,7 @@ fun ReplaySummary.songRows(limit: Int): List<ReplayRow> =
             artworkUrl = entry.song.thumbnailUrl,
             ms = entry.ms,
             plays = entry.plays,
+            song = entry.song,
         )
     }
 

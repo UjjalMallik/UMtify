@@ -4922,12 +4922,19 @@ class PlaybackService : MediaLibraryService() {
      * branch. Position is kept, so this reads as the hiccup [recoverFrom] is
      * written around rather than the song starting over.
      *
+     * When stripping the local uri changes nothing — a device-library track
+     * whose mediaId *is* the missing file, the shape a Replay entry for a
+     * deleted download takes — there is no stream id to fall back to, so the
+     * track is resolved the way a Replay tap resolves it: another
+     * downloaded/local/cached copy by identity or title + artist, a
+     * catalogue search online, and only an offline-unavailable notice when
+     * the device holds no copy at all. The same resolution runs offline for
+     * a catalogue id, whose rebuilt stream the offline gate would only
+     * refuse. Never "File not found on device storage" for a track the
+     * catalogue or the cache could still play.
+     *
      * @return false when this is not that situation and the caller should carry
-     *   on with its ordinary stream recovery — including the case where stripping
-     *   the local uri changes nothing, which is a device-library track whose
-     *   mediaId *is* the missing file and for which there is no stream to fall
-     *   back to. Returning true there would be a swap that fixes nothing, on a
-     *   loop.
+     *   on with its ordinary stream recovery.
      */
     private fun restreamMissingLocalFile(
         player: ExoPlayer,
@@ -4940,20 +4947,48 @@ class PlaybackService : MediaLibraryService() {
         val mediaId = item.mediaId
 
         Downloads.forgetMissing(mediaId)
+        uri?.toString()?.let { Downloads.forgetUri(it) }
         LocalMediaRepository.removeSongFromCache(this, mediaId, uri?.toString())
-        val restreamed = item.toSong().copy(localUri = null, localPath = null).toMediaItem()
-        if (restreamed.localConfiguration?.uri == uri) {
+        val song = item.toSong()
+        val restreamed = song.copy(localUri = null, localPath = null).toMediaItem()
+        val needsResolution = restreamed.localConfiguration?.uri == uri ||
+            (AppSettings.isOffline &&
+                restreamed.localConfiguration?.uri?.scheme == "bitchord")
+        if (needsResolution) {
             TrackLog.w(
                 "BitChord",
-                "$mediaId is a local file that is gone and has no stream behind it",
+                "$mediaId is a local file that is gone; resolving another source",
                 about = mediaId,
             )
+            val indexAtFailure = player.currentMediaItemIndex
+            recoveries.remove(mediaId)
             scope.launch(Dispatchers.Main) {
-                val currentIndex = player.currentMediaItemIndex
-                if (currentIndex in 0 until player.mediaItemCount) {
-                    player.removeMediaItem(currentIndex)
+                val resolved = ReplayPlaybackResolver.resolve(this@PlaybackService, song)
+                // The listener may have moved on while this resolved; only
+                // the item that failed gets swapped or retired.
+                if (indexAtFailure !in 0 until player.mediaItemCount ||
+                    player.getMediaItemAt(indexAtFailure).mediaId != mediaId
+                ) {
+                    return@launch
                 }
-                android.widget.Toast.makeText(this@PlaybackService, "File not found on device storage", android.widget.Toast.LENGTH_SHORT).show()
+                val replacement = resolved?.toMediaItem()
+                    ?.takeUnless { it.localConfiguration?.uri == uri }
+                if (replacement != null) {
+                    player.replaceMediaItem(indexAtFailure, replacement)
+                    player.seekTo(indexAtFailure, position)
+                    player.prepare()
+                } else {
+                    player.removeMediaItem(indexAtFailure)
+                    android.widget.Toast.makeText(
+                        this@PlaybackService,
+                        if (AppSettings.isOffline) {
+                            R.string.replay_unavailable_offline
+                        } else {
+                            R.string.couldnt_load_tracks
+                        },
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
             }
             return true
         }

@@ -1339,7 +1339,8 @@
     <string name="offline_quick_access">Quick access</string>
     <string name="offline_all_songs">सभी गाने</string>
     <string name="offline_local_folders">लोकल फ़ोल्डर</string>
-    <string name="offline_liked_music">पसंदीदा संगीत</string>
+    <string name="offline_star">Offline Star</string>
+    <string name="offline_star_empty">अभी कोई स्टार किया गया गाना नहीं है। प्लेयर में डाउनलोड किए गए या लोकल गाने को स्टार करें, वह यहाँ रहेगा।</string>
     <string name="offline_on_device_storage">डिवाइस स्टोरेज से चल रहा है</string>
     <string name="offline_no_songs_yet">अभी कोई गाना नहीं</string>
     <string name="offline_play_all">Play all</string>
@@ -1349,6 +1350,7 @@
     <string name="offline_search_hint">Offline · only what is on this device</string>
     <string name="search_offline_no_results">Nothing called \"%1$s\" is on this device.</string>
     <string name="offline_playback_blocked">Offline Mode is on, so nothing is streamed. Turn it off in Settings to play this track.</string>
+    <string name="replay_unavailable_offline">यह गाना इस डिवाइस पर डाउनलोड, लोकल म्यूज़िक या कैश में नहीं है, इसलिए ऑफ़लाइन नहीं चल सकता।</string>
     <string name="settings_group_player_lyrics">Player &amp; Lyrics</string>
     <string name="settings_group_local_storage">Local Music &amp; Storage</string>
     <string name="settings_group_audio_subtitle">Where sound comes from and how good it is</string>

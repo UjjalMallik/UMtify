@@ -94,6 +94,8 @@
     <string name="playing_radio">%1$s রেডিও বাজছে</string>
     <string name="queue">কিউ</string>
     <string name="remove_from_liked">পছন্দের গান থেকে মুছুন</string>
+    <string name="add_to_offline_star">Offline Star-এ যোগ করুন</string>
+    <string name="remove_from_offline_star">Offline Star থেকে সরান</string>
     <string name="remove_from_queue">কিউ থেকে মুছুন</string>
     <string name="repeat_all">সব পুনরাবৃত্তি</string>
     <string name="repeat_off">পুনরাবৃত্তি বন্ধ</string>

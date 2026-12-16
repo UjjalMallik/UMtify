@@ -30,6 +30,8 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Repeat
@@ -94,6 +96,10 @@ fun CustomPlayerInterfaceLayout(
     playerActions: @Composable (PlayerInterfaceStyle) -> Unit,
     onToggleLike: () -> Unit,
     onShare: () -> Unit,
+    /** Offline Star — Downloads/Local Music only; see NowPlayingScreen. */
+    starVisible: Boolean = false,
+    isStarred: Boolean = false,
+    onToggleStar: () -> Unit = {},
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -109,16 +115,19 @@ fun CustomPlayerInterfaceLayout(
             colors, song, queueSubtitle, realStatsForNerdsText, isPlaying, isLoading, likeStatus,
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
             onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
+            starVisible = starVisible, isStarred = isStarred, onToggleStar = onToggleStar,
         )
         PlayerInterfaceStyle.CASSETTE_DECK -> CassetteDeckPlayerLayout(
             colors, song, queueSubtitle, realStatsForNerdsText, isPlaying, isLoading, likeStatus,
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
             onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
+            starVisible = starVisible, isStarred = isStarred, onToggleStar = onToggleStar,
         )
         PlayerInterfaceStyle.SYNTH_VINYL -> SynthVinylPlayerLayout(
             colors, song, queueSubtitle, realStatsForNerdsText, isPlaying, isLoading, likeStatus,
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
             onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
+            starVisible = starVisible, isStarred = isStarred, onToggleStar = onToggleStar,
         )
         PlayerInterfaceStyle.HALO_ARCH -> HaloArchPlayerLayout(
             colors, song, queueSubtitle, realStatsForNerdsText, isPlaying, isLoading,
@@ -126,6 +135,7 @@ fun CustomPlayerInterfaceLayout(
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
             onToggleLike, onShare, onPlayPause, onNext, onPrevious, onToggleShuffle,
             onCycleRepeat, modifier,
+            starVisible = starVisible, isStarred = isStarred, onToggleStar = onToggleStar,
         )
     }
 }
@@ -139,6 +149,9 @@ private fun BespokeStatsWithActionsRow(
     onShare: () -> Unit,
     onToggleLike: () -> Unit,
     modifier: Modifier = Modifier,
+    starVisible: Boolean = false,
+    isStarred: Boolean = false,
+    onToggleStar: () -> Unit = {},
 ) {
     val isLiked = likeStatus == LikeStatus.LIKE
     Row(
@@ -146,6 +159,33 @@ private fun BespokeStatsWithActionsRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // Offline Star, immediately left of Share in every custom style —
+        // and only for a permanent on-device file, never cache or stream.
+        if (starVisible) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isStarred) colors.primaryAccent.copy(alpha = 0.22f)
+                        else colors.controlSurface,
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = colors.primaryAccent.copy(alpha = if (isStarred) 0.9f else 0.45f),
+                        shape = CircleShape,
+                    )
+                    .clickable(onClick = onToggleStar),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    if (isStarred) "Remove from Offline Star" else "Add to Offline Star",
+                    tint = if (isStarred) colors.primaryAccent else colors.onControlSurface,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
         when (style) {
             PlayerInterfaceStyle.ARCH_DROP -> {
                 val leftWingShape = RoundedCornerShape(
@@ -638,6 +678,9 @@ private fun ArchDropPlayerLayout(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     modifier: Modifier = Modifier,
+    starVisible: Boolean = false,
+    isStarred: Boolean = false,
+    onToggleStar: () -> Unit = {},
 ) {
     BoxWithConstraints(
         modifier = modifier
@@ -687,6 +730,9 @@ private fun ArchDropPlayerLayout(
                     likeStatus = likeStatus,
                     onShare = onShare,
                     onToggleLike = onToggleLike,
+                    starVisible = starVisible,
+                    isStarred = isStarred,
+                    onToggleStar = onToggleStar,
                 )
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
@@ -746,6 +792,9 @@ private fun CassetteDeckPlayerLayout(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     modifier: Modifier = Modifier,
+    starVisible: Boolean = false,
+    isStarred: Boolean = false,
+    onToggleStar: () -> Unit = {},
 ) {
     BoxWithConstraints(
         modifier = modifier
@@ -790,6 +839,9 @@ private fun CassetteDeckPlayerLayout(
                     likeStatus = likeStatus,
                     onShare = onShare,
                     onToggleLike = onToggleLike,
+                    starVisible = starVisible,
+                    isStarred = isStarred,
+                    onToggleStar = onToggleStar,
                 )
                 qualityPill()
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -839,6 +891,9 @@ private fun SynthVinylPlayerLayout(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     modifier: Modifier = Modifier,
+    starVisible: Boolean = false,
+    isStarred: Boolean = false,
+    onToggleStar: () -> Unit = {},
 ) {
     val spinAngle = rememberSpinAngle(isPlaying = isPlaying, degreesPerSecond = 26f)
     val waveAngle = rememberSpinAngle(isPlaying = isPlaying, degreesPerSecond = 90f)
@@ -951,6 +1006,9 @@ private fun SynthVinylPlayerLayout(
                     likeStatus = likeStatus,
                     onShare = onShare,
                     onToggleLike = onToggleLike,
+                    starVisible = starVisible,
+                    isStarred = isStarred,
+                    onToggleStar = onToggleStar,
                 )
                 qualityPill()
                 seekbar(Modifier.fillMaxWidth())
@@ -1000,6 +1058,9 @@ private fun HaloArchPlayerLayout(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     modifier: Modifier = Modifier,
+    starVisible: Boolean = false,
+    isStarred: Boolean = false,
+    onToggleStar: () -> Unit = {},
 ) {
     BoxWithConstraints(
         modifier = modifier
@@ -1052,6 +1113,7 @@ private fun HaloArchPlayerLayout(
             ) {
                 BespokeStatsWithActionsRow(
                     statsText, PlayerInterfaceStyle.HALO_ARCH, colors, likeStatus, onShare, onToggleLike,
+                    starVisible = starVisible, isStarred = isStarred, onToggleStar = onToggleStar,
                 )
                 TrackTitle(song, colors)
                 qualityPill()

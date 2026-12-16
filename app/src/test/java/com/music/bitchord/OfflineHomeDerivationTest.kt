@@ -91,27 +91,10 @@ class OfflineHomeDerivationTest {
     }
 
     @Test
-    fun `likedOffline intersects by videoId and uses the offline copy`() {
-        val offlineCopy = song(
-            "patola",
-            localUri = "content://media/external/audio/media/1",
-            thumbnailUrl = "local_art://patola",
-        )
-        val liked = listOf(
-            song("patola", thumbnailUrl = "https://example.test/patola.jpg"),
-            song("not-on-device"),
-            song("patola"),
-        )
-        val result = OfflineHomeDerivation.likedOffline(liked, listOf(offlineCopy))
-        assertEquals(listOf(offlineCopy), result)
-    }
-
-    @Test
     fun `empty inputs derive empty hub sections`() {
         assertTrue(OfflineHomeDerivation.allSongs(emptyList(), emptyList(), emptyList()).isEmpty())
         assertTrue(OfflineHomeDerivation.albums(emptyList(), emptyList()).isEmpty())
         assertTrue(OfflineHomeDerivation.folders(emptyList()).isEmpty())
-        assertTrue(OfflineHomeDerivation.likedOffline(emptyList(), emptyList()).isEmpty())
     }
 
     @Test

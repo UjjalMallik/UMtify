@@ -36,7 +36,7 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
@@ -101,7 +101,7 @@ private enum class OfflineSegment { ALL_SONGS, ALBUMS, DOWNLOADS, LOCAL_FOLDERS 
 /**
  * Home when there is nothing to stream: one offline hub.
  *
- * A single quick-access row (Liked collage, Downloads, Local, Cached — each
+ * A single quick-access row (Offline Star collage, Downloads, Local, Cached — each
  * once), then a segmented [All Songs | Albums | Downloads | Local Folders]
  * browser. There is deliberately no search bar on this screen — the bottom
  * navigation's Search button opens the offline search input directly. It
@@ -121,6 +121,8 @@ fun OfflineHomeScreen(
     manualOffline: Boolean,
     onExitOfflineMode: () -> Unit,
     onOpenFolder: (browseId: String, title: String, subtitle: String) -> Unit,
+    /** The Offline Star card: opens its playlist, empty state and all. */
+    onOpenOfflineStar: () -> Unit,
     onOpenGroup: (LocalGroup) -> Unit,
     onPlay: (songs: List<Song>, index: Int, source: String) -> Unit,
     /** The shuffle glyph: the queue is built shuffled, so only the track that leads it is picked here. */
@@ -134,7 +136,7 @@ fun OfflineHomeScreen(
     val downloadsLabel = stringResource(R.string.downloads)
     val localLabel = stringResource(R.string.local_music)
     val cachedLabel = stringResource(R.string.cached_songs)
-    val likedLabel = stringResource(R.string.offline_liked_music)
+    val starLabel = stringResource(R.string.offline_star)
     val allSongsLabel = stringResource(R.string.offline_all_songs)
     val albumsLabel = stringResource(R.string.albums)
     val foldersLabel = stringResource(R.string.offline_local_folders)
@@ -165,11 +167,6 @@ fun OfflineHomeScreen(
         }
         val snapshot = data ?: return@LazyColumn
 
-        if (snapshot.allSongs.isEmpty()) {
-            item(key = "offline-empty") { MessageState(nothingLabel) }
-            return@LazyColumn
-        }
-
         // One quick-access row, each destination exactly once.
         item(key = "offline-quick-access", contentType = "quick_access") {
             LazyRow(
@@ -177,15 +174,11 @@ fun OfflineHomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.padding(bottom = 16.dp),
             ) {
-                item(key = "quick-liked") {
-                    LikedQuickCard(
-                        label = likedLabel,
-                        songs = snapshot.likedOffline,
-                        onClick = {
-                            if (snapshot.likedOffline.isNotEmpty()) {
-                                onPlay(snapshot.likedOffline, 0, likedLabel)
-                            }
-                        },
+                item(key = "quick-offline-star") {
+                    StarQuickCard(
+                        label = starLabel,
+                        songs = snapshot.starred,
+                        onClick = onOpenOfflineStar,
                     )
                 }
                 item(key = "quick-downloads") {
@@ -456,9 +449,29 @@ private fun OfflineActionPill(
     }
 }
 
-/** Liked Music as a dynamic 2x2 collage of the liked songs on this device. */
+/** One mosaic cell: a starred cover, or a star placeholder while fewer than four are starred. */
 @Composable
-private fun LikedQuickCard(
+private fun StarMosaicTile(song: Song?, modifier: Modifier = Modifier) {
+    if (song != null) {
+        MosaicTile(song, modifier)
+    } else {
+        Box(
+            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Star,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+/** Offline Star as a dynamic 2x2 collage of the starred songs on this device. */
+@Composable
+private fun StarQuickCard(
     label: String,
     songs: List<Song>,
     onClick: () -> Unit,
@@ -481,19 +494,18 @@ private fun LikedQuickCard(
         ) {
             val covers = songs.take(4)
             when {
-                covers.size >= 4 -> Column(Modifier.fillMaxSize()) {
+                covers.isNotEmpty() -> Column(Modifier.fillMaxSize()) {
                     Row(Modifier.weight(1f)) {
-                        MosaicTile(covers[0], Modifier.weight(1f))
-                        MosaicTile(covers[1], Modifier.weight(1f))
+                        StarMosaicTile(covers.getOrNull(0), Modifier.weight(1f))
+                        StarMosaicTile(covers.getOrNull(1), Modifier.weight(1f))
                     }
                     Row(Modifier.weight(1f)) {
-                        MosaicTile(covers[2], Modifier.weight(1f))
-                        MosaicTile(covers[3], Modifier.weight(1f))
+                        StarMosaicTile(covers.getOrNull(2), Modifier.weight(1f))
+                        StarMosaicTile(covers.getOrNull(3), Modifier.weight(1f))
                     }
                 }
-                covers.isNotEmpty() -> MosaicTile(covers.first(), Modifier.fillMaxSize())
                 else -> {
-                    // Only an empty Liked gets the mesh placeholder.
+                    // Only an empty Offline Star gets the mesh placeholder.
                     MeshGradientBackground(
                         palette = MeshPalette(
                             listOf(
@@ -506,7 +518,7 @@ private fun LikedQuickCard(
                         modifier = Modifier.fillMaxSize(),
                     )
                     Icon(
-                        imageVector = Icons.Rounded.Favorite,
+                        imageVector = Icons.Rounded.Star,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
@@ -525,7 +537,7 @@ private fun LikedQuickCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Favorite,
+                    imageVector = Icons.Rounded.Star,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(13.dp),

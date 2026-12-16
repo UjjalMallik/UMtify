@@ -109,6 +109,8 @@
     <string name="playing_radio">Đang phát %1$s Radio</string>
     <string name="queue">Hàng đợi</string>
     <string name="remove_from_liked">Xóa khỏi Nhạc đã thích</string>
+    <string name="add_to_offline_star">Add to Offline Star</string>
+    <string name="remove_from_offline_star">Remove from Offline Star</string>
     <string name="remove_from_queue">Xóa khỏi hàng đợi</string>
     <string name="repeat_all">Lặp lại tất cả</string>
     <string name="repeat_off">Tắt lặp lại</string>

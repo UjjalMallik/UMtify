@@ -6,6 +6,10 @@ import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.MostPlayedSong
 import com.music.bitchord.download.Downloads
+import com.music.bitchord.download.MediaTagger
+import com.music.bitchord.playback.AudioCache
+import com.music.bitchord.playback.ReplaySourceResolution
+import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -165,48 +169,101 @@ object ListeningStats {
         return false
     }
 
+    /**
+     * Cover art for the top Replay rows, resolved against the device as it
+     * is now. An entry's stored art can name a download that has since
+     * been deleted, and a remote thumbnail is no use offline, so each top
+     * entry is re-answered in order: the saved download sidecar, embedded
+     * or cached local art from a matched Downloads/Local copy, that copy's
+     * thumbnail, a cached song's thumbnail, and only then the entry's own
+     * online thumbnail. A stale `file://` that no longer exists is dropped
+     * rather than left to draw a blank note icon. Fixing it here, at
+     * summary level, fixes the chart rows, stories, poster and cards at
+     * once, since they all read the same summary.
+     */
     private suspend fun resolveTopSongsArt(context: Context, trackEntries: Collection<TrackEntry>) {
         val candidates = trackEntries.sortedByDescending { it.ms }.take(50)
+        if (candidates.isEmpty()) return
         val localSongs = LocalMediaRepository.allLocalSongsFlow.value
+        // Gathered once, and only when an entry actually needs a match —
+        // the downloads read verifies files on disk.
+        var downloads: List<Song>? = null
+        var cached: List<Song>? = null
+        suspend fun downloadPool(): List<Song> =
+            downloads ?: runCatching { Downloads.getDownloadedSongs(context) }
+                .getOrDefault(emptyList()).also { downloads = it }
+        suspend fun cachedPool(): List<Song> =
+            cached ?: runCatching { AudioCache.cachedSongs().map { it.song } }
+                .getOrDefault(emptyList()).also { cached = it }
+
         for (entry in candidates) {
-            val currentArt = entry.art
-            val isStaleOrMissing = currentArt.isNullOrBlank() ||
-                (currentArt.startsWith("file://") && !File(currentArt.removePrefix("file://")).exists()) ||
-                currentArt.contains("/cache/")
+            val entrySong = Song(
+                videoId = entry.id,
+                title = entry.title,
+                artist = entry.artist,
+                thumbnailUrl = entry.art,
+                albumName = entry.album,
+            )
+            val entryArtFileExists = entry.art?.let { art ->
+                when {
+                    art.startsWith("file://") -> File(art.removePrefix("file://")).exists()
+                    art.startsWith("/") -> File(art).exists()
+                    else -> false
+                }
+            } ?: false
 
-            if (isStaleOrMissing) {
-                val localMatch = localSongs.firstOrNull {
-                    it.videoId == entry.id || it.localUri == entry.id || it.localPath == entry.id
-                } ?: localSongs.firstOrNull {
-                    it.title.equals(entry.title, ignoreCase = true) &&
-                        (entry.artist.isBlank() || it.artist.equals(entry.artist, ignoreCase = true))
-                }
-
-                if (localMatch != null) {
-                    val matchArt = localMatch.thumbnailUrl
-                    if (!matchArt.isNullOrBlank() && !matchArt.contains("/cache/")) {
-                        entry.art = matchArt
-                        continue
-                    }
-                    val key = localMatch.localUri ?: localMatch.localPath ?: localMatch.videoId
-                    val cached = LocalMediaRepository.getCachedLocalArtThumbUri(context, key)
-                        ?: LocalMediaRepository.getCachedLocalArtUri(context, key)
-                        ?: LocalMediaRepository.extractAndCacheLocalArt(context, key, key)
-                    if (cached != null) {
-                        entry.art = cached
-                        continue
-                    }
-                }
-
-                val downloads = try { Downloads.getDownloadedSongs(context) } catch (_: Throwable) { emptyList() }
-                val dlMatch = downloads.firstOrNull {
-                    it.videoId == entry.id ||
-                        (it.title.equals(entry.title, ignoreCase = true) && it.artist.equals(entry.artist, ignoreCase = true))
-                }
-                if (dlMatch?.thumbnailUrl != null && !dlMatch.thumbnailUrl!!.contains("/cache/")) {
-                    entry.art = dlMatch.thumbnailUrl
-                }
+            // The sidecar is keyed by track id / thumbnail hash and is the
+            // highest-quality copy the device holds; it outranks even a
+            // good remote thumbnail because it also draws offline.
+            val sidecar = MediaTagger.sidecarFor(context, entry.art, entry.id)
+            if (sidecar != null) {
+                entry.art = sidecar
+                continue
             }
+            val entryArtUsable = !entry.art.isNullOrBlank() &&
+                !entry.art!!.contains("/cache/") &&
+                (entry.art!!.startsWith("http://") || entry.art!!.startsWith("https://") ||
+                    entry.art!!.startsWith("local_art://") || entryArtFileExists)
+            if (entryArtUsable &&
+                (entry.art!!.startsWith("local_art://") || entryArtFileExists ||
+                    !AppSettings.isOffline)
+            ) {
+                // Already a permanent on-device cover, or a remote
+                // thumbnail while online — either draws at row quality.
+                // Offline a remote thumbnail is chased down to a local
+                // copy below instead of being left to fail.
+                continue
+            }
+
+            val permanent = downloadPool() + localSongs
+            val matched = ReplaySourceResolution.exactMatch(entrySong, permanent)
+                ?: ReplaySourceResolution.titleMatch(entrySong, permanent)
+            val matchedSidecar = matched?.let {
+                MediaTagger.sidecarFor(context, it.thumbnailUrl, it.videoId)
+            }
+            val embedded = matched?.let { copy ->
+                val key = copy.localUri ?: copy.localPath ?: copy.videoId
+                LocalMediaRepository.getCachedLocalArtThumbUri(context, key)
+                    ?: LocalMediaRepository.getCachedLocalArtUri(context, key)
+                    ?: copy.localUri?.let {
+                        LocalMediaRepository.extractAndCacheLocalArt(context, it, key)
+                    }
+            }
+            val cachedMatch = if (matched == null && !entryArtUsable) {
+                ReplaySourceResolution.exactMatch(entrySong, cachedPool())
+                    ?: ReplaySourceResolution.titleMatch(entrySong, cachedPool())
+            } else {
+                null
+            }
+
+            entry.art = ReplaySourceResolution.chooseArtwork(
+                sidecar = matchedSidecar,
+                embeddedOrCachedLocal = embedded,
+                matchedCopyArt = matched?.thumbnailUrl,
+                cachedCopyArt = cachedMatch?.thumbnailUrl,
+                entryArt = entry.art,
+                entryArtFileExists = entryArtFileExists,
+            )
         }
     }
 

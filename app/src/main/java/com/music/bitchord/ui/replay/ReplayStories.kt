@@ -75,6 +75,8 @@ import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.HEADER_ART_PX
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.artworkAt
+import com.music.bitchord.ui.components.LocalArtworkImage
+import com.music.bitchord.ui.components.isLocalArtUrl
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.data.stats.ReplaySummary
 import com.music.bitchord.ui.player.MeshGradientBackground
@@ -825,12 +827,25 @@ private fun Cover(
             modifier = Modifier.size(size * 0.45f),
         )
         if (url != null) {
-            AsyncImage(
-                model = url.artworkAt(px),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            // Summary artwork can be embedded local art, which Coil cannot
+            // open by its local_art:// name; it draws through the same
+            // local artwork path as a track row.
+            if (isLocalArtUrl(url)) {
+                LocalArtworkImage(
+                    url = url,
+                    title = fallbackText,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                AsyncImage(
+                    model = url.artworkAt(px),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }

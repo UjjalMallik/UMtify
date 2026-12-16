@@ -905,7 +905,8 @@
     <string name="offline_quick_access">Quick access</string>
     <string name="offline_all_songs">All Songs</string>
     <string name="offline_local_folders">Local Folders</string>
-    <string name="offline_liked_music">Liked Music</string>
+    <string name="offline_star">Offline Star</string>
+    <string name="offline_star_empty">No starred songs yet. Star a downloaded or local song in the player and it will live here.</string>
     <string name="offline_on_device_storage">Playing from on-device storage</string>
     <string name="offline_no_songs_yet">No songs yet</string>
     <string name="offline_play_all">Play all</string>
@@ -915,6 +916,7 @@
     <string name="offline_search_hint">Offline · only what is on this device</string>
     <string name="search_offline_no_results">Nothing called \"%1$s\" is on this device.</string>
     <string name="offline_playback_blocked">Offline Mode is on, so nothing is streamed. Turn it off in Settings to play this track.</string>
+    <string name="replay_unavailable_offline">This track isn\'t downloaded, in Local Music, or cached on this device, so it can\'t play offline.</string>
 
     <!-- Listen together -->
     <string name="listen_together">Listen together</string>

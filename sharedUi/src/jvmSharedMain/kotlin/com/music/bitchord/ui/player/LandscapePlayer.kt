@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -419,6 +421,10 @@ internal fun LandscapeCredits(
     likeStatus: LikeStatus,
     onShare: () -> Unit,
     onToggleLike: () -> Unit,
+    /** Offline Star — Downloads/Local Music only; see [NowPlayingScreen]. */
+    starVisible: Boolean = false,
+    isStarred: Boolean = false,
+    onToggleStar: () -> Unit = {},
     onOpenAlbum: (String) -> Unit,
     /** Null browse id for anyone but the lead credit — see [NowPlayingScreen]. */
     onOpenArtist: (browseId: String?, name: String) -> Unit,
@@ -464,6 +470,21 @@ internal fun LandscapeCredits(
             }
         }
         Spacer(Modifier.width(10.dp))
+        // Immediately left of Share, permanent on-device files only.
+        if (starVisible) {
+            PlayerSurfaceButton(
+                icon = if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                contentDescription = stringResource(
+                    if (isStarred) Res.string.remove_from_offline_star else Res.string.add_to_offline_star,
+                ),
+                onClick = onToggleStar,
+                active = isStarred,
+                haptic = if (isStarred) Haptic.ToggleOff else Haptic.ToggleOn,
+            )
+            if (song.hasShareableVideoId || (signedIn && song.localUri == null)) {
+                Spacer(Modifier.width(8.dp))
+            }
+        }
         if (song.hasShareableVideoId) {
             PlayerSurfaceButton(
                 icon = Icons.Rounded.Share,

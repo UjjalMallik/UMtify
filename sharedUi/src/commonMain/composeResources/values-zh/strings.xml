@@ -109,6 +109,8 @@
     <string name="playing_radio">正在播放 %1$s 电台</string>
     <string name="queue">播放队列</string>
     <string name="remove_from_liked">从喜欢的音乐中移除</string>
+    <string name="add_to_offline_star">Add to Offline Star</string>
+    <string name="remove_from_offline_star">Remove from Offline Star</string>
     <string name="remove_from_queue">从播放队列中移除</string>
     <string name="repeat_all">全部循环</string>
     <string name="repeat_off">循环已关闭</string>

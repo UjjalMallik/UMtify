@@ -20,7 +20,7 @@ data class OfflineFolder(
 
 /**
  * Pure derivations behind the offline hub snapshot, kept out of the view
- * model so the dedupe/folder/liked rules are unit-testable without Android.
+ * model so the dedupe/folder rules are unit-testable without Android.
  */
 object OfflineHomeDerivation {
 
@@ -68,21 +68,6 @@ object OfflineHomeDerivation {
                 )
             }
             .sortedBy { it.name.lowercase(Locale.ROOT) }
-
-    /**
-     * Liked songs that are actually on this device, in liked order, using
-     * the offline copy (and its per-track artwork) rather than the
-     * catalogue row.
-     */
-    fun likedOffline(liked: List<Song>, offline: List<Song>): List<Song> {
-        val offlineById = HashMap<String, Song>()
-        for (song in offline) {
-            if (song.videoId.isNotBlank()) offlineById.putIfAbsent(song.videoId, song)
-        }
-        return liked
-            .distinctBy { it.videoId }
-            .mapNotNull { offlineById[it.videoId] }
-    }
 
     /** In-place hub search; blank query keeps the whole list. */
     fun filterSongs(songs: List<Song>, query: String): List<Song> {

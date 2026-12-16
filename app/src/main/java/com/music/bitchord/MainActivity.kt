@@ -139,6 +139,10 @@ import com.music.bitchord.auth.SpotifyLoginScreen
 import com.music.bitchord.auth.WebSessionMode
 import com.music.bitchord.auth.YtMusicLoginScreen
 import com.music.bitchord.data.LocalMediaRepository
+import com.music.bitchord.data.OFFLINE_STAR_BROWSE_ID
+import com.music.bitchord.data.OfflineStarLogic
+import com.music.bitchord.data.OfflineStarStore
+import com.music.bitchord.data.isOfflineStarEligible
 import com.music.bitchord.data.listentogether.JamInviteLink
 import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.listentogether.partyQueueIndexOf
@@ -206,6 +210,7 @@ import com.music.bitchord.playback.QueueCoordinator
 import com.music.bitchord.playback.QueueCoordinator.asQueueEntry
 import com.music.bitchord.playback.QueueShuffle
 import com.music.bitchord.playback.QueueSource
+import com.music.bitchord.playback.ReplayPlaybackResolver
 import com.music.bitchord.playback.SleepTimer
 import com.music.bitchord.playback.cast.CastController
 import com.music.bitchord.data.model.QueueTier
@@ -1151,6 +1156,7 @@ private fun BitChordApp(
     // stale counts and a missing row in three places rather than one. So it is
     // taken again whenever the record of what's on disk changes.
     val savedDownloads by Downloads.saved.collectAsStateWithLifecycle()
+    val offlineStarRecords by OfflineStarStore.records.collectAsStateWithLifecycle()
     val localMusicFolderUri by AppSettings.localMusicFolderUri.collectAsStateWithLifecycle()
     val localMusicCustomFolders by AppSettings.localMusicCustomFolders.collectAsStateWithLifecycle()
     val filterNonMusicAudio by AppSettings.filterNonMusicAudio.collectAsStateWithLifecycle()
@@ -1189,7 +1195,7 @@ private fun BitChordApp(
     val downloadIdFor: (String?) -> String? = { id ->
         id?.let { Downloads.recordIdOf(it) ?: it }?.takeIf { it in savedCollections }
     }
-    LaunchedEffect(savedDownloads, savedCollections, detail?.browseId) {
+    LaunchedEffect(savedDownloads, savedCollections, offlineStarRecords, detail?.browseId) {
         val openPage = detail ?: return@LaunchedEffect
         val open = openPage.browseId
         // A downloaded playlist's page is a snapshot of the same folder and goes
@@ -1199,7 +1205,8 @@ private fun BitChordApp(
         // An album or artist out of one of those folders goes stale with it.
         val folder = LocalGroups.folderOf(open) ?: open
         if (openPage.songs !is UiState.Loading &&
-            (folder == "local:downloads" || folder == CACHE_FOLDER_BROWSE_ID || Downloads.recordIdOf(open) != null ||
+            (folder == "local:downloads" || folder == CACHE_FOLDER_BROWSE_ID || open == OFFLINE_STAR_BROWSE_ID ||
+                Downloads.recordIdOf(open) != null ||
                 com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(open) != null)
         ) {
             viewModel.reloadLocalDetail(open)
@@ -1724,6 +1731,36 @@ private fun BitChordApp(
                 )
                 c.playSongs(oneOffQueue, 0)
                 // Start radio in the mini-player; the user opens the full view by tapping it.
+            }
+        }
+    }
+
+    /**
+     * A Replay tap, resolved against the device as it is now. The entry may
+     * name a download that has since been deleted; resolving first means
+     * the file plays when it exists, a stream (or a title + artist search)
+     * takes over online, and offline a downloaded/local/cached copy is
+     * found — never a dead URI and "File not found on device storage".
+     * Only when nothing on the device can play it offline does the tap
+     * answer with a notice instead of a track.
+     */
+    val playReplaySong: (Song) -> Unit = { song ->
+        val request = ++playRequestGeneration
+        scope.launch {
+            val resolved = ReplayPlaybackResolver.resolve(context, song)
+            if (request != playRequestGeneration) return@launch
+            if (resolved == null) {
+                Toast.makeText(
+                    context,
+                    if (AppSettings.isOffline) {
+                        R.string.replay_unavailable_offline
+                    } else {
+                        R.string.couldnt_load_tracks
+                    },
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } else {
+                playRadio(resolved, QueueSource(replayLabel, PlaybackSourceType.REPLAY))
             }
         }
     }
@@ -2862,6 +2899,11 @@ private fun BitChordApp(
             signedIn = signedIn,
             likeStatus = likeStatuses[song.videoId] ?: LikeStatus.INDIFFERENT,
             onToggleLike = { viewModel.toggleLike(song.videoId) },
+            // Offline Star is for permanent files only: Downloads and Local
+            // Music show it, cached songs and online streams never do.
+            starVisible = displayedSong.isOfflineStarEligible(),
+            isStarred = OfflineStarLogic.isStarred(offlineStarRecords, displayedSong),
+            onToggleStar = { viewModel.toggleOfflineStar(displayedSong) },
             // The service owns both the queue and the Shuffle state. Keeping
             // the toggle on that side prevents the UI from changing the icon
             // before its asynchronous reorder command has actually landed.
@@ -3321,9 +3363,7 @@ private fun BitChordApp(
                             // knows they like, so it starts a station off itself
                             // rather than queueing the chart it was on — the
                             // same reading [playRadio] makes of a search hit.
-                            onPlaySong = { song ->
-                                playRadio(song, QueueSource(replayLabel, PlaybackSourceType.REPLAY))
-                            },
+                            onPlaySong = playReplaySong,
                             onOpenArtist = { id, name ->
                                 showReplay = false
                                 openByName(id, name, null, BrowseType.ARTIST)
@@ -3755,6 +3795,7 @@ private fun BitChordApp(
                                     onOpenFolder = { browseId, folderTitle, subtitle ->
                                         viewModel.openDetail(browseId, folderTitle, subtitle)
                                     },
+                                    onOpenOfflineStar = viewModel::openOfflineStar,
                                     onOpenGroup = viewModel::openLocalGroup,
                                     onPlay = { songs, index, source ->
                                         if (songs.isNotEmpty() && index in songs.indices) {
@@ -4381,9 +4422,7 @@ private fun BitChordApp(
                                     holder = account?.name.orEmpty(),
                                     onPeriodChange = setReplayPeriod,
                                     onOpenStory = { replayStory = it },
-                                    onPlaySong = { song ->
-                                        playRadio(song, QueueSource(replayLabel, PlaybackSourceType.REPLAY))
-                                    },
+                                    onPlaySong = playReplaySong,
                                     onOpenArtist = { id, name ->
                                         settingsSubScreen = null
                                         showReplay = false
@@ -6583,7 +6622,7 @@ private fun SongSort.localizedLabel(): String = when (this) {
  * [LocalGroups.PREFIX] for why they share a namespace at all.
  */
 private fun String?.isDeviceFolder(): Boolean =
-    this != null && startsWith("local:") &&
+    this != null && startsWith("local:") && this != OFFLINE_STAR_BROWSE_ID &&
         !startsWith(Downloads.PLAYLIST_PREFIX) && !startsWith(LocalGroups.PREFIX)
 
 /**

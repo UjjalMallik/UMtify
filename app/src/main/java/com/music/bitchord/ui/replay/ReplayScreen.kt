@@ -34,7 +34,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.settings.AppSettings
 import androidx.compose.runtime.LaunchedEffect
@@ -65,7 +67,10 @@ import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.stats.ReplayPeriod
 import com.music.bitchord.data.stats.ReplaySummary
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.components.LocalArtworkImage
 import com.music.bitchord.ui.components.UmifyWordmark
+import com.music.bitchord.ui.components.isLocalArtUrl
+import com.music.bitchord.ui.components.rememberRemoteArtworkUrl
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
@@ -467,18 +472,35 @@ private fun ReplayRowThumbnail(
 ) {
     val context = LocalContext.current
     val localSongs by LocalMediaRepository.allLocalSongsFlow.collectAsStateWithLifecycle()
-    val universalFile = remember(row.title) { com.music.bitchord.ui.components.findUniversalArtFile(context, row.title) }
-    val artUrl = remember(row.key, row.artworkUrl, localSongs, universalFile) {
-        universalFile?.let { "file://${it.absolutePath}" }
+    val universalFile = remember(row.title) {
+        com.music.bitchord.ui.components.findUniversalArtFile(context, row.title)
+    }
+    // Song rows resolve like every other track row — download sidecar,
+    // then embedded art, then the high-resolution remote thumbnail — over
+    // artwork the summary already repaired against the device (sidecar /
+    // embedded / cached copy offline, online thumbnail online). Artist
+    // pictures are only ever an artist row's fallback, never a song's:
+    // the artist's face is not this track's cover.
+    val songArt = row.song?.let { rememberRemoteArtworkUrl(it) }
+    val artUrl = remember(row.key, row.artworkUrl, localSongs, universalFile, songArt) {
+        songArt?.takeIf { it.isNotBlank() }
+            ?: universalFile?.let { "file://${it.absolutePath}" }
             ?: row.artworkUrl?.takeIf { it.isNotBlank() }
-            ?: com.music.bitchord.data.stats.ArtistFacts.imageFor(row.title)
-            ?: run {
+            ?: if (row.song == null) {
+                com.music.bitchord.data.stats.ArtistFacts.imageFor(row.title)
+            } else {
                 val match = localSongs.firstOrNull { it.videoId == row.key }
-                    ?: localSongs.firstOrNull { it.title.equals(row.title, ignoreCase = true) }
+                    ?: localSongs.firstOrNull {
+                        it.title.equals(row.title, ignoreCase = true) &&
+                            (row.subtitle.isNullOrBlank() ||
+                                it.artist.equals(row.subtitle, ignoreCase = true))
+                    }
                 val matchKey = match?.localUri ?: match?.localPath ?: match?.videoId
-                match?.thumbnailUrl ?: matchKey?.let { LocalMediaRepository.getCachedLocalArtThumbUri(context, it) }
+                match?.thumbnailUrl
+                    ?: matchKey?.let { LocalMediaRepository.getCachedLocalArtThumbUri(context, it) }
             }
     }
+    var loadFailed by remember(artUrl) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -494,19 +516,34 @@ private fun ReplayRowThumbnail(
             tint = Color.White.copy(alpha = 0.55f),
             modifier = Modifier.size(size * 0.48f),
         )
-        if (!artUrl.isNullOrBlank()) {
-            val imageRequest = remember(artUrl) {
-                ImageRequest.Builder(context)
-                    .data(artUrl.artworkAt(ROW_ART_PX))
-                    .crossfade(250)
-                    .build()
+        if (!artUrl.isNullOrBlank() && !loadFailed) {
+            if (isLocalArtUrl(artUrl)) {
+                LocalArtworkImage(
+                    url = artUrl,
+                    localUri = row.song?.localUri ?: row.song?.localPath ?: row.key,
+                    title = row.title,
+                    artist = row.subtitle,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                val imageRequest = remember(artUrl) {
+                    ImageRequest.Builder(context)
+                        .data(artUrl.artworkAt(ROW_ART_PX))
+                        .crossfade(250)
+                        .build()
+                }
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    // A cover that cannot draw (a file deleted since the
+                    // summary resolved) leaves the note tile, not a blank.
+                    onError = { loadFailed = true },
+                )
             }
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
         }
     }
 }
