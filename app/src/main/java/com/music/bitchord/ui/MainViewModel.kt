@@ -5,6 +5,7 @@ import com.music.bitchord.data.sources.builtin.InternetArchiveProvider
 import com.music.bitchord.data.sources.builtin.JamendoProvider
 import com.music.bitchord.data.sources.builtin.SoundCloudProvider
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.music.bitchord.R
@@ -70,6 +71,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -92,6 +94,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import com.music.bitchord.data.sources.AddonSource
@@ -106,6 +109,8 @@ import com.music.bitchord.playback.StreamChoice
 import com.music.bitchord.ui.screens.CACHE_FOLDER_BROWSE_ID
 import com.music.bitchord.data.LocalGroups
 import com.music.bitchord.data.matchesSearch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -132,6 +137,14 @@ data class OfflineHome(
     val cached: List<Song>,
     val local: List<Song>,
     val localAlbums: List<LocalGroup>,
+    /** Every offline song once, keyed by file identity — see [OfflineHomeDerivation]. */
+    val allSongs: List<Song> = emptyList(),
+    /** Downloaded + local releases merged, each once. */
+    val albums: List<LocalGroup> = emptyList(),
+    /** Local folders derived from the local songs' own locations. */
+    val folders: List<OfflineFolder> = emptyList(),
+    /** Liked songs that are on this device, as their offline copies. */
+    val likedOffline: List<Song> = emptyList(),
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -197,17 +210,90 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             emptyList()
         }
+        val downloadedAlbums = LocalGroups.albumsOf(
+            "local:downloads",
+            downloads,
+            Downloads.collectionsAmong(downloads),
+        )
+        val localAlbums = LocalGroups.albumsOf("local:all", local, emptyList())
+        val allSongs = OfflineHomeDerivation.allSongs(downloads, cached, local)
+        // The live library wins when it has loaded; before that (cold start
+        // offline) the persisted liked list is what the collage reads.
+        val liked = (_library.value as? UiState.Success)?.data?.likedSongs
+            ?: readPersistedLikedSongs()
         OfflineHome(
             downloads = downloads,
-            downloadedAlbums = LocalGroups.albumsOf(
-                "local:downloads",
-                downloads,
-                Downloads.collectionsAmong(downloads),
-            ),
+            downloadedAlbums = downloadedAlbums,
             cached = cached,
             local = local,
-            localAlbums = LocalGroups.albumsOf("local:all", local, emptyList()),
+            localAlbums = localAlbums,
+            allSongs = allSongs,
+            albums = OfflineHomeDerivation.albums(downloadedAlbums, localAlbums),
+            folders = OfflineHomeDerivation.folders(local),
+            likedOffline = OfflineHomeDerivation.likedOffline(liked, allSongs),
         )
+    }
+
+    /**
+     * Liked songs persisted for the offline hub, account-scoped by
+     * [listenerKey]. Only identity + display fields are kept — enough to
+     * intersect with the device's files and draw the collage cold, offline,
+     * before any library fetch could run.
+     */
+    private fun likedPrefs() =
+        getApplication<Application>().getSharedPreferences("umtify_offline_liked", Context.MODE_PRIVATE)
+
+    private fun persistLikedSongs(songs: List<Song>) {
+        val array = JSONArray()
+        songs.take(200).forEach { song ->
+            if (song.videoId.isBlank()) return@forEach
+            array.put(
+                JSONObject()
+                    .put("videoId", song.videoId)
+                    .put("title", song.title)
+                    .put("artist", song.artist)
+                    .put("thumbnailUrl", song.thumbnailUrl ?: JSONObject.NULL)
+                    .put("albumName", song.albumName ?: JSONObject.NULL),
+            )
+        }
+        likedPrefs().edit()
+            .putString("liked:${listenerKey() ?: "guest"}", array.toString())
+            .apply()
+    }
+
+    private fun readPersistedLikedSongs(): List<Song> {
+        val prefs = likedPrefs()
+        val raw = prefs.getString("liked:${listenerKey() ?: "guest"}", null)
+            // Cold start before the account scope resolves: a single stored
+            // account is unambiguous, several are not guessed between.
+            ?: prefs.all.entries
+                .filter { it.key.startsWith("liked:") }
+                .singleOrNull()?.value as? String
+            ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                val obj = array.optJSONObject(index) ?: return@mapNotNull null
+                val videoId = obj.optString("videoId").takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                Song(
+                    videoId = videoId,
+                    title = obj.optString("title"),
+                    artist = obj.optString("artist"),
+                    thumbnailUrl = obj.optString("thumbnailUrl").takeIf {
+                        it.isNotBlank() && it != "null"
+                    },
+                    albumName = obj.optString("albumName").takeIf {
+                        it.isNotBlank() && it != "null"
+                    },
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Sign-out/account switch: no account inherits another's liked collage. */
+    private fun clearPersistedLikedSongs() {
+        likedPrefs().edit().clear().apply()
     }
 
     /**
@@ -354,6 +440,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val homeCategoryLoading: StateFlow<Boolean> = _homeCategoryLoading.asStateFlow()
 
     private var categoryJob: Job? = null
+    private val moodCategoryCache = ConcurrentHashMap<String, Pair<List<Song>, Long>>()
     @Volatile
     private var podcastCategoryCache: List<Song>? = null
 
@@ -386,56 +473,80 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        _homeCategorySongs.value = emptyList()
         val liked = (_library.value as? UiState.Success)?.data?.likedSongs.orEmpty()
         val recentHistory = (_history.value as? UiState.Success)?.data.orEmpty()
-        _homeCategoryLoading.value = true
+        val cachedMood = moodCategoryCache[category.id]
+            ?.takeIf { System.currentTimeMillis() - it.second < 15 * 60 * 1000L }
+            ?.first
+        _homeCategorySongs.value = cachedMood.orEmpty()
+        _homeCategoryLoading.value = cachedMood == null
+        if (cachedMood != null) return
         categoryJob = viewModelScope.launch(Dispatchers.Default) {
-            val localMatches = runCatching {
-                (liked + recentHistory)
-                    .distinctBy { it.videoId }
-                    .filter { song ->
-                        com.music.bitchord.ui.screens.MoodFilterRules.matches(
-                            category = category,
-                            title = song.title,
-                            artist = song.artist,
-                        )
-                    }
-            }.getOrDefault(emptyList())
+            // Local pool first: liked + history + taste history, shown
+            // instantly while online results load.
+            val localPool = (liked + recentHistory +
+                com.music.bitchord.data.stats.UserTasteEngine.recommendationHistorySongs(40))
+                .distinctBy { it.videoId }
+            val localMatches = localPool.filter { song ->
+                com.music.bitchord.ui.screens.MoodFilterRules.matches(
+                    category = category,
+                    title = song.title,
+                    artist = song.artist,
+                )
+            }
             currentCoroutineContext().ensureActive()
             _homeCategorySongs.value = localMatches
 
-            val topArtist = runCatching {
-                (liked + recentHistory).groupingBy { it.artist }.eachCount()
-                    .entries.maxByOrNull { it.value }?.key?.takeIf { it.isNotBlank() }
-            }.getOrNull()
-            val query = when (category) {
+            // Multi-query in parallel: top artists × mood, primary-language
+            // mood, vibe — one generic query used to define the whole chip.
+            val moodPhrase = when (category) {
                 com.music.bitchord.ui.screens.HomeMusicCategory.SAD ->
-                    listOfNotNull(topArtist, "sad heartbreak emotional songs").joinToString(" ")
+                    "sad heartbreak emotional songs"
                 com.music.bitchord.ui.screens.HomeMusicCategory.ROMANCE ->
-                    listOfNotNull(topArtist, "romantic love songs").joinToString(" ")
-                else -> listOfNotNull(topArtist, "${category.label} music songs").joinToString(" ")
+                    "romantic love songs"
+                else -> "${category.label} music songs"
             }
-            val online: List<Song> = runCatching {
-                YtMusicRepository.searchPage(query, SearchFilter.SONGS)
-                    .getOrNull()?.rows.orEmpty()
-                    .filterIsInstance<SearchResult.Track>()
-                    .map { it.song }
-                    .filter { song ->
-                        com.music.bitchord.ui.screens.MoodFilterRules.passesNegativeGuardrail(
-                            category = category,
-                            title = song.title,
-                            artist = song.artist,
-                        )
+            val topArtists = com.music.bitchord.data.stats.UserTasteEngine.topArtistNames(2)
+            val languageLabel = com.music.bitchord.data.stats.UserTasteEngine.allowedLanguages()
+                .firstOrNull { it != "global" }
+                ?.let { com.music.bitchord.data.LanguageTrackFilter.labelFor(it) }
+            val queries = buildList {
+                topArtists.forEach { add("$it $moodPhrase") }
+                languageLabel?.let { add("$it $moodPhrase") }
+                add(moodPhrase)
+            }.distinct().take(4)
+            val online: List<Song> = supervisorScope {
+                queries.map { query ->
+                    async(Dispatchers.IO) {
+                        HomeRefreshPolicy.timed(6_000) {
+                            YtMusicRepository.searchPage(query, SearchFilter.SONGS)
+                                .getOrNull()?.rows.orEmpty()
+                                .filterIsInstance<SearchResult.Track>()
+                                .map { it.song }
+                        }.orEmpty()
                     }
-            }.getOrDefault(emptyList())
+                }.awaitAll().flatten()
+            }.filter { song ->
+                com.music.bitchord.ui.screens.MoodFilterRules.passesNegativeGuardrail(
+                    category = category,
+                    title = song.title,
+                    artist = song.artist,
+                ) && song.videoId !in
+                    com.music.bitchord.data.stats.UserTasteEngine.dislikedIds()
+            }
             currentCoroutineContext().ensureActive()
             val merged = (localMatches + online)
                 .filter { com.music.bitchord.data.model.SongContentFilter.isAllowed(it) }
                 .distinctBy { it.videoId }
                 .distinctBy { it.title.trim().lowercase() }
-            _homeCategorySongs.value = merged
-            _homeCategoryLoading.value = false
+                .sortedByDescending {
+                    com.music.bitchord.data.stats.UserTasteEngine.affinityFor(it)
+                }
+            moodCategoryCache[category.id] = merged to System.currentTimeMillis()
+            if (_selectedHomeCategory.value == category) {
+                _homeCategorySongs.value = merged
+                _homeCategoryLoading.value = false
+            }
         }
     }
     val homeRecentlyPlayedLoading: StateFlow<Boolean> = _homeRecentlyPlayedLoading.asStateFlow()
@@ -1017,8 +1128,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val previous = likeStatusOf(videoId)
         if (previous == status) return
         LikeState.set(videoId, status)
-        if (status == LikeStatus.LIKE) {
-            com.music.bitchord.data.stats.UserTasteEngine.recordExplicitEngagement(videoId)
+        when (status) {
+            LikeStatus.LIKE ->
+                com.music.bitchord.data.stats.UserTasteEngine.recordExplicitEngagement(videoId)
+            // Dislikes and un-likes are taste signals too: previously a
+            // dislike never reached the profile and an un-like kept its
+            // +5 anchor forever.
+            LikeStatus.DISLIKE ->
+                com.music.bitchord.data.stats.UserTasteEngine.recordNegativeEngagement(videoId)
+            LikeStatus.INDIFFERENT -> if (previous == LikeStatus.LIKE) {
+                com.music.bitchord.data.stats.UserTasteEngine.removeExplicitEngagement(videoId)
+            }
         }
         if (!_signedIn.value) {
             if (status != LikeStatus.LIKE) dropFromLikedLists(videoId)
@@ -2090,14 +2210,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (feed == Feed.LIBRARY && !_signedIn.value) return
         val identity = listenerKey()
-        _refreshing.value = _refreshing.value + feed
         viewModelScope.launch {
-            when (feed) {
-                Feed.HOME -> refreshHome(identity)
-                Feed.EXPLORE -> fetchExplore()
-                Feed.LIBRARY -> fetchLibrary(identity)
+            // finally-reset: an exception/cancellation must never leave the
+            // indicator spinning — the guard above would then block every
+            // future refresh for the rest of the session.
+            HomeRefreshPolicy.runRefreshing(
+                setRefreshing = { active ->
+                    _refreshing.value =
+                        if (active) _refreshing.value + feed else _refreshing.value - feed
+                },
+            ) {
+                when (feed) {
+                    Feed.HOME -> refreshHome(identity)
+                    Feed.EXPLORE -> fetchExplore()
+                    Feed.LIBRARY -> fetchLibrary(identity)
+                }
             }
-            _refreshing.value = _refreshing.value - feed
         }
     }
 
@@ -2405,6 +2533,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val identity = listenerKey()
         val generation = homeLoadGeneration.incrementAndGet()
         val hasCachedHome = (_home.value as? UiState.Success)?.data?.isNotEmpty() == true
+        // Cached shelves render immediately and stay on screen while fresh
+        // legs land; only a cold start with nothing cached shows Loading.
         if (!hasCachedHome) {
             _home.value = UiState.Loading
         }
@@ -2414,88 +2544,157 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         homeSupplementBufferGeneration = generation
         _homeLoadingMore.value = false
         _homeRecentlyPlayedLoading.value = _signedIn.value && !hasCachedHome
-        // The core feed plus one browse per supplement. Recently played is left
-        // out: it has its own skeleton at the head of the page rather than the
-        // one at the tail.
         _homePendingShelves.value = 1 + YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size
         viewModelScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.coroutineScope {
-                val homeDeferred = async {
-                    YtMusicRepository.home()
-                }
-                val smartDeferred = async {
-                    RecommendationEngine.refreshSmartShelves(getApplication())
-                }
-                val recentDeferred = if (_signedIn.value) {
-                    async {
-                        YtMusicRepository.homeRecentlyPlayed()
+            // Titles this generation actually produced, for the stale prune
+            // at the end: a shelf absent from a completed generation is
+            // dropped instead of being retained forever.
+            val generationTitles = java.util.Collections.synchronizedSet(HashSet<String>())
+            var homeSucceeded = false
+            try {
+                supervisorScope {
+                    // Every leg in parallel, each with a strict 6s budget: a
+                    // stalled supplement or smart-shelf search can no longer
+                    // hold the whole feed (or the spinner) hostage.
+                    val homeDeferred = async {
+                        HomeRefreshPolicy.timed { YtMusicRepository.home() }
                     }
-                } else {
-                    null
-                }
-                val supplementDeferreds = YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.map { browseId ->
-                    async {
-                        YtMusicRepository.homeSupplement(browseId)
+                    val recentDeferred = if (_signedIn.value) {
+                        async {
+                            HomeRefreshPolicy.timed { YtMusicRepository.homeRecentlyPlayed() }
+                        }
+                    } else {
+                        null
                     }
-                }
+                    val supplementDeferreds =
+                        YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.map { browseId ->
+                            async {
+                                HomeRefreshPolicy.timed {
+                                    YtMusicRepository.homeSupplement(browseId)
+                                }
+                            }
+                        }
+                    // Smart shelves refresh off the publish path and re-inject
+                    // when they land.
+                    launch {
+                        HomeRefreshPolicy.timed(HomeRefreshPolicy.SMART_SHELF_TIMEOUT_MS) {
+                            RecommendationEngine.refreshSmartShelves(getApplication())
+                        }
+                        if (isCurrentHomeLoad(identity, generation)) {
+                            refreshHomeWithRecents()
+                        }
+                    }
 
-                val homeResult = homeDeferred.await()
-                val recentResult = recentDeferred?.await()
-                val supplementResults = supplementDeferreds.map { it.await() }
-                smartDeferred.await()
-                val fullRefreshSucceeded =
-                    recentResult?.isFailure != true && supplementResults.all { it.isSuccess }
-
-                if (!isCurrentHomeLoad(identity, generation)) return@coroutineScope
-                _homeRecentlyPlayedLoading.value = false
-                _homePendingShelves.value = 0
-
-                homeResult.onSuccess { feed ->
-                    homeContinuation = feed.continuation
-                    homeSeenTitles.clear()
-                    val baseShelves = feed.shelves.filterValidDurationShelves().withoutRepeatsOf(emptyList())
-                        .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
-                    if (baseShelves.isEmpty()) {
+                    // Publish the base feed as soon as it lands.
+                    val homeResult = homeDeferred.await()
+                    homeShelfRequestSettled(identity, generation)
+                    if (!isCurrentHomeLoad(identity, generation)) return@supervisorScope
+                    if (homeResult == null) {
                         if (_home.value !is UiState.Success) {
-                            _home.value = UiState.Error("No valid Home sections were returned.")
+                            _home.value = UiState.Error("Home timed out. Pull to retry.")
                         }
-                        return@onSuccess
+                    } else {
+                        homeResult.onSuccess { feed ->
+                            homeSucceeded = true
+                            homeContinuation = feed.continuation
+                            val baseShelves = feed.shelves.filterValidDurationShelves()
+                                .withoutRepeatsOf(emptyList())
+                                .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
+                            if (baseShelves.isEmpty()) {
+                                if (_home.value !is UiState.Success) {
+                                    _home.value =
+                                        UiState.Error("No valid Home sections were returned.")
+                                }
+                                return@onSuccess
+                            }
+                            baseShelves.forEach {
+                                generationTitles.add(it.title.trim().lowercase(Locale.ROOT))
+                            }
+                            publishMergedHomeShelves(
+                                baseShelves.filterNot {
+                                    it.title.equals(RECENTS_TITLE, ignoreCase = true)
+                                },
+                            )
+                        }.onFailure { failure ->
+                            if (_home.value !is UiState.Success) {
+                                _home.value = UiState.Error(failure.friendly())
+                            }
+                        }
                     }
-                    val recentShelf = recentResult?.getOrNull()
-                    val supplementShelves = supplementResults.flatMap { it.getOrNull().orEmpty() }
-                        .filterValidDurationShelves()
-                        .withoutRepeatsOf(baseShelves)
-                        .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
-                    val combined = buildList {
-                        recentShelf?.let(::add)
-                        addAll(baseShelves.filterNot { it.title.equals("Recents", ignoreCase = true) })
-                        addAll(supplementShelves)
-                        addAll(homeSupplementBuffer)
-                    }
-                    homeSupplementBuffer.clear()
 
-                    var refreshed: List<HomeShelf>? = null
-                    _home.update { state ->
-                        val existing = (state as? UiState.Success)?.data.orEmpty()
-                        val merged = mergeNonEmptyHomeShelves(existing, combined)
-                        val withSmart = injectSmartShelves(merged)
-                        if (withSmart.isEmpty()) {
-                            state
-                        } else {
-                            refreshed = withSmart
-                            UiState.Success(withSmart)
+                    // Recents and supplements merge in as each one lands.
+                    launch {
+                        val recentShelf = recentDeferred?.await()?.getOrNull()
+                        if (isCurrentHomeLoad(identity, generation)) {
+                            _homeRecentlyPlayedLoading.value = false
+                            if (recentShelf != null && recentShelf.items.isNotEmpty()) {
+                                generationTitles.add(RECENTS_KEY)
+                                publishMergedHomeShelves(listOf(recentShelf))
+                            }
                         }
                     }
-                    if (fullRefreshSucceeded) {
-                        refreshed?.takeIf { it.isNotEmpty() }?.let { HomeCache.save(getApplication(), it) }
-                    }
-                }.onFailure { failure ->
-                    if (_home.value !is UiState.Success) {
-                        _home.value = UiState.Error(failure.friendly())
+                    supplementDeferreds.forEach { deferred ->
+                        launch {
+                            val shelves = deferred.await()?.getOrNull().orEmpty()
+                                .filterValidDurationShelves()
+                                .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
+                            homeShelfRequestSettled(identity, generation)
+                            if (shelves.isNotEmpty() &&
+                                isCurrentHomeLoad(identity, generation)
+                            ) {
+                                shelves.forEach {
+                                    generationTitles.add(it.title.trim().lowercase(Locale.ROOT))
+                                }
+                                publishMergedHomeShelves(shelves)
+                            }
+                        }
                     }
                 }
-
+            } finally {
+                if (isCurrentHomeLoad(identity, generation)) {
+                    _homeRecentlyPlayedLoading.value = false
+                    _homePendingShelves.value = 0
+                    if (homeSucceeded) {
+                        pruneStaleHomeShelves(generationTitles)
+                        (_home.value as? UiState.Success)?.data
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { HomeCache.save(getApplication(), it) }
+                    }
+                }
             }
+        }
+    }
+
+    /** Merges [updates] into the current Home shelves and re-injects smart/Recents. */
+    private fun publishMergedHomeShelves(updates: List<HomeShelf>) {
+        if (updates.isEmpty()) return
+        _home.update { state ->
+            val existing = (state as? UiState.Success)?.data.orEmpty()
+            val merged = mergeNonEmptyHomeShelves(existing, updates)
+            val withSmart = injectSmartShelves(merged)
+            if (withSmart.isEmpty()) state else UiState.Success(withSmart)
+        }
+    }
+
+    /**
+     * Drops feed shelves a completed generation did not produce. History and
+     * generated smart shelves are exempt (they are re-injected from their own
+     * sources); everything else that vanished from the feed vanishes here,
+     * instead of being retained in its old position forever.
+     */
+    private fun pruneStaleHomeShelves(generationTitles: Set<String>) {
+        val current = (_home.value as? UiState.Success)?.data ?: return
+        val smartTitles = RecommendationEngine.getSmartShelves()
+            .mapTo(HashSet()) { it.title.trim().lowercase(Locale.ROOT) }
+        val kept = current.filter { shelf ->
+            val key = shelf.title.trim().lowercase(Locale.ROOT)
+            key in generationTitles || key in smartTitles ||
+                key == RECENTS_KEY || key == LISTEN_AGAIN_TITLE.lowercase(Locale.ROOT) ||
+                RecommendationEngine.isTimeOfDayTitle(shelf.title) ||
+                RecommendationEngine.isHomePopulationShelf(shelf.title)
+        }
+        if (kept.size != current.size && kept.isNotEmpty()) {
+            _home.value = UiState.Success(injectSmartShelves(kept))
         }
     }
 
@@ -2682,7 +2881,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     title = song.title,
                     subtitle = song.artist,
                     thumbnailUrl = song.thumbnailUrl,
-                    videoId = song.videoId,
+                    // Never blank: a local/downloaded row's file identity
+                    // stands in for a catalogue id, or dedupe drops the row.
+                    videoId = song.videoId.ifBlank { song.localUri ?: song.localPath ?: "" },
                     browseId = null,
                     durationText = song.durationText,
                     localUri = song.localUri,
@@ -2808,43 +3009,84 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val withSmart = injectSmartShelves(updated)
         _home.value = UiState.Success(withSmart)
     }
-    private suspend fun refreshHome(identity: String?) = coroutineScope {
-        val smartDeferred = async(Dispatchers.IO) {
-            RecommendationEngine.refreshSmartShelves(
-                context = getApplication(),
-                rotateSeeds = true,
-            )
-        }
-        val recent = if (_signedIn.value) async { YtMusicRepository.homeRecentlyPlayed() } else null
-        val homeResult = YtMusicRepository.home()
-        smartDeferred.await()
-        val recentResult = recent?.await()
-        val recentShelf = recentResult?.getOrNull()
-        homeResult.onSuccess { feed ->
-            if (identity != listenerKey()) return@onSuccess
-            homeContinuation = feed.continuation
-            homeSeenTitles.clear()
-            val shelves = feed.shelves.filterValidDurationShelves().withoutRepeatsOf(emptyList())
-                .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
-            if (shelves.isEmpty()) return@onSuccess
-            val updates = buildList {
-                recentShelf?.takeIf { it.items.isNotEmpty() }?.let(::add)
-                addAll(shelves.filter { it.items.isNotEmpty() })
+    private suspend fun refreshHome(identity: String?) {
+        // Cached shelves stay on screen throughout. Feed + Recents run in
+        // parallel with a strict per-request budget and publish as they
+        // land; smart shelves and supplements refresh in the background and
+        // re-inject — the pull-to-refresh indicator (reset in refresh()'s
+        // finally) never waits on the slowest recommendation search.
+        homeLoadGeneration.incrementAndGet()
+        val generationTitles = java.util.Collections.synchronizedSet(HashSet<String>())
+        val basePublished = java.util.concurrent.atomic.AtomicBoolean(false)
+        viewModelScope.launch(Dispatchers.IO) {
+            HomeRefreshPolicy.timed(HomeRefreshPolicy.SMART_SHELF_TIMEOUT_MS) {
+                RecommendationEngine.refreshSmartShelves(
+                    context = getApplication(),
+                    rotateSeeds = true,
+                )
             }
-            var refreshed: List<HomeShelf>? = null
-            _home.update { state ->
-                val existing = (state as? UiState.Success)?.data.orEmpty()
-                val merged = mergeNonEmptyHomeShelves(existing, updates)
-                val withSmart = injectSmartShelves(merged)
-                if (withSmart.isEmpty()) {
-                    state
-                } else {
-                    refreshed = withSmart
-                    UiState.Success(withSmart)
+            if (identity == listenerKey()) refreshHomeWithRecents()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            supervisorScope {
+                YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.map { browseId ->
+                    async {
+                        HomeRefreshPolicy.timed { YtMusicRepository.homeSupplement(browseId) }
+                    }
+                }.forEach { deferred ->
+                    launch {
+                        val shelves = deferred.await()?.getOrNull().orEmpty()
+                            .filterValidDurationShelves()
+                        if (shelves.isNotEmpty() && identity == listenerKey()) {
+                            shelves.forEach {
+                                generationTitles.add(it.title.trim().lowercase(Locale.ROOT))
+                            }
+                            publishMergedHomeShelves(shelves)
+                        }
+                    }
                 }
             }
-            if (recentResult?.isFailure != true) {
-                refreshed?.takeIf { it.isNotEmpty() }?.let { HomeCache.save(getApplication(), it) }
+            // Only prune once the base feed of this generation is in, or
+            // the prune would drop feed shelves it simply hasn't seen yet.
+            if (identity == listenerKey() && basePublished.get() &&
+                generationTitles.isNotEmpty()
+            ) {
+                pruneStaleHomeShelves(generationTitles)
+            }
+        }
+        supervisorScope {
+            val recentDeferred = if (_signedIn.value) {
+                async(Dispatchers.IO) {
+                    HomeRefreshPolicy.timed { YtMusicRepository.homeRecentlyPlayed() }
+                }
+            } else {
+                null
+            }
+            val homeResult = withContext(Dispatchers.IO) {
+                HomeRefreshPolicy.timed { YtMusicRepository.home() }
+            }
+            homeResult?.onSuccess { feed ->
+                if (identity != listenerKey()) return@onSuccess
+                homeContinuation = feed.continuation
+                val shelves = feed.shelves.filterValidDurationShelves()
+                    .withoutRepeatsOf(emptyList())
+                    .filter { it.items.isNotEmpty() }
+                if (shelves.isEmpty()) return@onSuccess
+                shelves.forEach {
+                    generationTitles.add(it.title.trim().lowercase(Locale.ROOT))
+                }
+                publishMergedHomeShelves(shelves)
+                basePublished.set(true)
+                (_home.value as? UiState.Success)?.data
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { HomeCache.save(getApplication(), it) }
+            }
+            val recentShelf = recentDeferred?.await()?.getOrNull()
+            if (recentShelf != null && recentShelf.items.isNotEmpty() &&
+                identity == listenerKey()
+            ) {
+                generationTitles.add(RECENTS_KEY)
+                publishMergedHomeShelves(listOf(recentShelf))
             }
         }
     }
@@ -2929,7 +3171,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             },
             onFailure = { UiState.Error(it.friendly()) },
         )
-        if (identity == listenerKey()) _library.value = next
+        if (identity == listenerKey()) {
+            _library.value = next
+            (next as? UiState.Success)?.data?.likedSongs?.let { persistLikedSongs(it) }
+        }
     }
 
     /**
@@ -4648,6 +4893,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearListenerState(restoreCached: Boolean = false) {
+        clearPersistedLikedSongs()
         _account.value = null
         likedSyncJob?.cancel()
         LikeState.clear()
@@ -4696,6 +4942,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         authStore.signOut()
+        clearPersistedLikedSongs()
         Innertube.cookie = null
         // The mirror image: verdicts reached with a session in hand say nothing
         // about what an anonymous walk will be told, and the clients stood down

@@ -65,6 +65,15 @@ object Innertube {
     @Volatile
     var appLanguage: () -> String? = { null }
 
+    /**
+     * The taste profile's primary language ("bengali", "hindi", …), wired
+     * by the app. Used only to pick the Innertube region when the UI
+     * language is generic, so a regional listener with an English UI does
+     * not get US charts.
+     */
+    @Volatile
+    var tasteLanguage: () -> String? = { null }
+
     val currentLocaleTag: String
         get() {
             val raw = appLanguage()?.ifEmpty { null }
@@ -76,7 +85,11 @@ object Innertube {
         get() = com.music.bitchord.data.LocaleTags.ytHl(currentLocaleTag)
 
     val currentRegion: String
-        get() = com.music.bitchord.data.LocaleTags.ytGl(currentLocaleTag)
+        get() = com.music.bitchord.data.LocaleTags.ytGl(
+            currentLocaleTag,
+            deviceCountry = Locale.getDefault().country,
+            tasteLanguage = runCatching { tasteLanguage() }.getOrNull(),
+        )
 
     private val acceptLanguageHeader: String
         get() = com.music.bitchord.data.LocaleTags.acceptLanguage(currentLocaleTag)

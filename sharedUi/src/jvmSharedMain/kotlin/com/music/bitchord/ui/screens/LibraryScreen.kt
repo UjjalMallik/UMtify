@@ -146,6 +146,13 @@ fun LibraryScreen(
     mostPlayed: List<MostPlayedSong> = emptyList(),
     onPlayMostPlayed: (List<Song>, Int) -> Unit = { _, _ -> },
     onShuffleMostPlayed: (List<Song>) -> Unit = {},
+    /**
+     * Offline: no Replay, no sign-in prompt, no network shelves and no
+     * pull-to-refresh (there is nothing to refresh from) — just the device
+     * links and the on-device releases. Default keeps existing call sites
+     * compiling; the app passes its offline state here.
+     */
+    isOffline: Boolean = false,
 ) {
     val pinnedPlaylists by AppUi.host.pinnedPlaylists.collectAsStateWithLifecycle()
     var showingMostPlayed by rememberSaveable { mutableStateOf(false) }
@@ -162,6 +169,47 @@ fun LibraryScreen(
             onPlay = { index -> onPlayMostPlayed(mostPlayed.map { it.song }, index) },
             onShuffle = { onShuffleMostPlayed(mostPlayed.map { it.song }) },
         )
+        return
+    }
+
+    if (isOffline) {
+        LazyColumn(
+            state = listState,
+            modifier = modifier.fillMaxSize(),
+            contentPadding = contentPadding,
+        ) {
+            if (showTitle) {
+                item(key = "title", contentType = "header") {
+                    Text(
+                        text = stringResource(Res.string.library),
+                        style = MaterialTheme.typography.displayLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
+                    )
+                }
+            }
+            if (links.isNotEmpty()) {
+                item(key = "links", contentType = "links") {
+                    LibraryLinkList(links = links, onClick = onShelfItemClick)
+                }
+            }
+            if (deviceItems.isNotEmpty()) {
+                item(key = "device_items", contentType = "shelf") {
+                    val onDevice = HomeShelf(stringResource(Res.string.on_device), deviceItems)
+                    LibraryGridShelf(
+                        shelf = onDevice,
+                        onItemClick = onShelfItemClick,
+                        onItemLongPress = onShelfItemLongPress,
+                        onShowAll = { onShowAll(onDevice) },
+                    )
+                }
+            }
+            if (links.isEmpty() && deviceItems.isEmpty()) {
+                item(key = "offline_empty", contentType = "message") {
+                    MessageState(stringResource(Res.string.on_device))
+                }
+            }
+        }
         return
     }
 
@@ -189,6 +237,17 @@ fun LibraryScreen(
             item(key = "replay", contentType = "replay") { replay() }
             if (links.isNotEmpty()) {
                 item(key = "links", contentType = "links") { LibraryLinkList(links = links, onClick = onShelfItemClick) }
+            }
+            if (deviceItems.isNotEmpty()) {
+                item(key = "device_items", contentType = "shelf") {
+                    val onDevice = HomeShelf(stringResource(Res.string.on_device), deviceItems)
+                    LibraryGridShelf(
+                        shelf = onDevice,
+                        onItemClick = onShelfItemClick,
+                        onItemLongPress = onShelfItemLongPress,
+                        onShowAll = { onShowAll(onDevice) },
+                    )
+                }
             }
             if (!signedIn) {
                 item(key = "most_played", contentType = "most_played") {

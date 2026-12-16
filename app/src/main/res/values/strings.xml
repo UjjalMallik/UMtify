@@ -840,6 +840,7 @@
     <string name="downloading">Downloading</string>
     <string name="delete_playlist">Delete playlist</string>
     <string name="delete_download">Delete download</string>
+    <string name="delete_from_device">Delete from device</string>
     <string name="delete_playlist_confirmation">Delete “%1$s”? Tap again to confirm.</string>
     <string name="delete_download_confirmation">Remove “%1$s” from this device? Tap again to confirm.</string>
     <string name="running">Running</string>
@@ -902,6 +903,11 @@
     <string name="offline_mode_no_internet">No internet</string>
     <string name="offline_mode_turn_off">Turn off</string>
     <string name="offline_quick_access">Quick access</string>
+    <string name="offline_all_songs">All Songs</string>
+    <string name="offline_local_folders">Local Folders</string>
+    <string name="offline_liked_music">Liked Music</string>
+    <string name="offline_on_device_storage">Playing from on-device storage</string>
+    <string name="offline_no_songs_yet">No songs yet</string>
     <string name="offline_play_all">Play all</string>
     <string name="offline_shuffle_all">Shuffle all</string>
     <string name="offline_recently_played">Recently played offline</string>

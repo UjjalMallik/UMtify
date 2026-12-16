@@ -151,7 +151,7 @@ private val HOME_TITLE_LIFT = 28.dp
 private const val RECENTS_TITLE = "Recents"
 private const val RECENT_TRACKS_PER_COLUMN = 3
 /** Recents and Listen again each draw at most 18 rows, keeping the 3-row grid full. */
-private const val HOME_HISTORY_LIMIT = 18
+internal const val HOME_HISTORY_LIMIT = 18
 
 /**
  * Strict top-to-bottom Home ordering, independent of network arrival:
@@ -594,6 +594,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     // [shelves] arrive already ordered by the caller, remembered there;
     // this builder runs inside the lazy list and cannot remember anything.
     shelves.forEach { shelf ->
+        // Never a header with an empty body.
+        if (shelf.items.isEmpty()) return@forEach
         // Time-of-day mix is rendered as a slim pill at the top of the feed.
         if (isTimeOfDayShelf(shelf.title)) return@forEach
         // Keyed by title rather than by position: the order is now stable, so a
@@ -1125,6 +1127,15 @@ private fun WideFeatureCard(
     }
 }
 
+/**
+ * The rows Recents actually shows: the newest [HOME_HISTORY_LIMIT], all of
+ * them. The old even-truncation (`take(size - size % 2)`) silently dropped
+ * the last track of every odd-sized shelf — and turned a one-track shelf
+ * into a header with an empty body.
+ */
+fun recentHistoryItems(items: List<ShelfItem>, limit: Int = HOME_HISTORY_LIMIT): List<ShelfItem> =
+    items.take(limit)
+
 /** The same four-rows-per-page treatment used by an artist's Top songs. */
 @Composable
 private fun RecentShelf(
@@ -1144,8 +1155,7 @@ private fun RecentShelf(
             onViewTypeToggle = onViewTypeToggle,
         )
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
-        val limitedHistory = shelf.items.take(HOME_HISTORY_LIMIT)
-        val historyItems = limitedHistory.take(limitedHistory.size - limitedHistory.size % 2)
+        val historyItems = recentHistoryItems(shelf.items)
         val historyKeys = remember(historyItems) {
             stableOccurrenceKeys(historyItems) { "recent-${shelfItemId(it)}" }
         }
@@ -2707,18 +2717,62 @@ internal fun ShelfCard(
                         .border(0.8.dp, coverBorder, RoundedCornerShape(14.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    MeshGradientBackground(
-                        palette = palette,
-                        trackKey = "liked_music_${primary.hashCode()}",
-                        continuous = true,
-                        blurRadius = 24.dp,
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.Favorite,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(40.dp),
-                    )
+                    val likedArt = item.thumbnailUrl?.takeIf {
+                        it.isNotBlank() &&
+                            !com.music.bitchord.ui.components.FailedArtworkCache.isFailed(it)
+                    }
+                    if (likedArt != null) {
+                        // The listener's actual liked cover, not a generic
+                        // placeholder: a small heart badge keeps the card
+                        // recognisable as Liked Music.
+                        val context = coil3.compose.LocalPlatformContext.current
+                        val imageRequest = remember(likedArt) {
+                            coil3.request.ImageRequest.Builder(context)
+                                .data(likedArt.artworkAt(CARD_ART_PX))
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = imageRequest,
+                            contentDescription = null,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            onState = { state ->
+                                if (state is coil3.compose.AsyncImagePainter.State.Error) {
+                                    com.music.bitchord.ui.components.FailedArtworkCache.markFailed(likedArt)
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(6.dp)
+                                .clip(CircleShape)
+                                .background(primary.copy(alpha = 0.85f))
+                                .padding(5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    } else {
+                        MeshGradientBackground(
+                            palette = palette,
+                            trackKey = "liked_music_${primary.hashCode()}",
+                            continuous = true,
+                            blurRadius = 24.dp,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(40.dp),
+                        )
+                    }
                     if (isCurrent) {
                         Box(
                             modifier = Modifier

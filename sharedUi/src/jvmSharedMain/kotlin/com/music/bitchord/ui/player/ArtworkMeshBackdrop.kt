@@ -192,6 +192,7 @@ fun rememberArtworkMesh(
      * second copy of the same cover comes over the wire.
      */
     artPx: Int = CARD_ART_PX,
+    trackKey: String? = null,
 ): ArtworkMesh? {
     val context = LocalPlatformContext.current
     // The last mesh that was on screen, whatever it was read from. A cover
@@ -204,24 +205,29 @@ fun rememberArtworkMesh(
     // Seeded from the cache so a cover that has been seen before is on colour
     // in its first frame, with nothing to fade in from — and from
     // [heldMesh] otherwise, carried over for the reason above.
-    var mesh by remember(imageUrl) {
-        mutableStateOf(imageUrl?.let(meshCache::get) ?: heldMesh.value)
+    val meshCacheKey = imageUrl?.let { "${trackKey ?: it}|$it" }
+    var mesh by remember(trackKey, imageUrl) {
+        mutableStateOf(meshCacheKey?.let(meshCache::get) ?: heldMesh.value)
     }
     // What the mesh on screen was actually read from: null while it is a
     // carry-over from the previous cover. Without this the guard below would
     // read the carried mesh as this cover's own answer and never decode the
     // new one.
-    var meshUrl by remember(imageUrl) {
-        mutableStateOf(if (imageUrl != null && meshCache.get(imageUrl) != null) imageUrl else null)
+    var meshUrl by remember(trackKey, imageUrl) {
+        mutableStateOf(if (meshCacheKey != null && meshCache.get(meshCacheKey) != null) imageUrl else null)
     }
     LaunchedEffect(mesh) { heldMesh.value = mesh }
 
-    LaunchedEffect(imageUrl, artPx) {
-        if (imageUrl == null || meshUrl == imageUrl) return@LaunchedEffect
+    LaunchedEffect(trackKey, imageUrl, artPx) {
+        if (imageUrl == null || meshCacheKey == null || meshUrl == imageUrl) return@LaunchedEffect
         val request = ImageRequest.Builder(context)
             .data(imageUrl.artworkAt(artPx))
             .size(MESH_PX)
             .forPixelAccess() // the sleeve has to be read back pixel by pixel
+            .apply {
+                memoryCacheKey("mesh_$meshCacheKey")
+                diskCacheKey("mesh_$meshCacheKey")
+            }
             .build()
         // Tried more than once, because this effect is keyed on the artwork and
         // nothing else: a read that fails is not retried by Coil and cannot be
@@ -236,7 +242,7 @@ fun rememberArtworkMesh(
             if (bitmap != null) {
                 val found = withContext(Dispatchers.Default) { meshOf(bitmap, imageUrl.hashCode()) }
                 if (found != null) {
-                    meshCache[imageUrl] = found
+                    meshCache[meshCacheKey] = found
                     mesh = found
                 }
                 // A cover that decoded but had no mesh in it — see [meshOf] —

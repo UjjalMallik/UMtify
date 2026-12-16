@@ -836,15 +836,22 @@ fun NowPlayingScreen(
     // every surface below reads the same value rather than each triggering
     // its own extraction.
     val remoteArt = rememberRemoteArtworkUrl(song)
+    // Composite current-media identity: every artwork/palette surface keys
+    // on this, so cover and dynamic colours update on every track change —
+    // including sequential downloads whose files share a folder (and used
+    // to share one album_id cover).
+    val artworkIdentity = com.music.bitchord.ui.components.artworkIdentityKey(
+        song.videoId, song.localUri, song.localPath, song.thumbnailUrl,
+    )
     // This is produced by the palette's existing 128 px decode and cache. It
     // samples the upper band rather than the whole sleeve because that is what
     // lies beneath the status bar when the player expands to full bleed.
-    val artTopLuminance = rememberArtworkTopBandLuminance(remoteArt, ART_PX)
+    val artTopLuminance = rememberArtworkTopBandLuminance(remoteArt, ART_PX, artworkIdentity)
     val artworkStatusScrimAlpha = topBandScrimAlpha(artTopLuminance)
     // The sleeve's own colour, lifted pale, read off the decode the scrim above
     // already made. Plain white until it is known, and for a sleeve with no
     // colour to give.
-    val artworkTint = rememberPlayerTint(remoteArt, ART_PX) ?: Color.White
+    val artworkTint = rememberPlayerTint(remoteArt, ART_PX, artworkIdentity) ?: Color.White
 
     // Media-player convention: the player always owns light status icons. The
     // top treatment below, rather than a window-flag flip per cover, provides
@@ -1341,7 +1348,7 @@ fun NowPlayingScreen(
         playerInterfaceStyle != PlayerInterfaceStyle.UMTIFY_DEFAULT &&
         playerColorVariant == PlayerColorVariant.DYNAMIC_COVER
     ) {
-        rememberArtworkColors(remoteArt, canvasFrame).colors
+        rememberArtworkColors(remoteArt, canvasFrame, artworkIdentity).colors
     } else {
         emptyList()
     }
@@ -1369,7 +1376,7 @@ fun NowPlayingScreen(
     // had and never re-emits, so the `onState` that is the sole writer here
     // never fires again. Keyed on the cover there is nothing to reset: the
     // bitmap really is still loaded, so the state stays true.
-    val stableTrackId = song.videoId.takeIf { it.isNotBlank() } ?: song.localUri.orEmpty()
+    val stableTrackId = artworkIdentity
     val art = rememberPlayerArtwork(
         remoteArt,
         if (heroMode || playerInterfaceStyle != PlayerInterfaceStyle.UMTIFY_DEFAULT) ART_PX else CARD_ART_PX,
@@ -1474,7 +1481,7 @@ fun NowPlayingScreen(
     // Portrait clips always use the existing artwork mesh, even if the user
     // selected the legacy backdrop for ordinary artwork.
     val artMesh = if (legacyMesh && !canvasFirstPortrait) null else
-        key(song.videoId) { rememberArtworkMesh(remoteArt, canvasFrame, ART_PX) }
+        key(artworkIdentity) { rememberArtworkMesh(remoteArt, canvasFrame, ART_PX, artworkIdentity) }
     // Whether the banner is the presentation at all: full-bleed is on, and there
     // is something to blow out. The collapse is deliberately *not* part of this:
     // the sleeve goes from banner to thumbnail as one movement, rather than the
@@ -1896,6 +1903,7 @@ fun NowPlayingScreen(
     val playerTones = rememberPlayerTones(
         imageUrl = if (spotifyCanvasPresentation) null else remoteArt,
         artPx = ART_PX,
+        trackKey = artworkIdentity,
     )
     CompositionLocalProvider(
         LocalPlayerTint provides playerTint,
@@ -2110,7 +2118,7 @@ fun NowPlayingScreen(
                                 {
                                     CurrentLyricStrip(
                                         lines = lyricsTranslation.displayedLyrics,
-                                        trackKey = song.videoId,
+                                        trackKey = artworkIdentity,
                                         playhead = lyricsPlayhead,
                                         isPlaying = isPlaying && position.advancing,
                                         durationMs = durationMs,
@@ -2401,7 +2409,7 @@ fun NowPlayingScreen(
                     // drag a full-screen blur along with them, which is why the palette
                     // is passed as one immutable value.
                     MeshGradientBackground(
-                        palette = rememberArtworkColors(remoteArt, canvasFrame),
+                        palette = rememberArtworkColors(remoteArt, canvasFrame, artworkIdentity),
                         trackKey = song.videoId,
                         modifier = Modifier.graphicsLayer { alpha = 1f - fullArtworkBackdropAlpha },
                     )
@@ -2427,7 +2435,7 @@ fun NowPlayingScreen(
                     onDispose { PlayerSettings.setBeatTelemetryListening(false) }
                 }
                 if (rotatingBg || beatFluid) {
-                    val rawColors = rememberArtworkColors(remoteArt, canvasFrame).colors
+                    val rawColors = rememberArtworkColors(remoteArt, canvasFrame, artworkIdentity).colors
                     val palette = remember(rawColors, art.loaded) {
                         extractHueBucketPalette(canvasFrame, rawColors)
                     }

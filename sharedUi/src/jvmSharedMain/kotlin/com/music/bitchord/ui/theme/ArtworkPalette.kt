@@ -203,7 +203,8 @@ fun rememberArtworkPalette(
 fun rememberArtworkTopBandLuminance(
     imageUrl: String?,
     artPx: Int = CARD_ART_PX,
-): Float? = rememberArtworkSeed(imageUrl, artPx)?.topBandLuminance
+    trackKey: String? = null,
+): Float? = rememberArtworkSeed(imageUrl, artPx, trackKey)?.topBandLuminance
 
 /**
  * The pale tint the player sets its secondary text and glyphs in, or null
@@ -220,8 +221,8 @@ fun rememberArtworkTopBandLuminance(
  * visible: the dominant one if it has real chroma, else the accent.
  */
 @Composable
-fun rememberPlayerTint(imageUrl: String?, artPx: Int = CARD_ART_PX): Color? {
-    val seed = rememberArtworkSeed(imageUrl, artPx)
+fun rememberPlayerTint(imageUrl: String?, artPx: Int = CARD_ART_PX, trackKey: String? = null): Color? {
+    val seed = rememberArtworkSeed(imageUrl, artPx, trackKey)
     return remember(seed) { seed?.playerTint() }
 }
 
@@ -235,10 +236,10 @@ fun rememberPlayerTint(imageUrl: String?, artPx: Int = CARD_ART_PX): Color? {
  * cut.
  */
 @Composable
-fun rememberPlayerTones(imageUrl: String?, artPx: Int = CARD_ART_PX): PlayerTones {
+fun rememberPlayerTones(imageUrl: String?, artPx: Int = CARD_ART_PX, trackKey: String? = null): PlayerTones {
     val reduceAnimation by PlayerPlatform.host.settings.reduceAnimation.collectAsStateWithLifecycle()
-    val seed = rememberArtworkSeed(imageUrl, artPx)
-    val knownUpFront = remember(imageUrl) { seed != null }
+    val seed = rememberArtworkSeed(imageUrl, artPx, trackKey)
+    val knownUpFront = remember(trackKey, imageUrl) { seed != null }
     val target = seed?.playerTones() ?: PlayerTones.Neutral
     val spec: AnimationSpec<Color> = if (reduceAnimation || knownUpFront) {
         snap()
@@ -280,7 +281,16 @@ fun rememberCoverColorScheme(
     song: Song?,
     artPx: Int = CARD_ART_PX,
     darkTheme: Boolean = true,
-): ColorScheme = rememberArtworkColorScheme(rememberRemoteArtworkUrl(song), artPx, darkTheme)
+): ColorScheme = rememberArtworkColorScheme(
+    rememberRemoteArtworkUrl(song),
+    artPx,
+    darkTheme,
+    trackKey = song?.let {
+        com.music.bitchord.ui.components.artworkIdentityKey(
+            it.videoId, it.localUri, it.localPath, it.thumbnailUrl,
+        )
+    },
+)
 
 /**
  * A dark Material 3 scheme derived from the artwork at [imageUrl].
@@ -299,14 +309,15 @@ fun rememberArtworkColorScheme(
     imageUrl: String?,
     artPx: Int = CARD_ART_PX,
     darkTheme: Boolean = true,
+    trackKey: String? = null,
 ): ColorScheme {
     val reduceAnimation by PlayerPlatform.host.settings.reduceAnimation.collectAsStateWithLifecycle()
-    val seed = rememberArtworkSeed(imageUrl, artPx)
+    val seed = rememberArtworkSeed(imageUrl, artPx, trackKey)
     // The seed resets to null for every URL not in the cache. Holding the last
     // one keeps the app in the outgoing record's colours until the incoming
     // cover has actually been read.
     var heldSeed by remember { mutableStateOf(seed) }
-    LaunchedEffect(imageUrl, seed) {
+    LaunchedEffect(trackKey, imageUrl, seed) {
         if (imageUrl == null) heldSeed = null else if (seed != null) heldSeed = seed
     }
     val shown = seed ?: heldSeed ?: NEUTRAL_SEED
@@ -545,21 +556,28 @@ private fun Color.chroma(): Float = maxOf(red, green, blue) - minOf(red, green, 
 private const val TINT_MIN_CHROMA = 0.08f
 
 @Composable
-private fun rememberArtworkSeed(imageUrl: String?, artPx: Int): Seed? {
+private fun rememberArtworkSeed(imageUrl: String?, artPx: Int, trackKey: String? = null): Seed? {
     val context = LocalPlatformContext.current
-    var seed by remember(imageUrl) { mutableStateOf(imageUrl?.let(seedCache::get)) }
+    // Keyed on track identity + URL: two tracks must never share a palette
+    // entry just because their artwork strings momentarily matched.
+    val cacheKey = imageUrl?.let { "${trackKey ?: it}|$it" }
+    var seed by remember(trackKey, imageUrl) { mutableStateOf(cacheKey?.let(seedCache::get)) }
 
-    LaunchedEffect(imageUrl, artPx) {
-        if (imageUrl == null || seed != null) return@LaunchedEffect
+    LaunchedEffect(trackKey, imageUrl, artPx) {
+        if (imageUrl == null || cacheKey == null || seed != null) return@LaunchedEffect
         val request = ImageRequest.Builder(context)
             .data(imageUrl.artworkAt(artPx))
             .size(PALETTE_PX)
             .forPixelAccess()
+            .apply {
+                memoryCacheKey("palette_$cacheKey")
+                diskCacheKey("palette_$cacheKey")
+            }
             .build()
         val result = SingletonImageLoader.get(context).execute(request)
         val bitmap = (result as? SuccessResult)?.image?.toImageBitmap() ?: return@LaunchedEffect
         val found = withContext(Dispatchers.Default) { seedOf(bitmap) } ?: return@LaunchedEffect
-        seedCache[imageUrl] = found
+        seedCache[cacheKey] = found
         seed = found
     }
     return seed

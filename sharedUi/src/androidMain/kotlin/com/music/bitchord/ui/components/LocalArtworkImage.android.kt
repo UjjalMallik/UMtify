@@ -33,13 +33,21 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 
-fun localArtHash(key: String): String = cleanLocalArtPath(key).hashCode().toUInt().toString()
+fun localArtHash(key: String): String {
+    // SHA-256, not String.hashCode(): the 32-bit hash collided across a large
+    // library, serving one track's cached cover for another.
+    val bytes = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(cleanLocalArtPath(key).toByteArray(Charsets.UTF_8))
+    return bytes.joinToString("") { "%02x".format(it) }
+}
 
 fun normalizedArtKey(title: String?, artist: String?): String {
     val normTitle = (title ?: "").trim().lowercase(java.util.Locale.ROOT)
     val normArtist = (artist ?: "").trim().lowercase(java.util.Locale.ROOT)
     if (normTitle.isEmpty()) return ""
-    return "$normTitle|$normArtist".hashCode().toUInt().toString()
+    val bytes = java.security.MessageDigest.getInstance("SHA-256")
+        .digest("$normTitle|$normArtist".toByteArray(Charsets.UTF_8))
+    return bytes.joinToString("") { "%02x".format(it) }
 }
 
 fun localThumbFileByTitleArtist(context: Context, title: String?, artist: String?): File? {
@@ -173,7 +181,9 @@ fun extractArtHash(key: String): String {
     val name = File(clean).name
     if (name.endsWith(".jpg", ignoreCase = true) || name.endsWith(".jpeg", ignoreCase = true) || name.endsWith(".png", ignoreCase = true)) {
         val baseName = name.substringBeforeLast('.')
-        if (baseName.isNotEmpty() && baseName.all { it.isDigit() }) {
+        if (baseName.isNotEmpty() && baseName.length == 64 &&
+            baseName.all { it in '0'..'9' || it in 'a'..'f' }
+        ) {
             return baseName
         }
     }
@@ -407,6 +417,41 @@ object LocalArtworkCache {
         }
     }
 
+    /**
+     * One-time purge of artwork cached before the provenance fix. Covers
+     * extracted via folder-grouped `loadThumbnail`/`albumart` were written
+     * under each track's own key (write-if-missing), so fixing extraction
+     * alone would leave existing installs stuck on the wrong cover forever.
+     * The per-track `download-artwork/` sidecars are correct and kept.
+     */
+    @Volatile
+    private var artCacheVersionChecked = false
+    private val artCacheVersionLock = Any()
+
+    fun ensureArtCacheVersion(context: Context) {
+        if (artCacheVersionChecked) return
+        synchronized(artCacheVersionLock) {
+            if (artCacheVersionChecked) return
+            artCacheVersionChecked = true
+            runCatching {
+                val marker = File(context.filesDir, "local_art_v3.marker")
+                if (!marker.exists()) {
+                    listOf("local_art_full", "local_art_thumb", "universal_art").forEach { dir ->
+                        File(context.filesDir, dir).listFiles()?.forEach { it.delete() }
+                    }
+                    File(context.cacheDir, "local_art").listFiles()?.forEach { it.delete() }
+                    File(context.cacheDir, "local_art_thumb").listFiles()?.forEach { it.delete() }
+                    File(context.cacheDir, "image_cache").listFiles()?.forEach { it.delete() }
+                    lruCache.evictAll()
+                    fullHdLruCache.evictAll()
+                    synchronized(noArtLock) { noArtHashes.clear() }
+                    sessionNoArt.clear()
+                    marker.createNewFile()
+                }
+            }
+        }
+    }
+
     val artworkVersionFlow = MutableStateFlow(0)
 
     fun bumpArtworkVersion() {
@@ -449,6 +494,7 @@ object LocalArtworkCache {
     private const val NO_ART_VERSION = 2
 
     fun initNoArt(context: Context) {
+        ensureArtCacheVersion(context)
         if (noArtFileLoaded) return
         synchronized(noArtLock) {
             if (noArtFileLoaded) return
@@ -559,10 +605,9 @@ object LocalArtworkCache {
                 removeNoArt(context, key)
                 removeNoArt(context, clean)
 
-                if (!title.isNullOrBlank()) {
-                    saveThumbnailFileByTitleArtist(context, title, artist, picBytes)
-                    saveUniversalArt(context, title, picBytes)
-                }
+                // Deliberately no title-keyed (meta/universal) write: those
+                // caches are keyed by title alone and served this cover for
+                // same-titled tracks. Per-track keys only.
             }
         }
     }
@@ -767,6 +812,42 @@ private fun skipFully(dis: java.io.DataInputStream, bytesToSkip: Int) {
     }
 }
 
+/**
+ * True when [audioUriStr] is a UMtify download: a path inside `Music/UMtify`,
+ * or a MediaStore row whose relative path / bucket says so (a bare
+ * `content://media/external/audio/media/<id>` carries no path of its own).
+ * For those tracks folder-grouped system art must never be used.
+ */
+fun isUmtifyDownloadMedia(context: Context, audioUriStr: String?): Boolean {
+    if (audioUriStr.isNullOrBlank()) return false
+    val clean = cleanLocalArtPath(audioUriStr)
+    if (isUmtifyDownloadPath(clean)) return true
+    if (!clean.startsWith("content://")) return false
+    if (isAlbumArtUri(clean)) return true
+    val uri = runCatching { Uri.parse(clean) }.getOrNull() ?: return false
+    return runCatching {
+        val columns = mutableListOf(
+            MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.BUCKET_DISPLAY_NAME,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            columns += MediaStore.Audio.Media.RELATIVE_PATH
+        }
+        context.contentResolver.query(uri, columns.toTypedArray(), null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use false
+            fun col(name: String): String? {
+                val i = cursor.getColumnIndex(name)
+                return if (i >= 0 && !cursor.isNull(i)) cursor.getString(i) else null
+            }
+            val bucket = col(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
+            isUmtifyDownloadPath(col(MediaStore.Audio.Media.DATA)) ||
+                isUmtifyDownloadPath(col(MediaStore.MediaColumns.RELATIVE_PATH)) ||
+                bucket.equals("UMtify", ignoreCase = true) ||
+                bucket.equals("BitChord", ignoreCase = true)
+        } ?: false
+    }.getOrDefault(false)
+}
+
 suspend fun extractThumbnailOnDemand(
     context: Context,
     key: String,
@@ -845,19 +926,28 @@ suspend fun extractThumbnailOnDemand(
                     }
                 }
 
-                // 3. Android 10+ (Q) loadThumbnail fallback
-                if (picBytes == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri != null && !cleanAudioUri.startsWith("/")) {
-                    runCatching {
-                        loadedBmp = context.contentResolver.loadThumbnail(uri, Size(128, 128), null)
-                    }
-                }
-
-                // 4. Lightweight FLAC Picture Block Extractor fallback (handles 24-bit Hi-Res FLAC)
-                if (picBytes == null && loadedBmp == null) {
+                // 3. Lightweight FLAC Picture Block Extractor (handles
+                // 24-bit Hi-Res FLAC) — embedded art before any system art.
+                if (picBytes == null) {
                     val flacDirect = if (cleanAudioUri.startsWith("/")) cleanAudioUri else null
                     val flacUri = runCatching { Uri.parse(cleanAudioUri) }.getOrNull()
                     if (flacUri != null || flacDirect != null) {
                         picBytes = extractFlacPicture(context, flacUri ?: Uri.EMPTY, flacDirect)
+                    }
+                }
+
+                // 4. Android 10+ loadThumbnail is folder/album-grouped: a
+                // transient display fallback for ordinary local files only,
+                // never for Music/UMtify downloads, and never persisted
+                // (see the write below).
+                var systemArt = false
+                if (picBytes == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri != null &&
+                    !cleanAudioUri.startsWith("/") &&
+                    mayUseSystemArtwork(isUmtifyDownloadMedia(context, cleanAudioUri))
+                ) {
+                    runCatching {
+                        loadedBmp = context.contentResolver.loadThumbnail(uri, Size(128, 128), null)
+                        systemArt = loadedBmp != null
                     }
                 }
 
@@ -888,26 +978,25 @@ suspend fun extractThumbnailOnDemand(
                 }
 
                 if (finalBmp != null) {
-                    val thumbDir = File(context.filesDir, "local_art_thumb").apply { if (!exists()) mkdirs() }
-                    val targetFile = File(thumbDir, "$hash.jpg")
-                    val tmp = File(thumbDir, "$hash.tmp")
-                    runCatching {
-                        FileOutputStream(tmp).use { out ->
-                            finalBmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
-                        }
-                        if (!tmp.renameTo(targetFile)) {
-                            tmp.copyTo(targetFile, overwrite = true)
-                            tmp.delete()
+                    // Persist only embedded art. System-thumbnail art is
+                    // returned for display and kept in the memory LRU by the
+                    // caller; writing it under this track's key is what
+                    // poisoned downloaded tracks with a folder-mate's cover.
+                    if (!systemArt) {
+                        val thumbDir = File(context.filesDir, "local_art_thumb").apply { if (!exists()) mkdirs() }
+                        val targetFile = File(thumbDir, "$hash.jpg")
+                        val tmp = File(thumbDir, "$hash.tmp")
+                        runCatching {
+                            FileOutputStream(tmp).use { out ->
+                                finalBmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                            }
+                            if (!tmp.renameTo(targetFile)) {
+                                tmp.copyTo(targetFile, overwrite = true)
+                                tmp.delete()
+                            }
                         }
                     }
                     LocalArtworkCache.removeNoArt(context, cleanAudioUri)
-                    if (!title.isNullOrBlank()) {
-                        if (picBytes != null && picBytes.isNotEmpty()) {
-                            saveUniversalArt(context, title, picBytes)
-                        } else {
-                            saveUniversalArtBitmap(context, title, finalBmp)
-                        }
-                    }
                     finalBmp
                 } else {
                     LocalArtworkCache.markNoArt(context, cleanAudioUri)
@@ -1007,11 +1096,8 @@ suspend fun extractFullArtworkOnDemand(
     }
 
     if (picBytes != null && picBytes.isNotEmpty()) {
-        // Also ensure 128px thumb exists
+        // Also ensure 128px thumb exists (per-track key only, no title cache)
         LocalArtworkCache.saveAndCacheThumbnail(context, cleanAudioUri, picBytes, title = title)
-        if (!title.isNullOrBlank()) {
-            saveUniversalArt(context, title, picBytes)
-        }
 
         // Decode with ARGB_8888 up to maxSizePx (e.g. 1440)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1024,22 +1110,18 @@ suspend fun extractFullArtworkOnDemand(
         return@withContext BitmapFactory.decodeByteArray(picBytes, 0, picBytes.size, opts)
     }
 
-    // Android 10+ loadThumbnail fallback at full resolution
+    // Folder-grouped system art (loadThumbnail / albumart): transient
+    // display fallback for ordinary local files only. Never for
+    // Music/UMtify downloads — Android groups that whole folder under one
+    // album_id — and never persisted under this track's key.
+    if (!mayUseSystemArtwork(isUmtifyDownloadMedia(context, cleanAudioUri))) {
+        return@withContext null
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri != null && !cleanAudioUri.startsWith("/")) {
         val qBmp = runCatching {
             context.contentResolver.loadThumbnail(uri, Size(1024, 1024), null)
         }.getOrNull()
-        if (qBmp != null) {
-            runCatching {
-                val stream = java.io.ByteArrayOutputStream()
-                qBmp.compress(Bitmap.CompressFormat.JPEG, 95, stream)
-                LocalArtworkCache.saveFullArtIfMissing(context, cleanAudioUri, stream.toByteArray())
-            }
-            if (!title.isNullOrBlank()) {
-                saveUniversalArtBitmap(context, title, qBmp)
-            }
-            return@withContext qBmp
-        }
+        if (qBmp != null) return@withContext qBmp
     }
 
     if (uri != null && !cleanAudioUri.startsWith("/")) {
@@ -1091,21 +1173,16 @@ actual fun LocalArtworkImage(
     val artworkVersion by LocalArtworkCache.artworkVersionFlow.collectAsState()
     val isFullHd = maxSizePx > 256
 
-    val metaKey = if (!title.isNullOrBlank()) "meta_${normalizedArtKey(title, artist)}" else null
-    val universalKey = if (!title.isNullOrBlank()) "universal_${universalArtTitleHash(title)}" else null
-
-    val isKnownNoArt = remember(primaryKey, fallbackKey, metaKey, universalKey) {
+    val isKnownNoArt = remember(primaryKey, fallbackKey) {
         LocalArtworkCache.isNoArt(context, primaryKey) ||
             LocalArtworkCache.isNoArt(context, fallbackKey)
     }
 
     // Step A (Instant RAM):
-    val initialCached = remember(primaryKey, fallbackKey, maxSizePx, metaKey, universalKey) {
+    val initialCached = remember(primaryKey, fallbackKey, maxSizePx) {
         if (isFullHd) {
             LocalArtworkCache.getFullHd(primaryKey)
                 ?: LocalArtworkCache.getFullHd(fallbackKey)
-                ?: metaKey?.let { LocalArtworkCache.getFullHd(it) ?: LocalArtworkCache.get(it, 160) ?: LocalArtworkCache.get(it, 128) }
-                ?: universalKey?.let { LocalArtworkCache.getFullHd(it) ?: LocalArtworkCache.get(it, 160) ?: LocalArtworkCache.get(it, 128) }
                 ?: LocalArtworkCache.get(primaryKey, 160)
                 ?: LocalArtworkCache.get(fallbackKey, 160)
                 ?: LocalArtworkCache.get(primaryKey, 128)
@@ -1113,8 +1190,6 @@ actual fun LocalArtworkImage(
         } else {
             LocalArtworkCache.get(primaryKey, maxSizePx)
                 ?: LocalArtworkCache.get(fallbackKey, maxSizePx)
-                ?: metaKey?.let { LocalArtworkCache.get(it, maxSizePx) }
-                ?: universalKey?.let { LocalArtworkCache.get(it, maxSizePx) }
         }
     }
 
@@ -1132,8 +1207,6 @@ actual fun LocalArtworkImage(
         stableProdKey,
         maxSizePx,
         needsVersionRefresh,
-        metaKey,
-        universalKey,
     ) {
         if (loadedBitmapRef[0] != null) {
             value = LocalArtState.Loaded(loadedBitmapRef[0]!!)
@@ -1148,8 +1221,6 @@ actual fun LocalArtworkImage(
         if (isFullHd) {
             val hd = LocalArtworkCache.getFullHd(primaryKey)
                 ?: LocalArtworkCache.getFullHd(fallbackKey)
-                ?: metaKey?.let { LocalArtworkCache.getFullHd(it) }
-                ?: universalKey?.let { LocalArtworkCache.getFullHd(it) }
             if (hd != null) {
                 value = LocalArtState.Loaded(hd)
                 onLoadingStateChanged?.invoke(false, true)
@@ -1158,8 +1229,6 @@ actual fun LocalArtworkImage(
         } else {
             val exactCached = LocalArtworkCache.get(primaryKey, maxSizePx)
                 ?: LocalArtworkCache.get(fallbackKey, maxSizePx)
-                ?: metaKey?.let { LocalArtworkCache.get(it, maxSizePx) }
-                ?: universalKey?.let { LocalArtworkCache.get(it, maxSizePx) }
             if (exactCached != null) {
                 value = LocalArtState.Loaded(exactCached)
                 onLoadingStateChanged?.invoke(false, true)
@@ -1182,8 +1251,6 @@ actual fun LocalArtworkImage(
                     val img = hdBitmap.asImageBitmap()
                     LocalArtworkCache.putFullHd(primaryKey, img)
                     LocalArtworkCache.putFullHd(fallbackKey, img)
-                    metaKey?.let { LocalArtworkCache.putFullHd(it, img) }
-                    universalKey?.let { LocalArtworkCache.putFullHd(it, img) }
                     img
                 } else {
                     var bmp = decodeSampledBitmap(context, fallbackKey, maxSizePx)
@@ -1205,8 +1272,6 @@ actual fun LocalArtworkImage(
                     bmp?.asImageBitmap()?.also {
                         LocalArtworkCache.putFullHd(primaryKey, it)
                         LocalArtworkCache.putFullHd(fallbackKey, it)
-                        metaKey?.let { k -> LocalArtworkCache.putFullHd(k, it) }
-                        universalKey?.let { k -> LocalArtworkCache.putFullHd(k, it) }
                     }
                 }
             } else {
@@ -1250,8 +1315,6 @@ actual fun LocalArtworkImage(
                 bmp?.asImageBitmap()?.also {
                     LocalArtworkCache.put(primaryKey, maxSizePx, it)
                     LocalArtworkCache.put(fallbackKey, maxSizePx, it)
-                    metaKey?.let { k -> LocalArtworkCache.put(k, maxSizePx, it) }
-                    universalKey?.let { k -> LocalArtworkCache.put(k, maxSizePx, it) }
                 }
             }
         }

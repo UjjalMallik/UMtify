@@ -24,13 +24,14 @@ import com.music.bitchord.playback.QualityUpgrade
 import com.music.bitchord.playback.StreamChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -47,6 +48,65 @@ data class DownloadFormatProgress(
 object DownloadFormatResolver {
 
     private const val DEFAULT_UA = LosslessAudioProvider.BROWSER_USER_AGENT
+
+    /**
+     * Resolved manifests, reused for [FormatManifestCache.TTL_MS] so
+     * reopening a sheet (or a batch overlapping a just-priced track)
+     * renders instantly instead of re-running every provider.
+     */
+    private val manifestCache = FormatManifestCache()
+
+    /** Caps concurrent lossless size probes across all tracks/sheets. */
+    private val probeSemaphore = Semaphore(4)
+
+    /**
+     * One shared probe client (derived from [Http.client], so connection
+     * pool and dispatcher are reused) instead of a fresh builder per probe.
+     */
+    private val probeClient: okhttp3.OkHttpClient by lazy {
+        Http.client.newBuilder()
+            .connectTimeout(1500, TimeUnit.MILLISECONDS)
+            .readTimeout(1500, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    /** Cheap fingerprint of the enabled download providers for cache keys. */
+    private fun providerFingerprint(): String {
+        val sources = SourceRegistry.configs.value
+            .filter { it.isDownloadEnabled }
+            .sortedBy { it.id }
+            .joinToString(";") { "${it.kind}:${it.id}:${it.baseUrl.hashCode()}" }
+        val extensions = (ExtensionManager.activeDownloadExtensions().map { "dl:${it.id}" } +
+            ExtensionManager.activeAudioExtensions().map { "au:${it.id}" })
+            .sorted()
+            .joinToString(";")
+        return "$sources#$extensions"
+    }
+
+    private fun cacheKeyFor(song: Song, allowAtmos: Boolean): String =
+        FormatManifestCache.key(
+            videoId = song.videoId,
+            title = song.title,
+            artist = song.artist,
+            allowAtmos = allowAtmos,
+            providerFingerprint = providerFingerprint(),
+        )
+
+    /**
+     * Synchronously returns a still-valid cached manifest for [song], if
+     * any, so sheets can seed their first frame without a loading state.
+     */
+    fun peekCachedFormats(song: Song): List<DownloadFormatOption>? =
+        manifestCache.get(cacheKeyFor(song, AppSettings.dolbyAtmos.value))
+
+    /** Drops the cached manifest for [song] (e.g. after a failed download). */
+    fun invalidateCachedFormats(song: Song) {
+        manifestCache.invalidate(cacheKeyFor(song, AppSettings.dolbyAtmos.value))
+    }
+
+    fun clearFormatCache() {
+        manifestCache.clear()
+    }
 
     private fun providerSlug(raw: String): String =
         raw.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9]+"""), "_").trim('_').ifBlank { "src" }
@@ -65,6 +125,19 @@ object DownloadFormatResolver {
         val primaryArtist = LosslessAudioProvider.primaryArtistName(LosslessAudioProvider.cleanTrackTitle(song.artist))
         val target = TrackMatcher.targetOf(song)
         val allowAtmos = AppSettings.dolbyAtmos.value
+        val producerScope = this
+
+        val cacheKey = cacheKeyFor(song, allowAtmos)
+        manifestCache.get(cacheKey)?.let { cached ->
+            send(
+                DownloadFormatProgress(
+                    formats = cached,
+                    pendingProviders = emptyList(),
+                    isComplete = true,
+                ),
+            )
+            return@channelFlow
+        }
 
         val addonSourcesEnabled = SourceRegistry.downloadableAddonSources().isNotEmpty()
         val jioSaavnEnabled = SourceRegistry.isDownloadProviderEnabled { it.kind == SourceKind.JIOSAAVN }
@@ -92,60 +165,100 @@ object DownloadFormatResolver {
                     .thenByDescending { it.bitrateKbps ?: 0 },
             )
 
+        /**
+         * Asynchronous size probe for one already-emitted lossless option:
+         * patches its size/bitrate in place (or drops it when the probed
+         * size exposes a mislabeled lossy stream) and emits an updated
+         * snapshot. Runs outside the provider coroutines so neither the
+         * sheet nor batch completion waits on it; formats stay tappable
+         * with their estimated size meanwhile.
+         */
+        suspend fun probeAndPatch(optionId: String, draft: OptionDraft) {
+            val probedBytes = probeSemaphore.withPermit {
+                probeContentLength(draft.streamUrl, draft.headers)
+            } ?: return
+            stateMutex.withLock {
+                val index = collected.indexOfFirst { it.id == optionId }
+                if (index >= 0) {
+                    if (FormatSizeEstimator.isMislabeledLossless(
+                            draft.isLossless, probedBytes, durationSec,
+                        )
+                    ) {
+                        collected.removeAt(index)
+                    } else {
+                        val isActiveOption = draft.id.contains("_active")
+                        val resolvedKbps = when {
+                            isActiveOption && draft.bitrateKbps > 0 -> draft.bitrateKbps
+                            draft.isLossless || draft.bitrateKbps <= 0 ->
+                                FormatSizeEstimator.kbpsFromBytes(probedBytes, durationSec)
+                            else -> collected[index].bitrateKbps
+                        }
+                        collected[index] = collected[index].copy(
+                            bitrateKbps = resolvedKbps,
+                            sizeBytes = probedBytes,
+                            isEstimatedSize = false,
+                            formattedSize = FormatSizeEstimator.formatSize(probedBytes, false),
+                        )
+                    }
+                    if (pendingNames.isEmpty() && collected.isNotEmpty()) {
+                        manifestCache.put(cacheKey, sortOptions(collected))
+                    }
+                    send(
+                        DownloadFormatProgress(
+                            formats = sortOptions(collected),
+                            pendingProviders = pendingNames.toList(),
+                            isComplete = pendingNames.isEmpty(),
+                        ),
+                    )
+                }
+            }
+        }
+
+        /**
+         * Emits [drafts] immediately with exact (`clen`/local file) or
+         * estimated (duration × bitrate) sizes — never awaiting a HEAD
+         * probe first. Lossless options whose real size is still unknown
+         * are probed afterwards via [probeAndPatch]; lossy options with
+         * known kbps are never probed.
+         */
         suspend fun finalizeDraftsAndEmit(
             providerName: String?,
             drafts: List<OptionDraft>,
             markDone: Boolean = true,
         ) {
-            val finalized = coroutineScope {
-                drafts.map { draft ->
-                    async(Dispatchers.IO) {
-                        val probedBytes = probeContentLength(draft.streamUrl, draft.headers)
-                        val isEst = probedBytes == null
-                        val estKbps = when {
-                            draft.isLossless -> draft.bitrateKbps.takeIf { it > 0 } ?: if ((draft.bitDepth ?: 16) > 16) 2304 else 1411
-                            else -> draft.bitrateKbps
-                        }
-                        val bytes = probedBytes ?: calculateEstimatedBytes(bitrateKbps = estKbps, durationSec = durationSec)
-                        val isActiveOption = draft.id.contains("_active")
-                        val resolvedKbps = if (isActiveOption && draft.bitrateKbps > 0) {
-                            draft.bitrateKbps
-                        } else if (probedBytes != null && durationSec > 0 && (draft.isLossless || draft.bitrateKbps <= 0)) {
-                            ((probedBytes * 8L) / (durationSec * 1000L)).toInt().coerceAtLeast(64)
-                        } else {
-                            draft.bitrateKbps.takeIf { it > 0 } ?: estKbps
-                        }
-                        // Guard against mislabeling lossy YouTube Opus/AAC (~146-164 kbps / ~3.2 MB)
-                        // fallback streams as FLAC Lossless.
-                        if (draft.isLossless && probedBytes != null && resolvedKbps in 1..449) {
-                            return@async null
-                        }
-                        DownloadFormatOption(
-                            id = draft.id,
-                            label = draft.label,
-                            codec = draft.codec,
-                            bitrateKbps = resolvedKbps,
-                            sampleRateHz = draft.sampleRateHz,
-                            bitDepth = draft.bitDepth,
-                            sizeBytes = bytes,
-                            isEstimatedSize = isEst,
-                            formattedSize = formatSize(bytes, isEst),
-                            streamUrl = draft.streamUrl,
-                            fileExtension = draft.fileExtension,
-                            isLossless = draft.isLossless,
-                            isDolbyAtmos = draft.isDolbyAtmos,
-                            headers = draft.headers,
-                            sourceName = draft.sourceName,
-                        )
-                    }
-                }.awaitAll().filterNotNull()
-            }
-
-            val snapshot = stateMutex.withLock {
+            val probeTasks = mutableListOf<Pair<String, OptionDraft>>()
+            stateMutex.withLock {
                 if (markDone && providerName != null) {
                     pendingNames.remove(providerName)
                 }
-                finalized.forEach { opt ->
+                drafts.forEach { draft ->
+                    val localBytes = localFileLength(draft.streamUrl)
+                    val initial = FormatSizeEstimator.initialSize(
+                        isLossless = draft.isLossless,
+                        bitDepth = draft.bitDepth,
+                        declaredKbps = draft.bitrateKbps,
+                        durationSec = durationSec,
+                        streamUrl = draft.streamUrl,
+                    )
+                    val bytes = localBytes ?: initial.bytes
+                    val isEst = localBytes == null && initial.isEstimated
+                    val opt = DownloadFormatOption(
+                        id = draft.id,
+                        label = draft.label,
+                        codec = draft.codec,
+                        bitrateKbps = initial.kbps,
+                        sampleRateHz = draft.sampleRateHz,
+                        bitDepth = draft.bitDepth,
+                        sizeBytes = bytes,
+                        isEstimatedSize = isEst,
+                        formattedSize = FormatSizeEstimator.formatSize(bytes, isEst),
+                        streamUrl = draft.streamUrl,
+                        fileExtension = draft.fileExtension,
+                        isLossless = draft.isLossless,
+                        isDolbyAtmos = draft.isDolbyAtmos,
+                        headers = draft.headers,
+                        sourceName = draft.sourceName,
+                    )
                     val slug = providerSlug(opt.sourceName ?: providerName ?: "source")
                     // Dedup by (provider, codec, bitDepth, kbps, url) AND (provider, url)
                     // so active 24-bit UMtify stream emitted in step 1 prevents step 2 from
@@ -159,15 +272,29 @@ object DownloadFormatResolver {
                         val baseId = if (opt.id.startsWith(slug)) opt.id else "${slug}_${opt.id}"
                         val uniqueId = if (collected.any { it.id == baseId }) "${baseId}_${collected.size}" else baseId
                         collected.add(opt.copy(id = uniqueId))
+                        if (localBytes == null && FormatSizeEstimator.needsProbe(
+                                draft.isLossless, draft.bitrateKbps, draft.streamUrl,
+                            )
+                        ) {
+                            probeTasks.add(uniqueId to draft)
+                        }
                     }
                 }
-                DownloadFormatProgress(
-                    formats = sortOptions(collected),
-                    pendingProviders = pendingNames.toList(),
-                    isComplete = pendingNames.isEmpty(),
+                // Send under the lock so snapshots can never overtake each
+                // other (a probe patch vs. the final state) out of order.
+                send(
+                    DownloadFormatProgress(
+                        formats = sortOptions(collected),
+                        pendingProviders = pendingNames.toList(),
+                        isComplete = pendingNames.isEmpty(),
+                    ),
                 )
             }
-            send(snapshot)
+            // Probe after emission, detached from the provider coroutine:
+            // the flow's final state does not wait for these.
+            probeTasks.forEach { (optionId, draft) ->
+                producerScope.launch(Dispatchers.IO) { probeAndPatch(optionId, draft) }
+            }
         }
 
         // 1. Emit active playing FLAC / Hi-Res / Dolby Atmos stream immediately (<100ms)
@@ -464,16 +591,22 @@ object DownloadFormatResolver {
             }
         }
 
-        // Ensure final completed state is emitted when coroutineScope completes
-        val finalState = stateMutex.withLock {
+        // Ensure final completed state is emitted when coroutineScope
+        // completes. Outstanding lossless probes may still patch sizes
+        // afterwards; they re-emit and refresh the cache when they land.
+        // Only non-empty manifests are cached (see FormatManifestCache).
+        stateMutex.withLock {
             pendingNames.clear()
-            DownloadFormatProgress(
-                formats = sortOptions(collected),
-                pendingProviders = emptyList(),
-                isComplete = true,
+            val sorted = sortOptions(collected)
+            manifestCache.put(cacheKey, sorted)
+            send(
+                DownloadFormatProgress(
+                    formats = sorted,
+                    pendingProviders = emptyList(),
+                    isComplete = true,
+                ),
             )
         }
-        send(finalState)
     }
 
     private fun draftFromStream(
@@ -726,23 +859,23 @@ object DownloadFormatResolver {
         val sourceName: String? = null,
     )
 
+    /** Exact size of a local file URL, or null for remote/inline URLs. */
+    private fun localFileLength(url: String): Long? {
+        if (!url.startsWith("file://") && !url.startsWith("/")) return null
+        return runCatching {
+            val f = if (url.startsWith("file://")) java.io.File(java.net.URI(url)) else java.io.File(url)
+            f.takeIf { it.isFile && it.length() > 0L }?.length()
+        }.getOrNull()
+    }
+
     private fun probeContentLength(
         url: String,
         headers: Map<String, String> = emptyMap(),
     ): Long? {
-        if (url.startsWith("file://") || url.startsWith("/")) {
-            return runCatching {
-                val f = if (url.startsWith("file://")) java.io.File(java.net.URI(url)) else java.io.File(url)
-                f.takeIf { it.isFile && it.length() > 0L }?.length()
-            }.getOrNull()
-        }
+        localFileLength(url)?.let { return it }
         val safeUrl = LosslessAudioProvider.forceHttps(url)
         if (!safeUrl.startsWith("https://")) return null
         return runCatching {
-            val probeClient = Http.client.newBuilder()
-                .connectTimeout(1500, TimeUnit.MILLISECONDS)
-                .readTimeout(1500, TimeUnit.MILLISECONDS)
-                .build()
 
             fun Request.Builder.applyHeaders(): Request.Builder {
                 if (headers.none { it.key.equals("User-Agent", ignoreCase = true) }) {
@@ -779,19 +912,4 @@ object DownloadFormatResolver {
         }.getOrNull()
     }
 
-    private fun calculateEstimatedBytes(bitrateKbps: Int, durationSec: Int): Long {
-        val kbps = bitrateKbps.coerceAtLeast(64).toLong()
-        return (kbps * 1000L / 8L) * durationSec.coerceAtLeast(30)
-    }
-
-    private fun formatSize(bytes: Long, isEstimated: Boolean): String {
-        val prefix = if (isEstimated) "~" else ""
-        val mb = bytes / (1024.0 * 1024.0)
-        return if (mb >= 1.0) {
-            String.format(Locale.US, "%s%.1f MB", prefix, mb)
-        } else {
-            val kb = bytes / 1024.0
-            String.format(Locale.US, "%s%.0f KB", prefix, kb)
-        }
-    }
 }

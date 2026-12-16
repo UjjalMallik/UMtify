@@ -825,6 +825,7 @@
     <string name="downloading">ডাউনলোড হচ্ছে</string>
     <string name="delete_playlist">প্লেলিস্ট মুছুন</string>
     <string name="delete_download">ডাউনলোড মুছুন</string>
+    <string name="delete_from_device">ডিভাইস থেকে মুছুন</string>
     <string name="delete_playlist_confirmation">“%1$s” মুছবেন? নিশ্চিত করতে আবার আলতো চাপুন.</string>
     <string name="delete_download_confirmation">এই ডিভাইস থেকে “%1$s” সরাতে চান? নিশ্চিত করতে আবার আলতো চাপুন.</string>
     <string name="running">চলমান</string>
@@ -885,6 +886,11 @@
     <string name="offline_mode_no_internet">ইন্টারনেট নেই</string>
     <string name="offline_mode_turn_off">বন্ধ করুন</string>
     <string name="offline_quick_access">দ্রুত অ্যাক্সেস</string>
+    <string name="offline_all_songs">সব গান</string>
+    <string name="offline_local_folders">লোকাল ফোল্ডার</string>
+    <string name="offline_liked_music">পছন্দের গান</string>
+    <string name="offline_on_device_storage">অন-ডিভাইস স্টোরেজ থেকে চলছে</string>
+    <string name="offline_no_songs_yet">কোনো গান নেই</string>
     <string name="offline_play_all">সব প্লে করুন</string>
     <string name="offline_shuffle_all">সব শাফেল করুন</string>
     <string name="offline_recently_played">সম্প্রতি অফলাইনে শোনা</string>

@@ -6,11 +6,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.material3.surfaceColorAtElevation
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,24 +21,25 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -51,70 +47,64 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.crossfade
 import com.music.bitchord.R
 import com.music.bitchord.data.LocalGroup
+import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.model.playingRowMatcher
+import com.music.bitchord.ui.OfflineFolder
 import com.music.bitchord.ui.OfflineHome
+import com.music.bitchord.ui.OfflineHomeDerivation
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
-import com.music.bitchord.ui.components.SHELF_CARD_WIDTH
-import com.music.bitchord.ui.components.liquidGlassCard
-import com.music.bitchord.ui.components.SearchPlayingBars
-import com.music.bitchord.ui.components.ShelfRow
 import com.music.bitchord.ui.components.SongRow
-import com.music.bitchord.ui.components.thumbnailBorder
-import com.music.bitchord.ui.icons.BitChordIcons
+import com.music.bitchord.ui.components.liquidGlassCard
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
-import androidx.compose.ui.res.painterResource
-
-/** How many rows a section shows before sending the reader to the folder for the rest. */
-private const val ROWS_PER_SECTION = 6
 
 /** ic_umtify_wordmark's viewport, 800 x 275 — the same wordmark the online feed leads with. */
 private const val WORDMARK_ASPECT = 800f / 275f
 
-/** The wordmark's height against the heading's font size, as the online feed sizes it. */
-private const val LOGO_TO_FONT = 1.1f
+/** The hub's four ways into the device, one segmented control, no repeats. */
+private enum class OfflineSegment { ALL_SONGS, ALBUMS, DOWNLOADS, LOCAL_FOLDERS }
 
 /**
- * Home when there is nothing to stream.
+ * Home when there is nothing to stream: one offline hub.
  *
- * The online feed is a conversation with a server, and with no server it has
- * nothing to say but an error. This page says the same thing the Library does,
- * only nearer the top: what is on this device, already playable, right now.
- *
- * It never asks for the network. Every list is read off disk by
- * [com.music.bitchord.ui.MainViewModel.loadOfflineHome] and passed in already
- * loaded, so there is no spinner here and no failure to apologise for.
+ * A single quick-access row (Liked collage, Downloads, Local, Cached — each
+ * once), then a segmented [All Songs | Albums | Downloads | Local Folders]
+ * browser with in-place search over everything on the device. It never asks
+ * for the network; every list is read off disk by
+ * [com.music.bitchord.ui.MainViewModel.loadOfflineHome].
  */
 @Composable
 fun OfflineHomeScreen(
@@ -130,30 +120,28 @@ fun OfflineHomeScreen(
     onOpenFolder: (browseId: String, title: String, subtitle: String) -> Unit,
     onOpenGroup: (LocalGroup) -> Unit,
     onPlay: (songs: List<Song>, index: Int, source: String) -> Unit,
-    /** The card's shuffle glyph: the queue is built shuffled, so only the track that leads it is picked here. */
+    /** The shuffle glyph: the queue is built shuffled, so only the track that leads it is picked here. */
     onShuffleAll: (songs: List<Song>, source: String) -> Unit,
     currentSong: Song?,
     isPlaying: Boolean,
     onSearchClick: (() -> Unit)? = null,
+    /** Row ⋮ / long-press menu. Null hides the affordance until wired. */
+    onSongMenu: ((Song) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val downloadsLabel = stringResource(R.string.downloads)
     val localLabel = stringResource(R.string.local_music)
     val cachedLabel = stringResource(R.string.cached_songs)
-    // Read here rather than where they are used: the list's own body is a
-    // LazyListScope, which is not a composition, so a heading asked for there
-    // would have no resources to ask.
-    val quickAccessLabel = stringResource(R.string.offline_quick_access)
-    val recentLabel = stringResource(R.string.offline_recently_played)
+    val likedLabel = stringResource(R.string.offline_liked_music)
+    val allSongsLabel = stringResource(R.string.offline_all_songs)
     val albumsLabel = stringResource(R.string.albums)
+    val foldersLabel = stringResource(R.string.offline_local_folders)
     val nothingLabel = stringResource(R.string.offline_nothing_yet)
 
-    val isBn = remember { Locale.getDefault().language == "bn" }
-    var activeFilter by remember { mutableStateOf("ALL") }
-    val allOfflineSongs = remember(data) {
-        val s = data ?: return@remember emptyList()
-        (s.downloads + s.local + s.cached).distinctBy { it.videoId }
-    }
+    var segmentName by rememberSaveable { mutableStateOf(OfflineSegment.ALL_SONGS.name) }
+    val segment = OfflineSegment.entries.firstOrNull { it.name == segmentName }
+        ?: OfflineSegment.ALL_SONGS
+    var query by rememberSaveable { mutableStateOf("") }
 
     val offlineHomeBg = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)
     LazyColumn(
@@ -176,388 +164,713 @@ fun OfflineHomeScreen(
         }
         val snapshot = data ?: return@LazyColumn
 
-        // Floating Glass Segmented Filter Bar
-        item(key = "offline-filter-chips") {
-            val primary = MaterialTheme.colorScheme.primary
-            val filters = remember(isBn) {
-                listOf(
-                    Triple("ALL", if (isBn) "সব অফলাইন" else "All Offline", Icons.Rounded.CloudOff),
-                    Triple("LOCAL", if (isBn) "ফোনের গান" else "Local Tracks", Icons.Rounded.Folder),
-                    Triple("DOWNLOADS", if (isBn) "ডাউনলোড" else "Downloads", Icons.Rounded.Download),
-                    Triple("CACHED", if (isBn) "১০০% ক্যাশড" else "100% Cached", Icons.Rounded.Bolt),
-                )
-            }
-            androidx.compose.foundation.lazy.LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp),
-                contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(filters) { (key, filterLabel, icon) ->
-                    val isSelected = activeFilter == key
-                    val chipBg = if (isSelected) {
-                        Brush.linearGradient(
-                            listOf(
-                                primary.copy(alpha = 0.38f),
-                                primary.copy(alpha = 0.18f),
-                            ),
-                        )
-                    } else {
-                        Brush.linearGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.08f),
-                                Color.White.copy(alpha = 0.04f),
-                            ),
-                        )
-                    }
-                    val chipBorder = if (isSelected) {
-                        Brush.linearGradient(
-                            listOf(
-                                primary.copy(alpha = 0.90f),
-                                primary.copy(alpha = 0.50f),
-                                Color.White.copy(alpha = 0.30f),
-                            ),
-                        )
-                    } else {
-                        Brush.linearGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.18f),
-                                Color.White.copy(alpha = 0.08f),
-                            ),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(chipBg)
-                            .border(
-                                if (isSelected) 1.5.dp else 0.8.dp,
-                                chipBorder,
-                                CircleShape,
-                            )
-                            .clickable { activeFilter = key }
-                            .padding(start = 10.dp, end = 13.dp, top = 7.dp, bottom = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = if (isSelected) primary else Color.White.copy(alpha = 0.65f),
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = filterLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) primary else Color.White.copy(alpha = 0.75f),
-                        )
-                    }
-                }
-            }
-        }
-
-
-
-        // "Crystal Vault" 2-Over-1 Asymmetric Bento Layout
-        item(key = "offline-quick-access") {
-            OfflineSectionHeader(quickAccessLabel)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PAGE_GUTTER),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                val showDownloads = activeFilter == "ALL" || activeFilter == "DOWNLOADS"
-                val showLocal = activeFilter == "ALL" || activeFilter == "LOCAL"
-                if (showDownloads && showLocal) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        CompactBentoCard(
-                            label = downloadsLabel,
-                            count = snapshot.downloads.size,
-                            browseId = "local:downloads",
-                            songs = snapshot.downloads,
-                            accentGlow = Color(0xFF3880FF),
-                            onOpen = { onOpenFolder("local:downloads", downloadsLabel, "") },
-                            modifier = Modifier.weight(1f),
-                        )
-                        CompactBentoCard(
-                            label = localLabel,
-                            count = snapshot.local.size,
-                            browseId = "local:all",
-                            songs = snapshot.local,
-                            accentGlow = Color(0xFF10AC84),
-                            onOpen = { onOpenFolder("local:all", localLabel, "") },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                } else if (showDownloads) {
-                    QuickAccessBentoCard(
-                        label = downloadsLabel,
-                        badgeText = "",
-                        count = snapshot.downloads.size,
-                        browseId = "local:downloads",
-                        songs = snapshot.downloads,
-                        accentGlow = Color(0xFF3880FF),
-                        onOpen = { onOpenFolder("local:downloads", downloadsLabel, "") },
-                    )
-                } else if (showLocal) {
-                    QuickAccessBentoCard(
-                        label = localLabel,
-                        badgeText = "",
-                        count = snapshot.local.size,
-                        browseId = "local:all",
-                        songs = snapshot.local,
-                        accentGlow = Color(0xFF10AC84),
-                        onOpen = { onOpenFolder("local:all", localLabel, "") },
-                    )
-                }
-                // Bottom Row: Cached songs full-width below
-                if (activeFilter == "ALL" || activeFilter == "CACHED") {
-                    QuickAccessBentoCard(
-                        label = cachedLabel,
-                        badgeText = "",
-                        count = snapshot.cached.size,
-                        browseId = CACHE_FOLDER_BROWSE_ID,
-                        songs = snapshot.cached,
-                        accentGlow = Color(0xFF9B59B6),
-                        onOpen = { onOpenFolder(CACHE_FOLDER_BROWSE_ID, cachedLabel, "") },
-                    )
-                }
-            }
-        }
-
-        if (snapshot.cached.isEmpty() && snapshot.downloads.isEmpty() && snapshot.local.isEmpty()) {
+        if (snapshot.allSongs.isEmpty()) {
             item(key = "offline-empty") { MessageState(nothingLabel) }
             return@LazyColumn
         }
 
-        // Filter-aware shelves and lists
-        if (activeFilter == "ALL" || activeFilter == "CACHED") {
-            shelf(
-                title = recentLabel,
-                songs = snapshot.cached.take(12),
-                currentSong = currentSong,
-                isPlaying = isPlaying,
-                onSongClick = { song -> onPlay(snapshot.cached, snapshot.cached.indexOf(song), recentLabel) },
-            )
-        }
-        if (activeFilter == "ALL" || activeFilter == "DOWNLOADS") {
-            shelfCards(
-                title = albumsLabel,
-                groups = snapshot.downloadedAlbums,
-                onOpenGroup = onOpenGroup,
-            )
-            songRows(
-                title = downloadsLabel,
-                songs = snapshot.downloads,
-                limit = ROWS_PER_SECTION,
-                showAll = { onOpenFolder("local:downloads", downloadsLabel, "") },
-                currentSong = currentSong,
-                isPlaying = isPlaying,
-                onSongClick = { _, index -> onPlay(snapshot.downloads, index, downloadsLabel) },
-            )
-        }
-        if (activeFilter == "ALL" || activeFilter == "CACHED") {
-            songRows(
-                title = cachedLabel,
-                songs = snapshot.cached,
-                limit = ROWS_PER_SECTION,
-                showAll = { onOpenFolder(CACHE_FOLDER_BROWSE_ID, cachedLabel, "") },
-                currentSong = currentSong,
-                isPlaying = isPlaying,
-                onSongClick = { _, index -> onPlay(snapshot.cached, index, cachedLabel) },
-            )
-        }
-        if (activeFilter == "ALL" || activeFilter == "LOCAL") {
-            shelfCards(
-                title = localLabel,
-                groups = snapshot.localAlbums,
-                onOpenGroup = onOpenGroup,
-            )
-            songRows(
-                title = localLabel,
-                songs = snapshot.local,
-                limit = ROWS_PER_SECTION,
-                showAll = { onOpenFolder("local:all", localLabel, "") },
-                currentSong = currentSong,
-                isPlaying = isPlaying,
-                onSongClick = { _, index -> onPlay(snapshot.local, index, localLabel) },
-            )
-        }
-    }
-}
-
-/** A horizontal shelf of artwork cards, with the row that leads the player marked. */
-private fun LazyListScope.shelf(
-    title: String,
-    songs: List<Song>,
-    currentSong: Song?,
-    isPlaying: Boolean,
-    onSongClick: (Song) -> Unit,
-) {
-    if (songs.isEmpty()) return
-    item(key = "$title-header") { OfflineSectionHeader(title) }
-    item(key = "$title-shelf") {
-        val isCurrent = playingRowMatcher(songs, currentSong)
-        ShelfRow(
-            contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            state = rememberLazyListState(),
-        ) {
-            itemsIndexed(songs, key = { position, song -> "$position-${song.videoId}" }) { _, song ->
-                SongCard(
-                    song = song,
-                    isCurrent = isCurrent(song),
-                    isPlaying = isCurrent(song) && isPlaying,
-                    onClick = { onSongClick(song) },
-                )
+        // One quick-access row, each destination exactly once.
+        item(key = "offline-quick-access", contentType = "quick_access") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(bottom = 16.dp),
+            ) {
+                item(key = "quick-liked") {
+                    LikedQuickCard(
+                        label = likedLabel,
+                        songs = snapshot.likedOffline,
+                        onClick = {
+                            if (snapshot.likedOffline.isNotEmpty()) {
+                                onPlay(snapshot.likedOffline, 0, likedLabel)
+                            }
+                        },
+                    )
+                }
+                item(key = "quick-downloads") {
+                    QuickCard(
+                        label = downloadsLabel,
+                        count = snapshot.downloads.size,
+                        icon = Icons.Rounded.Download,
+                        songs = snapshot.downloads,
+                        onClick = { segmentName = OfflineSegment.DOWNLOADS.name },
+                    )
+                }
+                item(key = "quick-local") {
+                    QuickCard(
+                        label = localLabel,
+                        count = snapshot.local.size,
+                        icon = Icons.Rounded.Folder,
+                        songs = snapshot.local,
+                        onClick = { segmentName = OfflineSegment.LOCAL_FOLDERS.name },
+                    )
+                }
+                item(key = "quick-cached") {
+                    QuickCard(
+                        label = cachedLabel,
+                        count = snapshot.cached.size,
+                        icon = Icons.Rounded.Bolt,
+                        songs = snapshot.cached,
+                        onClick = { onOpenFolder(CACHE_FOLDER_BROWSE_ID, cachedLabel, "") },
+                    )
+                }
             }
         }
-    }
-}
 
-/** The releases a folder's files group into, as the same cards the Library deals them. */
-private fun LazyListScope.shelfCards(
-    title: String,
-    groups: List<LocalGroup>,
-    onOpenGroup: (LocalGroup) -> Unit,
-) {
-    if (groups.isEmpty()) return
-    item(key = "$title-header") { OfflineSectionHeader(title) }
-    item(key = "$title-shelf") {
-        ShelfRow(
-            contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            state = rememberLazyListState(),
-        ) {
-            itemsIndexed(groups, key = { position, group -> "$position-${group.browseId}" }) { _, group ->
-                val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-                val cardShape = RoundedCornerShape(18.dp)
-                val cardBorder = if (isLight) {
-                    Brush.verticalGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                            Color.Black.copy(alpha = 0.10f),
-                        ),
-                    )
-                } else {
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.22f),
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                        ),
-                    )
-                }
-                val cardSheen = Brush.linearGradient(
-                    listOf(Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.02f)),
-                )
-                val cardBase = if (isLight) {
-                    Color.White.copy(alpha = 0.80f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.50f)
-                }
-                Column(
-                    modifier = Modifier
-                        .width(SHELF_CARD_WIDTH)
-                        .liquidGlassCard(shape = cardShape, isLight = isLight)
-                        .clickable { onOpenGroup(group) }
-                        .padding(8.dp),
-                ) {
-                    Box(
+        item(key = "offline-search", contentType = "search") {
+            OfflineSearchField(
+                query = query,
+                onQueryChange = { query = it },
+                modifier = Modifier
+                    .padding(horizontal = PAGE_GUTTER)
+                    .padding(bottom = 12.dp),
+            )
+        }
+
+        item(key = "offline-segments", contentType = "segments") {
+            OfflineSegmentedControl(
+                segment = segment,
+                labels = mapOf(
+                    OfflineSegment.ALL_SONGS to allSongsLabel,
+                    OfflineSegment.ALBUMS to albumsLabel,
+                    OfflineSegment.DOWNLOADS to downloadsLabel,
+                    OfflineSegment.LOCAL_FOLDERS to foldersLabel,
+                ),
+                onSelect = { segmentName = it.name },
+                modifier = Modifier
+                    .padding(horizontal = PAGE_GUTTER)
+                    .padding(bottom = 12.dp),
+            )
+        }
+
+        val segmentSongs = when (segment) {
+            OfflineSegment.ALL_SONGS -> snapshot.allSongs
+            OfflineSegment.DOWNLOADS -> snapshot.downloads
+            else -> emptyList()
+        }
+        val filteredSongs = OfflineHomeDerivation.filterSongs(segmentSongs, query)
+        val sourceLabel = if (segment == OfflineSegment.DOWNLOADS) downloadsLabel else allSongsLabel
+
+        if (segment == OfflineSegment.ALL_SONGS || segment == OfflineSegment.DOWNLOADS) {
+            if (filteredSongs.isNotEmpty()) {
+                item(key = "offline-play-shuffle", contentType = "actions") {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                            .padding(horizontal = PAGE_GUTTER)
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        val isBrokenOrBlank = group.thumbnailUrl.isNullOrBlank() || com.music.bitchord.ui.components.FailedArtworkCache.isFailed(group.thumbnailUrl)
-                        if (isBrokenOrBlank) {
-                            com.music.bitchord.ui.components.DefaultCoverTile(
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop,
-                            )
-                        } else {
-                            val context = coil3.compose.LocalPlatformContext.current
-                            val imageRequest = remember(group.thumbnailUrl) {
-                                coil3.request.ImageRequest.Builder(context)
-                                    .data(group.thumbnailUrl.artworkAt(CARD_ART_PX))
-                                    .crossfade(false)
-                                    .build()
-                            }
-                            AsyncImage(
-                                model = imageRequest,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                onState = { state ->
-                                    if (state is coil3.compose.AsyncImagePainter.State.Error) {
-                                        com.music.bitchord.ui.components.FailedArtworkCache.markFailed(group.thumbnailUrl)
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
+                        OfflineActionPill(
+                            label = stringResource(R.string.offline_play_all),
+                            icon = Icons.Rounded.PlayArrow,
+                            onClick = { onPlay(filteredSongs, 0, sourceLabel) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        OfflineActionPill(
+                            label = stringResource(R.string.offline_shuffle_all),
+                            icon = Icons.Rounded.Shuffle,
+                            onClick = { onShuffleAll(filteredSongs, sourceLabel) },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = group.title,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = group.subtitle,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                }
+            }
+            if (filteredSongs.isEmpty()) {
+                item(key = "offline-no-results") {
+                    MessageState(stringResource(R.string.search_offline_no_results, query.trim()))
+                }
+            } else {
+                val isCurrent = playingRowMatcher(filteredSongs, currentSong)
+                itemsIndexed(
+                    items = filteredSongs,
+                    key = { index, song ->
+                        "song-${OfflineHomeDerivation.identityKey(song)}-$index"
+                    },
+                    contentType = { _, _ -> "offline_song_row" },
+                ) { index, song ->
+                    SongRow(
+                        song = song,
+                        onClick = { onPlay(filteredSongs, index, sourceLabel) },
+                        onLongPress = onSongMenu?.let { menu -> { menu(song) } },
+                        onMore = onSongMenu?.let { menu -> { menu(song) } },
+                        isCurrent = isCurrent(song),
+                        isPlaying = isCurrent(song) && isPlaying,
                     )
                 }
+            }
+        }
+
+        if (segment == OfflineSegment.ALBUMS) {
+            val term = query.trim()
+            val albums = if (term.isEmpty()) {
+                snapshot.albums
+            } else {
+                snapshot.albums.filter {
+                    it.title.contains(term, ignoreCase = true) ||
+                        it.subtitle.contains(term, ignoreCase = true)
+                }
+            }
+            if (albums.isEmpty()) {
+                item(key = "offline-albums-empty") {
+                    MessageState(
+                        if (term.isEmpty()) nothingLabel
+                        else stringResource(R.string.search_offline_no_results, term),
+                    )
+                }
+            } else {
+                items(
+                    items = albums.chunked(2),
+                    key = { row -> "album-row-" + row.joinToString("|") { it.browseId } },
+                    contentType = { "offline_album_row" },
+                ) { row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = PAGE_GUTTER)
+                            .padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        row.forEach { group ->
+                            AlbumCard(
+                                group = group,
+                                onClick = { onOpenGroup(group) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        if (segment == OfflineSegment.LOCAL_FOLDERS) {
+            val term = query.trim()
+            val folders = if (term.isEmpty()) {
+                snapshot.folders
+            } else {
+                snapshot.folders.filter {
+                    it.name.contains(term, ignoreCase = true) ||
+                        it.path.contains(term, ignoreCase = true)
+                }
+            }
+            if (folders.isEmpty()) {
+                item(key = "offline-folders-empty") {
+                    MessageState(
+                        if (term.isEmpty()) nothingLabel
+                        else stringResource(R.string.search_offline_no_results, term),
+                    )
+                }
+            } else {
+                items(
+                    items = folders.chunked(2),
+                    key = { row -> "folder-row-" + row.joinToString("|") { it.key } },
+                    contentType = { "offline_folder_row" },
+                ) { row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = PAGE_GUTTER)
+                            .padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        row.forEach { folder ->
+                            FolderCard(
+                                folder = folder,
+                                onClick = {
+                                    onOpenGroup(
+                                        LocalGroup(
+                                            browseId = "local:folder:${folder.key}",
+                                            title = folder.name,
+                                            subtitle = folder.path,
+                                            thumbnailUrl = folder.coverSongs
+                                                .firstNotNullOfOrNull { it.thumbnailUrl },
+                                            type = BrowseType.OTHER,
+                                            songs = folder.songs,
+                                        ),
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        item(key = "offline-bottom-spacer") { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+/** In-place search over the hub, glass pill like the header's. */
+@Composable
+private fun OfflineSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .liquidGlassCard(shape = RoundedCornerShape(percent = 50), isLight = isLight)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Box(Modifier.weight(1f)) {
+            if (query.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.offline_search_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+/** [All Songs | Albums | Downloads | Local Folders], one glass track. */
+@Composable
+private fun OfflineSegmentedControl(
+    segment: OfflineSegment,
+    labels: Map<OfflineSegment, String>,
+    onSelect: (OfflineSegment) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .liquidGlassCard(shape = RoundedCornerShape(percent = 50), isLight = isLight)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        OfflineSegment.entries.forEach { entry ->
+            val selected = entry == segment
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(
+                        if (selected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                        } else {
+                            Color.Transparent
+                        },
+                    )
+                    .clickable { onSelect(entry) }
+                    .padding(horizontal = 6.dp, vertical = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = labels[entry].orEmpty(),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
 }
 
-/** A folder's first [limit] tracks as rows, with the heading's tail sending you to the folder. */
-private fun LazyListScope.songRows(
-    title: String,
-    songs: List<Song>,
-    limit: Int,
-    showAll: () -> Unit,
-    currentSong: Song?,
-    isPlaying: Boolean,
-    onSongClick: (Song, Int) -> Unit,
+@Composable
+private fun OfflineActionPill(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    if (songs.isEmpty()) return
-    val shown = songs.take(limit)
-    item(key = title) {
-        OfflineSectionHeader(title, onShowAll = if (songs.size > shown.size) showAll else null)
-    }
-    // No keys on the rows: two files can share a video id, and a device folder
-    // is full of the duplicates a key would have to be unique over.
-    itemsIndexed(
-        items = shown,
-        key = { idx, song -> "$title-${song.videoId}-$idx" },
-        contentType = { _, _ -> "offline_song_row" },
-    ) { _, song ->
-        val isCurrent = playingRowMatcher(shown, currentSong)(song)
-        SongRow(
-            song = song,
-            onClick = { onSongClick(song, songs.indexOf(song)) },
-            isCurrent = isCurrent,
-            isPlaying = isCurrent && isPlaying,
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    Row(
+        modifier = modifier
+            .liquidGlassCard(shape = RoundedCornerShape(percent = 50), isLight = isLight)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
-    item(key = "$title-spacer") { Spacer(Modifier.height(14.dp)) }
 }
 
-/** The page heading: the wordmark and the tab's name, as the online feed has them. */
+/** Liked Music as a dynamic 2x2 collage of the liked songs on this device. */
+@Composable
+private fun LikedQuickCard(
+    label: String,
+    songs: List<Song>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    Column(
+        modifier = modifier
+            .width(132.dp)
+            .liquidGlassCard(shape = RoundedCornerShape(20.dp), isLight = isLight)
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            val covers = songs.take(4)
+            when {
+                covers.size >= 4 -> Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.weight(1f)) {
+                        MosaicTile(covers[0], Modifier.weight(1f))
+                        MosaicTile(covers[1], Modifier.weight(1f))
+                    }
+                    Row(Modifier.weight(1f)) {
+                        MosaicTile(covers[2], Modifier.weight(1f))
+                        MosaicTile(covers[3], Modifier.weight(1f))
+                    }
+                }
+                covers.isNotEmpty() -> MosaicTile(covers.first(), Modifier.fillMaxSize())
+                else -> {
+                    // Only an empty Liked gets the mesh placeholder.
+                    MeshGradientBackground(
+                        palette = MeshPalette(
+                            listOf(
+                                MaterialTheme.colorScheme.primary,
+                                MaterialTheme.colorScheme.secondary,
+                                MaterialTheme.colorScheme.tertiary,
+                                MaterialTheme.colorScheme.primaryContainer,
+                            ),
+                        ),
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .align(Alignment.Center),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Favorite,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = "${songs.size} ${stringResource(R.string.songs)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** One quick-access destination: mosaic cover, name, count. */
+@Composable
+private fun QuickCard(
+    label: String,
+    count: Int,
+    icon: ImageVector,
+    songs: List<Song>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    Column(
+        modifier = modifier
+            .width(132.dp)
+            .liquidGlassCard(shape = RoundedCornerShape(20.dp), isLight = isLight)
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            val covers = songs.take(4)
+            when {
+                covers.size >= 4 -> Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.weight(1f)) {
+                        MosaicTile(covers[0], Modifier.weight(1f))
+                        MosaicTile(covers[1], Modifier.weight(1f))
+                    }
+                    Row(Modifier.weight(1f)) {
+                        MosaicTile(covers[2], Modifier.weight(1f))
+                        MosaicTile(covers[3], Modifier.weight(1f))
+                    }
+                }
+                covers.isNotEmpty() -> MosaicTile(covers.first(), Modifier.fillMaxSize())
+                else -> Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(36.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = if (count == 0) {
+                stringResource(R.string.offline_no_songs_yet)
+            } else {
+                "$count ${stringResource(R.string.songs)}"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** An album/playlist release card in the Albums segment. */
+@Composable
+private fun AlbumCard(
+    group: LocalGroup,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    Column(
+        modifier = modifier
+            .liquidGlassCard(shape = RoundedCornerShape(18.dp), isLight = isLight)
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            val art = group.thumbnailUrl.artworkAt(CARD_ART_PX)
+            if (!art.isNullOrBlank()) {
+                AsyncImage(
+                    model = art,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Album,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(36.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = group.title,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = group.subtitle.ifBlank { "${group.songs.size} ${stringResource(R.string.songs)}" },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** A local folder card: mosaic, name, count, path. */
+@Composable
+private fun FolderCard(
+    folder: OfflineFolder,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    Column(
+        modifier = modifier
+            .liquidGlassCard(shape = RoundedCornerShape(18.dp), isLight = isLight)
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1.4f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            val covers = folder.coverSongs
+            when {
+                covers.size >= 4 -> Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.weight(1f)) {
+                        MosaicTile(covers[0], Modifier.weight(1f))
+                        MosaicTile(covers[1], Modifier.weight(1f))
+                    }
+                    Row(Modifier.weight(1f)) {
+                        MosaicTile(covers[2], Modifier.weight(1f))
+                        MosaicTile(covers[3], Modifier.weight(1f))
+                    }
+                }
+                covers.isNotEmpty() -> MosaicTile(covers.first(), Modifier.fillMaxSize())
+                else -> Icon(
+                    imageVector = Icons.Rounded.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(36.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Rounded.Folder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = folder.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = "${folder.songCount} ${stringResource(R.string.songs)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = folder.path,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun MosaicTile(song: Song, modifier: Modifier = Modifier) {
+    val art = song.thumbnailUrl ?: song.artworkAt(CARD_ART_PX)
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!art.isNullOrBlank()) {
+            AsyncImage(
+                model = art,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.LibraryMusic,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun OfflineTitle(title: String, onSearchClick: (() -> Unit)? = null) {
     val style = MaterialTheme.typography.displayLarge
@@ -615,7 +928,7 @@ private fun OfflineTitle(title: String, onSearchClick: (() -> Unit)? = null) {
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Search songs, artists...",
+                        text = stringResource(R.string.offline_search_hint),
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = if (isLight) Color(0xFF1E1E1E) else Color.White,
                         maxLines = 1,
@@ -703,7 +1016,6 @@ private fun OfflineChip(
         }
     }
 
-    val isBn = remember { Locale.getDefault().language == "bn" }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -748,7 +1060,7 @@ private fun OfflineChip(
 
         Column(Modifier.weight(1f)) {
             Text(
-                text = if (isBn) "অফলাইন মোড · চালু" else "Offline Mode · ON",
+                text = stringResource(R.string.offline_mode_on),
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -758,7 +1070,7 @@ private fun OfflineChip(
                 text = if (!networkAvailable && !manualOffline) {
                     stringResource(R.string.offline_mode_no_internet)
                 } else {
-                    if (isBn) "অন-ডিভাইস স্টোরেজ থেকে চলছে" else "Playing from on-device storage"
+                    stringResource(R.string.offline_on_device_storage)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -808,12 +1120,12 @@ private fun OfflineChip(
                             .background(Color(0xFF2ECC71)),
                     )
                     Text(
-                        text = if (isBn) "বন্ধ করুন" else stringResource(R.string.offline_mode_turn_off),
+                        text = stringResource(R.string.offline_mode_turn_off),
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
                         ),
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
             }
@@ -821,601 +1133,3 @@ private fun OfflineChip(
     }
 }
 
-@Composable
-private fun OfflineSectionHeader(title: String, onShowAll: (() -> Unit)? = null) {
-    Row(
-        modifier = Modifier
-            .padding(horizontal = PAGE_GUTTER)
-            .padding(top = 26.dp, bottom = 10.dp)
-            .fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (onShowAll != null) {
-            Text(
-                text = stringResource(R.string.show_all),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .clickable(onClick = onShowAll)
-                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
-            )
-        }
-    }
-}
-
-/**
- * One of the three ways in. The tile is the folder — tap it and you are in the
- * listing, the whole of it — while the two glyphs under the count start that
- * same list playing, without asking first or showing it on the way.
- */
-@Composable
-private fun QuickAccessBentoCard(
-    label: String,
-    badgeText: String,
-    count: Int,
-    browseId: String,
-    songs: List<Song>,
-    accentGlow: Color,
-    onOpen: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val isBn = remember { Locale.getDefault().language == "bn" }
-    val isCachedCard = browseId == CACHE_FOLDER_BROWSE_ID
-    val cardShape = RoundedCornerShape(22.dp)
-
-    val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
-    val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
-    val outlineVariant = MaterialTheme.colorScheme.outlineVariant
-
-    val cardBackground = Brush.linearGradient(
-        listOf(
-            surfaceHigh.copy(alpha = 0.72f),
-            accentGlow.copy(alpha = 0.14f),
-            surfaceContainer.copy(alpha = 0.52f),
-        ),
-        start = Offset.Zero,
-        end = Offset.Infinite,
-    )
-    val specularBorder = Brush.linearGradient(
-        listOf(
-            Color.White.copy(alpha = 0.24f),
-            accentGlow.copy(alpha = 0.35f),
-            outlineVariant.copy(alpha = 0.12f),
-        ),
-        start = Offset.Zero,
-        end = Offset.Infinite,
-    )
-
-    val liveTrackPreview = remember(songs, isBn) {
-        if (songs.isEmpty()) {
-            if (isBn) "কোনো গান নেই" else "No songs yet"
-        } else {
-            val topTitles = songs.take(2).map { it.title.trim() }.filter { it.isNotBlank() }
-            if (topTitles.isEmpty()) {
-                if (isBn) "অফলাইন ট্র্যাকসমূহ" else "Offline tracks"
-            } else if (songs.size > 2) {
-                "${topTitles.joinToString(", ")} & more"
-            } else {
-                topTitles.joinToString(", ")
-            }
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = if (isCachedCard) 74.dp else 112.dp)
-            .clip(cardShape)
-            .background(cardBackground)
-            .border(1.2.dp, specularBorder, cardShape)
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 14.dp, vertical = if (isCachedCard) 8.dp else 14.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            // Left Side: Glowing icon, pills, bold large title, live track preview
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(if (isCachedCard) 3.dp else 6.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(if (isCachedCard) 32.dp else 40.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(accentGlow.copy(alpha = 0.22f))
-                            .border(0.8.dp, accentGlow.copy(alpha = 0.55f), RoundedCornerShape(9.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = deviceFolderIcon(browseId) ?: BitChordIcons.Download,
-                            contentDescription = null,
-                            tint = accentGlow,
-                            modifier = Modifier.size(if (isCachedCard) 18.dp else 22.dp),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(accentGlow.copy(alpha = 0.14f))
-                            .border(0.6.dp, accentGlow.copy(alpha = 0.35f), CircleShape)
-                            .padding(horizontal = 9.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            text = "$count ${if (isBn) "টি গান" else if (isCachedCard) "cached" else "tracks"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    if (!isCachedCard && badgeText.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(accentGlow.copy(alpha = 0.15f))
-                                .border(0.6.dp, accentGlow.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = accentGlow,
-                                fontSize = 10.sp,
-                            )
-                        }
-                    }
-                }
-
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        fontSize = if (isCachedCard) 17.sp else 21.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                Text(
-                    text = liveTrackPreview,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = if (isCachedCard) 12.sp else 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            // Right Side: Dedicated 52.dp Cache Music Symbol or featured artwork
-            if (isCachedCard) {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(accentGlow.copy(alpha = 0.20f))
-                        .border(1.dp, accentGlow.copy(alpha = 0.55f), RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(accentGlow.copy(alpha = 0.25f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            } else {
-                val previewSongs = remember(songs) { songs.take(4) }
-                Box(
-                    modifier = Modifier.size(86.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (previewSongs.isNotEmpty() && previewSongs.size < 4) {
-                        Box(
-                            modifier = Modifier
-                                .size(78.dp)
-                                .offset(y = (-3).dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(accentGlow.copy(alpha = 0.25f)),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(86.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color.White.copy(alpha = 0.06f))
-                            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(18.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (previewSongs.size >= 4) {
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                Row(modifier = Modifier.weight(1f)) {
-                                    MosaicTile(previewSongs[0], Modifier.weight(1f))
-                                    MosaicTile(previewSongs[1], Modifier.weight(1f))
-                                }
-                                Row(modifier = Modifier.weight(1f)) {
-                                    MosaicTile(previewSongs[2], Modifier.weight(1f))
-                                    MosaicTile(previewSongs[3], Modifier.weight(1f))
-                                }
-                            }
-                        } else if (previewSongs.isNotEmpty()) {
-                            val firstArt = previewSongs.first().thumbnailUrl ?: previewSongs.first().artworkAt(CARD_ART_PX)
-                            if (!firstArt.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = firstArt,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.MusicNote,
-                                    contentDescription = null,
-                                    tint = accentGlow.copy(alpha = 0.75f),
-                                    modifier = Modifier.size(36.dp),
-                                )
-                            }
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.35f),
-                                modifier = Modifier.size(34.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Compact square-ish card for the top-row side-by-side Bento layout.
- * Taller than wide to fill a 50% column comfortably.
- */
-@Composable
-private fun CompactBentoCard(
-    label: String,
-    count: Int,
-    browseId: String,
-    songs: List<Song>,
-    accentGlow: Color,
-    onOpen: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val isBn = remember { Locale.getDefault().language == "bn" }
-    val cardShape = RoundedCornerShape(22.dp)
-
-    val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
-    val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
-    val outlineVariant = MaterialTheme.colorScheme.outlineVariant
-
-    val cardBg = Brush.linearGradient(
-        listOf(
-            surfaceHigh.copy(alpha = 0.72f),
-            accentGlow.copy(alpha = 0.14f),
-            surfaceContainer.copy(alpha = 0.52f),
-        ),
-        start = Offset.Zero,
-        end = Offset.Infinite,
-    )
-    val specularBorder = Brush.linearGradient(
-        listOf(
-            Color.White.copy(alpha = 0.24f),
-            accentGlow.copy(alpha = 0.35f),
-            outlineVariant.copy(alpha = 0.12f),
-        ),
-        start = Offset.Zero,
-        end = Offset.Infinite,
-    )
-    val previewSongs = remember(songs) { songs.take(4) }
-    val trackPreview = remember(songs, isBn) {
-        if (songs.isEmpty()) {
-            if (isBn) "কোনো গান নেই" else "No songs yet"
-        } else {
-            val tops = songs.take(2).map { it.title.trim() }.filter { it.isNotBlank() }
-            when {
-                tops.isEmpty() -> if (isBn) "অফলাইন ট্র্যাক" else "Offline tracks"
-                songs.size > 2 -> "${tops.first()} & more"
-                else -> tops.joinToString(", ")
-            }
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .heightIn(min = 150.dp)
-            .clip(cardShape)
-            .background(cardBg)
-            .drawWithContent {
-                drawContent()
-                // Top specular sheen
-                val sheenH = size.height * 0.35f
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = 0.12f), Color.Transparent),
-                        startY = 0f,
-                        endY = sheenH,
-                    ),
-                    size = Size(size.width, sheenH),
-                )
-            }
-            .border(1.2.dp, specularBorder, cardShape)
-            .clickable(onClick = onOpen)
-            .padding(14.dp),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // Top: artwork mosaic + count pill
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(accentGlow.copy(alpha = 0.12f))
-                    .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp)),
-            ) {
-                if (previewSongs.size >= 4) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Row(modifier = Modifier.weight(1f)) {
-                            MosaicTile(previewSongs[0], Modifier.weight(1f))
-                            MosaicTile(previewSongs[1], Modifier.weight(1f))
-                        }
-                        Row(modifier = Modifier.weight(1f)) {
-                            MosaicTile(previewSongs[2], Modifier.weight(1f))
-                            MosaicTile(previewSongs[3], Modifier.weight(1f))
-                        }
-                    }
-                } else if (previewSongs.isNotEmpty()) {
-                    val art = previewSongs.first().thumbnailUrl ?: previewSongs.first().artworkAt(CARD_ART_PX)
-                    if (!art.isNullOrBlank()) {
-                        AsyncImage(
-                            model = art,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.MusicNote,
-                            contentDescription = null,
-                            tint = accentGlow.copy(alpha = 0.65f),
-                            modifier = Modifier
-                                .size(32.dp)
-                                .align(Alignment.Center),
-                        )
-                    }
-                } else {
-                    Icon(
-                        imageVector = deviceFolderIcon(browseId) ?: BitChordIcons.Download,
-                        contentDescription = null,
-                        tint = accentGlow.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .size(32.dp)
-                            .align(Alignment.Center),
-                    )
-                }
-            }
-            // Title row with clean glassy count pill on the right
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.12f))
-                        .border(0.6.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(50))
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "$count",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = Color.White,
-                    )
-                }
-            }
-            Text(
-                text = trackPreview,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun MosaicTile(song: Song, modifier: Modifier = Modifier) {
-    val art = song.thumbnailUrl ?: song.artworkAt(CARD_ART_PX)
-    Box(
-        modifier = modifier
-            .fillMaxHeight()
-            .background(Color.White.copy(alpha = 0.04f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (!art.isNullOrBlank()) {
-            AsyncImage(
-                model = art,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Rounded.MusicNote,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.3f),
-                modifier = Modifier.size(10.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun MiniAction(
-    icon: ImageVector,
-    description: String,
-    onClick: () -> Unit,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val tint = if (enabled) {
-        MaterialTheme.colorScheme.onSurface
-    } else {
-        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
-    }
-    Box(
-        modifier = modifier
-            .size(28.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(imageVector = icon, contentDescription = description, tint = tint, modifier = Modifier.size(15.dp))
-    }
-}
-
-/** A track as a card: sleeve over title and credit, the same shape every shelf uses. */
-@Composable
-private fun SongCard(
-    song: Song,
-    isCurrent: Boolean,
-    isPlaying: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier.width(SHELF_CARD_WIDTH),
-) {
-    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val cardShape = RoundedCornerShape(18.dp)
-    val cardBorder = if (isLight) {
-        Brush.verticalGradient(
-            listOf(
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                Color.Black.copy(alpha = 0.10f),
-            ),
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = 0.22f),
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-            ),
-        )
-    }
-    val cardSheen = Brush.linearGradient(
-        listOf(Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.02f)),
-    )
-    val cardBase = if (isLight) {
-        Color.White.copy(alpha = 0.80f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.50f)
-    }
-
-    Column(
-        modifier = modifier
-            .liquidGlassCard(shape = cardShape, isLight = isLight)
-            .clickable(onClick = onClick)
-            .padding(8.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(14.dp))
-                .border(0.8.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            val isBrokenOrBlank = song.thumbnailUrl.isNullOrBlank() || com.music.bitchord.ui.components.FailedArtworkCache.isFailed(song.thumbnailUrl)
-            if (isBrokenOrBlank) {
-                com.music.bitchord.ui.components.DefaultCoverTile(
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
-            } else {
-                val context = coil3.compose.LocalPlatformContext.current
-                val imageRequest = remember(song.thumbnailUrl) {
-                    coil3.request.ImageRequest.Builder(context)
-                        .data(song.thumbnailUrl.artworkAt(CARD_ART_PX))
-                        .crossfade(false)
-                        .build()
-                }
-                AsyncImage(
-                    model = imageRequest,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    onState = { state ->
-                        if (state is coil3.compose.AsyncImagePainter.State.Error) {
-                            com.music.bitchord.ui.components.FailedArtworkCache.markFailed(song.thumbnailUrl)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-            if (isCurrent && isPlaying) SearchPlayingBars(Modifier.align(Alignment.Center))
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = song.title,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
-            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = song.artist,
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}

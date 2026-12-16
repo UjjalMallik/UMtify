@@ -149,6 +149,58 @@ object LanguageTrackFilter {
     private val LATIN_SCRIPT = Regex("[A-Za-z]")
 
     /**
+     * Romanized title words that attribute a Latin-script track to its
+     * language. Most Bengali/Hindi/Punjabi catalogue rows are romanized
+     * ("Elo Elo", "Patola", "Banjaara Mai Tera"); classifying every
+     * unattributed Latin title as English poisoned the taste profile with
+     * English affinity and made the regional filter toothless. Matched on
+     * word boundaries only, and only words distinctive enough not to occur
+     * in ordinary English titles.
+     */
+    private val ROMANIZED_BENGALI_WORDS = setOf(
+        "bhalobasha", "valobasha", "bhalobashi", "tumi", "tomar", "tomake",
+        "amar", "amake", "hridoy", "hridoyer", "bondhu", "gaan", "bhalo",
+        "moner", "praner", "chokh", "brishti", "akash", "nodi", "pakhi",
+        "shondha", "shopno", "jibon", "kokhon", "ekhon", "chole", "elo elo",
+        "bhalo laga", "mon kharap", "kemon acho", "ami tomake",
+    )
+    private val ROMANIZED_HINDI_WORDS = setOf(
+        "ishq", "dil", "tere", "tera", "meri", "mera", "mohabbat", "pyaar",
+        "pyar", "banjaara", "banjara", "aashiqui", "deewana", "sanam",
+        "zindagi", "khuda", "tum hi ho", "kaise", "kyun", "nahi", "jaane",
+        "channa", "sajna", "balma", "piya", "raataan", "lamha", "silsila",
+    )
+    private val ROMANIZED_PUNJABI_WORDS = setOf(
+        "patola", "munda", "mundya", "soniye", "gabru", "jatt", "sardar",
+        "nachdi", "kudiye", "heeriye", "challa", "pind", "laung", "jhanjar",
+        "sohniye", "mutiyar", "giddha", "balle", "shava",
+    )
+
+    /** Positive evidence for English: known acts/labels and title words. */
+    private val ENGLISH_KEYWORDS = listOf(
+        "imagine dragons", "ed sheeran", "taylor swift", "billie eilish",
+        "the weeknd", "dua lipa", "bruno mars", "adele", "coldplay",
+        "one direction", "maroon 5", "shawn mendes", "justin bieber",
+        "selena gomez", "ariana grande", "eminem", "drake", "post malone",
+        "linkin park", "alan walker", "marshmello", "sia", "rihanna",
+        "beyonce", "lady gaga", "katy perry", "miley cyrus", "harry styles",
+    )
+    private val ENGLISH_TITLE_WORDS = setOf(
+        "love", "night", "heart", "dream", "dreams", "baby", "dance",
+        "fire", "stay", "never", "forever", "lonely", "beautiful", "summer",
+        "midnight", "electric", "golden", "wild", "free", "without",
+        "someone", "everything", "nothing", "always", "tonight", "alive",
+        "broken", "falling", "believer", "thunder", "perfect", "shape of you",
+    )
+
+    private fun containsWord(text: String, words: Set<String>): Boolean {
+        val tokens = text.split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }.toSet()
+        return words.any { word ->
+            if (' ' in word) text.contains(word) else word in tokens
+        }
+    }
+
+    /**
      * Bengali markers safe enough to attribute a track to the language.
      *
      * [BENGALI_KEYWORDS] is used to *accept* a track into the Bengali
@@ -213,7 +265,15 @@ object LanguageTrackFilter {
             BENGALI_DETECT_KEYWORDS.any { full.contains(it) } -> BENGALI
             URDU_KEYWORDS.any { full.contains(it) } -> URDU
             HINDI_KEYWORDS.any { full.contains(it) } -> HINDI
-            LATIN_SCRIPT.containsMatchIn(full) -> ENGLISH
+            // Romanized regional titles before English: "Patola" is Punjabi,
+            // "Banjaara Mai Tera" Hindi, "Elo Elo" Bengali — none of them
+            // is evidence the listener plays English.
+            containsWord(full, ROMANIZED_PUNJABI_WORDS) -> PUNJABI
+            containsWord(full, ROMANIZED_BENGALI_WORDS) -> BENGALI
+            containsWord(full, ROMANIZED_HINDI_WORDS) -> HINDI
+            ENGLISH_KEYWORDS.any { full.contains(it) } -> ENGLISH
+            containsWord(full, ENGLISH_TITLE_WORDS) -> ENGLISH
+            // Unattributed Latin is unknown/global, never guessed English.
             else -> null
         }
     }

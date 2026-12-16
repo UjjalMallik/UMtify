@@ -285,15 +285,24 @@ object LocalMediaRepository {
         removeSongFromCache(context, song.videoId, song.localUri ?: song.localPath)
     }
 
+    /** One API 29 track awaiting its RecoverableSecurityException grant. */
+    data class RecoverableDelete(
+        val song: Song,
+        val sender: android.content.IntentSender,
+    )
+
     /** Outcome of a batch local delete. [consentUris] are MediaStore rows
      *  another app owns: on API 30+ one `MediaStore.createDeleteRequest`
      *  dialog covers them all, after which [forgetDeletedLocalSongs] cleans
-     *  the index. [recoverableSender] is the API 29 equivalent. */
+     *  the index. [recoverableDeletes] is the API 29 equivalent — one sender
+     *  per song, launched in turn, each grant permitting a retry of that
+     *  song's delete. [consentSongs] pairs 1:1, in order, with
+     *  [consentUris]. */
     data class LocalDeleteResult(
         val deleted: List<Song>,
         val consentUris: List<Uri>,
         val consentSongs: List<Song>,
-        val recoverableSender: android.content.IntentSender?,
+        val recoverableDeletes: List<RecoverableDelete>,
         val failed: List<Song>,
     )
 
@@ -301,115 +310,191 @@ object LocalMediaRepository {
         song.localUri ?: song.localPath
             ?: song.videoId.takeIf { it.startsWith("content://") || it.startsWith("file://") || it.startsWith("/") }
 
+    private sealed interface MediaRowDelete {
+        data object Deleted : MediaRowDelete
+        data object StillExists : MediaRowDelete
+        data class Recoverable(val sender: android.content.IntentSender) : MediaRowDelete
+    }
+
+    /** Try deleting one MediaStore row directly; classify what remains. */
+    private fun tryDeleteMediaRow(context: Context, uri: Uri): MediaRowDelete {
+        return try {
+            val rows = context.contentResolver.delete(uri, null, null)
+            if (rows > 0 || !mediaRowExists(context, uri)) {
+                MediaRowDelete.Deleted
+            } else {
+                MediaRowDelete.StillExists
+            }
+        } catch (error: Exception) {
+            when {
+                Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
+                    error is android.app.RecoverableSecurityException ->
+                    MediaRowDelete.Recoverable(error.userAction.actionIntent.intentSender)
+                !mediaRowExists(context, uri) -> MediaRowDelete.Deleted
+                else -> {
+                    Log.w(TAG, "media row delete refused for $uri: ${error.message}")
+                    MediaRowDelete.StillExists
+                }
+            }
+        }
+    }
+
     /**
      * Delete local tracks from device storage and from the app's index.
-     * Routes by uri kind: MediaStore rows through the content resolver
-     * (consent flow when another app owns the row), SAF documents through
-     * DocumentsContract, plain paths through File. Deleted tracks leave the
-     * in-memory index, the persisted index, and the selected/excluded sets
-     * immediately, so lists and Library counts refresh without a rescan.
+     * Routes by uri kind (see [LocalDeleteClassifier]): MediaStore rows
+     * through the content resolver, SAF documents through DocumentsContract,
+     * plain paths through File. A row another app owns refuses the direct
+     * delete on API 30+ (0 rows / SecurityException) — that is not a
+     * failure, it queues for the one `createDeleteRequest` consent dialog,
+     * exactly as Downloads.deleteMany does. SAF/file deletes that are
+     * refused fall back to the file's MediaStore row for the same consent.
+     * Deleted tracks leave the in-memory index, the persisted index, and
+     * the selected/excluded sets immediately, so lists and Library counts
+     * refresh without a rescan.
      */
     suspend fun deleteLocalSongs(context: Context, songs: List<Song>): LocalDeleteResult =
         withContext(Dispatchers.IO) {
             val deleted = mutableListOf<Song>()
             val consentUris = mutableListOf<Uri>()
             val consentSongs = mutableListOf<Song>()
+            val recoverableDeletes = mutableListOf<RecoverableDelete>()
             val failed = mutableListOf<Song>()
-            var recoverableSender: android.content.IntentSender? = null
 
-            for (song in songs.distinctBy { it.videoId }) {
-                val uriString = localUriOf(song)
-                if (uriString == null) {
-                    failed += song
-                    continue
+            // Queue [song] behind MediaStore row [row] per the decision
+            // table; returns true when the song is accounted for.
+            fun escalate(song: Song, row: Uri?, outcome: MediaRowDelete?): Boolean {
+                if (outcome is MediaRowDelete.Recoverable) {
+                    recoverableDeletes += RecoverableDelete(song, outcome.sender)
+                    return true
                 }
-                val uri = Uri.parse(uriString)
-                val gone = runCatching {
-                    when {
-                        uri.scheme == "content" &&
-                            uri.authority == MediaStore.AUTHORITY -> {
-                            context.contentResolver.delete(uri, null, null) > 0 ||
-                                !mediaRowExists(context, uri)
+                val decision = LocalDeleteClassifier.decide(
+                    sdkInt = Build.VERSION.SDK_INT,
+                    deleteSucceeded = outcome is MediaRowDelete.Deleted,
+                    rowStillExists = outcome !is MediaRowDelete.Deleted,
+                    hasMediaStoreRow = row != null,
+                )
+                return when (decision) {
+                    LocalDeleteClassifier.Decision.DELETED -> {
+                        deleted += song
+                        true
+                    }
+                    LocalDeleteClassifier.Decision.CONSENT -> {
+                        consentUris += row!!
+                        consentSongs += song
+                        true
+                    }
+                    // API 29 without a sender in hand: the direct delete
+                    // returned 0 without throwing, so there is no grant to
+                    // ask for; report it rather than queue a dead consent.
+                    LocalDeleteClassifier.Decision.RECOVERABLE,
+                    LocalDeleteClassifier.Decision.FAILED -> false
+                }
+            }
+
+            // SAF/file refusal: find the MediaStore row and escalate on it.
+            fun escalateViaPath(song: Song, path: String?): Boolean {
+                val file = path?.let(::File) ?: return false
+                val row = mediaRowForPath(context, file) ?: return false
+                return escalate(song, row, tryDeleteMediaRow(context, row))
+            }
+
+            val batch = songs.distinctBy {
+                LocalDeleteClassifier.identityKey(it.videoId, it.localUri, it.localPath)
+            }
+            for (song in batch) {
+                val uriString = localUriOf(song)
+                val handled = runCatching {
+                    when (LocalDeleteClassifier.targetFor(uriString)) {
+                        LocalDeleteClassifier.Target.MEDIA_STORE -> {
+                            val uri = Uri.parse(uriString)
+                            escalate(song, uri, tryDeleteMediaRow(context, uri))
                         }
-                        uri.scheme == "content" -> {
-                            // SAF document (custom folder / picked file).
+                        LocalDeleteClassifier.Target.SAF -> {
+                            val uri = Uri.parse(uriString)
                             val docDeleted = runCatching {
                                 DocumentsContract.deleteDocument(context.contentResolver, uri)
-                            }.getOrDefault(false)
-                            docDeleted || runCatching {
+                            }.getOrDefault(false) || runCatching {
                                 DocumentFile.fromSingleUri(context, uri)?.delete() == true
                             }.getOrDefault(false)
+                            // Read-only grant: never hand the SAF uri to
+                            // createDeleteRequest — resolve the MediaStore
+                            // row from the path and ask consent for that.
+                            docDeleted || escalateViaPath(
+                                song,
+                                song.localPath
+                                    ?: LocalDeleteClassifier.safDocumentPath(uriString),
+                            )
                         }
-                        else -> {
-                            val path = if (uri.scheme == "file") uri.path else uriString
+                        LocalDeleteClassifier.Target.FILE -> {
+                            val path = if (uriString!!.startsWith("file://")) {
+                                Uri.parse(uriString).path
+                            } else {
+                                uriString
+                            }
                             val file = path?.let(::File)
                             when {
                                 file == null -> false
                                 !file.exists() -> true
                                 file.delete() -> true
-                                else -> {
-                                    // Scoped storage refused the direct delete;
-                                    // find the MediaStore row and ask consent.
-                                    val row = mediaRowForPath(context, file)
-                                    if (row != null &&
-                                        runCatching {
-                                            context.contentResolver.delete(row, null, null) > 0
-                                        }.getOrDefault(false)
-                                    ) {
-                                        true
-                                    } else if (row != null &&
-                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                                    ) {
-                                        consentUris += row
-                                        consentSongs += song
-                                        false
-                                    } else {
-                                        false
-                                    }
-                                }
+                                else -> escalateViaPath(song, file.absolutePath)
                             }
                         }
+                        LocalDeleteClassifier.Target.NONE -> false
                     }
                 }.onFailure { error ->
-                    if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
-                        error is android.app.RecoverableSecurityException
-                    ) {
-                        recoverableSender = error.userAction.actionIntent.intentSender
-                        consentSongs += song
-                    } else {
-                        Log.w(TAG, "local delete failed for $uriString: ${error.message}")
-                    }
+                    Log.w(TAG, "local delete failed for $uriString: ${error.message}")
                 }.getOrDefault(false)
 
+                // escalate() already filed deleted/consent/recoverable;
+                // a bare true from the SAF/file branches means deleted.
+                val filed = deleted.lastOrNull() === song ||
+                    consentSongs.lastOrNull() === song ||
+                    recoverableDeletes.lastOrNull()?.song === song
                 when {
-                    gone -> deleted += song
-                    song in consentSongs -> Unit // awaiting consent
+                    filed -> Unit
+                    handled -> deleted += song
                     else -> failed += song
                 }
             }
 
             if (deleted.isNotEmpty()) forgetDeletedLocalSongs(context, deleted)
-            LocalDeleteResult(deleted, consentUris, consentSongs, recoverableSender, failed)
+            LocalDeleteResult(deleted, consentUris, consentSongs, recoverableDeletes, failed)
         }
 
-    private fun mediaRowExists(context: Context, uri: Uri): Boolean = runCatching {
-        context.contentResolver.openFileDescriptor(uri, "r")?.use { true } == true
-    }.getOrDefault(false)
+    /**
+     * Whether the MediaStore row still exists, by query rather than by
+     * opening the file: a row whose file is already gone still needs the
+     * row deleted, and a consent result is verified against the row.
+     * An inconclusive query counts as existing, so nothing is forgotten
+     * from the index on a guess.
+     */
+    fun mediaRowExists(context: Context, uri: Uri): Boolean = runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(MediaStore.MediaColumns._ID),
+            null,
+            null,
+            null,
+        )?.use { it.moveToFirst() } ?: false
+    }.getOrDefault(true)
 
-    /** The MediaStore row for a plain path, matched on name + relative path. */
+    /** True once a consent delete has actually removed the row. */
+    fun mediaRowGone(context: Context, uri: Uri): Boolean = !mediaRowExists(context, uri)
+
+    /**
+     * The MediaStore row for a plain path. Matched on the full DATA path
+     * first; failing that, the full RELATIVE_PATH + display name (+ size
+     * when the file is readable), so deep folders and same-named files in
+     * sibling folders resolve to the right row.
+     */
     private fun mediaRowForPath(context: Context, file: File): Uri? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-        val parent = file.parentFile?.name ?: return null
-        val grandParent = file.parentFile?.parentFile?.name
-        val relative = listOfNotNull(grandParent, parent).joinToString("/")
-        return runCatching {
+        fun query(selection: String, args: Array<String>): Uri? = runCatching {
             context.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 arrayOf(MediaStore.Audio.Media._ID),
-                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (" +
-                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
-                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ?)",
-                arrayOf(file.name, relative, "$relative/"),
+                selection,
+                args,
                 null,
             )?.use { cursor ->
                 if (!cursor.moveToFirst()) null
@@ -418,14 +503,47 @@ object LocalMediaRepository {
                 )
             }
         }.getOrNull()
+
+        query(
+            "${MediaStore.MediaColumns.DATA} = ?",
+            arrayOf(file.absolutePath),
+        )?.let { return it }
+
+        val relative = LocalDeleteClassifier.relativePathFor(file.absolutePath)
+            ?: return null
+        val size = runCatching { file.length() }.getOrDefault(0L)
+        if (size > 0L) {
+            query(
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND " +
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND " +
+                    "${MediaStore.MediaColumns.SIZE} = ?",
+                arrayOf(file.name, relative, size.toString()),
+            )?.let { return it }
+        }
+        return query(
+            "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND " +
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+            arrayOf(file.name, relative),
+        )
     }
 
     /** Drop deleted tracks from the index and the selected/excluded sets. */
     fun forgetDeletedLocalSongs(context: Context, songs: List<Song>) {
-        songs.forEach { removeSong(context, it) }
+        if (songs.isEmpty()) return
+        // One index rewrite for the whole batch, not one per song.
         val keys = songs.flatMap {
             listOfNotNull(it.videoId, it.localUri, it.localPath)
         }.toSet()
+        val current = allLocalSongsFlow.value
+        val updated = current.filterNot { song ->
+            song.videoId in keys ||
+                (song.localUri != null && song.localUri in keys) ||
+                (song.localPath != null && song.localPath in keys)
+        }
+        if (updated.size != current.size) {
+            allLocalSongsFlow.value = updated
+            saveCachedIndex(context, updated)
+        }
         val selected = AppSettings.localMusicSelectedSongs.value
         if (selected.any { it in keys }) {
             AppSettings.setLocalMusicSelectedSongs(selected - keys)
@@ -548,6 +666,8 @@ object LocalMediaRepository {
     }
 
     fun getCachedLocalArtUri(context: Context, key: String): String? {
+        // One-time purge of pre-fix folder-grouped art cached per-track.
+        LocalArtworkCache.ensureArtCacheVersion(context)
         val file = getLocalArtFile(context, key)
         return if (file.exists() && file.length() > 0) {
             "file://${file.absolutePath}"
@@ -638,38 +758,13 @@ object LocalMediaRepository {
             picBytes = com.music.bitchord.ui.components.extractFlacPicture(context, fileUri, directPath)
         }
 
-        // 4. Request a high-resolution system thumbnail only after embedded art extraction.
-        if ((picBytes == null || picBytes.isEmpty()) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !uriStr.startsWith("/")) {
-            runCatching {
-                val bitmap = context.contentResolver.loadThumbnail(fileUri, Size(1024, 1024), null)
-                try {
-                    val stream = ByteArrayOutputStream()
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 95, stream)
-                    stream.toByteArray().takeIf { it.isNotEmpty() }?.let { picBytes = it }
-                } finally {
-                    bitmap.recycle()
-                }
-            }
-        }
-
-        if ((picBytes == null || picBytes.isEmpty()) && !uriStr.startsWith("/")) {
-            runCatching {
-                val albumId = context.contentResolver.query(
-                    fileUri,
-                    arrayOf(MediaStore.Audio.Media.ALBUM_ID),
-                    null,
-                    null,
-                    null,
-                )?.use { cursor ->
-                    val column = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
-                    if (column >= 0 && cursor.moveToFirst()) cursor.getLong(column) else null
-                }?.takeIf { it > 0L }
-                if (albumId != null) {
-                    val albumArtUri = Uri.parse("content://media/external/audio/albumart/$albumId")
-                    picBytes = context.contentResolver.openInputStream(albumArtUri)?.use { it.readBytes() }
-                }
-            }
-        }
+        // No loadThumbnail / albumart fallback here: both are folder-grouped
+        // (one album_id for everything in Music/UMtify), and this path
+        // persists what it finds under the track's own key — that is what
+        // stuck the first downloaded track's cover on every later track.
+        // Only the file's own embedded picture is cached per-track; a
+        // transient system-art display fallback lives in LocalArtworkImage
+        // for ordinary local files, and never for UMtify downloads.
 
         // 4. Write bytes atomically to filesDir/local_art_full/<hash>.jpg and filesDir/local_art_thumb/<hash>.jpg
         val artworkBytes = picBytes?.takeIf { it.isNotEmpty() }
@@ -723,13 +818,8 @@ object LocalMediaRepository {
 
         val resolvedTitle = metaTitle?.cleanTag()
         val resolvedArtist = metaArtist?.cleanTag()
-        if (artUri != null && !resolvedTitle.isNullOrBlank()) {
-            val rawBytes = artworkBytes ?: if (artFile.exists()) artFile.readBytes() else null
-            if (rawBytes != null && rawBytes.isNotEmpty()) {
-                com.music.bitchord.ui.components.saveThumbnailFileByTitleArtist(context, resolvedTitle, resolvedArtist, rawBytes)
-                com.music.bitchord.ui.components.saveUniversalArt(context, resolvedTitle, rawBytes)
-            }
-        }
+        // No title-keyed (meta/universal) cache writes: keyed by title alone,
+        // they served one track's cover for same-titled tracks.
 
         if (artUri != null) {
             runCatching {
@@ -1344,8 +1434,8 @@ object LocalMediaRepository {
                             cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
                         } else -1
 
-                        val albumArtBaseUri = Uri.parse("content://media/external/audio/albumart")
-
+                        // Per-track art only (local_art://<contentUri> below);
+                        // never the folder-grouped albumart/<album_id> URI.
                         while (cursor.moveToNext()) {
                             val id = cursor.getLong(idCol)
                             val displayName = cursor.getString(displayNameCol).orEmpty()

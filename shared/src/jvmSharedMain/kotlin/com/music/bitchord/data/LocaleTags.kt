@@ -56,13 +56,37 @@ object LocaleTags {
         }
     }
 
-    /** Geo for Innertube context gl + InnerTubeX locale. */
-    fun ytGl(appTag: String): String {
+    /**
+     * Geo for Innertube context gl + InnerTubeX locale.
+     *
+     * Regional-language listeners must not default to US charts: Hindi,
+     * Punjabi and the other Indic catalogues are IN, Urdu is PK, and
+     * Bengali is BD or IN by device country. When the UI language is
+     * generic (English) but the taste profile's primary language is
+     * regional, the taste language decides the region — a Bengali listener
+     * with an English UI still gets Bengali-region results.
+     */
+    fun ytGl(
+        appTag: String,
+        deviceCountry: String? = null,
+        tasteLanguage: String? = null,
+    ): String {
+        val country = deviceCountry?.trim()?.uppercase(Locale.ROOT)
+        fun bengaliRegion() = if (country == "BD") "BD" else "IN"
         return when (normalizeAppTag(appTag)) {
             ZH_HANT -> "TW"
             ZH_HANS -> "CN"
-            "bn" -> "IN"
-            else -> "US"
+            "bn" -> bengaliRegion()
+            "hi", "pa", "ta", "te", "kn", "ml", "mr", "gu", "or", "as" -> "IN"
+            "ur" -> "PK"
+            "en" -> when (tasteLanguage?.lowercase(Locale.ROOT)) {
+                "bengali" -> bengaliRegion()
+                "hindi", "punjabi", "tamil", "telugu", "kannada",
+                "malayalam", "marathi", "bhojpuri", "gujarati", "odia" -> "IN"
+                "urdu" -> "PK"
+                else -> country?.takeIf { it.length == 2 } ?: "US"
+            }
+            else -> country?.takeIf { it.length == 2 } ?: "US"
         }
     }
 

@@ -75,14 +75,23 @@ fun DownloadFormatSheet(
     val display = rememberEditedSong(song)
     val art = rememberRemoteArtworkUrl(song)
 
-    var formats by remember { mutableStateOf<List<DownloadFormatOption>>(emptyList()) }
-    var pendingProviders by remember { mutableStateOf<List<String>>(emptyList()) }
-    var isComplete by remember { mutableStateOf(false) }
+    // Seed from the resolver's manifest cache so reopening the sheet for a
+    // just-resolved track renders its formats on the first frame.
+    val cachedFormats = remember(song.videoId) {
+        DownloadFormatResolver.peekCachedFormats(song)
+    }
+    var formats by remember(song.videoId) {
+        mutableStateOf(cachedFormats ?: emptyList())
+    }
+    var pendingProviders by remember(song.videoId) { mutableStateOf<List<String>>(emptyList()) }
+    var isComplete by remember(song.videoId) { mutableStateOf(cachedFormats != null) }
 
     LaunchedEffect(song.videoId) {
-        formats = emptyList()
-        pendingProviders = emptyList()
-        isComplete = false
+        if (cachedFormats == null) {
+            formats = emptyList()
+            pendingProviders = emptyList()
+            isComplete = false
+        }
         runCatching {
             DownloadFormatResolver.resolveFormatsFlow(song).collect { progress ->
                 formats = progress.formats
@@ -233,6 +242,27 @@ fun DownloadFormatSheet(
                 modifier = Modifier.padding(bottom = 12.dp),
             )
 
+            // Providers still resolving (e.g. lossless addons): shown as a
+            // slim status row only — formats below stay tappable meanwhile.
+            if (pendingProviders.isNotEmpty() && formats.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = pendingProvidersLabel(pendingProviders),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
             // Formats list or loading
             if (formats.isEmpty() && !isComplete) {
                 Box(
@@ -251,7 +281,11 @@ fun DownloadFormatSheet(
                             strokeWidth = 3.dp,
                         )
                         Text(
-                            text = "Loading audio formats...",
+                            text = if (pendingProviders.isEmpty()) {
+                                "Loading audio formats..."
+                            } else {
+                                pendingProvidersLabel(pendingProviders)
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -297,6 +331,14 @@ fun DownloadFormatSheet(
             }
         }
     }
+}
+
+/** "Still checking Lossless…" — addon providers are the lossless source. */
+private fun pendingProvidersLabel(pendingProviders: List<String>): String {
+    val names = pendingProviders
+        .map { if (it == "UMtify") "Lossless" else it }
+        .distinct()
+    return "Still checking ${names.joinToString(", ")}…"
 }
 
 @Composable
@@ -457,12 +499,11 @@ private fun FormatOptionRow(
 
 /**
  * The batch counterpart of [DownloadFormatSheet]: the same quality/format
- * choices, priced for the whole selection. Each track's formats resolve
- * with bounded parallelism (matching the download queue's workers, so a
- * nine-track selection does not fire nine provider fan-outs at once) and
- * the tiers aggregate progressively — combined size per quality, from
- * resolved content lengths where probing succeeded and duration × bitrate
- * estimates (kept `~`-honest) where it did not.
+ * choices, priced for the whole selection. Tracks already in the
+ * resolver's manifest cache seed instantly; the rest resolve with bounded
+ * parallelism and the tiers aggregate progressively — combined size per
+ * quality, from exact content lengths (`clen`/probed) where known and
+ * duration × bitrate estimates (kept `~`-honest) where not.
  *
  * [songs] is what will actually be fetched: already-downloaded tracks are
  * filtered by the caller and reported in [alreadyDownloadedCount]. A tier
@@ -481,30 +522,63 @@ fun BatchDownloadFormatSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val distinct = remember(songs) { songs.distinctBy { it.videoId } }
 
-    var optionsByTrack by remember {
-        mutableStateOf<Map<String, List<DownloadFormatOption>>>(emptyMap())
+    // Seed synchronously from the manifest cache: tracks priced moments
+    // ago (single sheet or an overlapping batch) count as resolved on the
+    // first frame and are not re-resolved at all.
+    val distinctIds = distinct.map { it.videoId }
+    val cachedSeed = remember(distinctIds) {
+        distinct.mapNotNull { song ->
+            DownloadFormatResolver.peekCachedFormats(song)?.let { song.videoId to it }
+        }.toMap()
     }
-    var resolvedCount by remember { mutableStateOf(0) }
-    var isComplete by remember { mutableStateOf(false) }
+    var optionsByTrack by remember(distinctIds) { mutableStateOf(cachedSeed) }
+    var resolvedCount by remember(distinctIds) { mutableStateOf(cachedSeed.size) }
+    var isComplete by remember(distinctIds) {
+        mutableStateOf(distinct.isNotEmpty() && cachedSeed.size == distinct.size)
+    }
 
-    LaunchedEffect(distinct.map { it.videoId }) {
-        optionsByTrack = emptyMap()
-        resolvedCount = 0
+    LaunchedEffect(distinctIds) {
+        // Re-seed: the cache may have filled since composition.
+        val seed = distinct.mapNotNull { song ->
+            DownloadFormatResolver.peekCachedFormats(song)?.let { song.videoId to it }
+        }.toMap()
+        optionsByTrack = seed
+        resolvedCount = seed.size
+        val uncached = distinct.filter { it.videoId !in seed }
+        if (uncached.isEmpty()) {
+            isComplete = true
+            return@LaunchedEffect
+        }
         isComplete = false
-        val semaphore = kotlinx.coroutines.sync.Semaphore(3)
+        // Per-track resolution is cheap now (manifest cache, no blocking
+        // size probes), so price more tracks in parallel.
+        val semaphore = kotlinx.coroutines.sync.Semaphore(6)
         kotlinx.coroutines.coroutineScope {
-            distinct.map { song ->
+            uncached.map { song ->
                 async {
                     semaphore.acquire()
+                    var counted = false
+                    var released = false
                     try {
                         runCatching {
                             DownloadFormatResolver.resolveFormatsFlow(song).collect { progress ->
                                 optionsByTrack = optionsByTrack + (song.videoId to progress.formats)
+                                // Count (and free the slot) on completion,
+                                // not on flow end: async size-probe patches
+                                // may still stream in after isComplete, and
+                                // they must not hold up other tracks.
+                                if (progress.isComplete && !counted) {
+                                    counted = true
+                                    resolvedCount += 1
+                                    if (resolvedCount >= distinct.size) isComplete = true
+                                    semaphore.release()
+                                    released = true
+                                }
                             }
                         }
                     } finally {
-                        semaphore.release()
-                        resolvedCount += 1
+                        if (!released) semaphore.release()
+                        if (!counted) resolvedCount += 1
                     }
                 }
             }.forEach { it.await() }

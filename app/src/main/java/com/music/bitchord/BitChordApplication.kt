@@ -54,6 +54,10 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        // One-time purge of folder-grouped artwork cached per-track before
+        // the provenance fix (stuck download covers). Marker-guarded, so
+        // this is a single file-exists check on every later launch.
+        com.music.bitchord.ui.components.LocalArtworkCache.ensureArtCacheVersion(this)
         // Debug only: surface main-thread disk/network work during
         // development instead of discovering it as launch jank later.
         // Log-only penalties — a debug build that crashes on a prefs read
@@ -106,6 +110,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         // The per-app language picker, which YouTube Music's `hl` follows.
         // Full tag (zh-Hant / zh-Hans preserved); Innertube maps to hl/gl.
         Innertube.appLanguage = { AppCompatDelegate.getApplicationLocales().get(0)?.toLanguageTag() }
+        Innertube.tasteLanguage = {
+            com.music.bitchord.data.stats.UserTasteEngine.primaryLanguage()
+        }
         migrateScriptOnlyAppLocale()
         LyricsTranslation.cacheDir = cacheDir
         // PlaybackService shares this process, so seeding the cookie here means

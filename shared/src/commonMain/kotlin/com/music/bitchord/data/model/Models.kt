@@ -313,6 +313,12 @@ fun String?.durationMillis(): Long {
 /** As [Song.artworkAt], for artwork that isn't a track's. */
 fun String?.artworkAt(px: Int): String? {
     if (this == null) return null
+    // Folder-grouped MediaStore album art is never a track's cover (one
+    // album_id for everything in Music/UMtify): treat it as no artwork so
+    // no surface — player, notification, session — can show a folder-mate's
+    // cover for this track.
+    val lower = lowercase()
+    if (lower.contains("/audio/albumart/") || lower.endsWith("/audio/albumart")) return null
     if (this.startsWith("file://") || this.startsWith("local_art://") || this.startsWith("content://") || this.startsWith("/")) return this
     val source = if (px >= 1080) {
         replace("hqdefault", "maxresdefault")

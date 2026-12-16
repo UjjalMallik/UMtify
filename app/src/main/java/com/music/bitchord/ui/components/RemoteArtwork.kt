@@ -22,13 +22,25 @@ import kotlinx.coroutines.withContext
  * The extraction only ever runs for remote/local tracks with no cached thumbnail;
  * every other row resolves synchronously to what it already had, so this is
  * safe to call from shared components like [SongRow] that draw every library
- * in the app. Keyed on the track id, so a recycled row re-resolves instead
- * of flashing a stranger's cover.
+ * in the app.
+ *
+ * Keyed on the composite artwork identity (catalogue id + actual file), not
+ * the videoId alone: sequential downloaded tracks — and the same videoId
+ * arriving as a different file — re-resolve instead of keeping the previous
+ * track's cover. A folder-grouped `albumart/<album_id>` thumbnail is never
+ * used; for a local/downloaded track the saved per-track sidecar outranks
+ * the extracted cache, and a remote thumbnail is kept as the fallback when
+ * the file carries no embedded picture.
  */
 @Composable
 fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String? {
     val context = LocalContext.current
-    val key = song?.videoId
+    val identity = artworkIdentityKey(
+        videoId = song?.videoId,
+        localUri = song?.localUri,
+        localPath = song?.localPath,
+        thumbnailUrl = song?.thumbnailUrl,
+    )
     // The listener's own cover outranks anything the track came with, here
     // rather than at each image: every row, the queue, the mini player and the
     // shared player all resolve artwork through this function or the host
@@ -37,56 +49,65 @@ fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String
     val edits by SongEditStore.edits.collectAsStateWithLifecycle()
     val custom = if (ignoreCustom) null else song?.let { edits[it.videoId]?.coverPath }?.let { "file://$it" }
 
-    val localKey = song?.localUri ?: song?.videoId
-    val isLocal = localKey != null && (localKey.startsWith("content://") || localKey.startsWith("/") || localKey.startsWith("file://") || localKey.startsWith("local_art://"))
-    val cachedLocal = remember(localKey) {
+    val localKey = song?.localUri ?: song?.localPath
+        ?: song?.videoId?.takeIf {
+            it.startsWith("content://") || it.startsWith("/") ||
+                it.startsWith("file://") || it.startsWith("local_art://")
+        }
+    val isLocal = localKey != null
+    val cachedLocal = remember(identity) {
         if (isLocal && localKey != null) {
             LocalMediaRepository.getCachedLocalArtUri(context, localKey)
-        } else null
+        } else {
+            null
+        }
     }
 
-    val initialArt = if (isLocal && localKey != null) {
-        cachedLocal ?: song?.thumbnailUrl?.takeIf { isLocalArtUrl(it) } ?: "local_art://$localKey"
+    val thumbnail = song?.thumbnailUrl?.takeIf { it.isNotBlank() && !isAlbumArtUri(it) }
+    val remoteFallback = thumbnail?.takeIf {
+        it.startsWith("http://") || it.startsWith("https://")
+    }
+    val initialArt = if (isLocal) {
+        chooseInitialLocalArtwork(
+            custom = null,
+            thumbnailUrl = thumbnail,
+            cachedLocal = cachedLocal,
+            localKey = localKey,
+        )
     } else {
-        cachedLocal ?: song?.thumbnailUrl
+        thumbnail
     }
 
-    var resolved by remember(key) {
-        mutableStateOf(initialArt)
-    }
-    if (resolved == null && initialArt != null) {
-        resolved = initialArt
-    }
+    var resolved by remember(identity) { mutableStateOf(initialArt) }
 
-    LaunchedEffect(key, custom) {
+    LaunchedEffect(identity, custom) {
         if (custom != null) {
             if (resolved != custom) resolved = custom
             return@LaunchedEffect
         }
-        if (cachedLocal != null) {
-            // Keep an already-displayed local_art:// key stable on the same track to avoid
-            // restarting Coil/LocalArtworkImage/Palette mid-reopen; only populate if null.
-            if (resolved == null) resolved = cachedLocal
-            return@LaunchedEffect
-        }
         if (isLocal && localKey != null) {
-            withContext(Dispatchers.IO) {
-                val art = LocalMediaRepository.extractAndCacheLocalArt(context, localKey, localKey)
-                if (art != null && resolved == null) {
-                    resolved = art
-                }
+            // Already showing the sidecar / cached per-track art: nothing to do.
+            if (resolved != null && !resolved!!.startsWith("local_art://")) {
+                return@LaunchedEffect
             }
+            val art = withContext(Dispatchers.IO) {
+                LocalMediaRepository.extractAndCacheLocalArt(context, localKey, localKey)
+            }
+            // Embedded/sidecar art wins; the track's own remote thumbnail is
+            // the fallback when the file has no picture — never a
+            // folder-mate's cover.
+            resolved = art ?: remoteFallback ?: resolved
             return@LaunchedEffect
         }
-        if (song != null && song.thumbnailUrl == null &&
+        if (song != null && thumbnail == null &&
             (song.videoId.startsWith("webdav:") || song.videoId.startsWith("smb:"))
         ) {
             val remoteResolved = RemoteArtworkStore.resolveArt(context, song)
             if (remoteResolved != null && resolved != remoteResolved) {
                 resolved = remoteResolved
             }
-        } else if (!song?.thumbnailUrl.isNullOrBlank() && resolved == null) {
-            resolved = song?.thumbnailUrl
+        } else if (thumbnail != null && resolved == null) {
+            resolved = thumbnail
         }
     }
     return custom ?: resolved

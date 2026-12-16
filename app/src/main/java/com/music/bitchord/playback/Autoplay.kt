@@ -80,8 +80,20 @@ fun autoplayQueueNeedsRefresh(
  * Finds the YouTube id that should seed AutoPlay for a song. Module tracks do not
  * carry YouTube ids, so they are matched on YouTube before the radio request.
  */
+/** A YouTube catalogue id: 11 chars of the video-id alphabet. */
+internal fun isCatalogueVideoId(id: String): Boolean =
+    id.length == 11 && id.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+
 suspend fun youtubeSeedFor(song: Song): String? {
-    if (SourceRegistry.parseTrackKey(song.videoId) == null) return song.videoId
+    // Downloaded catalogue tracks keep their YouTube id and seed radio
+    // directly. Local files carry content://, file://, path or local: ids —
+    // passing those to radio fails, so match them on YouTube like module
+    // tracks instead.
+    if (SourceRegistry.parseTrackKey(song.videoId) == null &&
+        isCatalogueVideoId(song.videoId)
+    ) {
+        return song.videoId
+    }
     val target = TrackMatcher.targetOf(song)
     val query = TrackMatcher.queries(target).firstOrNull() ?: return null
     return YtMusicRepository.search(query, SearchFilter.SONGS)

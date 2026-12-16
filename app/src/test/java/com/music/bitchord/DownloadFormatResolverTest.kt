@@ -1,0 +1,289 @@
+package com.music.bitchord
+
+import com.music.bitchord.download.DownloadFormatOption
+import com.music.bitchord.download.FormatManifestCache
+import com.music.bitchord.download.FormatSizeEstimator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Pure-logic coverage for the download-sheet speedups: the format-manifest
+ * cache (TTL/keying, never caching failures) and the emit-first size
+ * estimator (`clen` parsing, duration × bitrate estimates, and which
+ * options still need an asynchronous probe after emission).
+ */
+class DownloadFormatResolverTest {
+
+    private fun option(id: String) = DownloadFormatOption(
+        id = id,
+        label = id,
+        codec = "flac",
+        bitrateKbps = 1411,
+        sampleRateHz = 44100,
+        bitDepth = 16,
+        sizeBytes = 30_000_000,
+        isEstimatedSize = true,
+        formattedSize = "~28.6 MB",
+        streamUrl = "https://example.invalid/$id.flac",
+        fileExtension = "flac",
+        isLossless = true,
+    )
+
+    // ---- Manifest cache -------------------------------------------------
+
+    @Test
+    fun `cached manifest is returned within TTL and expires after it`() {
+        var now = 1_000_000L
+        val cache = FormatManifestCache(clock = { now })
+        val formats = listOf(option("a"))
+        cache.put("k", formats)
+
+        now += FormatManifestCache.TTL_MS - 1
+        assertEquals(formats, cache.get("k"))
+
+        now += 1
+        assertNull(cache.get("k"))
+        // Expired entries are evicted, not just hidden.
+        assertEquals(0, cache.size())
+    }
+
+    @Test
+    fun `empty or failed resolutions are never cached`() {
+        val cache = FormatManifestCache(clock = { 0L })
+        cache.put("k", emptyList())
+        assertNull(cache.get("k"))
+        assertEquals(0, cache.size())
+    }
+
+    @Test
+    fun `invalidate and clear drop entries`() {
+        val cache = FormatManifestCache(clock = { 0L })
+        cache.put("a", listOf(option("a")))
+        cache.put("b", listOf(option("b")))
+        cache.invalidate("a")
+        assertNull(cache.get("a"))
+        assertEquals(1, cache.size())
+        cache.clear()
+        assertNull(cache.get("b"))
+        assertEquals(0, cache.size())
+    }
+
+    @Test
+    fun `cache evicts least recently used beyond capacity`() {
+        val cache = FormatManifestCache(maxEntries = 2, clock = { 0L })
+        cache.put("a", listOf(option("a")))
+        cache.put("b", listOf(option("b")))
+        cache.get("a") // touch: b is now least recently used
+        cache.put("c", listOf(option("c")))
+        assertNull(cache.get("b"))
+        assertEquals(2, cache.size())
+    }
+
+    @Test
+    fun `cache key normalizes title and artist but separates atmos and providers`() {
+        val base = FormatManifestCache.key(
+            videoId = "vid1",
+            title = "Elo Elo (Official Video)",
+            artist = "  Some   Artist ",
+            allowAtmos = true,
+            providerFingerprint = "addon:1",
+        )
+        val sameTrack = FormatManifestCache.key(
+            videoId = "vid1",
+            title = "elo elo official video",
+            artist = "some artist",
+            allowAtmos = true,
+            providerFingerprint = "addon:1",
+        )
+        assertEquals(base, sameTrack)
+
+        val noAtmos = FormatManifestCache.key(
+            "vid1", "Elo Elo (Official Video)", "Some Artist",
+            allowAtmos = false, providerFingerprint = "addon:1",
+        )
+        assertTrue(base != noAtmos)
+
+        val otherProviders = FormatManifestCache.key(
+            "vid1", "Elo Elo (Official Video)", "Some Artist",
+            allowAtmos = true, providerFingerprint = "addon:2",
+        )
+        assertTrue(base != otherProviders)
+
+        val otherTrack = FormatManifestCache.key(
+            "vid2", "Elo Elo (Official Video)", "Some Artist",
+            allowAtmos = true, providerFingerprint = "addon:1",
+        )
+        assertTrue(base != otherTrack)
+    }
+
+    @Test
+    fun `normalize keeps non-Latin scripts`() {
+        assertEquals("এলো এলো", FormatManifestCache.normalize("এলো, এলো!"))
+    }
+
+    // ---- clen parsing ---------------------------------------------------
+
+    @Test
+    fun `parseClen reads exact googlevideo content length`() {
+        assertEquals(
+            4_123_456L,
+            FormatSizeEstimator.parseClen(
+                "https://rr1---sn.googlevideo.com/videoplayback?expire=1&clen=4123456&mime=audio%2Fwebm",
+            ),
+        )
+        assertEquals(
+            99L,
+            FormatSizeEstimator.parseClen("https://example.invalid/a?clen=99"),
+        )
+    }
+
+    @Test
+    fun `parseClen rejects missing invalid and lookalike params`() {
+        assertNull(FormatSizeEstimator.parseClen("https://example.invalid/a.flac"))
+        assertNull(FormatSizeEstimator.parseClen("https://example.invalid/a?x=1"))
+        assertNull(FormatSizeEstimator.parseClen("https://example.invalid/a?clen=abc"))
+        assertNull(FormatSizeEstimator.parseClen("https://example.invalid/a?clen=0"))
+        assertNull(FormatSizeEstimator.parseClen("https://example.invalid/a?clen=-5"))
+        assertNull(FormatSizeEstimator.parseClen("https://example.invalid/a?xclen=123"))
+        assertNull(FormatSizeEstimator.parseClen("https://example.invalid/a?clenx=123"))
+    }
+
+    // ---- Emit-first sizes ----------------------------------------------
+
+    @Test
+    fun `initial size prefers clen as exact over estimate`() {
+        val size = FormatSizeEstimator.initialSize(
+            isLossless = false,
+            bitDepth = 16,
+            declaredKbps = 160,
+            durationSec = 210,
+            streamUrl = "https://rr.googlevideo.com/videoplayback?clen=4200000",
+        )
+        assertEquals(4_200_000L, size.bytes)
+        assertFalse(size.isEstimated)
+        assertEquals(160, size.kbps)
+    }
+
+    @Test
+    fun `initial size estimates from duration and bitrate without clen`() {
+        val lossy = FormatSizeEstimator.initialSize(
+            isLossless = false, bitDepth = 16, declaredKbps = 320,
+            durationSec = 200, streamUrl = "https://example.invalid/a.m4a",
+        )
+        assertEquals(320_000L / 8 * 200, lossy.bytes)
+        assertTrue(lossy.isEstimated)
+
+        // Lossless with no declared kbps uses the canonical CD rate,
+        // hi-res the 24-bit rate — same estimates as before the speedup.
+        val flac = FormatSizeEstimator.initialSize(
+            isLossless = true, bitDepth = 16, declaredKbps = 0,
+            durationSec = 200, streamUrl = "https://example.invalid/a.flac",
+        )
+        assertEquals(1411, flac.kbps)
+        assertEquals(1411_000L / 8 * 200, flac.bytes)
+        assertTrue(flac.isEstimated)
+
+        val hiRes = FormatSizeEstimator.initialSize(
+            isLossless = true, bitDepth = 24, declaredKbps = 0,
+            durationSec = 200, streamUrl = "https://example.invalid/a.flac",
+        )
+        assertEquals(2304, hiRes.kbps)
+    }
+
+    @Test
+    fun `estimated bytes floors bitrate and duration`() {
+        assertEquals(64_000L / 8 * 30, FormatSizeEstimator.estimatedBytes(0, 5))
+    }
+
+    // ---- Probe decision -------------------------------------------------
+
+    @Test
+    fun `only lossless or unknown-bitrate remote options are probed after emit`() {
+        // Lossless, size unknown: probe (real kbps + mislabel guard).
+        assertTrue(
+            FormatSizeEstimator.needsProbe(
+                isLossless = true, declaredKbps = 1411,
+                streamUrl = "https://example.invalid/a.flac",
+            ),
+        )
+        // Lossy with known kbps: never probed, emit is final.
+        assertFalse(
+            FormatSizeEstimator.needsProbe(
+                isLossless = false, declaredKbps = 160,
+                streamUrl = "https://rr.googlevideo.com/videoplayback?id=1",
+            ),
+        )
+        assertFalse(
+            FormatSizeEstimator.needsProbe(
+                isLossless = false, declaredKbps = 320,
+                streamUrl = "https://example.invalid/a.m4a",
+            ),
+        )
+        // clen already gives the exact size: nothing to probe.
+        assertFalse(
+            FormatSizeEstimator.needsProbe(
+                isLossless = true, declaredKbps = 1411,
+                streamUrl = "https://example.invalid/a.flac?clen=30000000",
+            ),
+        )
+        // Local files and inline manifests cannot be HEAD-probed.
+        assertFalse(
+            FormatSizeEstimator.needsProbe(true, 1411, "file:///storage/a.flac"),
+        )
+        assertFalse(
+            FormatSizeEstimator.needsProbe(true, 1411, "/storage/a.flac"),
+        )
+        assertFalse(
+            FormatSizeEstimator.needsProbe(
+                true, 1411, "data:application/dash+xml;base64,AAAA",
+            ),
+        )
+        // Unknown-bitrate remote option still gets sized by probe.
+        assertTrue(
+            FormatSizeEstimator.needsProbe(
+                isLossless = false, declaredKbps = 0,
+                streamUrl = "https://example.invalid/a.m4a",
+            ),
+        )
+    }
+
+    // ---- Mislabel guard -------------------------------------------------
+
+    @Test
+    fun `mislabeled lossless under 450 kbps is dropped, real flac kept`() {
+        // ~160 kbps Opus-sized file masquerading as FLAC over 210 s.
+        assertTrue(
+            FormatSizeEstimator.isMislabeledLossless(
+                isLossless = true, probedBytes = 4_200_000, durationSec = 210,
+            ),
+        )
+        // Genuine 16-bit FLAC size.
+        assertFalse(
+            FormatSizeEstimator.isMislabeledLossless(
+                isLossless = true, probedBytes = 37_000_000, durationSec = 210,
+            ),
+        )
+        // No probe result / not lossless: guard does not fire.
+        assertFalse(
+            FormatSizeEstimator.isMislabeledLossless(true, null, 210),
+        )
+        assertFalse(
+            FormatSizeEstimator.isMislabeledLossless(false, 4_200_000, 210),
+        )
+    }
+
+    @Test
+    fun `kbps from probed bytes`() {
+        assertEquals(1411, FormatSizeEstimator.kbpsFromBytes(1411_000L / 8 * 200, 200))
+        assertEquals(0, FormatSizeEstimator.kbpsFromBytes(1_000_000, 0))
+    }
+
+    @Test
+    fun `format size marks estimates with tilde`() {
+        assertEquals("~28.6 MB", FormatSizeEstimator.formatSize(30_000_000, true))
+        assertEquals("28.6 MB", FormatSizeEstimator.formatSize(30_000_000, false))
+    }
+}

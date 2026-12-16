@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
@@ -204,6 +205,14 @@ fun SongActionsSheet(
      */
     onRemoveFromApp: (() -> Unit)? = null,
     /**
+     * Deletes the underlying file from device storage (with the system
+     * consent dialog when another app owns the MediaStore row). Distinct
+     * from [onRemoveFromApp], which only hides the track and keeps the
+     * file. Null hides the row; the caller passes it only for a track with
+     * a device file behind it.
+     */
+    onDeleteFromDevice: (() -> Unit)? = null,
+    /**
      * Where the rows are drawn. [SongActionsPresentation.Sheet] is the tinted
      * bottom sheet with its own track header; [SongActionsPresentation.Menu]
      * is only the rows, compact and in the theme's own colours, for the
@@ -213,6 +222,7 @@ fun SongActionsSheet(
     presentation: SongActionsPresentation = SongActionsPresentation.Sheet,
 ) {
     var pickingSleepTimer by remember { mutableStateOf(startWithSleepTimer && showSleepTimer) }
+    var confirmingDeleteFromDevice by remember(song.videoId, song.localUri) { mutableStateOf(false) }
     val menu = presentation == SongActionsPresentation.Menu
     // Read from the thumbnail the row that opened this sheet was already
     // showing, not a larger copy of it: the tint is a blur and a handful of
@@ -321,6 +331,30 @@ fun SongActionsSheet(
                     accent = palette.accent,
                     onClick = it,
                 )
+            }
+        }
+        // Outside the isOffline block: a downloaded catalogue row can carry
+        // no localUri yet still have a file to delete. The caller passes
+        // the callback only when a device file exists.
+        // Two-step, like BrowseActionsSheet's delete rows: the first tap
+        // arms it, the second deletes the file itself.
+        onDeleteFromDevice?.let { delete ->
+            if (confirmingDeleteFromDevice) {
+                ActionRow(
+                    icon = Icons.Rounded.DeleteForever,
+                    label = stringResource(
+                        R.string.delete_download_confirmation, song.title,
+                    ),
+                    tint = MaterialTheme.colorScheme.error,
+                    accent = palette.accent,
+                    onClick = delete,
+                )
+            } else {
+                ActionRow(
+                    icon = Icons.Rounded.DeleteForever,
+                    label = stringResource(R.string.delete_from_device),
+                    accent = palette.accent,
+                ) { confirmingDeleteFromDevice = true }
             }
         }
         ActionRow(

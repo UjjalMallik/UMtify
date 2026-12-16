@@ -104,10 +104,15 @@ internal class PlayerArtwork(
     private val onLoadedCallback: (() -> Unit)? = null,
     initiallyLoaded: Boolean = false,
 ) {
-    /** Player-sized covers have their own cache entry, separate from row thumbnails. */
+    /**
+     * Player-sized covers have their own cache entry, separate from row
+     * thumbnails. The URL is part of the key: keying on trackId alone meant
+     * a corrected/re-resolved cover for the same track kept serving the
+     * previous bitmap from Coil's memory cache.
+     */
     val cacheKey: String? = when {
         url.isNullOrBlank() -> null
-        !trackId.isNullOrBlank() -> "hd_cover_${trackId}_$artPx"
+        !trackId.isNullOrBlank() -> "hd_cover_${trackId}_${url}_$artPx"
         else -> "player_art:${url}_$artPx"
     }
 
@@ -140,6 +145,7 @@ internal class PlayerArtwork(
             .apply {
                 if (memKey != null) {
                     memoryCacheKey(memKey)
+                    diskCacheKey(memKey)
                     placeholderMemoryCacheKey(previousMemoryCacheKey ?: memKey)
                 } else if (previousMemoryCacheKey != null) {
                     placeholderMemoryCacheKey(previousMemoryCacheKey)
@@ -165,7 +171,10 @@ internal class PlayerArtwork(
             .size(PREBLUR_PX)
             .crossfade(false)
             .apply {
-                if (cacheKey != null) memoryCacheKey("${cacheKey}_preblur")
+                if (cacheKey != null) {
+                    memoryCacheKey("${cacheKey}_preblur")
+                    diskCacheKey("${cacheKey}_preblur")
+                }
             }
             .build()
     }
@@ -211,10 +220,13 @@ internal fun rememberPlayerArtwork(
     val trackHistory = remember(trackId) { arrayOfNulls<String>(3) } // [0]=lastUrl, [1]=lastCacheKey, [2]=loaded("1")
     val isLocalUrl = artUrl != null && (artUrl.startsWith("file://") || artUrl.startsWith("local_art://") || artUrl.startsWith("content://") || artUrl.startsWith("/"))
     val currentKey = artUrl?.takeIf { it.isNotBlank() }?.let {
-        if (!trackId.isNullOrBlank()) "hd_cover_${trackId}_$artPx" else "player_art:${it}_$artPx"
+        if (!trackId.isNullOrBlank()) "hd_cover_${trackId}_${it}_$artPx" else "player_art:${it}_$artPx"
     }
     val sameTrackWarm = !trackId.isNullOrBlank() && trackHistory[0] != null && trackHistory[1] != null
-    val rememberKey = if (isLocalUrl && !trackId.isNullOrBlank()) "local_$trackId" else artUrl
+    // Keyed on the artwork URL for local tracks too: freezing the first URL
+    // per track meant a later-resolved (thumb -> full, sidecar -> embedded)
+    // cover never replaced the first one on the sleeve.
+    val rememberKey = artUrl
     val art = remember(trackId, rememberKey, artPx) {
         PlayerArtwork(
             url = artUrl,

@@ -1386,4 +1386,10 @@
     <string name="custom_lossless_endpoint_subtitle">Your own lossless API server. Empty uses the built-in pool</string>
     <string name="jamendo_client_id">Jamendo client ID</string>
     <string name="jamendo_client_id_subtitle">Optional. Empty uses the built-in public ID</string>
+    <string name="delete_from_device">Delete from device</string>
+    <string name="offline_all_songs">All Songs</string>
+    <string name="offline_local_folders">Local Folders</string>
+    <string name="offline_liked_music">Liked Music</string>
+    <string name="offline_on_device_storage">Playing from on-device storage</string>
+    <string name="offline_no_songs_yet">No songs yet</string>
 </resources>

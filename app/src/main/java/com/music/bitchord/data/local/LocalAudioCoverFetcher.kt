@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
-import android.provider.MediaStore
 import android.util.Size
 import coil3.ImageLoader
 import coil3.decode.DataSource
@@ -15,6 +14,12 @@ import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.request.Options
 import com.music.bitchord.data.LocalMediaRepository
+import com.music.bitchord.data.remote.EmbeddedArt
+import com.music.bitchord.ui.components.ArtworkProvenance
+import com.music.bitchord.ui.components.isAlbumArtUri
+import com.music.bitchord.ui.components.isUmtifyDownloadMedia
+import com.music.bitchord.ui.components.mayPersistArtwork
+import com.music.bitchord.ui.components.mayUseSystemArtwork
 import com.music.bitchord.ui.components.LocalArtworkCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -37,6 +42,9 @@ class LocalAudioCoverFetcher(
 ) : Fetcher {
 
     override suspend fun fetch(): FetchResult? = withContext(Dispatchers.IO) {
+        // A folder-grouped albumart URI is never a track's cover.
+        if (isAlbumArtUri(rawData)) return@withContext null
+        LocalArtworkCache.ensureArtCacheVersion(context)
         val cleanPath = when {
             rawData.startsWith(SCHEME_PREFIX) -> rawData.removePrefix(SCHEME_PREFIX)
             rawData.startsWith("file://") -> rawData.removePrefix("file://")
@@ -72,7 +80,8 @@ class LocalAudioCoverFetcher(
         }
 
         // 3. Prefer newly extracted embedded art over a previously cached small thumbnail.
-        val bytes = extractEmbeddedPicture(context, cleanPath)?.takeIf { it.isNotEmpty() }
+        val extracted = extractEmbeddedPicture(context, cleanPath)
+        val bytes = extracted?.bytes?.takeIf { it.isNotEmpty() }
         if (bytes == null) {
             val thumb = LocalMediaRepository.getCachedLocalArtThumbUri(context, cleanPath)
                 ?.removePrefix("file://")
@@ -85,7 +94,10 @@ class LocalAudioCoverFetcher(
                 dataSource = DataSource.DISK,
             )
         }
-        LocalArtworkCache.saveFullArtIfMissing(context, cleanPath, bytes)
+        // Persist only embedded art; system-thumbnail bytes are display-only.
+        if (extracted != null && mayPersistArtwork(extracted.provenance)) {
+            LocalArtworkCache.saveFullArtIfMissing(context, cleanPath, bytes)
+        }
 
         val mime = detectMimeType(bytes) ?: "image/jpeg"
         SourceFetchResult(
@@ -146,7 +158,19 @@ class LocalAudioCoverFetcher(
             return false
         }
 
-        fun extractEmbeddedPicture(context: Context, audioUriStr: String): ByteArray? {
+        /** Extracted cover bytes plus where they came from. */
+        data class ExtractedArt(val bytes: ByteArray, val provenance: ArtworkProvenance)
+
+        /**
+         * The track's own embedded picture, strictly per file. Folder-grouped
+         * system art (`loadThumbnail`/`albumart`) is only a transient
+         * fallback for ordinary local files — never for `Music/UMtify`
+         * downloads, where one `album_id` covers the whole folder — and is
+         * tagged [ArtworkProvenance.SYSTEM_THUMBNAIL] so callers never
+         * persist it under the track's key.
+         */
+        fun extractEmbeddedPicture(context: Context, audioUriStr: String): ExtractedArt? {
+            if (isAlbumArtUri(audioUriStr)) return null
             return runCatching {
                 val uri = Uri.parse(audioUriStr)
                 val directPath = if (audioUriStr.startsWith("/")) audioUriStr else LocalMediaRepository.safUriToStoragePath(uri)
@@ -173,8 +197,23 @@ class LocalAudioCoverFetcher(
                         }
                     }.getOrNull()
                 }
+                if (pic != null && pic.isNotEmpty()) {
+                    return@runCatching ExtractedArt(pic, ArtworkProvenance.EMBEDDED)
+                }
 
-                if ((pic == null || pic.isEmpty()) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Pure tag parser: MediaMetadataRetriever misses embedded
+                // covers in some Opus/Ogg and FLAC files (downloaded tracks
+                // especially), which is what pushed extraction onto the
+                // folder-grouped fallbacks below.
+                pic = extractWithEmbeddedArt(context, uri, localFile)
+                if (pic != null && pic.isNotEmpty()) {
+                    return@runCatching ExtractedArt(pic, ArtworkProvenance.EMBEDDED)
+                }
+
+                if (!mayUseSystemArtwork(isUmtifyDownloadMedia(context, audioUriStr))) {
+                    return@runCatching null
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !audioUriStr.startsWith("/")) {
                     runCatching {
                         val bitmap = context.contentResolver.loadThumbnail(uri, Size(1024, 1024), null)
                         try {
@@ -186,33 +225,56 @@ class LocalAudioCoverFetcher(
                         }
                     }
                 }
-
-                if (pic == null || pic.isEmpty()) {
-                    pic = readLegacyAlbumArt(context, uri)
-                }
-                pic
+                pic?.takeIf { it.isNotEmpty() }
+                    ?.let { ExtractedArt(it, ArtworkProvenance.SYSTEM_THUMBNAIL) }
             }.getOrNull()
         }
 
-        private fun readLegacyAlbumArt(context: Context, audioUri: Uri): ByteArray? {
-            if (audioUri.scheme != "content") return null
-            val albumId = runCatching {
-                context.contentResolver.query(
-                    audioUri,
-                    arrayOf(MediaStore.Audio.Media.ALBUM_ID),
-                    null,
-                    null,
-                    null,
-                )?.use { cursor ->
-                    val column = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
-                    if (column >= 0 && cursor.moveToFirst()) cursor.getLong(column) else null
+        /** [EmbeddedArt] over a local file or a content descriptor (`pread`). */
+        private fun extractWithEmbeddedArt(context: Context, uri: Uri, localFile: File?): ByteArray? =
+            runCatching {
+                if (localFile != null) {
+                    java.io.RandomAccessFile(localFile, "r").use { raf ->
+                        val reader = object : EmbeddedArt.Reader {
+                            override val size: Long get() = raf.length()
+                            override fun read(offset: Long, length: Int): ByteArray {
+                                if (offset < 0 || length <= 0 || offset >= raf.length()) return ByteArray(0)
+                                val wanted = minOf(length.toLong(), raf.length() - offset).toInt()
+                                val out = ByteArray(wanted)
+                                raf.seek(offset)
+                                raf.readFully(out)
+                                return out
+                            }
+                        }
+                        return@runCatching EmbeddedArt.extract(reader)?.bytes
+                    }
                 }
-            }.getOrNull()?.takeIf { it > 0L } ?: return null
-            val albumArtUri = Uri.parse("content://media/external/audio/albumart/$albumId")
-            return runCatching {
-                context.contentResolver.openInputStream(albumArtUri)?.use { it.readBytes() }
-            }.getOrNull()?.takeIf { it.isNotEmpty() }
-        }
+                if (uri.scheme != "content") return@runCatching null
+                val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
+                    ?: return@runCatching null
+                descriptor.use { pfd ->
+                    val fileSize = pfd.statSize
+                    if (fileSize <= 0L) return@use null
+                    val reader = object : EmbeddedArt.Reader {
+                        override val size: Long get() = fileSize
+                        override fun read(offset: Long, length: Int): ByteArray {
+                            if (offset < 0 || length <= 0 || offset >= fileSize) return ByteArray(0)
+                            val wanted = minOf(length.toLong(), fileSize - offset).toInt()
+                            val out = ByteArray(wanted)
+                            var read = 0
+                            while (read < wanted) {
+                                val n = android.system.Os.pread(
+                                    pfd.fileDescriptor, out, read, wanted - read, offset + read,
+                                )
+                                if (n <= 0) break
+                                read += n
+                            }
+                            return out.copyOf(read)
+                        }
+                    }
+                    EmbeddedArt.extract(reader)?.bytes
+                }
+            }.getOrNull()
     }
 
     class Factory(private val context: Context) : Fetcher.Factory<String> {

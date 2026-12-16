@@ -283,16 +283,24 @@ fun cyclingMeshPalette(palettes: List<MeshPalette>, stepMillis: Int = MESH_CYCLE
  * takes over from there, crossfading in exactly like a track skip.
  */
 @Composable
-fun rememberArtworkColors(imageUrl: String?, canvasFrame: ImageBitmap? = null): MeshPalette {
+fun rememberArtworkColors(imageUrl: String?, canvasFrame: ImageBitmap? = null, trackKey: String? = null): MeshPalette {
     val context = LocalPlatformContext.current
-    var palette by remember(imageUrl) { mutableStateOf(MeshPalette(FallbackColors)) }
+    // Keyed on the track identity as well as the URL, so a track change
+    // always re-reads the palette even if two tracks momentarily share an
+    // artwork string.
+    var palette by remember(trackKey, imageUrl) { mutableStateOf(MeshPalette(FallbackColors)) }
 
-    LaunchedEffect(imageUrl) {
+    LaunchedEffect(trackKey, imageUrl) {
         if (imageUrl == null) return@LaunchedEffect
         val request = ImageRequest.Builder(context)
             .data(imageUrl)
             .size(128) // palette quality is fine at thumbnail size, and it's fast
             .forPixelAccess() // Palette needs pixel access
+            .apply {
+                val key = "palette_${trackKey ?: imageUrl}_128"
+                memoryCacheKey(key)
+                diskCacheKey(key)
+            }
             .build()
         val result = SingletonImageLoader.get(context).execute(request)
         val bitmap = (result as? SuccessResult)?.image?.toImageBitmap() ?: return@LaunchedEffect

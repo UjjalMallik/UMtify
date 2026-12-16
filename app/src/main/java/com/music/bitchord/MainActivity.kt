@@ -993,7 +993,7 @@ private fun BitChordApp(
     // Read on the way in rather than once: a download that finished while the
     // listener was on another tab is on this page the moment they come back.
     LaunchedEffect(showOfflineHome, selectedTab) {
-        if (showOfflineHome && selectedTab == TAB_HOME) {
+        if (showOfflineHome && (selectedTab == TAB_HOME || selectedTab == TAB_LIBRARY)) {
             viewModel.loadOfflineHome()
         } else if (!showOfflineHome && selectedTab == TAB_HOME) {
             if (viewModel.home.value !is UiState.Success) {
@@ -2219,43 +2219,162 @@ private fun BitChordApp(
             Toast.makeText(context, context.getString(R.string.storage_required_read), Toast.LENGTH_SHORT).show()
         }
     }
-    // ---- Multi-select delete (Downloads + Local Music) ----
+    // ---- Delete from device (single + multi-select, Downloads + Local) ----
     // Files this app owns delete directly. A MediaStore row another app owns
     // (a local track, or a download adopted after a reinstall) needs the
     // system consent dialog: one createDeleteRequest for the whole batch on
-    // API 30+, the RecoverableSecurityException sender on API 29. The songs
-    // awaiting consent are held here so the index cleanup can finish when
-    // the dialog answers.
-    var consentDeleteSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
-    var consentDeleteUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
-    var consentDeleteIsDownloads by remember { mutableStateOf(false) }
+    // API 30+, one RecoverableSecurityException sender per song on API 29
+    // (each grant then permits retrying that song's delete). The pending
+    // batch is saveable — rotation or process death while the system dialog
+    // is up must not lose the index cleanup — so each record encodes the
+    // consent uri plus the minimal Song fields cleanup needs.
+    var consentDeleteRecords by rememberSaveable {
+        mutableStateOf<ArrayList<String>>(arrayListOf())
+    }
+    var consentDeleteIsDownloads by rememberSaveable { mutableStateOf(false) }
+    var consentDeleteApi29 by rememberSaveable { mutableStateOf(false) }
+    var consentDeleteAttempts by rememberSaveable { mutableIntStateOf(0) }
+
+    fun encodeConsentRecord(song: Song, uriString: String): String =
+        listOf(
+            uriString, song.videoId, song.localUri.orEmpty(),
+            song.localPath.orEmpty(), song.title, song.artist,
+        ).joinToString("\t") { java.net.URLEncoder.encode(it, "UTF-8") }
+
+    fun decodeConsentRecord(record: String): Pair<Song, String> {
+        val parts = record.split("\t").map {
+            runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault("")
+        }
+        val song = Song(
+            videoId = parts.getOrElse(1) { "" },
+            title = parts.getOrElse(4) { "" },
+            artist = parts.getOrElse(5) { "" },
+            thumbnailUrl = null,
+            localUri = parts.getOrElse(2) { "" }.ifBlank { null },
+            localPath = parts.getOrElse(3) { "" }.ifBlank { null },
+        )
+        return song to parts.getOrElse(0) { "" }
+    }
+
+    /** Every surface a delete can stale, refreshed together. */
+    fun refreshAfterDelete() {
+        viewModel.reloadLocalDetail("local:all")
+        viewModel.reloadLocalDetail("local:downloads")
+        detailStack.forEach { page ->
+            if (page.browseId.startsWith("local:")) {
+                viewModel.reloadLocalDetail(page.browseId)
+            }
+        }
+        viewModel.loadOfflineHome()
+        viewModel.loadLibrarySongs()
+    }
+
+    fun toastTracksDeleted(count: Int) {
+        if (count <= 0) return
+        Toast.makeText(
+            context,
+            context.resources.getQuantityString(R.plurals.tracks_deleted, count, count),
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    fun toastTracksDeleteFailed(count: Int) {
+        if (count <= 0) return
+        Toast.makeText(
+            context,
+            context.resources.getQuantityString(
+                R.plurals.tracks_delete_failed, count, count,
+            ),
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    // The API 29 retry relaunches this same launcher from its own callback.
+    var deleteConsentLauncherRef by remember {
+        mutableStateOf<androidx.activity.compose.ManagedActivityResultLauncher<
+            androidx.activity.result.IntentSenderRequest,
+            androidx.activity.result.ActivityResult,
+            >?>(null)
+    }
     val deleteConsentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        val songs = consentDeleteSongs
-        val uris = consentDeleteUris
+        val records = consentDeleteRecords
         val isDownloads = consentDeleteIsDownloads
-        consentDeleteSongs = emptyList()
-        consentDeleteUris = emptyList()
-        if (result.resultCode == android.app.Activity.RESULT_OK && songs.isNotEmpty()) {
-            scope.launch {
-                if (isDownloads) {
-                    Downloads.forgetUris(uris)
-                    viewModel.reloadLocalDetail("local:downloads")
-                } else {
-                    LocalMediaRepository.forgetDeletedLocalSongs(context, songs)
-                    viewModel.reloadLocalDetail("local:all")
+        val api29 = consentDeleteApi29
+        consentDeleteRecords = arrayListOf()
+        consentDeleteApi29 = false
+        if (records.isEmpty()) return@rememberLauncherForActivityResult
+        if (result.resultCode != android.app.Activity.RESULT_OK) {
+            // Denied: nothing was deleted, nothing is forgotten.
+            consentDeleteAttempts = 0
+            toastTracksDeleteFailed(records.size)
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            if (api29 && !isDownloads) {
+                // The grant permits the delete now — retry it. Remaining
+                // songs throw their own recoverable exceptions, launched
+                // in turn; the attempt cap stops a grant that never lands
+                // from looping the dialog forever.
+                val songs = records.map { decodeConsentRecord(it).first }
+                val retry = LocalMediaRepository.deleteLocalSongs(context, songs)
+                var failedCount = retry.failed.size + retry.consentSongs.size
+                if (retry.recoverableDeletes.isNotEmpty() &&
+                    consentDeleteAttempts <= songs.size + 1
+                ) {
+                    consentDeleteRecords = ArrayList(
+                        retry.recoverableDeletes.map {
+                            encodeConsentRecord(it.song, it.song.localUri.orEmpty())
+                        },
+                    )
+                    consentDeleteIsDownloads = false
+                    consentDeleteApi29 = true
+                    consentDeleteAttempts += 1
+                    refreshAfterDelete()
+                    toastTracksDeleted(retry.deleted.size)
+                    toastTracksDeleteFailed(failedCount)
+                    deleteConsentLauncherRef?.launch(
+                        androidx.activity.result.IntentSenderRequest.Builder(
+                            retry.recoverableDeletes.first().sender,
+                        ).build(),
+                    )
+                    return@launch
                 }
-                Toast.makeText(
-                    context,
-                    context.resources.getQuantityString(
-                        R.plurals.tracks_deleted, songs.size, songs.size,
-                    ),
-                    Toast.LENGTH_SHORT,
-                ).show()
+                failedCount += retry.recoverableDeletes.size
+                consentDeleteAttempts = 0
+                refreshAfterDelete()
+                toastTracksDeleted(retry.deleted.size)
+                toastTracksDeleteFailed(failedCount)
+            } else {
+                consentDeleteAttempts = 0
+                // RESULT_OK is not proof: verify each row is actually gone
+                // before forgetting it or counting it deleted.
+                val pairs = records.map { decodeConsentRecord(it) }
+                val gone = withContext(Dispatchers.IO) {
+                    pairs.filter { (_, uriString) ->
+                        uriString.isBlank() ||
+                            LocalMediaRepository.mediaRowGone(
+                                context, android.net.Uri.parse(uriString),
+                            )
+                    }
+                }
+                if (isDownloads) {
+                    Downloads.forgetUris(gone.map { android.net.Uri.parse(it.second) })
+                } else {
+                    LocalMediaRepository.forgetDeletedLocalSongs(
+                        context, gone.map { it.first },
+                    )
+                }
+                refreshAfterDelete()
+                toastTracksDeleted(gone.size)
+                toastTracksDeleteFailed(pairs.size - gone.size)
             }
         }
     }
+
+    deleteConsentLauncherRef = deleteConsentLauncher
+
     fun deleteSelectedTracks(selected: List<Song>, isDownloads: Boolean) {
         if (selected.isEmpty()) return
         scope.launch {
@@ -2268,13 +2387,23 @@ private fun BitChordApp(
                 if (result.consentUris.isNotEmpty() &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                 ) {
-                    consentDeleteSongs = selected.filter {
-                        Downloads.saved.value[it.videoId]?.let(android.net.Uri::parse) in result.consentUris
-                    }
-                    consentDeleteUris = result.consentUris
+                    val consentSet = result.consentUris.toSet()
+                    consentDeleteRecords = ArrayList(
+                        selected.mapNotNull { song ->
+                            val uriString = Downloads.saved.value[song.videoId]
+                                ?: return@mapNotNull null
+                            if (android.net.Uri.parse(uriString) in consentSet) {
+                                encodeConsentRecord(song, uriString)
+                            } else {
+                                null
+                            }
+                        },
+                    )
                     consentDeleteIsDownloads = true
+                    consentDeleteApi29 = false
+                    consentDeleteAttempts = 1
                     val pendingIntent = android.provider.MediaStore.createDeleteRequest(
-                        context.contentResolver, result.consentUris,
+                        context.contentResolver, result.consentUris.distinct(),
                     )
                     deleteConsentLauncher.launch(
                         androidx.activity.result.IntentSenderRequest.Builder(
@@ -2282,7 +2411,6 @@ private fun BitChordApp(
                         ).build(),
                     )
                 }
-                viewModel.reloadLocalDetail("local:downloads")
             } else {
                 val result = LocalMediaRepository.deleteLocalSongs(context, selected)
                 deletedCount = result.deleted.size
@@ -2290,11 +2418,16 @@ private fun BitChordApp(
                 when {
                     result.consentUris.isNotEmpty() &&
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
-                        consentDeleteSongs = result.consentSongs
-                        consentDeleteUris = result.consentUris
+                        consentDeleteRecords = ArrayList(
+                            result.consentSongs.zip(result.consentUris).map { (song, uri) ->
+                                encodeConsentRecord(song, uri.toString())
+                            },
+                        )
                         consentDeleteIsDownloads = false
+                        consentDeleteApi29 = false
+                        consentDeleteAttempts = 1
                         val pendingIntent = android.provider.MediaStore.createDeleteRequest(
-                            context.contentResolver, result.consentUris,
+                            context.contentResolver, result.consentUris.distinct(),
                         )
                         deleteConsentLauncher.launch(
                             androidx.activity.result.IntentSenderRequest.Builder(
@@ -2302,37 +2435,26 @@ private fun BitChordApp(
                             ).build(),
                         )
                     }
-                    result.recoverableSender != null -> {
-                        consentDeleteSongs = result.consentSongs
-                        consentDeleteUris = emptyList()
+                    result.recoverableDeletes.isNotEmpty() -> {
+                        consentDeleteRecords = ArrayList(
+                            result.recoverableDeletes.map {
+                                encodeConsentRecord(it.song, it.song.localUri.orEmpty())
+                            },
+                        )
                         consentDeleteIsDownloads = false
+                        consentDeleteApi29 = true
+                        consentDeleteAttempts = 1
                         deleteConsentLauncher.launch(
                             androidx.activity.result.IntentSenderRequest.Builder(
-                                result.recoverableSender,
+                                result.recoverableDeletes.first().sender,
                             ).build(),
                         )
                     }
                 }
-                viewModel.reloadLocalDetail("local:all")
             }
-            if (deletedCount > 0) {
-                Toast.makeText(
-                    context,
-                    context.resources.getQuantityString(
-                        R.plurals.tracks_deleted, deletedCount, deletedCount,
-                    ),
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-            if (failedCount > 0) {
-                Toast.makeText(
-                    context,
-                    context.resources.getQuantityString(
-                        R.plurals.tracks_delete_failed, failedCount, failedCount,
-                    ),
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
+            refreshAfterDelete()
+            toastTracksDeleted(deletedCount)
+            toastTracksDeleteFailed(failedCount)
         }
     }
 
@@ -3630,6 +3752,7 @@ private fun BitChordApp(
                                     currentSong = player.song,
                                     isPlaying = player.isPlaying,
                                     onSearchClick = { onTabSelected(TAB_SEARCH) },
+                                    onSongMenu = openSongMenu,
                                 )
                             } else {
                                 HomeScreen(
@@ -4043,6 +4166,7 @@ private fun BitChordApp(
                             },
                         )
                         else -> LibraryScreen(
+                            isOffline = showOfflineHome,
                             signedIn = signedIn,
                             state = libraryState,
                             listState = libraryListState,
@@ -5171,6 +5295,29 @@ private fun BitChordApp(
                         Toast.makeText(context, "Removed from app (file preserved in storage)", Toast.LENGTH_SHORT).show()
                     }
                 } else null,
+                // Delete the file itself, distinct from "Remove from app"
+                // above which keeps it. A UMtify download routes through
+                // Downloads (registry + consent); any other device file
+                // through the local delete. The saved-uri match keeps a
+                // local copy of a downloaded catalogue track from deleting
+                // the download instead of itself.
+                onDeleteFromDevice = run {
+                    val savedUri = Downloads.saved.value[song.videoId]
+                    val isDownload = savedUri != null &&
+                        (song.localUri == savedUri || song.localUri == null)
+                    val hasDeviceFile = isDownload || song.localUri != null ||
+                        song.localPath != null ||
+                        song.videoId.startsWith("content://") ||
+                        song.videoId.startsWith("file://")
+                    if (hasDeviceFile) {
+                        {
+                            songActions = null
+                            deleteSelectedTracks(listOf(song), isDownloads = isDownload)
+                        }
+                    } else {
+                        null
+                    }
+                },
             )
         }
         songActions?.takeIf { songMenuOrigin == null }?.let { song ->

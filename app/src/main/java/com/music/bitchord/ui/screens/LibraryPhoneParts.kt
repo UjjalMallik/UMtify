@@ -77,7 +77,10 @@ fun libraryLinks(): List<LibraryLink> {
     val localExcludedSongs by AppSettings.localMusicExcludedSongs.collectAsStateWithLifecycle()
     val localSelectedSongs by AppSettings.localMusicSelectedSongs.collectAsStateWithLifecycle()
     var localMusicCount by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(localFolders, localFolderUri, localCustomFolders, localExcludedSongs, localSelectedSongs) {
+    // Recount when the local index itself changes (deletes included), not
+    // only when folder/settings flows move.
+    val allLocalSongs by LocalMediaRepository.allLocalSongsFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(localFolders, localFolderUri, localCustomFolders, localExcludedSongs, localSelectedSongs, allLocalSongs) {
         val count = runCatching { LocalMediaRepository.getLocalMusic(context).size }.getOrNull()
         localMusicCount = count
     }

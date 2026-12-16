@@ -222,10 +222,16 @@ object UserTasteEngine {
         if (song.videoId.isBlank() || playedMs <= 0L) return
         val now = System.currentTimeMillis()
         val duration = durationMs.takeIf { it > 0L } ?: song.durationMillis()
-        val completion = if (duration > 0L) playedMs.toDouble() / duration.toDouble() else 0.0
+        val completion = if (duration > 0L) {
+            (playedMs.toDouble() / duration.toDouble()).coerceIn(0.0, 1.0)
+        } else {
+            0.0
+        }
         val delta = when {
-            playedMs < 20_000L -> -2.5
+            // Completion first: a short track played through is a listen,
+            // not a skip, however few seconds it lasted.
             completion >= 0.75 -> 3.0
+            playedMs < 20_000L && completion < 0.40 -> -2.5
             completion >= 0.40 -> 1.0
             else -> 0.0
         }
@@ -257,7 +263,7 @@ object UserTasteEngine {
         if (countsAsPlay) track.playCount++
         if (completion >= 0.40 || playedMs >= 90_000L) track.healthyListenCount++
 
-        val artistDelta = if (playedMs < 20_000L) {
+        val artistDelta = if (delta < 0.0) {
             -1.5
         } else {
             delta * 0.65 + repeatBoost * 0.45
@@ -306,6 +312,142 @@ object UserTasteEngine {
             }.getOrNull()
             song?.let { recordExplicitEngagement(it) }
         }
+    }
+
+    /**
+     * A dislike is the strongest negative signal: the track is excluded
+     * from recommendations outright and its artist/language affinity is
+     * demoted. Previously dislikes were never recorded into taste at all.
+     */
+    @Synchronized
+    fun recordNegativeEngagement(song: Song) {
+        if (song.videoId.isBlank()) return
+        val now = System.currentTimeMillis()
+        profile.dislikedIds.add(song.videoId)
+        val track = profile.tracks.getOrPut(song.videoId) {
+            TasteTrackAffinity(
+                id = song.videoId,
+                title = song.title,
+                artist = song.artist,
+                album = song.albumName,
+                thumbnailUrl = song.thumbnailUrl,
+            )
+        }
+        track.score = decayed(track.score, track.lastUpdatedAt) - 8.0
+        track.explicitEngagementCount = 0
+        track.lastUpdatedAt = now
+        profile.ingestedAnchors.remove("liked:${song.videoId}")
+        updateArtistAffinity(song, -3.0)
+        updateTagAffinity(song, -1.5)
+        persist()
+        _tasteRevision.value++
+    }
+
+    fun recordNegativeEngagement(videoId: String) {
+        if (videoId.isBlank()) return
+        scope.launch {
+            val song = findKnownSong(videoId)
+            if (song != null) {
+                recordNegativeEngagement(song)
+            } else {
+                synchronized(this@UserTasteEngine) {
+                    profile.dislikedIds.add(videoId)
+                    persist()
+                    _tasteRevision.value++
+                }
+            }
+        }
+    }
+
+    /** Un-liking removes the like anchor and its boost instead of keeping it forever. */
+    @Synchronized
+    fun removeExplicitEngagement(videoId: String) {
+        if (videoId.isBlank()) return
+        val removedAnchor = profile.ingestedAnchors.remove("liked:$videoId")
+        val track = profile.tracks[videoId]
+        if (track != null && (removedAnchor || track.explicitEngagementCount > 0)) {
+            track.explicitEngagementCount = 0
+            track.score = decayed(track.score, track.lastUpdatedAt) - 5.0
+            track.lastUpdatedAt = System.currentTimeMillis()
+        }
+        persist()
+        _tasteRevision.value++
+    }
+
+    @Synchronized
+    fun dislikedIds(): Set<String> = profile.dislikedIds.toSet()
+
+    private suspend fun findKnownSong(videoId: String): Song? =
+        runCatching {
+            AudioCache.cachedSongs().firstOrNull { it.song.videoId == videoId }?.song
+        }.getOrNull() ?: runCatching {
+            ListeningStats.summary(ReplayPeriod.ALL_TIME)
+                .songs.firstOrNull { it.song.videoId == videoId }?.song
+        }.getOrNull() ?: synchronized(this) {
+            profile.tracks[videoId]?.let {
+                Song(it.id, it.title, it.artist, it.thumbnailUrl, albumName = it.album)
+            }
+        }
+
+    /**
+     * Cold-start anchors from the device itself: downloaded/cached/local
+     * tracks are taste evidence even with no account history, so an
+     * offline-heavy regional listener is not treated as a stranger.
+     */
+    @Synchronized
+    fun ingestDeviceAnchors(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        var changed = false
+        songs.take(80).forEach { song ->
+            val id = song.videoId.ifBlank { "sig:${trackSignature(song.title, song.artist)}" }
+            if (!profile.ingestedAnchors.add("device:$id")) return@forEach
+            val track = profile.tracks.getOrPut(id) {
+                TasteTrackAffinity(
+                    id = id,
+                    title = song.title,
+                    artist = song.artist,
+                    album = song.albumName,
+                    thumbnailUrl = song.thumbnailUrl,
+                    durationSec = song.durationMillis().div(1000).toInt(),
+                )
+            }
+            track.score = maxOf(track.score, decayed(track.score, track.lastUpdatedAt) + 1.5)
+            track.lastUpdatedAt = System.currentTimeMillis()
+            updateArtistAffinity(song, 1.0)
+            updateTagAffinity(song, 0.6)
+            changed = true
+        }
+        if (changed) {
+            persist()
+            _tasteRevision.value++
+        }
+    }
+
+    /** Immutable taste evidence for [com.music.bitchord.playback.smart.RecommendationScorer]. */
+    @Synchronized
+    fun tasteSnapshot(
+        recentlySkippedIds: Set<String> = emptySet(),
+    ): com.music.bitchord.playback.smart.RecommendationScorer.TasteSnapshot {
+        val allowed = allowedLanguages()
+        return com.music.bitchord.playback.smart.RecommendationScorer.TasteSnapshot(
+            trackScores = profile.tracks.mapValues {
+                decayed(it.value.score, it.value.lastUpdatedAt)
+            },
+            artistScores = profile.artists.mapValues {
+                decayed(it.value.score, it.value.lastUpdatedAt)
+            },
+            languageScores = profile.languages.mapValues {
+                decayed(it.value.score, it.value.lastUpdatedAt)
+            },
+            playCounts = profile.tracks.mapValues { it.value.playCount },
+            likedIds = profile.tracks.values
+                .filter { it.explicitEngagementCount > 0 }
+                .mapTo(HashSet()) { it.id },
+            dislikedIds = profile.dislikedIds.toSet(),
+            recentlySkippedIds = recentlySkippedIds,
+            primaryLanguage = allowed.firstOrNull()?.takeIf { it != "global" },
+            allowedLanguages = allowed,
+        )
     }
 
     @Synchronized
@@ -572,6 +714,13 @@ object UserTasteEngine {
 
     private fun updateTagAffinity(song: Song, delta: Double) {
         val now = System.currentTimeMillis()
+        // Learn artist -> language from attributable plays, so the same
+        // artist's romanized tracks attribute correctly later.
+        LanguageTrackFilter.detectLanguage(song.title, song.artist, song.albumName)
+            ?.let { language ->
+                val artistKey = normalizePrimaryArtist(song.artist)
+                if (artistKey.isNotBlank()) profile.artistLanguages[artistKey] = language
+            }
         languageTags(song).forEach { tag ->
             val affinity = profile.languages.getOrPut(tag) {
                 TasteTagAffinity(key = tag, label = tag)
@@ -607,6 +756,8 @@ object UserTasteEngine {
             languages = profile.languages.toMutableMap(),
             vibes = profile.vibes.toMutableMap(),
             ingestedAnchors = profile.ingestedAnchors.toMutableSet(),
+            dislikedIds = profile.dislikedIds.toMutableSet(),
+            artistLanguages = profile.artistLanguages.toMutableMap(),
         )
         scope.launch {
             runCatching {
@@ -624,10 +775,16 @@ object UserTasteEngine {
 
     private fun languageTags(song: Song): Set<String> {
         val language = LanguageTrackFilter.detectLanguage(song.title, song.artist, song.albumName)
+            ?: profile.artistLanguages[normalizePrimaryArtist(song.artist)]
         // An unattributed track is global: it says nothing about which regional
         // industry the listener wants, and must not be read as one of them.
         return setOf(language ?: "global")
     }
+
+    /** Language learned for [artist] from attributable plays, if any. */
+    @Synchronized
+    fun artistLanguage(artist: String): String? =
+        profile.artistLanguages[normalizePrimaryArtist(artist)]
 
     private fun vibeTags(song: Song): Set<String> {
         val text = "${song.title} ${song.artist} ${song.albumName.orEmpty()}".lowercase(Locale.ROOT)
@@ -667,6 +824,8 @@ object UserTasteEngine {
         val languages: MutableMap<String, TasteTagAffinity> = mutableMapOf(),
         val vibes: MutableMap<String, TasteTagAffinity> = mutableMapOf(),
         val ingestedAnchors: MutableSet<String> = mutableSetOf(),
+        val dislikedIds: MutableSet<String> = mutableSetOf(),
+        val artistLanguages: MutableMap<String, String> = mutableMapOf(),
     )
 
     @Serializable
