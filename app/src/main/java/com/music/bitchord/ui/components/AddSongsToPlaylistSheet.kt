@@ -52,7 +52,9 @@ import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private enum class AddSongsTab {
     SUGGESTED,
@@ -93,9 +95,11 @@ fun AddSongsToPlaylistSheet(
         selectedTab = AddSongsTab.SEARCH
         searching = true
         delay(300)
-        val localMatches = librarySongs.filter {
-            it.title.contains(trimmed, ignoreCase = true) ||
-                it.artist.contains(trimmed, ignoreCase = true)
+        val localMatches = withContext(Dispatchers.Default) {
+            librarySongs.filter {
+                it.title.contains(trimmed, ignoreCase = true) ||
+                    it.artist.contains(trimmed, ignoreCase = true)
+            }
         }
         val remoteMatches = YtMusicRepository.search(trimmed, SearchFilter.SONGS)
             .getOrDefault(emptyList())

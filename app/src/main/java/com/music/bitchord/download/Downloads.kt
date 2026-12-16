@@ -1221,8 +1221,10 @@ object Downloads {
             val durationText = scan.durationMs.takeIf { it > 0 }?.let { ms ->
                 String.format(Locale.ROOT, "%d:%02d", ms / 60_000, (ms / 1000) % 60)
             }
-            val artwork = LocalMediaRepository.getCachedLocalArtThumbUri(context, scan.uri)
-                ?: LocalMediaRepository.getCachedLocalArtUri(context, scan.uri)
+            // Full extracted art, never the 128px thumbnail URI: the
+            // thumbnail persisted here is what rows then drew blurry.
+            val artwork = LocalMediaRepository.getCachedLocalArtUri(context, scan.uri)
+                ?.takeUnless { it.contains("local_art_thumb") }
                 ?: LocalMediaRepository.extractAndCacheLocalArt(context, scan.uri, scan.uri)
             scan.uri to SavedSongMetadata(
                 videoId = scan.uri,

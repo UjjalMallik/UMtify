@@ -662,7 +662,7 @@ object InnertubeParser {
             val item = parseBrowseItem(renderer) ?: return@forEach
             out.putIfAbsent(
                 item.browseId,
-                ShelfItem(item.title, item.subtitle, item.thumbnailUrl, null, item.browseId, isPodcast = item.isPodcast),
+                ShelfItem(item.title, item.subtitle, item.thumbnailUrl, null, item.browseId, isPodcast = item.isPodcast, type = item.type),
             )
         }
         return LibraryItemPage(out.values.toList(), continuationToken(root))
@@ -1077,6 +1077,7 @@ object InnertubeParser {
             thumbnailUrl = thumbnails.best(),
             videoId = null,
             browseId = browseId,
+            type = BrowseType.ARTIST,
         )
     }
 
@@ -1689,6 +1690,14 @@ object InnertubeParser {
             isPodcast = resolvedBrowseId?.startsWith("MPSP") == true ||
                 musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" ||
                 PodcastContentFilter.isPodcastSong(Song(videoId.orEmpty(), title, artistFromSubtitle(subtitle), null)),
+            type = when {
+                resolvedBrowseId == null -> null
+                resolvedBrowseId.startsWith("UC") -> BrowseType.ARTIST
+                resolvedBrowseId.startsWith("MPRE") || resolvedBrowseId.startsWith("OLAK") -> BrowseType.ALBUM
+                resolvedBrowseId.startsWith("VL") || resolvedBrowseId.startsWith("PL") ||
+                    resolvedBrowseId.startsWith("MPSP") -> BrowseType.PLAYLIST
+                else -> null
+            },
         )
     }
 

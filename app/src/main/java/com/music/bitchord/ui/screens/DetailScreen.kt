@@ -41,6 +41,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -57,6 +58,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import com.music.bitchord.data.model.LibraryState
+import com.music.bitchord.ui.songArtistCredits
+import com.music.bitchord.ui.splitCreditNames
 import com.music.bitchord.data.model.isUnresolvedSpotify
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -261,6 +264,9 @@ private const val LOGO_RETRY_DELAY_MS = 800L
 /** Vector signatures decode at this width so small files stay crisp laid out large. */
 private const val SVG_DECODE_WIDTH = 1600
 
+/** Raster logos/signatures never decode past this long side. */
+private const val RASTER_LOGO_MAX_PX = 1600
+
 private val CREDIT_SEPARATOR = Regex(""",\s|\s&\s|\s(?:x|and|feat\.?|ft\.?|with)\s""", RegexOption.IGNORE_CASE)
 
 /** Whether this reads as several artists credited together rather than one name. */
@@ -290,7 +296,7 @@ fun DetailScreen(
     onSongSwipe: (Song) -> Unit,
     onShuffle: (List<Song>) -> Unit,
     onSectionItemClick: (ShelfItem) -> Unit,
-    onArtistClick: (String, String) -> Unit,
+    onArtistClick: (browseId: String?, name: String) -> Unit,
     onAddSuggested: (Song) -> Unit,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
@@ -766,11 +772,13 @@ fun DetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 flingBehavior = rememberSnapFlingBehavior(lazyListState = topSongsState),
                             ) {
-                                items(
+                                itemsIndexed(
                                     items = top.chunked(SONGS_PER_COLUMN),
-                                    key = { col -> col.joinToString("-") { it.videoId } },
-                                    contentType = { "artist_top_column" },
-                                ) { column ->
+                                    key = { index, col ->
+                                        "$index-" + col.joinToString("-") { it.videoId }
+                                    },
+                                    contentType = { _, _ -> "artist_top_column" },
+                                ) { _, column ->
                                     Column(Modifier.width(columnWidth)) {
                                         column.forEach { song ->
                                             CompactSongRow(
@@ -867,7 +875,7 @@ fun DetailScreen(
                 val isSuggestedCurrent = playingRowMatcher(suggested, currentSong)
                 itemsIndexed(
                     suggested,
-                    key = { _, song -> "suggested-${song.videoId}" },
+                    key = { index, song -> "suggested-$index-${song.videoId}" },
                     contentType = { _, _ -> "suggested_song" },
                 ) { index, song ->
                     SuggestedSongRow(
@@ -891,11 +899,11 @@ fun DetailScreen(
             }
 
             // Albums / Singles & EPs carousels (artist pages).
-            items(
+            itemsIndexed(
                 items = page.sections,
-                key = { it.title },
-                contentType = { "artist_section" },
-            ) { shelf ->
+                key = { index, section -> "$index-${section.title}" },
+                contentType = { _, _ -> "artist_section" },
+            ) { _, shelf ->
                 val canShowAll = shelf.items.size > ARTIST_ROW_MAX_ITEMS
                 val displayItems = remember(shelf.items) {
                     if (canShowAll) shelf.items.take(ARTIST_ROW_MAX_ITEMS) else shelf.items
@@ -914,11 +922,13 @@ fun DetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         flingBehavior = rememberSnapFlingBehavior(lazyListState = carouselState),
                     ) {
-                        items(
+                        itemsIndexed(
                             items = displayItems,
-                            key = { it.browseId ?: (it.title + it.subtitle.orEmpty()) },
-                            contentType = { "section_card" },
-                        ) { item ->
+                            key = { index, item ->
+                                "$index-" + (item.browseId ?: (item.title + item.subtitle.orEmpty()))
+                            },
+                            contentType = { _, _ -> "section_card" },
+                        ) { _, item ->
                             SectionCard(
                                 item = item,
                                 palette = palette,
@@ -987,7 +997,7 @@ private fun ReleaseHeader(
     songs: List<Song>,
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
-    onArtistClick: ((String, String) -> Unit)?,
+    onArtistClick: ((String?, String) -> Unit)?,
     onToggleLibrary: (() -> Unit)?,
     onAddSongs: (() -> Unit)? = null,
     isExternalLiked: Boolean = false,
@@ -1000,6 +1010,27 @@ private fun ReleaseHeader(
     // the first one speaks for the whole page, the same source the rows'
     // own long-press "Open artist" already reads from.
     val artist = songs.firstOrNull()
+    // The header credit opens its artist by id when a row stated one, and
+    // by name when none did — an album grouped from local tags has no
+    // channel behind its credit, but the name still resolves on its own
+    // page. Albums only: a playlist's credit is its owner, not an artist.
+    val headerArtist: Pair<String?, String>? = if (page.type != BrowseType.ALBUM) {
+        null
+    } else {
+        artist?.let { songArtistCredits(it).firstOrNull() }
+            ?.let { it.browseId to it.name }
+            ?: credit.takeIf { it.isNotBlank() }
+                ?.let { null to (splitCreditNames(it).firstOrNull() ?: it) }
+    }
+    val creditModifier = Modifier.let { m ->
+        val target = headerArtist
+        if (target == null || onArtistClick == null) {
+            m
+        } else {
+            m.clip(RoundedCornerShape(6.dp))
+                .clickable { onArtistClick(target.first, target.second) }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -1088,6 +1119,7 @@ private fun ReleaseHeader(
                             color = palette.onBackgroundVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = creditModifier,
                         )
                     }
                     if (meta.isNotBlank()) {
@@ -1166,15 +1198,7 @@ private fun ReleaseHeader(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .padding(horizontal = HEADER_GUTTER)
-                        .let { m ->
-                            val id = artist?.artistId
-                            if (id == null || onArtistClick == null) {
-                                m
-                            } else {
-                                m.clip(RoundedCornerShape(6.dp))
-                                    .clickable { onArtistClick(id, artist.artist) }
-                            }
-                        },
+                        .then(creditModifier),
                 )
             }
             if (meta.isNotBlank()) {
@@ -1519,14 +1543,19 @@ private fun ArtistHeader(
             // load waits on layout to decide how big to decode, and a recomposition
             // can't hand Coil a new request that cancels the one in flight.
             // Vectors decode small (Charlie Puth's is 213px) and would upscale
-            // ~3x into a blur, so SVGs render large; rasters keep ORIGINAL
-            // since decoding past their pixels only spends memory.
+            // ~3x into a blur, so SVGs render large; rasters are capped at
+            // 1600px — a scanned signature can be 6000px wide, and the ink
+            // pass then allocates an IntArray of every pixel.
             val request = remember(imageUrl, attempt) {
                 ImageRequest.Builder(context).data(imageUrl).apply {
                     if (isSignatureSvg) {
                         size(SVG_DECODE_WIDTH, (SVG_DECODE_WIDTH / aspect).roundToInt())
                     } else {
-                        size(coil3.size.Size.ORIGINAL)
+                        size(
+                            RASTER_LOGO_MAX_PX,
+                            (RASTER_LOGO_MAX_PX / aspect).roundToInt()
+                                .coerceIn(1, RASTER_LOGO_MAX_PX),
+                        )
                     }
                     if (isSignatureScan) {
                         // [SignatureInkTransformation] reads every pixel back, and
@@ -2078,7 +2107,11 @@ private fun AboutSignature(
             if (isSvg) {
                 size(SVG_DECODE_WIDTH, (SVG_DECODE_WIDTH / aspect).roundToInt())
             } else {
-                size(coil3.size.Size.ORIGINAL)
+                size(
+                RASTER_LOGO_MAX_PX,
+                (RASTER_LOGO_MAX_PX / aspect).roundToInt()
+                    .coerceIn(1, RASTER_LOGO_MAX_PX),
+            )
                 // Same reason as the other signature request: the ink pass
                 // reads the bitmap back, so it has to be software.
                 forPixelAccess()
@@ -2533,7 +2566,10 @@ private fun ArtistShelfGridPage(
                 .fillMaxSize()
                 .padding(horizontal = PAGE_GUTTER),
         ) {
-            items(shelf.items, key = { it.browseId ?: it.title }) { item ->
+            gridItemsIndexed(
+                shelf.items,
+                key = { index, item -> "$index-" + (item.browseId ?: item.title) },
+            ) { _, item ->
                 SectionCard(
                     item = item,
                     palette = palette,

@@ -2805,10 +2805,18 @@ object AppSettings {
      * included track) into the selected set.
      */
     fun includeLocalSongs(identifiers: Collection<String>) {
-        val idSet = identifiers.toSet()
+        // Canonical matching: including the MediaStore copy must clear
+        // an exclusion recorded against the SAF copy of the same file
+        // (and the reverse), or the checkbox snaps back on refresh.
+        val canonicalIds = com.music.bitchord.data.LocalMediaRepository
+            .canonicalSongKeys(identifiers)
         val currentExcluded = localMusicExcludedSongs.value
-        if (currentExcluded.any { it in idSet }) {
-            setLocalMusicExcludedSongs(currentExcluded - idSet)
+        val kept = currentExcluded.filterNot { entry ->
+            com.music.bitchord.data.LocalMediaRepository
+                .canonicalSongKey(entry) in canonicalIds
+        }.toSet()
+        if (kept.size != currentExcluded.size) {
+            setLocalMusicExcludedSongs(kept)
         }
     }
 
@@ -2816,9 +2824,15 @@ object AppSettings {
     fun excludeLocalSongs(identifiers: Collection<String>) {
         val idSet = identifiers.toSet()
         setLocalMusicExcludedSongs(localMusicExcludedSongs.value + idSet)
+        val canonicalIds = com.music.bitchord.data.LocalMediaRepository
+            .canonicalSongKeys(idSet)
         val currentSelected = localMusicSelectedSongs.value
-        if (currentSelected.any { it in idSet }) {
-            setLocalMusicSelectedSongs(currentSelected - idSet)
+        val keptSelected = currentSelected.filterNot { entry ->
+            com.music.bitchord.data.LocalMediaRepository
+                .canonicalSongKey(entry) in canonicalIds
+        }.toSet()
+        if (keptSelected.size != currentSelected.size) {
+            setLocalMusicSelectedSongs(keptSelected)
         }
     }
 

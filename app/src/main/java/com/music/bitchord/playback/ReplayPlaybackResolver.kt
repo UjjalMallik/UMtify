@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.Uri
 import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.artwork.ArtworkDimensions
+import com.music.bitchord.data.artwork.ArtworkSource
+import com.music.bitchord.data.artwork.OnlineArtworkStore
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
@@ -11,6 +14,7 @@ import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.download.DownloadStore
 import com.music.bitchord.download.Downloads
+import com.music.bitchord.download.MediaTagger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -28,25 +32,30 @@ import java.io.File
  * title + artist catalogue search) when online, and offline whatever
  * downloaded/local/cached copy remains — or nothing, which the caller
  * reports as an offline-unavailable notice rather than a dead file.
+ *
+ * Most Played plays through [resolveQueue] for the same reason: its rows
+ * are the same history entries, and queueing them raw handed the player
+ * dead files and stale thumbnails. Every winner also carries a
+ * cross-resolved thumbnail (sidecar / persisted online / matched copy /
+ * video `hqdefault`), so what plays draws the cover the row drew.
  */
 object ReplayPlaybackResolver {
 
-    /**
-     * The song to play for a tapped Replay entry, or null when offline and
-     * no copy exists on the device (or the online catalogue search found
-     * no match). Runs its disk and network work off the main thread.
-     */
-    suspend fun resolve(context: Context, song: Song): Song? = withContext(Dispatchers.IO) {
-        val appContext = context.applicationContext
-        val isOffline = AppSettings.isOffline
+    /** What is on the device right now, gathered once per resolution. */
+    private class Pools(
+        var downloads: List<Song>,
+        var local: List<Song>,
+        val cached: List<Song>,
+    )
 
-        var downloads = runCatching { Downloads.getDownloadedSongs(appContext) }
+    private suspend fun gatherPools(context: Context): Pools {
+        val downloads = runCatching { Downloads.getDownloadedSongs(context) }
             .getOrDefault(emptyList())
-        var local = if (
-            LocalMediaRepository.hasStoragePermission(appContext) ||
+        val local = if (
+            LocalMediaRepository.hasStoragePermission(context) ||
             LocalMediaRepository.hasCustomFolders()
         ) {
-            runCatching { LocalMediaRepository.getLocalMusic(appContext) }
+            runCatching { LocalMediaRepository.getLocalMusic(context) }
                 .getOrDefault(emptyList())
         } else {
             // The in-memory index may still hold rows a folder scan left;
@@ -55,7 +64,66 @@ object ReplayPlaybackResolver {
         }
         val cached = runCatching { AudioCache.cachedSongs().map { it.song } }
             .getOrDefault(emptyList())
+        return Pools(downloads, local, cached)
+    }
 
+    /**
+     * The song to play for a tapped Replay entry, or null when offline and
+     * no copy exists on the device (or the online catalogue search found
+     * no match). Runs its disk and network work off the main thread.
+     */
+    suspend fun resolve(context: Context, song: Song): Song? = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        resolveOne(appContext, song, gatherPools(appContext), allowSearch = true)
+    }
+
+    /**
+     * A whole history queue (Most Played) resolved entry by entry against
+     * one gathering of the device pools, order preserved. The selected
+     * entry gets the full treatment including a catalogue search; the
+     * rest resolve against the pools (a device-file entry that would need
+     * a search keeps its place unresolved rather than delaying playback
+     * behind a hundred searches — the service re-resolves queued dead
+     * files when their turn comes). Offline, entries with no copy on the
+     * device drop out. Null when the selected entry itself cannot play.
+     */
+    suspend fun resolveQueue(
+        context: Context,
+        songs: List<Song>,
+        selectedIndex: Int,
+    ): Pair<List<Song>, Int>? = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        if (songs.isEmpty() || selectedIndex !in songs.indices) return@withContext null
+        val pools = gatherPools(appContext)
+        val resolved = ArrayList<Song>(songs.size)
+        var resolvedIndex = -1
+        for ((index, song) in songs.withIndex()) {
+            val winner = resolveOne(
+                appContext, song, pools,
+                allowSearch = index == selectedIndex,
+            )
+            when {
+                winner != null -> {
+                    if (index == selectedIndex) resolvedIndex = resolved.size
+                    resolved += winner
+                }
+                index == selectedIndex -> return@withContext null
+                // Unavailable offline: dropped, order of the rest kept.
+                AppSettings.isOffline -> Unit
+                // Online but unresolved without a search: keep its place.
+                else -> resolved += enrich(appContext, song, song, pools)
+            }
+        }
+        if (resolvedIndex < 0) null else resolved to resolvedIndex
+    }
+
+    private suspend fun resolveOne(
+        context: Context,
+        song: Song,
+        pools: Pools,
+        allowSearch: Boolean,
+    ): Song? {
+        val isOffline = AppSettings.isOffline
         // A winner from the local index is verified before it plays: the
         // index can outlive its files, and verifying every row up front
         // would be a binder round trip per song on the device. A dead
@@ -65,31 +133,74 @@ object ReplayPlaybackResolver {
             when (val decision = ReplaySourceResolution.decide(
                 song = song,
                 isOffline = isOffline,
-                downloads = downloads,
-                local = local,
-                cached = cached,
+                downloads = pools.downloads,
+                local = pools.local,
+                cached = pools.cached,
             )) {
                 is ReplayResolution.PlayOnDevice -> {
-                    if (fileExists(appContext, decision.song)) {
-                        return@withContext decision.song
+                    if (fileExists(context, decision.song)) {
+                        return enrich(context, song, decision.song, pools)
                     }
                     decision.song.localUri?.let { Downloads.forgetUri(it) }
-                    downloads = downloads - decision.song
-                    local = local - decision.song
+                    pools.downloads = pools.downloads - decision.song
+                    pools.local = pools.local - decision.song
                 }
-                is ReplayResolution.PlayCached -> return@withContext decision.song
+                is ReplayResolution.PlayCached ->
+                    return enrich(context, song, decision.song, pools)
                 is ReplayResolution.Stream -> {
-                    forgetDeadDownloadRecord(appContext, song)
-                    return@withContext decision.song
+                    forgetDeadDownloadRecord(context, song)
+                    return enrich(context, song, decision.song, pools)
                 }
                 is ReplayResolution.SearchCatalogue -> {
-                    forgetDeadDownloadRecord(appContext, song)
-                    return@withContext searchCatalogue(song)
+                    if (!allowSearch) return null
+                    forgetDeadDownloadRecord(context, song)
+                    val found = searchCatalogue(song) ?: return null
+                    return enrich(context, song, found, pools)
                 }
-                ReplayResolution.UnavailableOffline -> return@withContext null
+                ReplayResolution.UnavailableOffline -> return null
             }
         }
-        null
+        return null
+    }
+
+    /**
+     * Carry the cross-resolved cover on the winner: the saved sidecar,
+     * the persisted online cover, a matched cached copy's thumbnail, or
+     * the catalogue video's `hqdefault` — validated, so a stale file or
+     * dead URL the entry stored does not ride into the player. The
+     * winner's own local fields (the matched file) are untouched.
+     */
+    private fun enrich(context: Context, entry: Song, winner: Song, pools: Pools): Song {
+        val offline = AppSettings.isOffline
+        fun usableArt(art: String?): String? = art?.takeIf {
+            ArtworkDimensions.validate(context, it, ArtworkSource.MATCHED_COPY, offline)
+                .isUsable
+        }
+        val sidecar = MediaTagger.sidecarFor(context, winner.thumbnailUrl, winner.videoId)
+            ?: MediaTagger.sidecarFor(context, entry.thumbnailUrl, entry.videoId)
+        val cachedOnline = OnlineArtworkStore.cachedTrackArt(context, winner)
+            ?: OnlineArtworkStore.cachedTrackArt(context, entry)
+        val cachedMatchArt = usableArt(
+            (ReplaySourceResolution.exactMatch(entry, pools.cached)
+                ?: ReplaySourceResolution.titleMatch(entry, pools.cached))
+                ?.thumbnailUrl,
+        )
+        val winnerForArt = winner.copy(
+            thumbnailUrl = usableArt(winner.thumbnailUrl) ?: cachedMatchArt,
+        )
+        val entryForArt = entry.copy(thumbnailUrl = usableArt(entry.thumbnailUrl))
+        val thumbnail = ReplaySourceResolution.crossResolvedThumbnail(
+            entry = entryForArt,
+            winner = winnerForArt,
+            sidecar = sidecar,
+            cachedOnline = cachedOnline,
+            isOffline = offline,
+        )
+        return if (thumbnail != null && thumbnail != winner.thumbnailUrl) {
+            winner.copy(thumbnailUrl = thumbnail)
+        } else {
+            winner
+        }
     }
 
     /** Whether the permanent file behind [song] is still on storage. */
@@ -126,7 +237,8 @@ object ReplayPlaybackResolver {
     /**
      * Find the catalogue row for a track whose entry only names a deleted
      * device file, by title + artist. [TrackMatcher] judges the results,
-     * so a same-title cover does not stand in for the recording.
+     * so a same-title cover does not stand in for the recording. The
+     * match's own thumbnail wins; the entry's only fills a blank.
      */
     private suspend fun searchCatalogue(song: Song): Song? {
         if (song.title.isBlank()) return null
@@ -138,7 +250,8 @@ object ReplayPlaybackResolver {
             candidates += rows.filterIsInstance<SearchResult.Track>().map { it.song }
             TrackMatcher.best(candidates, target)?.let { match ->
                 return match.copy(
-                    thumbnailUrl = match.thumbnailUrl ?: song.thumbnailUrl,
+                    thumbnailUrl = match.thumbnailUrl?.takeIf { it.isNotBlank() }
+                        ?: song.thumbnailUrl,
                     albumName = match.albumName ?: song.albumName,
                 )
             }

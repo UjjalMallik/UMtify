@@ -320,6 +320,26 @@ private fun Song.canStartStation(): Boolean =
  * A single ExoPlayer owns the queue and backs the session for the service's
  * whole life; [CrossfadeController] rides on top of it as volume automation.
  */
+/** Access-ordered, size-capped map for the service's song lookup cache. */
+private class BoundedSongCache(private val maxEntries: Int) {
+    private val map = object : LinkedHashMap<String, Song>(64, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, Song>?,
+        ): Boolean = size > maxEntries
+    }
+
+    @Synchronized
+    operator fun get(key: String): Song? = map[key]
+
+    @Synchronized
+    operator fun set(key: String, value: Song) {
+        map[key] = value
+    }
+
+    @Synchronized
+    fun containsKey(key: String): Boolean = map.containsKey(key)
+}
+
 @UnstableApi
 class PlaybackService : MediaLibraryService() {
 
@@ -335,7 +355,8 @@ class PlaybackService : MediaLibraryService() {
     // callbacks — could hold the phone CPU awake for a whole cast session.
     private val searchResults = ConcurrentHashMap<String, List<Song>>()
     private val searchBrowseResults = ConcurrentHashMap<String, List<BrowseItem>>()
-    private val songCache = ConcurrentHashMap<String, Song>()
+    // Capped: every browsed/queued song landed here for the process life.
+    private val songCache = BoundedSongCache(2_000)
 
     /**
      * [YtMusicRepository.home] cached briefly for Android Auto's browse tree.
@@ -1120,13 +1141,25 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
                 val artUri = "file://${artFile.absolutePath}"
-                val thumbUri = com.music.bitchord.data.LocalMediaRepository
-                    .getCachedLocalArtThumbUri(this@PlaybackService, key) ?: artUri
                 com.music.bitchord.ui.components.LocalArtworkCache.bumpArtworkVersion()
+                // The full extracted picture is what history and the
+                // local index keep — persisting the 128px thumbnail URI
+                // here is what made Most Played/Replay rows blurry while
+                // the full cover sat in local_art_full.
                 // By track id only — never by title.
-                com.music.bitchord.data.stats.ListeningStats.updateTrackArtwork(key, thumbUri)
+                com.music.bitchord.data.stats.ListeningStats.updateTrackArtwork(key, artUri)
                 currentSong?.videoId?.let {
-                    com.music.bitchord.data.stats.ListeningStats.updateTrackArtwork(it, thumbUri)
+                    com.music.bitchord.data.stats.ListeningStats.updateTrackArtwork(it, artUri)
+                }
+                // A small embedded picture is an interim: ask online for
+                // the real sleeve while it keeps drawing.
+                val embeddedSide = com.music.bitchord.data.artwork.ArtworkDimensions
+                    .longSideOfBytes(picBytes) ?: 0
+                if (embeddedSide < com.music.bitchord.data.artwork.MIN_GOOD_ART_PX &&
+                    currentSong != null
+                ) {
+                    com.music.bitchord.data.artwork.OnlineArtworkStore
+                        .requestTrackArt(this@PlaybackService, currentSong, key)
                 }
                 val allLocal = com.music.bitchord.data.LocalMediaRepository.allLocalSongsFlow.value
                 val matchIdx = allLocal.indexOfFirst {
@@ -1137,7 +1170,7 @@ class PlaybackService : MediaLibraryService() {
                         !allLocal[matchIdx].thumbnailUrl!!.startsWith("file://"))
                 ) {
                     val updated = allLocal.toMutableList()
-                    updated[matchIdx] = updated[matchIdx].copy(thumbnailUrl = thumbUri)
+                    updated[matchIdx] = updated[matchIdx].copy(thumbnailUrl = artUri)
                     com.music.bitchord.data.LocalMediaRepository.allLocalSongsFlow.value = updated
                     com.music.bitchord.data.LocalMediaRepository
                         .saveCachedIndex(this@PlaybackService, updated)

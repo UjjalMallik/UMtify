@@ -259,7 +259,7 @@ class TimeOfDayAndLocalManagerTest {
     }
 
     @Test
-    fun parentChildFoldersDoNotDoubleCount() {
+    fun customParentFolderCountsRecursively() {
         val folders = listOf(
             DeviceFolder("Music", "/storage/emulated/0/Music", 0, isCustom = true),
             DeviceFolder("Bangla", "/storage/emulated/0/Music/Bangla", 0, isCustom = false),
@@ -281,7 +281,10 @@ class TimeOfDayAndLocalManagerTest {
             localSong("/storage/emulated/0/Download/Music/other.mp3"),
         )
         val counts = LocalMediaRepository.assignFolderSongCounts(folders, songs)
-        assertEquals(1, counts[LocalMediaRepository.folderIdentityKey("/storage/emulated/0/Music")])
+        // The picked (custom) parent counts recursively: root + both
+        // Bangla tracks. The child device folder must not steal them
+        // (that read as a 0-track card over a 32-track drill-down).
+        assertEquals(3, counts[LocalMediaRepository.folderIdentityKey("/storage/emulated/0/Music")])
         assertEquals(
             2,
             counts[LocalMediaRepository.folderIdentityKey("/storage/emulated/0/Music/Bangla")],
@@ -290,7 +293,44 @@ class TimeOfDayAndLocalManagerTest {
             1,
             counts[LocalMediaRepository.folderIdentityKey("/storage/emulated/0/Download/Music")],
         )
+    }
+
+    @Test
+    fun deviceParentChildFoldersDoNotDoubleCount() {
+        val folders = listOf(
+            DeviceFolder("Music", "/storage/emulated/0/Music", 0, isCustom = false),
+            DeviceFolder("Bangla", "/storage/emulated/0/Music/Bangla", 0, isCustom = false),
+        )
+        fun localSong(path: String) = Song(
+            videoId = path,
+            title = path.substringAfterLast('/'),
+            artist = "Artist",
+            thumbnailUrl = null,
+            localUri = path,
+            localPath = path,
+            folderUri = path.substringBeforeLast('/'),
+        )
+        val songs = listOf(
+            localSong("/storage/emulated/0/Music/root.mp3"),
+            localSong("/storage/emulated/0/Music/Bangla/one.mp3"),
+            localSong("/storage/emulated/0/Music/Bangla/two.mp3"),
+        )
+        val counts = LocalMediaRepository.assignFolderSongCounts(folders, songs)
+        // Device rows keep most-specific assignment: no double-count.
+        assertEquals(1, counts[LocalMediaRepository.folderIdentityKey("/storage/emulated/0/Music")])
+        assertEquals(
+            2,
+            counts[LocalMediaRepository.folderIdentityKey("/storage/emulated/0/Music/Bangla")],
+        )
         assertEquals(songs.size, counts.values.sum())
+    }
+
+    @Test
+    fun folderCountLabelShowsIncludedOverTotal() {
+        assertEquals("0/32", LocalMediaRepository.formatFolderSongCount(0, 32))
+        assertEquals("5/32", LocalMediaRepository.formatFolderSongCount(5, 32))
+        assertEquals("32", LocalMediaRepository.formatFolderSongCount(32, 32))
+        assertEquals("0", LocalMediaRepository.formatFolderSongCount(0, 0))
     }
 
     @Test
@@ -388,5 +428,260 @@ class TimeOfDayAndLocalManagerTest {
             ),
         )
         assertFalse(LocalMediaRepository.isInSelectedFolder("/storage/emulated/0/Music/a.mp3", ""))
+    }
+
+    // ── Prerelease audit: one dataset / snap-back / counts ──────────
+
+    private val safTree =
+        "content://com.android.externalstorage.documents/tree/primary%3AMusic%2FBangla"
+    private val safSongUri =
+        "content://com.android.externalstorage.documents/tree/primary%3AMusic%2FBangla" +
+            "/document/primary%3AMusic%2FBangla%2Fgaan.mp3"
+    private val safSongPath = "/storage/emulated/0/Music/Bangla/gaan.mp3"
+
+    private fun safSong() = Song(
+        videoId = safSongUri,
+        title = "gaan",
+        artist = "Artist",
+        thumbnailUrl = null,
+        localUri = safSongUri,
+        localPath = safSongPath,
+        folderUri = safTree,
+    )
+
+    /** MediaStore copy of the same file, DATA null under scoped storage. */
+    private fun mediaStoreSong() = Song(
+        videoId = "content://media/external/audio/media/42",
+        title = "Gaan",
+        artist = "Artist",
+        thumbnailUrl = null,
+        localUri = "content://media/external/audio/media/42",
+        localPath = LocalMediaRepository.mediaStoreDerivedPath(
+            "Music/Bangla/", "gaan.mp3",
+        ),
+        folderUri = "/storage/emulated/0/Music/Bangla",
+    )
+
+    @Test
+    fun identityMatchingSafVsMediaStoreNullDataPath() {
+        // The derived path is the bridge between the two copies.
+        assertEquals(safSongPath, mediaStoreSong().localPath)
+        assertEquals(
+            LocalMediaRepository.canonicalSongKey(safSongUri),
+            LocalMediaRepository.canonicalSongKey(safSongPath),
+        )
+        assertEquals(
+            LocalMediaRepository.canonicalSongKey(safSongUri),
+            LocalMediaRepository.canonicalSongKey(mediaStoreSong().localPath!!),
+        )
+        // Exclusion recorded against the SAF copy excludes the
+        // MediaStore copy, and the reverse.
+        assertTrue(
+            LocalMediaRepository.isSongExcluded(
+                mediaStoreSong(), setOf(safSongUri),
+            ),
+        )
+        assertTrue(
+            LocalMediaRepository.isSongExcluded(
+                safSong(), setOf(safSongPath),
+            ),
+        )
+        assertFalse(
+            LocalMediaRepository.isSongExcluded(
+                mediaStoreSong(),
+                setOf("/storage/emulated/0/Music/Bangla/other.mp3"),
+            ),
+        )
+        // Both copies merge into one song; the existing row wins.
+        val merged = LocalMediaRepository.mergeDiscoveredSongs(
+            listOf(safSong()), listOf(mediaStoreSong()),
+        )
+        assertEquals(1, merged.size)
+        assertEquals(safSongUri, merged.single().videoId)
+        // '+' and % in filenames are literal, not form encoding.
+        assertEquals(
+            LocalMediaRepository.canonicalSongKey(
+                "/storage/emulated/0/Music/A+B 100%.mp3",
+            ),
+            LocalMediaRepository.canonicalSongKey(
+                "content://com.android.externalstorage.documents" +
+                    "/tree/primary%3AMusic/document" +
+                    "/primary%3AMusic%2FA%2BB%20100%25.mp3",
+            ),
+        )
+    }
+
+    @Test
+    fun pruneRaceMidScanExclusionSurvives() {
+        val snapshot = setOf("/storage/emulated/0/Music/old-gone.mp3")
+        // User excludes a track while the scan is running; it is not
+        // in the snapshot and the scan never discovered it.
+        val current = snapshot + safSongUri
+        val pruned = LocalMediaRepository.pruneExcludedSongs(
+            snapshotAtScanStart = snapshot,
+            currentExcludedSongs = current,
+            discoveredSongKeys = setOf("/storage/emulated/0/Music/kept.mp3"),
+            scanComplete = true,
+        )
+        // The genuinely gone snapshot entry is pruned; the mid-scan
+        // exclusion survives — no checkbox snap-back.
+        assertEquals(setOf(safSongUri), pruned)
+    }
+
+    @Test
+    fun pruneIncompleteScanPreservesExclusions() {
+        val excluded = setOf(safSongUri, "/storage/emulated/0/Music/gone.mp3")
+        // scanAll OFF, a blocked folder or a failed SAF leg: nothing
+        // discovered does not mean nothing exists.
+        assertEquals(
+            excluded,
+            LocalMediaRepository.pruneExcludedSongs(
+                snapshotAtScanStart = excluded,
+                currentExcludedSongs = excluded,
+                discoveredSongKeys = emptySet(),
+                scanComplete = false,
+            ),
+        )
+        // A complete scan that discovers the SAF track under its
+        // MediaStore identity retains it and prunes only the gone one.
+        assertEquals(
+            setOf(safSongUri),
+            LocalMediaRepository.pruneExcludedSongs(
+                snapshotAtScanStart = excluded,
+                currentExcludedSongs = excluded,
+                discoveredSongKeys =
+                    LocalMediaRepository.songIdentityKeys(mediaStoreSong()),
+                scanComplete = true,
+            ),
+        )
+    }
+
+    @Test
+    fun scanAllTogglePreservesSongExclusions() {
+        // Excluded while device-wide scanning was on.
+        val excluded = setOf(safSongUri)
+        // Toggle OFF: the refresh only scans picked folders, so the
+        // track is undiscovered — an incomplete scan, no pruning.
+        val afterOff = LocalMediaRepository.pruneExcludedSongs(
+            snapshotAtScanStart = excluded,
+            currentExcludedSongs = excluded,
+            discoveredSongKeys = emptySet(),
+            scanComplete = false,
+        )
+        assertEquals(excluded, afterOff)
+        // Toggle back ON (folder exclusions clear, song exclusions do
+        // not): the complete scan discovers the track, exclusion kept.
+        val afterOn = LocalMediaRepository.pruneExcludedSongs(
+            snapshotAtScanStart = afterOff,
+            currentExcludedSongs = afterOff,
+            discoveredSongKeys =
+                LocalMediaRepository.songIdentityKeys(mediaStoreSong()),
+            scanComplete = true,
+        )
+        assertEquals(excluded, afterOn)
+        assertTrue(LocalMediaRepository.isSongExcluded(safSong(), afterOn))
+    }
+
+    @Test
+    fun cachedSafSongSurvivesMissingPlainPath() {
+        // SAF row: content URI plays even when the derived path is
+        // not File-accessible — keep it (dropping seeded zero counts).
+        assertFalse(
+            LocalMediaRepository.shouldDropCachedSong(
+                localPath = safSongPath,
+                localUri = safSongUri,
+                videoId = safSongUri,
+                localPathExists = false,
+            ),
+        )
+        // MediaStore row likewise.
+        assertFalse(
+            LocalMediaRepository.shouldDropCachedSong(
+                localPath = safSongPath,
+                localUri = "content://media/external/audio/media/42",
+                videoId = "content://media/external/audio/media/42",
+                localPathExists = false,
+            ),
+        )
+        // Path-only row whose file is gone: drop.
+        assertTrue(
+            LocalMediaRepository.shouldDropCachedSong(
+                localPath = safSongPath,
+                localUri = safSongPath,
+                videoId = safSongPath,
+                localPathExists = false,
+            ),
+        )
+        assertFalse(
+            LocalMediaRepository.shouldDropCachedSong(
+                localPath = safSongPath,
+                localUri = safSongPath,
+                videoId = safSongPath,
+                localPathExists = true,
+            ),
+        )
+    }
+
+    @Test
+    fun customFolderMissingSongsDetection() {
+        val custom = setOf(safTree)
+        // No collected song belongs to the picked folder: stale.
+        assertTrue(
+            LocalMediaRepository.customFoldersMissingSongs(custom, emptyList()),
+        )
+        assertTrue(
+            LocalMediaRepository.customFoldersMissingSongs(
+                custom,
+                listOf(
+                    safSong().copy(
+                        localPath = "/storage/emulated/0/Download/x.mp3",
+                        localUri = "/storage/emulated/0/Download/x.mp3",
+                        videoId = "/storage/emulated/0/Download/x.mp3",
+                        folderUri = "/storage/emulated/0/Download",
+                    ),
+                ),
+            ),
+        )
+        // SAF copy, and MediaStore copy in a subfolder of the pick,
+        // both count as belonging — including when all are excluded
+        // (discovered, not included, is what is checked).
+        assertFalse(
+            LocalMediaRepository.customFoldersMissingSongs(
+                custom, listOf(safSong()),
+            ),
+        )
+        assertFalse(
+            LocalMediaRepository.customFoldersMissingSongs(
+                setOf(
+                    "content://com.android.externalstorage.documents" +
+                        "/tree/primary%3AMusic",
+                ),
+                listOf(mediaStoreSong()),
+            ),
+        )
+        assertFalse(
+            LocalMediaRepository.customFoldersMissingSongs(
+                emptySet(), emptyList(),
+            ),
+        )
+    }
+
+    @Test
+    fun scanAllOffKeepsMediaStoreSongInCustomSubfolder() {
+        // Null-DATA MediaStore row whose folder sits inside the picked
+        // folder: folderUri containment keeps it in scanAll-OFF mode.
+        val song = mediaStoreSong().copy(localPath = null)
+        assertEquals(
+            listOf(song),
+            LocalMediaRepository.filterSongsForScanMode(
+                listOf(song),
+                scanAll = false,
+                customFolders = setOf(
+                    "content://com.android.externalstorage.documents" +
+                        "/tree/primary%3AMusic",
+                ),
+                selectedSongs = emptySet(),
+            ),
+        )
     }
 }

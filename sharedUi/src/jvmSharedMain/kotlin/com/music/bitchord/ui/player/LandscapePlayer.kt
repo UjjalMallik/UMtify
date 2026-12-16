@@ -282,6 +282,11 @@ internal fun LandscapeArtwork(
     artRequest: ImageRequest,
     artLoaded: Boolean,
     onArtState: (AsyncImagePainter.State) -> Unit,
+    artUrl: String? = null,
+    localUri: String? = null,
+    title: String? = null,
+    artist: String? = null,
+    onArtLoaded: () -> Unit = {},
     canvas: CanvasArtwork?,
     canvasRendered: Boolean,
     isPlaying: Boolean,
@@ -329,17 +334,46 @@ internal fun LandscapeArtwork(
                     modifier = Modifier.fillMaxSize(0.36f),
                 )
             }
-            AsyncImage(
-                model = artRequest,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                onState = onArtState,
-                // Not drawn under a clip that got there first — see the
-                // portrait sleeve's note on TextureView stacking order.
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawWithContent { if (artLoaded || !canvasRendered) drawContent() },
-            )
+            // Local art draws through the local extractor — Coil cannot
+            // decode local_art://, which left landscape blank for
+            // downloaded/local tracks — remote art through Coil with
+            // state fed back for the rendition fallback.
+            val isRemoteArt = artUrl?.startsWith("http://") == true ||
+                artUrl?.startsWith("https://") == true
+            if (!isRemoteArt &&
+                (com.music.bitchord.ui.components.isLocalArtUrl(artUrl) ||
+                    !localUri.isNullOrBlank())
+            ) {
+                com.music.bitchord.ui.components.LocalArtworkImage(
+                    url = artUrl ?: localUri.orEmpty(),
+                    localUri = localUri,
+                    title = title,
+                    artist = artist,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    maxSizePx = 2048,
+                    onLoadingStateChanged = { _, success ->
+                        if (success) onArtLoaded()
+                    },
+                    fallback = {},
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithContent { if (artLoaded || !canvasRendered) drawContent() },
+                )
+            } else {
+                AsyncImage(
+                    model = artRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                    onState = onArtState,
+                    // Not drawn under a clip that got there first — see the
+                    // portrait sleeve's note on TextureView stacking order.
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithContent { if (artLoaded || !canvasRendered) drawContent() },
+                )
+            }
             canvas?.let { clip ->
                 CanvasArtworkPlayer(
                     canvas = clip,
@@ -425,7 +459,7 @@ internal fun LandscapeCredits(
     starVisible: Boolean = false,
     isStarred: Boolean = false,
     onToggleStar: () -> Unit = {},
-    onOpenAlbum: (String) -> Unit,
+    onOpenAlbum: (browseId: String?) -> Unit,
     /** Null browse id for anyone but the lead credit — see [NowPlayingScreen]. */
     onOpenArtist: (browseId: String?, name: String) -> Unit,
     modifier: Modifier = Modifier,
@@ -452,7 +486,7 @@ internal fun LandscapeCredits(
                     } else {
                         null
                     },
-                    modifier = Modifier.opensPage(song.albumId, onOpenAlbum),
+                    modifier = Modifier.opensAlbum(song, onOpenAlbum),
                 )
                 Spacer(Modifier.height(2.dp))
                 ArtistCreditsMarquee(

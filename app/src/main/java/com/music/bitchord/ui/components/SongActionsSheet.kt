@@ -100,6 +100,7 @@ import com.music.bitchord.playback.SleepTimer
 import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.ui.player.rememberEditedSong
+import com.music.bitchord.ui.songArtistCredits
 import com.music.bitchord.ui.theme.ArtworkPalette
 import com.music.bitchord.ui.theme.rememberArtworkPalette
 import kotlinx.coroutines.delay
@@ -153,8 +154,10 @@ fun SongActionsSheet(
     onToggleLike: () -> Unit,
     onToggleDislike: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onOpenAlbum: (String) -> Unit,
-    onOpenArtist: (String) -> Unit,
+    /** Album browse id (null when unlinked) and album name (blank when unknown). */
+    onOpenAlbum: (browseId: String?, albumName: String) -> Unit,
+    /** One credited artist: channel id when stated, name always. */
+    onOpenArtist: (browseId: String?, name: String) -> Unit,
     modifier: Modifier = Modifier,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     showSleepTimer: Boolean = false,
@@ -375,25 +378,33 @@ fun SongActionsSheet(
             accent = palette.accent,
             onClick = onAddToQueue,
         )
-        when (val id = song.albumId) {
-            null -> if (resolvingLinks) {
-                LoadingActionRow(Icons.Rounded.Album, stringResource(R.string.open_album), palette)
-            }
-            else -> ActionRow(
+        // Navigation rows follow names, not ids: an unlinked album or
+        // credit opens by name and resolves on its own page, so a local
+        // file's tags offer the same rows a catalogue row does. Only a
+        // track that names neither has nothing to open.
+        val albumName = song.albumName?.takeIf { it.isNotBlank() }
+        if (albumName != null || !song.albumId.isNullOrBlank()) {
+            ActionRow(
                 Icons.Rounded.Album,
                 stringResource(R.string.open_album),
+                value = albumName,
                 accent = palette.accent,
-            ) { onOpenAlbum(id) }
+            ) { onOpenAlbum(song.albumId, albumName.orEmpty()) }
+        } else if (resolvingLinks) {
+            LoadingActionRow(Icons.Rounded.Album, stringResource(R.string.open_album), palette)
         }
-        when (val id = song.artistId) {
-            null -> if (resolvingLinks) {
-                LoadingActionRow(Icons.Rounded.Person, stringResource(R.string.open_artist), palette)
+        val credits = songArtistCredits(song)
+        if (credits.isNotEmpty()) {
+            credits.forEach { credit ->
+                ActionRow(
+                    Icons.Rounded.Person,
+                    stringResource(R.string.open_artist),
+                    value = credit.name.takeIf { credits.size > 1 },
+                    accent = palette.accent,
+                ) { onOpenArtist(credit.browseId, credit.name) }
             }
-            else -> ActionRow(
-                Icons.Rounded.Person,
-                stringResource(R.string.open_artist),
-                accent = palette.accent,
-            ) { onOpenArtist(id) }
+        } else if (resolvingLinks) {
+            LoadingActionRow(Icons.Rounded.Person, stringResource(R.string.open_artist), palette)
         }
         if (showSleepTimer) {
             ActionRow(

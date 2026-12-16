@@ -2422,6 +2422,18 @@ internal fun Modifier.opensPage(browseId: String?, onOpen: (String) -> Unit): Mo
     }
 
 /**
+ * The title's album link: tappable whenever the track names an album, id
+ * or not — the host opens it by name when YouTube never linked one, the
+ * same never-dead-end rule the artist credits beside it already follow.
+ */
+internal fun Modifier.opensAlbum(song: Song, onOpen: (String?) -> Unit): Modifier =
+    if (song.albumId.isNullOrBlank() && song.albumName.isNullOrBlank()) {
+        this
+    } else {
+        clip(LinkPressShape).clickable { onOpen(song.albumId) }
+    }
+
+/**
  * The press shape of anything in the player that links somewhere.
  *
  * Shared with [opensPage] so a credited name inside the artist line and a whole

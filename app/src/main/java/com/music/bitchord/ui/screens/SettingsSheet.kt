@@ -1939,6 +1939,10 @@ fun SettingsScreen(
             var imageCacheUsedBytes by remember { mutableStateOf(0L) }
             val cacheContentsChanged by AudioCache.contentsChanged.collectAsStateWithLifecycle()
             LaunchedEffect(storageOpen, searchQuery, cacheContentsChanged, cacheLimitBytes) {
+                // One refresh for the collapsed row's subtitle, then poll
+                // only while the card is actually open (or search has it
+                // open): a 1s disk-size walk behind a collapsed card is
+                // pure battery.
                 while (true) {
                     songCacheUsedBytes = withContext(Dispatchers.IO) { AudioCache.sizeBytes() }
                     imageCacheUsedBytes = withContext(Dispatchers.IO) {
@@ -1946,6 +1950,7 @@ fun SettingsScreen(
                         (loader.diskCache?.size ?: 0L) + (loader.memoryCache?.size ?: 0L) +
                             com.music.bitchord.data.canvas.CanvasCache.sizeBytes()
                     }
+                    if (!storageOpen && searchQuery.isBlank()) break
                     delay(1_000L)
                 }
             }

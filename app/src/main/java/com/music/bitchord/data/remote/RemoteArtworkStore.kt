@@ -6,10 +6,11 @@ import com.music.bitchord.data.model.Song
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 
 /**
@@ -30,11 +31,18 @@ import kotlinx.coroutines.withContext
 object RemoteArtworkStore {
 
     private const val MAX_DIR_BYTES = 100L * 1024 * 1024
+    private const val MAX_MEMORY_ENTRIES = 512
+    private const val NEGATIVE_TTL_MS = 5 * 60 * 1000L
 
     private val memory = ConcurrentHashMap<String, String>()
-    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<String?>>()
-    private val claimed = ConcurrentHashMap.newKeySet<String>()
-    private val inFlightLock = Mutex()
+    private val inFlight = ConcurrentHashMap<String, Deferred<String?>>()
+    private val negative = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Owns shared extraction: previously the claiming caller ran it, so
+     * that row scrolling off cancelled the work for every waiter.
+     */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
      * A drawable art URI for [song]: its own thumbnail when it has one, else
@@ -44,28 +52,39 @@ object RemoteArtworkStore {
         song.thumbnailUrl?.let { return it }
         val key = song.videoId
         memory[key]?.let { return it }
+        if ((negative[key] ?: 0L) > System.currentTimeMillis()) return null
         val appContext = context.applicationContext
-        diskHit(appContext, key)?.let {
-            memory[key] = it
+        // diskHit lists a directory; never on the caller's (main) thread.
+        withContext(Dispatchers.IO) { diskHit(appContext, key) }?.let {
+            remember(key, it)
             return it
         }
-        val job = inFlightLock.withLock {
-            inFlight.getOrPut(key) { CompletableDeferred() }
-        }
-        if (claimed.add(key)) {
-            try {
-                job.complete(extractAndStore(appContext, song, key))
-            } catch (e: Throwable) {
-                job.completeExceptionally(e)
-                throw e
-            } finally {
-                claimed.remove(key)
-                inFlightLock.withLock {
-                    inFlight.remove(key, job)
+        val job = inFlight.computeIfAbsent(key) {
+            scope.async {
+                try {
+                    extractAndStore(appContext, song, key)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    null
                 }
             }
         }
-        return runCatching { job.await() }.getOrNull()?.also { memory[key] = it }
+        job.invokeOnCompletion { inFlight.remove(key, job) }
+        val resolved = runCatching { job.await() }.getOrNull()
+        if (resolved != null) {
+            remember(key, resolved)
+        } else {
+            if (negative.size > MAX_MEMORY_ENTRIES) negative.clear()
+            negative[key] = System.currentTimeMillis() + NEGATIVE_TTL_MS
+        }
+        return resolved
+    }
+
+    private fun remember(key: String, uri: String) {
+        if (memory.size > MAX_MEMORY_ENTRIES) memory.clear()
+        memory[key] = uri
+        negative.remove(key)
     }
 
     private suspend fun extractAndStore(context: Context, song: Song, key: String): String? =

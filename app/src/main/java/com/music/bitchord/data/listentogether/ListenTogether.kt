@@ -236,9 +236,10 @@ object ListenTogether {
         }
         install(ContentNegotiation) { json(json) }
         // Installed with no defaults so it changes nothing on its own — the
-        // socket in particular must stay open indefinitely. It exists so the
-        // health check can set a bound of its own; every other request is
-        // left to OkHttp's connect timeout above.
+        // socket in particular must stay open indefinitely. It exists so
+        // each REST request can set a bound of its own (see
+        // [REST_TIMEOUT_MS]): with readTimeout(0) above, an unbounded
+        // REST call against a busy/hung server would hang forever.
         install(HttpTimeout)
         install(WebSockets)
         // Off, so a 409 "party full" can be read out of the body and shown as
@@ -447,6 +448,9 @@ object ListenTogether {
     }
 
     const val CUSTOM_SERVER_TIMEOUT_MS = 6_000L
+
+    /** Per-request bound for REST calls only; the socket stays unbounded. */
+    const val REST_TIMEOUT_MS = 15_000L
     const val DEFAULT_SERVER_TIMEOUT_MS = 30_000L
 
     private var isScreenActive: Boolean = false
@@ -744,6 +748,7 @@ object ListenTogether {
             runCatching {
                 http.post("$serverBase/api/parties/$code/leave") {
                     header("Authorization", "Bearer $held")
+                    timeout { requestTimeoutMillis = REST_TIMEOUT_MS }
                 }
             }.onFailure { failure ->
                 Log.i(TAG, "stale party slot left to the server's grace: ${redact(failure.message)}")
@@ -1606,7 +1611,9 @@ object ListenTogether {
             refuseIfRecentlyKicked(cleaned)
             val base = resolveHttpBase(server ?: effectiveIdleServerBase())
             if (base.isBlank()) throw PartyException("no_server", "Set the party server address first.")
-            val response = http.get("$base/api/parties/$cleaned/preview")
+            val response = http.get("$base/api/parties/$cleaned/preview") {
+                timeout { requestTimeoutMillis = REST_TIMEOUT_MS }
+            }
             if (!response.status.isSuccess()) {
                 val problem = response.toPartyException()
                 // A server that predates this endpoint is not the same answer
@@ -1636,6 +1643,7 @@ object ListenTogether {
         val response = http.post(url) {
             contentType(ContentType.Application.Json)
             setBody(body)
+            timeout { requestTimeoutMillis = REST_TIMEOUT_MS }
         }
         if (!response.status.isSuccess()) throw response.toPartyException()
         return response.body()

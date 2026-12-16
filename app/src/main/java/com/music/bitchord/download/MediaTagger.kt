@@ -8,7 +8,9 @@ import android.util.AtomicFile
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.artwork.ArtworkDimensions
 import com.music.bitchord.data.model.artworkAt
+import com.music.bitchord.data.model.artworkRenditionFallback
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
@@ -57,6 +59,9 @@ object MediaTagger {
     private const val FLAC_HEAD_BYTES = 16 * 1024 * 1024
 
     private const val COPY_BUFFER = 64 * 1024
+
+    /** A fetched cover larger than this is not a cover; refuse it whole. */
+    private const val MAX_COVER_BYTES = 8 * 1024 * 1024
 
     /**
      * The containers there is a tagger for.
@@ -150,7 +155,7 @@ object MediaTagger {
             val target = artworkFile(context, sourceUrl, artwork)
             val incomingSize = artworkLongSide(artwork.bytes)
             synchronized(artworkFileLock) {
-                val existingSize = target.takeIf { it.isFile }?.let { artworkLongSide(it.readBytes()) } ?: 0
+                val existingSize = target.takeIf { it.isFile }?.let { ArtworkDimensions.longSideOfFile(it) ?: 0 } ?: 0
                 if (!target.exists() || incomingSize > existingSize) {
                     if (!folder.exists() && !folder.mkdirs()) error("Could not create artwork folder")
                     val atomicFile = AtomicFile(target)
@@ -173,10 +178,18 @@ object MediaTagger {
             trackSidecarFile(context, trackId)?.let { byTrack ->
                 if (byTrack != target) {
                     synchronized(artworkFileLock) {
-                        runCatching { target.copyTo(byTrack, overwrite = true) }
+                        // A re-download with a smaller rendition must not
+                        // shrink the sidecar already saved for this track.
+                        val existingByTrack = byTrack.takeIf { it.isFile }
+                            ?.let { ArtworkDimensions.longSideOfFile(it) ?: 0 } ?: 0
+                        val targetSide = ArtworkDimensions.longSideOfFile(target) ?: 0
+                        if (targetSide >= existingByTrack) {
+                            runCatching { target.copyTo(byTrack, overwrite = true) }
+                        }
                     }
                 }
             }
+            sidecarVerdicts.clear()
             Uri.fromFile(target).toString()
         }.onFailure {
             Log.w(TAG, "could not save artwork sidecar: ${it.message}")
@@ -200,10 +213,35 @@ object MediaTagger {
      * path for rows whose metadata lost the sidecar URI — adoption,
      * Opus/MP3 routes that never persisted one, older builds.
      */
+    /**
+     * Sidecar verdicts by (trackId, sourceUrl): rows ask during
+     * composition, and each ask was up to four disk stats. Cleared when
+     * a sidecar is persisted; TTL bounds outside-the-app changes. A
+     * stale positive is still caught by the resolver's exists check.
+     */
+    private val sidecarVerdicts =
+        java.util.concurrent.ConcurrentHashMap<String, Pair<String?, Long>>()
+
     internal fun sidecarFor(
         context: Context,
         sourceUrl: String?,
         trackId: String? = null,
+    ): String? {
+        val verdictKey = "${trackId.orEmpty()}|${sourceUrl.orEmpty()}"
+        val now = System.currentTimeMillis()
+        sidecarVerdicts[verdictKey]?.let { (uri, at) ->
+            if (now - at < 30_000L) return uri
+        }
+        val resolved = sidecarForUncached(context, sourceUrl, trackId)
+        if (sidecarVerdicts.size > 512) sidecarVerdicts.clear()
+        sidecarVerdicts[verdictKey] = resolved to now
+        return resolved
+    }
+
+    private fun sidecarForUncached(
+        context: Context,
+        sourceUrl: String?,
+        trackId: String?,
     ): String? {
         trackSidecarFile(context, trackId)
             ?.takeIf { it.isFile && it.length() > 0 }
@@ -226,20 +264,17 @@ object MediaTagger {
     internal fun cacheArtwork(context: Context, sourceUrl: String?): String? {
         if (sourceUrl.isNullOrBlank()) return null
         artworkFile(context, sourceUrl).takeIf {
-            it.isFile && artworkLongSide(it.readBytes()) >= COVER_MAX_SIDE
+            it.isFile && (ArtworkDimensions.longSideOfFile(it) ?: 0) >= COVER_MAX_SIDE
         }?.let { return Uri.fromFile(it).toString() }
         val artwork = fetchCover(sourceUrl.artworkAt(1200) ?: sourceUrl, "collection") ?: return null
         return persistArtwork(context, sourceUrl, artwork)
     }
 
-    private fun artworkLongSide(bytes: ByteArray): Int {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        return max(bounds.outWidth, bounds.outHeight)
-    }
+    private fun artworkLongSide(bytes: ByteArray): Int =
+        ArtworkDimensions.longSideOfBytes(bytes) ?: 0
 
     private fun cachedArtwork(context: Context, sourceUrl: String): Artwork? = runCatching {
-        artworkFile(context, sourceUrl).takeIf { it.isFile }
+        artworkFile(context, sourceUrl).takeIf { it.isFile && it.length() in 1..MAX_COVER_BYTES.toLong() }
             ?.readBytes()
             ?.takeIf { it.isNotEmpty() }
             ?.let { Artwork(it, "image/jpeg") }
@@ -482,12 +517,46 @@ object MediaTagger {
     }
 
     private fun fetchCover(url: String, logId: String): Artwork? {
+        // artworkAt(1200) asks ytimg for maxresdefault, which 404s for
+        // uploads without a high-res rendition — that used to mean no
+        // sidecar at all for video downloads. hqdefault always exists.
+        return fetchCoverOnce(url, logId)
+            ?: url.artworkRenditionFallback()?.let { fetchCoverOnce(it, logId) }
+    }
+
+    private fun fetchCoverOnce(url: String, logId: String): Artwork? {
         return runCatching {
             val request = okhttp3.Request.Builder().url(url).build()
             Http.client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@runCatching null
-                val raw = response.body?.bytes() ?: return@runCatching null
-                val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching null
+                val body = response.body ?: return@runCatching null
+                if (body.contentLength() > MAX_COVER_BYTES) return@runCatching null
+                // Bounded read: a hostile/huge body must not land whole
+                // in memory before anyone checks its size.
+                val raw = body.byteStream().use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buffer = ByteArray(COPY_BUFFER)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                        if (out.size() > MAX_COVER_BYTES) return@runCatching null
+                    }
+                    out.toByteArray()
+                }
+                if (raw.isEmpty()) return@runCatching null
+                // Bounds-sample toward the side we keep, instead of a
+                // full-res decode only to downscale it afterwards.
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                val sample = com.music.bitchord.ui.components.calculateInSampleSize(
+                    bounds.outWidth, bounds.outHeight, COVER_MAX_SIDE,
+                )
+                val bitmap = BitmapFactory.decodeByteArray(
+                    raw, 0, raw.size,
+                    BitmapFactory.Options().apply { inSampleSize = sample },
+                ) ?: return@runCatching null
                 val scaled = downscale(bitmap, COVER_MAX_SIDE)
                 val out = ByteArrayOutputStream()
                 scaled.compress(Bitmap.CompressFormat.JPEG, 92, out)

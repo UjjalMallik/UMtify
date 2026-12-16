@@ -20,11 +20,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -76,16 +78,21 @@ fun findLocalArtFullFile(context: Context, key: String): File? {
     return if (f.exists() && f.length() > 0) f else null
 }
 
+/**
+ * Power-of-two sample that brings the *long* side down toward
+ * [maxSizePx] (never below it by more than the next halving), the same
+ * rule SessionArtworkLoader uses. The old both-dimensions loop stopped
+ * as soon as the short side dipped under the cap, so a wide cover
+ * (8000x500 at a 128 cap) sampled only 2x and decoded 4000px wide.
+ */
 fun calculateInSampleSize(width: Int, height: Int, maxSizePx: Int): Int {
+    if (width <= 0 || height <= 0 || maxSizePx <= 0) return 1
+    val maxSide = maxOf(width, height)
     var inSampleSize = 1
-    if (width > maxSizePx || height > maxSizePx) {
-        val halfHeight = height / 2
-        val halfWidth = width / 2
-        while ((halfHeight / inSampleSize) >= maxSizePx && (halfWidth / inSampleSize) >= maxSizePx) {
-            inSampleSize *= 2
-        }
+    while (maxSide / (inSampleSize * 2) >= maxSizePx) {
+        inSampleSize *= 2
     }
-    return inSampleSize.coerceAtLeast(1)
+    return inSampleSize
 }
 
 fun decodeSampledBitmapFromFile(path: String, maxSizePx: Int): Bitmap? {
@@ -197,10 +204,17 @@ fun decodeSampledBitmap(context: Context, source: String, maxSizePx: Int): Bitma
     val clean = cleanLocalArtPath(source)
     if (clean.isBlank() || isAlbumArtUri(clean)) return null
 
-    // For thumbnails (list items / mini-player), check 128px disk thumbnail cache first (<2ms load)
-    if (maxSizePx <= 200) {
-        val thumbFile = findLocalArtThumbFile(context, clean)
-        if (thumbFile != null) {
+    // The 128px disk thumbnail is a fast interim only when it is at
+    // least as large as what was asked for. When the caller wants more
+    // (a row at 544, the player), decoding the thumbnail first is what
+    // made local covers blurry while the full picture sat beside it —
+    // so the full sources below win, and the thumbnail is the fallback
+    // at the end rather than the answer.
+    val thumbFile = if (maxSizePx <= 200) findLocalArtThumbFile(context, clean) else null
+    if (thumbFile != null) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(thumbFile.absolutePath, bounds)
+        if (maxOf(bounds.outWidth, bounds.outHeight) >= maxSizePx) {
             val thumbBmp = decodeSampledBitmapFromFile(thumbFile.absolutePath, maxSizePx)
             if (thumbBmp != null) return thumbBmp
         }
@@ -230,7 +244,13 @@ fun decodeSampledBitmap(context: Context, source: String, maxSizePx: Int): Bitma
         if (bmp != null && maxSizePx <= 200) {
             saveThumbnailFileIfMissing(context, clean, bmp)
         }
-        return bmp
+        if (bmp != null) return bmp
+    }
+
+    // Nothing full-size decoded: the small thumbnail still beats a
+    // placeholder while a better cover is fetched.
+    if (thumbFile != null) {
+        return decodeSampledBitmapFromFile(thumbFile.absolutePath, maxSizePx)
     }
 
     return null
@@ -246,7 +266,7 @@ object LocalArtworkCache {
         }
     }
 
-    private val fullHdLruCache = object : LruCache<String, ImageBitmap>(5) {
+    private val fullHdLruCache = object : LruCache<String, ImageBitmap>(5 * 1024) { // KB, like sizeOf below
         override fun sizeOf(key: String, value: ImageBitmap): Int {
             return (value.width * value.height * 4) / 1024
         }
@@ -264,7 +284,7 @@ object LocalArtworkCache {
     }
 
     fun saveFullArtIfMissing(context: Context, key: String, bytes: ByteArray): File? {
-        if (bytes.isEmpty() || isAlbumArtUri(key)) return null
+        if (bytes.isEmpty() || bytes.size > EmbeddedArt.MAX_PICTURE_BYTES || isAlbumArtUri(key)) return null
         val target = localFullArtFile(context, key)
         return synchronized(fullArtWriteLock) {
             if (target.exists() && target.length() > 0) return@synchronized target
@@ -303,27 +323,51 @@ object LocalArtworkCache {
             runCatching {
                 val marker = File(context.filesDir, "local_art_v4.marker")
                 if (!marker.exists()) {
-                    // v4: system (folder-grouped) art is now forbidden
-                    // outright, and the title-only universal/meta caches
-                    // are gone, so every cached local cover that could
-                    // have come from a folder-mate is purged and
-                    // re-extracted strictly per file. This covers
-                    // local_art_full/thumb (incl. meta_* and no_art.txt),
-                    // universal_art, the legacy cacheDir dirs and Coil's
-                    // image_cache. download-artwork/ sidecars and
-                    // online-art/ (title+artist keyed) are kept.
+                    // v4: system (folder-grouped) art is forbidden and
+                    // the title-only caches are gone, so cached local
+                    // covers that could have come from a folder-mate are
+                    // purged (local_art_full/thumb incl. no_art.txt,
+                    // universal_art, legacy cacheDir dirs, Coil
+                    // image_cache; download-artwork/ and online-art/ kept).
+                    // Deferred purge: this runs on the main thread at
+                    // startup, and recursively deleting a large art cache
+                    // there is launch jank. Renaming the stale dirs aside
+                    // (cheap, same filesystem) takes them out of every
+                    // lookup immediately; the recursive delete runs on IO.
+                    val stale = mutableListOf<File>()
                     listOf("local_art_full", "local_art_thumb", "universal_art").forEach { dir ->
-                        File(context.filesDir, dir).listFiles()?.forEach { it.delete() }
+                        File(context.filesDir, dir).takeIf { it.exists() }?.let { stale += it }
                     }
                     listOf("local_art", "local_art_thumb", "image_cache").forEach { dir ->
-                        File(context.cacheDir, dir).deleteRecursively()
+                        File(context.cacheDir, dir).takeIf { it.exists() }?.let { stale += it }
                     }
-                    File(context.filesDir, "local_art_v3.marker").delete()
+                    stale.forEach { dir ->
+                        val aside = File(dir.parentFile, dir.name + ".purge-" + System.nanoTime())
+                        // A failed rename leaves the stale dir in place;
+                        // the sweep below deletes it by its purge name
+                        // only, so fall back to deleting it there too.
+                        if (!dir.renameTo(aside)) {
+                            extractionScope.launch {
+                                runCatching { dir.deleteRecursively() }
+                            }
+                        }
+                    }
                     lruCache.evictAll()
                     fullHdLruCache.evictAll()
                     synchronized(noArtLock) { noArtHashes.clear() }
                     sessionNoArt.clear()
+                    File(context.filesDir, "local_art_v3.marker").delete()
                     marker.createNewFile()
+                }
+            }
+            // Sweep renamed-aside dirs on IO, including orphans from a
+            // process that died mid-purge on an earlier launch.
+            extractionScope.launch {
+                listOf(context.filesDir, context.cacheDir).forEach { parent ->
+                    runCatching {
+                        parent.listFiles { _, name -> name.contains(".purge-") }
+                            ?.forEach { it.deleteRecursively() }
+                    }
                 }
             }
         }
@@ -332,7 +376,27 @@ object LocalArtworkCache {
     val artworkVersionFlow = MutableStateFlow(0)
 
     fun bumpArtworkVersion() {
+        fileVerdicts.clear()
         artworkVersionFlow.value++
+    }
+
+    /**
+     * Per-row file-exists verdicts, cached briefly so composition does
+     * not stat the disk for every row on every recompose. Cleared when
+     * artwork lands ([bumpArtworkVersion]); the TTL bounds staleness
+     * from changes made outside the app.
+     */
+    private val fileVerdicts = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+
+    fun isExistingFile(path: String): Boolean {
+        val now = System.currentTimeMillis()
+        fileVerdicts[path]?.let { (exists, at) ->
+            if (now - at < 30_000L) return exists
+        }
+        val exists = File(path).let { it.isFile && it.length() > 0 }
+        if (fileVerdicts.size > 1024) fileVerdicts.clear()
+        fileVerdicts[path] = exists to now
+        return exists
     }
 
     fun clearNoArt(context: Context) {
@@ -348,10 +412,19 @@ object LocalArtworkCache {
     private val noArtHashes = ConcurrentHashMap.newKeySet<String>()
     @Volatile
     private var noArtFileLoaded = false
+    private val noArtWarmStarted = java.util.concurrent.atomic.AtomicBoolean(false)
     private val noArtLock = Any()
 
     val extractionJobs = ConcurrentHashMap<String, Deferred<Bitmap?>>()
     val extractionDispatcher = Dispatchers.IO.limitedParallelism(2)
+
+    /**
+     * Owns shared extraction work. A Deferred created as a child of the
+     * first row asking for it died when that row scrolled off, cancelling
+     * every other waiter and stranding them on Loading; work here
+     * outlives any single caller.
+     */
+    val extractionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val sessionNoArt = ConcurrentHashMap.newKeySet<String>()
 
     private fun cacheKey(path: String, maxSizePx: Int): String {
@@ -403,7 +476,21 @@ object LocalArtworkCache {
         val clean = cleanLocalArtPath(key)
         val hash = localArtHash(clean)
         if (sessionNoArt.contains(hash) || sessionNoArt.contains(clean) || sessionNoArt.contains(key)) return true
-        initNoArt(context)
+        if (!noArtFileLoaded) {
+            // Rows ask this during composition; reading no_art.txt there
+            // is main-thread disk IO per first row. Load it on IO and
+            // answer from memory meanwhile — a not-yet-loaded verdict
+            // costs at most one extraction attempt, and the version
+            // bump below re-resolves rows once the file lands.
+            val appContext = context.applicationContext
+            if (!noArtWarmStarted.compareAndSet(false, true)) return false
+            extractionScope.launch {
+                val wasLoaded = noArtFileLoaded
+                initNoArt(appContext)
+                if (!wasLoaded && noArtHashes.isNotEmpty()) bumpArtworkVersion()
+            }
+            return false
+        }
         return noArtHashes.contains(hash)
     }
 
@@ -533,7 +620,7 @@ fun extractFlacPictureFromStream(inputStream: java.io.InputStream): ByteArray? {
             val hasFooter = (flags and 0x10) != 0
             val totalTagBytes = tagSize + (if (hasFooter) 10 else 0)
 
-            val apic = if (tagSize in 10..25_000_000) {
+            val apic = if (tagSize in 10..(EmbeddedArt.MAX_PICTURE_BYTES + 65_536)) {
                 runCatching {
                     val tagData = ByteArray(tagSize)
                     dis.readFully(tagData)
@@ -583,15 +670,17 @@ fun extractFlacPictureFromStream(inputStream: java.io.InputStream): ByteArray? {
             if (blockType == 6) { // METADATA_BLOCK_PICTURE
                 val picType = dis.readInt()
                 val mimeLength = dis.readInt()
+                if (mimeLength < 0 || mimeLength > blockLength) return@runCatching null
                 if (mimeLength > 0) skipFully(dis, mimeLength)
                 val descLength = dis.readInt()
+                if (descLength < 0 || descLength > blockLength) return@runCatching null
                 if (descLength > 0) skipFully(dis, descLength)
                 val width = dis.readInt()
                 val height = dis.readInt()
                 val depth = dis.readInt()
                 val colors = dis.readInt()
                 val picDataLength = dis.readInt()
-                if (picDataLength in 1..35_000_000) {
+                if (picDataLength in 1..EmbeddedArt.MAX_PICTURE_BYTES) {
                     val picData = ByteArray(picDataLength)
                     dis.readFully(picData)
                     return@runCatching picData
@@ -652,7 +741,7 @@ private fun parseApicFromId3(tagData: ByteArray, majorVersion: Int): ByteArray? 
             }
             if (picDataStart < dataStart + frameSize) {
                 val picLength = (dataStart + frameSize) - picDataStart
-                if (picLength in 1..35_000_000) {
+                if (picLength in 1..EmbeddedArt.MAX_PICTURE_BYTES) {
                     return tagData.copyOfRange(picDataStart, picDataStart + picLength)
                 }
             }
@@ -761,7 +850,7 @@ fun extractEmbeddedPictureBytes(context: Context, audioUriStr: String): ByteArra
             picBytes = extractFlacPicture(context, uri ?: Uri.EMPTY, flacDirect)
         }
     }
-    return picBytes?.takeIf { it.isNotEmpty() }
+    return picBytes?.takeIf { it.isNotEmpty() && it.size <= EmbeddedArt.MAX_PICTURE_BYTES }
 }
 
 /** [EmbeddedArt] over a local file or a content descriptor (`pread`). */
@@ -821,8 +910,8 @@ suspend fun extractThumbnailOnDemand(
     audioUriStr: String,
     title: String? = null,
     artist: String? = null,
-): Bitmap? = coroutineScope {
-    if (isAlbumArtUri(audioUriStr) || isAlbumArtUri(key)) return@coroutineScope null
+): Bitmap? {
+    if (isAlbumArtUri(audioUriStr) || isAlbumArtUri(key)) return null
     val cleanAudioUri = cleanLocalArtPath(audioUriStr)
     val hash = localArtHash(cleanAudioUri)
 
@@ -834,14 +923,18 @@ suspend fun extractThumbnailOnDemand(
             val img = bmp.asImageBitmap()
             LocalArtworkCache.put(key, 160, img)
             LocalArtworkCache.put(cleanAudioUri, 160, img)
-            return@coroutineScope bmp
+            return bmp
         }
     }
 
-    if (LocalArtworkCache.isNoArt(context, cleanAudioUri)) return@coroutineScope null
+    if (LocalArtworkCache.isNoArt(context, cleanAudioUri)) return null
 
+    // Owned by the cache's supervisor scope, not by whichever row asked
+    // first: that row scrolling off must not cancel the extraction for
+    // every other waiter (they stranded on Loading). A cancelled waiter
+    // simply stops waiting; the work and its disk write finish anyway.
     val deferred = LocalArtworkCache.extractionJobs.computeIfAbsent(hash) {
-        async(LocalArtworkCache.extractionDispatcher) {
+        LocalArtworkCache.extractionScope.async(LocalArtworkCache.extractionDispatcher) {
             try {
                 // Secondary disk check within worker
                 val diskFile = findLocalArtThumbFile(context, cleanAudioUri) ?: findLocalArtThumbFile(context, key)
@@ -888,13 +981,17 @@ suspend fun extractThumbnailOnDemand(
                     LocalArtworkCache.markNoArt(context, cleanAudioUri)
                     null
                 }
-            } finally {
-                LocalArtworkCache.extractionJobs.remove(hash)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                null
             }
         }
     }
-
-    deferred.await()
+    deferred.invokeOnCompletion {
+        LocalArtworkCache.extractionJobs.remove(hash, deferred)
+    }
+    return deferred.await()
 }
 
 suspend fun extractFullArtworkOnDemand(
@@ -985,9 +1082,9 @@ actual fun LocalArtworkImage(
 
     // A saved per-track sidecar image file outranks the persisted
     // "no embedded art" verdict — see noArtVetoApplies.
-    val hasSidecarFile = remember(fallbackKey) {
+    val hasSidecarFile = remember(fallbackKey, artworkVersion) {
         isLocalImageFileUrl(fallbackKey) &&
-            File(fallbackKey).let { it.isFile && it.length() > 0 }
+            LocalArtworkCache.isExistingFile(fallbackKey)
     }
     val isKnownNoArt = remember(primaryKey, fallbackKey) {
         LocalArtworkCache.isNoArt(context, primaryKey) ||
@@ -1139,6 +1236,9 @@ actual fun LocalArtworkImage(
                 contentDescription = contentDescription,
                 modifier = modifier,
                 contentScale = contentScale,
+                // A smaller-than-the-sleeve cover upscales with the good
+                // filter instead of the default bilinear smear.
+                filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
             )
         }
         is LocalArtState.Loading -> {

@@ -116,6 +116,7 @@ fun chooseInitialLocalArtwork(
     cachedLocal: String?,
     localKey: String?,
     onlineArt: String? = null,
+    cachedLocalLongSidePx: Int? = null,
 ): String? {
     if (!custom.isNullOrBlank()) return custom
     val thumb = thumbnailUrl?.takeIf { it.isNotBlank() && !isAlbumArtUri(it) }
@@ -127,12 +128,23 @@ fun chooseInitialLocalArtwork(
     ) {
         return thumb
     }
-    if (!cachedLocal.isNullOrBlank() && !isAlbumArtUri(cachedLocal)) return cachedLocal
+    // A small cached extraction (the 128px thumbnail cache, or a measured
+    // long side under 320) is an interim, not the cover: a persisted
+    // online cover outranks it. A full-size cached extraction still wins
+    // above the online cover — the track's own art is never traded away.
+    val cachedLocalIsSmall = cachedLocal?.contains("local_art_thumb") == true ||
+        (cachedLocalLongSidePx != null && cachedLocalLongSidePx < 320)
+    if (!cachedLocal.isNullOrBlank() && !isAlbumArtUri(cachedLocal) &&
+        !(cachedLocalIsSmall && !onlineArt.isNullOrBlank() && !isAlbumArtUri(onlineArt))
+    ) {
+        return cachedLocal
+    }
     // A persisted online cover (fetched by this track's title + artist)
     // outranks an embedded-extraction attempt whose outcome is unknown;
     // callers that have already extracted successfully pass that art as
     // [cachedLocal], which still wins above.
     if (!onlineArt.isNullOrBlank() && !isAlbumArtUri(onlineArt)) return onlineArt
+    if (!cachedLocal.isNullOrBlank() && !isAlbumArtUri(cachedLocal)) return cachedLocal
     if (!localKey.isNullOrBlank() && !isAlbumArtUri(localKey)) return "local_art://$localKey"
     return thumb
 }
@@ -166,7 +178,7 @@ expect fun LocalArtworkImage(
     contentDescription: String? = null,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
-    maxSizePx: Int = 160,
+    maxSizePx: Int = 544,
     localUri: String? = null,
     title: String? = null,
     artist: String? = null,

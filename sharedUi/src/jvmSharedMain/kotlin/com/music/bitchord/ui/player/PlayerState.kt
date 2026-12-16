@@ -29,6 +29,8 @@ import coil3.request.crossfade
 import com.music.bitchord.data.canvas.CanvasArtwork
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
+import com.music.bitchord.data.model.artworkRenditionFallback
+import coil3.size.Size
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -95,7 +97,7 @@ internal fun rememberCanvasArtwork(song: Song): CanvasArtwork? {
  */
 @Stable
 internal class PlayerArtwork(
-    val url: String?,
+    initialUrl: String?,
     private val context: PlatformContext,
     /** The decode's longest side: the card's 800, or the banner's source size. */
     private val artPx: Int = ART_PX,
@@ -110,11 +112,21 @@ internal class PlayerArtwork(
      * a corrected/re-resolved cover for the same track kept serving the
      * previous bitmap from Coil's memory cache.
      */
-    val cacheKey: String? = when {
-        url.isNullOrBlank() -> null
-        !trackId.isNullOrBlank() -> "hd_cover_${trackId}_${url}_$artPx"
-        else -> "player_art:${url}_$artPx"
-    }
+    /**
+     * The URL currently drawing. Starts as the resolved cover and steps
+     * down a rendition (`maxresdefault` -> `hqdefault`) when that URL
+     * fails, instead of retrying the same dead rendition until the
+     * sleeve gives up and blanks.
+     */
+    var url by mutableStateOf(initialUrl)
+        private set
+
+    val cacheKey: String?
+        get() = when {
+            url.isNullOrBlank() -> null
+            !trackId.isNullOrBlank() -> "hd_cover_${trackId}_${url}_$artPx"
+            else -> "player_art:${url}_$artPx"
+        }
 
     /**
      * Whether the cover is on screen. Seeded from [initiallyLoaded] when reusing
@@ -137,10 +149,15 @@ internal class PlayerArtwork(
 
     val request: ImageRequest by derivedStateOf {
         val attempt = attempt
+        val currentUrl = url
         val memKey = if (attempt > 0 && cacheKey != null) "${cacheKey}_retry_$attempt" else cacheKey
         ImageRequest.Builder(context)
-            .data(url)
-            .size(artPx)
+            .data(currentUrl)
+            // The source's own pixels: a fixed decode size downscaled a
+            // 1400px sleeve to the card rung and then upscaled it for
+            // the banner, which is the blur. Surfaces draw with
+            // FilterQuality.High for the remaining scale.
+            .size(Size.ORIGINAL)
             .crossfade(false)
             .apply {
                 if (memKey != null) {
@@ -181,16 +198,32 @@ internal class PlayerArtwork(
 
     /** Fed from each painter drawing [request]. */
     fun onState(state: AsyncImagePainter.State) {
-        val isLocal = url != null && (url.startsWith("file://") || url.startsWith("/"))
+        val currentUrl = url
+        val isLocal = currentUrl != null && (currentUrl.startsWith("file://") || currentUrl.startsWith("/"))
         if (isLocal) return
         when (state) {
             is AsyncImagePainter.State.Success -> {
                 markLoaded()
             }
             is AsyncImagePainter.State.Error -> {
-                if (previousMemoryCacheKey == null) loaded = false
-                failed = true
-                url?.let { com.music.bitchord.ui.components.FailedArtworkCache.markFailed(it) }
+                val fallback = url.artworkRenditionFallback()
+                if (fallback != null && fallback != url) {
+                    // The high rendition does not exist for this video;
+                    // hqdefault does. Mark only the dead rendition and
+                    // draw the lower one instead of blanking.
+                    url?.let {
+                        com.music.bitchord.ui.components.FailedArtworkCache.markFailed(it)
+                    }
+                    url = fallback
+                    failed = false
+                    attempt++
+                } else {
+                    if (previousMemoryCacheKey == null) loaded = false
+                    failed = true
+                    url?.let {
+                        com.music.bitchord.ui.components.FailedArtworkCache.markFailed(it)
+                    }
+                }
             }
             is AsyncImagePainter.State.Loading -> {
                 // Keep [loaded] intact when we already hold a warm placeholder in memory cache
@@ -229,7 +262,7 @@ internal fun rememberPlayerArtwork(
     val rememberKey = artUrl
     val art = remember(trackId, rememberKey, artPx) {
         PlayerArtwork(
-            url = artUrl,
+            initialUrl = artUrl,
             context = context,
             artPx = artPx,
             trackId = trackId,

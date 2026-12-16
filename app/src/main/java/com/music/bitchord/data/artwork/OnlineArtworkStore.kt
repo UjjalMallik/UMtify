@@ -1,15 +1,12 @@
 package com.music.bitchord.data.artwork
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.BrowseItem
 import com.music.bitchord.data.model.BrowseType
-import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
-import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.ui.components.LocalArtworkCache
@@ -20,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Semaphore
@@ -48,15 +46,39 @@ import java.util.concurrent.ConcurrentHashMap
  * Fetches are gated on being online ([AppSettings.isOffline]), deduplicated
  * in flight per key, capped at [MAX_CONCURRENT] at once, and negative-cached
  * for [NEGATIVE_TTL_MS] so a track the catalogue does not know is not
- * re-searched on every scroll. [revision] bumps when a cover lands so rows,
- * Most Played and Replay re-resolve; a successful fetch also clears the
- * persisted no-embedded-art veto for the local file that asked.
+ * re-searched on every scroll. Only a *confident* miss — the search
+ * completed and matched nothing — earns that stamp; a transient failure
+ * (network error, dead image URL, a too-small rendition) never suppresses
+ * the retry. [revision] bumps when a cover lands so rows, Most Played and
+ * Replay re-resolve; a successful fetch also clears the persisted
+ * no-embedded-art veto for the local file that asked.
+ *
+ * Quality is part of the contract: a fetched cover must measure at least
+ * [MIN_GOOD_ART_PX] on its long side (Google art is asked at 1080, ytimg
+ * at `hqdefault`), so the 120×90 placeholder a missing video thumbnail
+ * serves is rejected instead of persisted. A cached cover below that bar
+ * does not block re-fetching — it is an interim that an upgrade replaces,
+ * but only with something larger. When title + artist cannot identify a
+ * track (Unknown Artist, blank credit) or the search confidently misses,
+ * a catalogue video id still names its `hqdefault` thumbnail, which is
+ * downloaded into the same store rather than hot-linked forever.
  */
 object OnlineArtworkStore {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(MAX_CONCURRENT)
     private val inFlight = ConcurrentHashMap<String, Deferred<String?>>()
+
+    /**
+     * Cached-file and negative-stamp verdicts: rows ask during
+     * composition and requests arrive on the main thread, so neither
+     * may stat/read disk per ask. Cleared when a cover lands or a
+     * stamp is written; TTL bounds outside-the-app changes.
+     */
+    private val cachedVerdicts =
+        ConcurrentHashMap<String, Pair<String?, Long>>()
+    private val negativeVerdicts =
+        ConcurrentHashMap<String, Pair<Boolean, Long>>()
 
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
@@ -112,6 +134,58 @@ object OnlineArtworkStore {
     fun isNegativeCacheFresh(stampedAtMs: Long, nowMs: Long): Boolean =
         stampedAtMs > 0L && nowMs - stampedAtMs in 0 until NEGATIVE_TTL_MS
 
+    /** Cache key for a cover fetched by catalogue video id alone. */
+    fun videoKey(videoId: String?): String? =
+        if (isCatalogueVideoId(videoId)) sha256("video|${videoId!!.trim()}") else null
+
+    // ── Fetch decisions (pure) ────────────────────────────────────────────
+
+    /** How a fetch ended, for the negative-cache decision. */
+    enum class FetchOutcome {
+        /** A usable cover was persisted. */
+        FOUND,
+
+        /** The search completed and matched nothing: the catalogue
+         *  genuinely does not know this recording under this identity. */
+        CONFIDENT_MISS,
+
+        /** Network error, dead image URL, too-small rendition, or going
+         *  offline mid-flight: nothing was learned about the catalogue. */
+        TRANSIENT,
+    }
+
+    /**
+     * Only a confident miss earns the negative stamp, and never while
+     * offline — a miss recorded in a tunnel must not suppress the retry
+     * when the network returns.
+     */
+    fun shouldStampNegative(outcome: FetchOutcome, isOffline: Boolean): Boolean =
+        outcome == FetchOutcome.CONFIDENT_MISS && !isOffline
+
+    /**
+     * Whether fetched art is good enough to persist: decodable and at
+     * least [MIN_GOOD_ART_PX] on the long side. This is what rejects the
+     * 120×90 placeholder ytimg serves for a missing thumbnail and the
+     * tiny renditions that used to be cached as "the cover" forever.
+     */
+    fun isAcceptableFetchedArt(width: Int, height: Int): Boolean =
+        width > 0 && height > 0 && maxOf(width, height) >= MIN_GOOD_ART_PX &&
+            !(width == 120 && height == 90)
+
+    /**
+     * Whether a cached cover should trigger an upgrade fetch: it exists
+     * but measures below the bar (or does not decode at all). A small
+     * cached cover bypasses the negative cache — the miss stamp was about
+     * finding nothing, and something better may exist now.
+     */
+    fun cachedArtNeedsUpgrade(cachedLongSidePx: Int?): Boolean =
+        cachedLongSidePx == null || cachedLongSidePx < MIN_GOOD_ART_PX
+
+    /** An upgrade replaces the cached cover only with something larger. */
+    fun shouldReplaceCachedArt(existingLongSidePx: Int?, incomingLongSidePx: Int): Boolean =
+        incomingLongSidePx >= MIN_GOOD_ART_PX &&
+            incomingLongSidePx > (existingLongSidePx ?: 0)
+
     /**
      * The catalogue album that really is [title] by [artist], or null.
      * Title core must agree exactly and, when both sides name an artist,
@@ -165,8 +239,29 @@ object OnlineArtworkStore {
 
     private fun cachedFile(context: Context, key: String?): String? {
         if (key == null) return null
+        val now = System.currentTimeMillis()
+        cachedVerdicts[key]?.let { (uri, at) ->
+            if (now - at < VERDICT_TTL_MS) return uri
+        }
         val file = artFile(context, key)
-        return if (file.isFile && file.length() > 0) "file://${file.absolutePath}" else null
+        val uri = if (file.isFile && file.length() > 0) {
+            "file://${file.absolutePath}"
+        } else {
+            null
+        }
+        if (cachedVerdicts.size > MAX_VERDICTS) cachedVerdicts.clear()
+        cachedVerdicts[key] = uri to now
+        return uri
+    }
+
+    /** Measured long side of the cached cover for [key], if one exists. */
+    private fun cachedLongSide(context: Context, key: String): Int? {
+        val file = artFile(context, key)
+        return if (file.isFile && file.length() > 0) {
+            ArtworkDimensions.longSideOfFile(file)
+        } else {
+            null
+        }
     }
 
     /** Persisted online cover for this track, as a `file://` URI, if fetched. */
@@ -175,6 +270,7 @@ object OnlineArtworkStore {
 
     fun cachedTrackArt(context: Context, song: Song): String? =
         cachedTrackArt(context, song.title, song.artist)
+            ?: cachedFile(context, videoKey(song.videoId))
 
     /** Persisted online cover for this album, as a `file://` URI, if fetched. */
     fun cachedAlbumArt(context: Context, title: String?, artist: String?): String? =
@@ -183,11 +279,13 @@ object OnlineArtworkStore {
     // ── Fetching ──────────────────────────────────────────────────────────
 
     /**
-     * Ask for this track's online cover in the background. No-op when it is
-     * already persisted, negative-cached, in flight, unidentifiable, or the
-     * app is offline. [localKey] (the file that has no embedded art) has its
-     * no-art veto cleared when the cover lands. [onFetched] runs once, only
-     * when a new cover was actually persisted.
+     * Ask for this track's online cover in the background. No-op when a
+     * good cover is already persisted, negative-cached, in flight,
+     * unidentifiable, or the app is offline; a small cached cover asks
+     * again for an upgrade, bypassing the negative stamp. [localKey] (the
+     * file that has no embedded art) has its no-art veto cleared when the
+     * cover lands. [onFetched] runs once, only when a new cover was
+     * actually persisted.
      */
     fun requestTrackArt(
         context: Context,
@@ -197,17 +295,36 @@ object OnlineArtworkStore {
         onFetched: (() -> Unit)? = null,
     ) {
         val key = trackKey(title, artist) ?: return
-        request(context, key, localKey, onFetched) {
+        request(context, key, localKey, onFetched, fallbackUrl = null) {
             searchTrackArtworkUrl(title!!, artist!!)
         }
     }
 
+    /**
+     * As above for a whole row: when title + artist cannot key a search
+     * (Unknown Artist, blank credit) a catalogue video id still names its
+     * `hqdefault` thumbnail, and when the search confidently misses that
+     * thumbnail is the fallback — downloaded and persisted, not hot-linked.
+     */
     fun requestTrackArt(
         context: Context,
         song: Song,
         localKey: String? = song.localUri ?: song.localPath,
         onFetched: (() -> Unit)? = null,
-    ) = requestTrackArt(context, song.title, song.artist, localKey, onFetched)
+    ) {
+        val videoUrl = videoIdArtworkUrl(song.videoId)
+        val key = trackKey(song.title, song.artist)
+        if (key == null) {
+            val byVideo = videoKey(song.videoId) ?: return
+            request(context, byVideo, localKey, onFetched, fallbackUrl = null) {
+                SearchResultUrl(videoUrl, confidentMiss = false)
+            }
+            return
+        }
+        request(context, key, localKey, onFetched, fallbackUrl = videoUrl) {
+            searchTrackArtworkUrl(song.title, song.artist)
+        }
+    }
 
     /** As [requestTrackArt], for an album by title + artist. */
     fun requestAlbumArt(
@@ -217,26 +334,54 @@ object OnlineArtworkStore {
         onFetched: (() -> Unit)? = null,
     ) {
         val key = albumKey(title, artist) ?: return
-        request(context, key, null, onFetched) {
+        request(context, key, null, onFetched, fallbackUrl = null) {
             searchAlbumArtworkUrl(title!!, artist!!)
         }
     }
+
+    /** A search's answer: the artwork URL, and whether finding none was
+     *  a completed search (confident) or a failure to search at all. */
+    private data class SearchResultUrl(val url: String?, val confidentMiss: Boolean)
 
     private fun request(
         context: Context,
         key: String,
         localKey: String?,
         onFetched: (() -> Unit)?,
-        search: suspend () -> String?,
+        fallbackUrl: String?,
+        search: suspend () -> SearchResultUrl,
     ) {
         val appContext = context.applicationContext
-        if (cachedFile(appContext, key) != null) return
+        // Fire-and-forget API, but the decision below stats/reads disk
+        // (cached cover, negative stamp) and callers ask from the main
+        // thread during composition — decide on IO instead.
+        scope.launch {
+            requestDecided(appContext, key, localKey, onFetched, fallbackUrl, search)
+        }
+    }
+
+    private fun requestDecided(
+        appContext: Context,
+        key: String,
+        localKey: String?,
+        onFetched: (() -> Unit)?,
+        fallbackUrl: String?,
+        search: suspend () -> SearchResultUrl,
+    ) {
         if (AppSettings.isOffline) return
-        if (isNegativeCached(appContext, key)) return
+        val cached = cachedFile(appContext, key)
+        val upgrading = cached != null &&
+            cachedArtNeedsUpgrade(cachedLongSide(appContext, key))
+        if (cached != null && !upgrading) return
+        // A small cached cover bypasses the negative stamp: it proves a
+        // cover exists, so an upgrade search is worth one more try.
+        if (!upgrading && isNegativeCached(appContext, key)) return
         val deferred = inFlight.computeIfAbsent(key) {
             scope.async {
                 try {
-                    semaphore.withPermit { fetchAndPersist(appContext, key, search) }
+                    semaphore.withPermit {
+                        fetchAndPersist(appContext, key, fallbackUrl, search)
+                    }
                 } finally {
                     inFlight.remove(key)
                 }
@@ -256,49 +401,89 @@ object OnlineArtworkStore {
     }
 
     private fun isNegativeCached(context: Context, key: String): Boolean {
+        val now = System.currentTimeMillis()
+        negativeVerdicts[key]?.let { (fresh, at) ->
+            if (now - at < VERDICT_TTL_MS) return fresh
+        }
         val file = missFile(context, key)
-        if (!file.isFile) return false
-        val stamped = runCatching { file.readText().trim().toLong() }.getOrNull()
-            ?: file.lastModified()
-        return isNegativeCacheFresh(stamped, System.currentTimeMillis())
+        val fresh = if (!file.isFile) {
+            false
+        } else {
+            val stamped = runCatching { file.readText().trim().toLong() }.getOrNull()
+                ?: file.lastModified()
+            isNegativeCacheFresh(stamped, now)
+        }
+        if (negativeVerdicts.size > MAX_VERDICTS) negativeVerdicts.clear()
+        negativeVerdicts[key] = fresh to now
+        return fresh
     }
 
     private suspend fun fetchAndPersist(
         context: Context,
         key: String,
-        search: suspend () -> String?,
+        fallbackUrl: String?,
+        search: suspend () -> SearchResultUrl,
     ): String? {
-        cachedFile(context, key)?.let { return it }
         if (AppSettings.isOffline) return null
-        val url = runCatching { search() }.getOrNull()
+        val existingSide = cachedLongSide(context, key)
+        if (cachedFile(context, key) != null && !cachedArtNeedsUpgrade(existingSide)) {
+            return cachedFile(context, key)
+        }
+        val result = runCatching { search() }.getOrNull()
+        val searchedUrl = result?.url
             ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             ?.takeUnless { isAlbumArtUri(it) }
-        val bytes = url?.let { download(it) }
-        if (bytes == null || !isDecodableImage(bytes)) {
-            // Only a completed search that found nothing usable earns the
-            // negative stamp; going offline mid-flight must not suppress
-            // the retry when the network returns.
-            if (!AppSettings.isOffline) stampNegative(context, key)
-            return null
-        }
-        val target = artFile(context, key)
-        val saved = runCatching {
-            target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
+        // The catalogue search is the sleeve; the video thumbnail only
+        // stands in when the search found nothing or its art cannot be
+        // had at a usable size.
+        val urls = listOfNotNull(searchedUrl, fallbackUrl).distinct()
+        for (url in urls) {
+            val bytes = download(url) ?: continue
+            val size = ArtworkDimensions.sizeOfBytes(bytes) ?: continue
+            if (!isAcceptableFetchedArt(size.first, size.second)) continue
+            val incomingSide = maxOf(size.first, size.second)
+            if (cachedFile(context, key) != null &&
+                !shouldReplaceCachedArt(existingSide, incomingSide)
+            ) {
+                continue
             }
-            target.takeIf { it.isFile && it.length() > 0 }
-        }.getOrNull() ?: return null
-        missFile(context, key).delete()
-        _revision.value++
-        LocalArtworkCache.bumpArtworkVersion()
-        return "file://${saved.absolutePath}"
+            val target = artFile(context, key)
+            val saved = runCatching {
+                target.parentFile?.mkdirs()
+                val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                target.takeIf { it.isFile && it.length() > 0 }
+            }.getOrNull() ?: continue
+            missFile(context, key).delete()
+            cachedVerdicts.remove(key)
+            negativeVerdicts.remove(key)
+            _revision.value++
+            LocalArtworkCache.bumpArtworkVersion()
+            return "file://${saved.absolutePath}"
+        }
+        // Nothing persisted. Stamp only a confident catalogue miss with
+        // no fallback left untried — a dead image URL, a tiny rendition
+        // or a failed search is transient and retries next time.
+        val outcome = when {
+            result == null -> FetchOutcome.TRANSIENT
+            searchedUrl == null && result.confidentMiss && fallbackUrl == null ->
+                FetchOutcome.CONFIDENT_MISS
+            searchedUrl == null && result.confidentMiss && urls.isEmpty() ->
+                FetchOutcome.CONFIDENT_MISS
+            else -> FetchOutcome.TRANSIENT
+        }
+        if (shouldStampNegative(outcome, AppSettings.isOffline)) {
+            stampNegative(context, key)
+        }
+        return null
     }
 
     private fun stampNegative(context: Context, key: String) {
+        negativeVerdicts.remove(key)
         runCatching {
             val file = missFile(context, key)
             file.parentFile?.mkdirs()
@@ -306,37 +491,53 @@ object OnlineArtworkStore {
         }
     }
 
-    /** Catalogue search by title + artist, judged by [TrackMatcher]. */
-    private suspend fun searchTrackArtworkUrl(title: String, artist: String): String? {
+    /**
+     * Catalogue search by title + artist, judged by [TrackMatcher]. A miss
+     * is confident only when at least one query actually completed; every
+     * query failing is a transient network answer, not a catalogue one.
+     */
+    private suspend fun searchTrackArtworkUrl(title: String, artist: String): SearchResultUrl {
         val target = TrackMatcher.Target(title = title, artist = artist)
         val candidates = ArrayList<Song>()
+        var searched = false
         for (query in TrackMatcher.queries(target)) {
             val rows = YtMusicRepository.search(query, SearchFilter.SONGS)
-                .getOrNull().orEmpty()
+                .getOrNull() ?: continue
+            searched = true
             candidates += rows.filterIsInstance<SearchResult.Track>().map { it.song }
             val match = TrackMatcher.best(candidates, target) ?: continue
             val art = match.thumbnailUrl?.takeIf { it.isNotBlank() }
                 ?.takeUnless { isAlbumArtUri(it) } ?: continue
-            return art.artworkAt(ROW_ART_PX) ?: art
+            return SearchResultUrl(highResArtworkUrl(art), confidentMiss = false)
         }
-        return null
+        return SearchResultUrl(null, confidentMiss = searched)
     }
 
     /** Catalogue album search by album title + artist. */
-    private suspend fun searchAlbumArtworkUrl(title: String, artist: String): String? {
+    private suspend fun searchAlbumArtworkUrl(title: String, artist: String): SearchResultUrl {
         val queries = listOf("$title $artist", title).distinct()
+        var searched = false
         for (query in queries) {
             val rows = YtMusicRepository.search(query, SearchFilter.ALBUMS)
-                .getOrNull().orEmpty()
+                .getOrNull() ?: continue
+            searched = true
             val items = rows.filterIsInstance<SearchResult.Browse>().map { it.item }
             val match = bestAlbumMatch(items, title, artist) ?: continue
             val art = match.thumbnailUrl?.takeIf { it.isNotBlank() } ?: continue
-            return art.artworkAt(ROW_ART_PX) ?: art
+            return SearchResultUrl(highResArtworkUrl(art), confidentMiss = false)
         }
-        return null
+        return SearchResultUrl(null, confidentMiss = searched)
     }
 
-    private fun download(url: String): ByteArray? = runCatching {
+    /**
+     * Download [url], falling back from a missing `maxresdefault` to
+     * `hqdefault` before giving up — the high rendition 404s for uploads
+     * without one, and that says nothing about the cover existing.
+     */
+    private fun download(url: String): ByteArray? =
+        downloadOnce(url) ?: artworkRenditionFallback(url)?.let { downloadOnce(it) }
+
+    private fun downloadOnce(url: String): ByteArray? = runCatching {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 15_000
@@ -361,16 +562,16 @@ object OnlineArtworkStore {
         }
     }.getOrNull()
 
-    private fun isDecodableImage(bytes: ByteArray): Boolean {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        return bounds.outWidth > 0 && bounds.outHeight > 0
-    }
-
     private const val DIRECTORY = "online-art"
     private const val MAX_CONCURRENT = 3
     private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
+    private const val VERDICT_TTL_MS = 30_000L
+    private const val MAX_VERDICTS = 512
 
-    /** A catalogue miss suppresses re-search for a week. */
-    const val NEGATIVE_TTL_MS = 7L * 24 * 60 * 60 * 1000
+    /**
+     * A confident catalogue miss suppresses re-search for two days — long
+     * enough not to re-ask on every scroll, short enough that a recording
+     * the catalogue gains (or a credit spelling it learns) fills in.
+     */
+    const val NEGATIVE_TTL_MS = 2L * 24 * 60 * 60 * 1000
 }

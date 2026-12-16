@@ -62,7 +62,6 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
-import coil3.size.Size
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
@@ -99,10 +98,12 @@ internal fun PlayerInterfaceLivePreviewSheet(
     val context = LocalPlatformContext.current
     val artworkUrl = PlayerPlatform.host.rememberRemoteArtworkUrl(song) ?: song.thumbnailUrl
     val artworkRequest = remember(artworkUrl) {
-        artworkUrl?.artworkAt(1080)?.let { url ->
+        artworkUrl?.artworkAt(720)?.let { url ->
             ImageRequest.Builder(context)
                 .data(url)
-                .size(Size.ORIGINAL)
+                // Preview card, not the player: 720px is past its drawn
+                // size, and ORIGINAL decoded the full cover per page.
+                .size(720)
                 .build()
         }
     }

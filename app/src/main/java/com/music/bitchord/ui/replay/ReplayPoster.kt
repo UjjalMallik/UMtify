@@ -2,7 +2,6 @@ package com.music.bitchord.ui.replay
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
@@ -28,6 +27,7 @@ import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.stats.ReplaySummary
 import com.music.bitchord.download.Downloads
+import com.music.bitchord.ui.components.decodeSampledBitmapFromFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -129,7 +129,7 @@ suspend fun renderReplayPoster(
                 val key = match.localUri ?: match.localPath ?: match.videoId
                 val resolvedUrl = match.thumbnailUrl
                     ?.takeUnless { com.music.bitchord.ui.components.isAlbumArtUri(it) }
-                    ?: LocalMediaRepository.getCachedLocalArtThumbUri(context, key)
+                    ?: LocalMediaRepository.getCachedLocalArtUri(context, key)
                 val bmp = (resolvedUrl?.let { loadBitmap(context, it) })
                     ?: com.music.bitchord.ui.components.decodeSampledBitmap(context, key, 256)
                 if (bmp != null) {
@@ -170,7 +170,7 @@ suspend fun renderReplayPoster(
                 val key = match.localUri ?: match.localPath ?: match.videoId
                 val resolvedUrl = match.thumbnailUrl
                     ?.takeUnless { com.music.bitchord.ui.components.isAlbumArtUri(it) }
-                    ?: LocalMediaRepository.getCachedLocalArtThumbUri(context, key)
+                    ?: LocalMediaRepository.getCachedLocalArtUri(context, key)
                 val bmp = (resolvedUrl?.let { loadBitmap(context, it) })
                     ?: com.music.bitchord.ui.components.decodeSampledBitmap(context, key, 256)
                 if (bmp != null) {
@@ -1397,6 +1397,9 @@ internal class Fonts(context: Context) {
         runCatching { ResourcesCompat.getFont(context, id) }.getOrNull()
 }
 
+/** Poster rows draw covers at most this wide; never decode past it. */
+private const val POSTER_ART_PX = 544
+
 internal suspend fun loadBitmap(context: Context, url: String): Bitmap? = withContext(Dispatchers.IO) {
     // Folder-grouped albumart is never a track's or album's cover.
     if (com.music.bitchord.ui.components.isAlbumArtUri(url)) return@withContext null
@@ -1410,32 +1413,33 @@ internal suspend fun loadBitmap(context: Context, url: String): Bitmap? = withCo
         if (cleanPath != null) {
             val file = File(cleanPath)
             if (file.exists() && file.length() > 0) {
-                val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                val bmp = decodeSampledBitmapFromFile(file.absolutePath, POSTER_ART_PX)
                 if (bmp != null) return@withContext bmp
             }
             val hash = com.music.bitchord.ui.components.localArtHash(cleanPath)
             val thumb = File(File(context.filesDir, "local_art_thumb"), "$hash.jpg")
             if (thumb.exists() && thumb.length() > 0) {
-                val bmp = BitmapFactory.decodeFile(thumb.absolutePath)
+                val bmp = decodeSampledBitmapFromFile(thumb.absolutePath, POSTER_ART_PX)
                 if (bmp != null) return@withContext bmp
             }
             val full = File(File(context.filesDir, "local_art_full"), "$hash.jpg")
             if (full.exists() && full.length() > 0) {
-                val bmp = BitmapFactory.decodeFile(full.absolutePath)
+                val bmp = decodeSampledBitmapFromFile(full.absolutePath, POSTER_ART_PX)
                 if (bmp != null) return@withContext bmp
             }
             val cached = LocalMediaRepository.extractAndCacheLocalArt(context, cleanPath, cleanPath)
             if (cached != null) {
                 val f = File(cached.removePrefix("file://"))
                 if (f.exists() && f.length() > 0) {
-                    val bmp = BitmapFactory.decodeFile(f.absolutePath)
+                    val bmp = decodeSampledBitmapFromFile(f.absolutePath, POSTER_ART_PX)
                     if (bmp != null) return@withContext bmp
                 }
             }
         }
 
         val request = ImageRequest.Builder(context)
-            .data(url.artworkAt(544) ?: return@runCatching null)
+            .data(url.artworkAt(POSTER_ART_PX) ?: return@runCatching null)
+            .size(POSTER_ART_PX)
             // Palette needs pixel access, and a hardware bitmap cannot be drawn
             // into a software canvas at all — which is the whole of this file.
             .allowHardware(false)

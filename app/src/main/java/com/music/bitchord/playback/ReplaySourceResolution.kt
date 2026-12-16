@@ -1,5 +1,9 @@
 package com.music.bitchord.playback
 
+import com.music.bitchord.data.artwork.ArtworkCandidate
+import com.music.bitchord.data.artwork.ArtworkSource
+import com.music.bitchord.data.artwork.chooseArtworkCandidate
+import com.music.bitchord.data.artwork.videoIdArtworkUrl
 import com.music.bitchord.data.isOfflineStarEligible
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.ROW_ART_PX
@@ -111,13 +115,15 @@ object ReplaySourceResolution {
     }
 
     /**
-     * Replay cover art, best first: the saved download sidecar, embedded /
-     * cached local art, the matched on-device or cached copy's thumbnail,
-     * then the entry's own online thumbnail at row size. Blank, cache-path
-     * and known-dead file art never wins — the caller passes only art it
-     * has verified exists for the file-backed slots, and a stale
-     * `file://` entry thumbnail is dropped here so the row falls through
-     * to a copy that can actually draw.
+     * Replay cover art through the shared candidate chain: sidecar,
+     * embedded/cached local, persisted online, matched/cached copy, then
+     * the entry's own thumbnail. Blank, cache-path, folder-grouped and
+     * known-dead file art never wins — the caller passes only art it has
+     * verified exists for the file-backed slots (the embedded slot is
+     * extraction-verified by construction), and a stale `file://` entry
+     * thumbnail is dropped so the row falls through to a copy that can
+     * actually draw. A thumbnail-cache URL is small and yields to any
+     * good candidate.
      */
     fun chooseArtwork(
         sidecar: String?,
@@ -128,29 +134,97 @@ object ReplaySourceResolution {
         entryArtFileExists: Boolean = false,
         onlineArt: String? = null,
     ): String? {
-        fun usable(art: String?): String? = art?.takeIf {
-            it.isNotBlank() && !it.contains("/cache/") && !it.contains("cacheDir") &&
-                !it.lowercase().contains("/audio/albumart/")
+        fun candidate(
+            art: String?,
+            source: ArtworkSource,
+            exists: Boolean = true,
+            decodable: Boolean? = null,
+        ): ArtworkCandidate {
+            val url = art?.takeIf { it.isNotBlank() }
+            val sized = if (url != null &&
+                (url.startsWith("http://") || url.startsWith("https://"))
+            ) {
+                url.artworkAt(ROW_ART_PX) ?: url
+            } else {
+                url
+            }
+            return ArtworkCandidate(
+                url = sized,
+                source = source,
+                exists = exists,
+                decodable = decodable,
+            )
         }
-        usable(sidecar)?.let { return it }
-        usable(embeddedOrCachedLocal)?.let { return it }
-        // The original cover fetched online by this track's title + artist
-        // and persisted on device: it outranks a matched copy's thumbnail
-        // (which may be a remote URL that cannot draw offline).
-        usable(onlineArt)?.let { return it }
-        usable(matchedCopyArt)?.takeUnless {
-            (it.startsWith("file://") || it.startsWith("/")) && !entryArtFileExists &&
-                it == entryArt
-        }?.let { return it.artworkAt(ROW_ART_PX) ?: it }
-        usable(cachedCopyArt)?.let { return it.artworkAt(ROW_ART_PX) ?: it }
-        val entry = usable(entryArt) ?: return null
-        return when {
-            entry.startsWith("http://") || entry.startsWith("https://") ->
-                entry.artworkAt(ROW_ART_PX) ?: entry
-            entry.startsWith("local_art://") -> entry
-            (entry.startsWith("file://") || entry.startsWith("/")) && entryArtFileExists -> entry
-            else -> null
-        }
+        val matchedIsStaleEntryFile = matchedCopyArt != null &&
+            matchedCopyArt == entryArt && !entryArtFileExists &&
+            (matchedCopyArt.startsWith("file://") || matchedCopyArt.startsWith("/"))
+        return chooseArtworkCandidate(
+            listOf(
+                candidate(sidecar, ArtworkSource.SIDECAR),
+                // Extraction-verified by the caller, including a
+                // local_art:// naming a picture already extracted.
+                candidate(
+                    embeddedOrCachedLocal, ArtworkSource.EMBEDDED, decodable = true,
+                ),
+                candidate(onlineArt, ArtworkSource.CACHED_ONLINE),
+                candidate(
+                    matchedCopyArt, ArtworkSource.MATCHED_COPY,
+                    exists = !matchedIsStaleEntryFile,
+                ),
+                candidate(cachedCopyArt, ArtworkSource.MATCHED_COPY),
+                candidate(
+                    entryArt, ArtworkSource.ENTRY_HTTP,
+                    exists = entryArtFileExists ||
+                        entryArt?.startsWith("http") == true ||
+                        entryArt?.startsWith("local_art://") == true,
+                    decodable = if (entryArt?.startsWith("local_art://") == true) {
+                        true
+                    } else {
+                        null
+                    },
+                ),
+            ),
+        )?.url
     }
 
+    /**
+     * The thumbnail a resolved play carries: cross-resolved from the
+     * entry, the winning copy, its sidecar and the persisted online
+     * cover, so playing from Most Played/Replay shows the same cover the
+     * row drew instead of whatever stale/tiny thumbnail the history
+     * entry happened to store. A catalogue id's `hqdefault` is the
+     * fallback before nothing.
+     */
+    fun crossResolvedThumbnail(
+        entry: Song,
+        winner: Song,
+        sidecar: String? = null,
+        cachedOnline: String? = null,
+        isOffline: Boolean = false,
+    ): String? {
+        fun candidate(art: String?, source: ArtworkSource): ArtworkCandidate {
+            val url = art?.takeIf { it.isNotBlank() }
+            val sized = if (url != null &&
+                (url.startsWith("http://") || url.startsWith("https://"))
+            ) {
+                url.artworkAt(ROW_ART_PX) ?: url
+            } else {
+                url
+            }
+            return ArtworkCandidate(
+                url = sized,
+                source = source,
+                failed = isOffline && sized?.startsWith("http") == true,
+            )
+        }
+        return chooseArtworkCandidate(
+            listOf(
+                candidate(sidecar, ArtworkSource.SIDECAR),
+                candidate(cachedOnline, ArtworkSource.CACHED_ONLINE),
+                candidate(winner.thumbnailUrl, ArtworkSource.MATCHED_COPY),
+                candidate(videoIdArtworkUrl(winner.videoId), ArtworkSource.VIDEO_ID),
+                candidate(entry.thumbnailUrl, ArtworkSource.ENTRY_HTTP),
+            ),
+        )?.url
+    }
 }

@@ -344,6 +344,21 @@ fun String?.artworkAt(px: Int): String? {
     }
 }
 
+/**
+ * The rendition to try when this artwork URL failed to load:
+ * `maxresdefault`/`sddefault` fall back to `hqdefault`, which exists for
+ * every video, before the cover is given up on. Null when there is no
+ * lower rendition to try.
+ */
+fun String?.artworkRenditionFallback(): String? {
+    if (this.isNullOrBlank()) return null
+    return when {
+        contains("maxresdefault") -> replace("maxresdefault", "hqdefault")
+        contains("sddefault") -> replace("sddefault", "hqdefault")
+        else -> null
+    }
+}
+
 private fun isGoogleImageHost(url: String): Boolean {
     val host = url.substringAfter("://", "")
         .ifEmpty { url.substringAfter("//", "") }
@@ -456,6 +471,14 @@ data class ShelfItem(
     val localPath: String? = null,
     /** YouTube identified this browsable or playable row as podcast content. */
     val isPodcast: Boolean = false,
+    /**
+     * What this card points at, when the row that built it knew — a search
+     * hit states it, a home card usually doesn't. Lets a card with no
+     * [browseId] still open the right kind of page by name instead of being
+     * dumped into Search. Null is the common case; callers fall back to the
+     * subtitle's type word, then to the browse id's prefix.
+     */
+    val type: BrowseType? = null,
 )
 
 /** The signed-in Google account, as YouTube Music reports it. */

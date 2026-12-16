@@ -10,7 +10,16 @@ import com.music.bitchord.download.MediaTagger
 import com.music.bitchord.playback.AudioCache
 import com.music.bitchord.playback.ReplaySourceResolution
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.artwork.ArtworkCandidate
+import com.music.bitchord.data.artwork.ArtworkDimensions
+import com.music.bitchord.data.artwork.ArtworkSource
 import com.music.bitchord.data.artwork.OnlineArtworkStore
+import com.music.bitchord.data.artwork.artworkNeedsUpgrade
+import com.music.bitchord.data.artwork.chooseArtworkCandidate
+import com.music.bitchord.data.artwork.isThumbArtUrl
+import com.music.bitchord.data.artwork.videoIdArtworkUrl
+import com.music.bitchord.data.model.ROW_ART_PX
+import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.ui.components.isAlbumArtUri
 import kotlinx.coroutines.CoroutineScope
@@ -147,36 +156,66 @@ object ListeningStats {
         }
     }
 
+    /**
+     * The art worth persisting into history for [song], or null. A
+     * `file://` is verified — exists and decodes — instead of trusted: a
+     * deleted download's sidecar persisted unchecked is a blank tile
+     * forever. The 128px thumbnail cache is never persisted; its
+     * full-size sibling is, and when only the thumbnail exists nothing is
+     * stored, so summary resolution re-extracts or fetches online rather
+     * than enshrining a blur. Remote art is stored at row rendition.
+     */
     private fun sanitizePermanentArt(song: Song): String? {
         val art = song.thumbnailUrl?.takeIf { it.isNotBlank() } ?: return null
         // Folder-grouped albumart is never a track's cover and is never
         // persisted into listening history.
         if (isAlbumArtUri(art)) return null
-        if (art.startsWith("http://") || art.startsWith("https://")) return art
+        if (art.startsWith("http://") || art.startsWith("https://")) {
+            return art.artworkAt(ROW_ART_PX) ?: art
+        }
         if (art.startsWith("local_art://")) return art
+        if (isThumbArtUrl(art)) {
+            // local_art_thumb/<hash>.jpg -> local_art_full/<hash>.jpg
+            val full = art.replace("local_art_thumb", "local_art_full")
+            val file = File(full.removePrefix("file://"))
+            return if (ArtworkDimensions.longSideOfFile(file) != null) full else null
+        }
         if (art.contains("/cache/") || art.contains("cacheDir")) {
             if (::appContext.isInitialized) {
                 val key = song.localUri ?: song.localPath ?: song.videoId
-                return LocalMediaRepository.getCachedLocalArtThumbUri(appContext, key)
-                    ?: LocalMediaRepository.getCachedLocalArtUri(appContext, key)
+                return LocalMediaRepository.getCachedLocalArtUri(appContext, key)
+                    ?.takeUnless { isThumbArtUrl(it) }
             }
             return null
         }
-        // A concrete image file (sidecar / extracted cache / online-art).
-        if (art.startsWith("file://") || art.startsWith("/")) return art
+        // A concrete image file (sidecar / extracted cache / online-art),
+        // only while it actually exists and decodes.
+        if (art.startsWith("file://") || art.startsWith("/")) {
+            val file = File(art.removePrefix("file://"))
+            return if (ArtworkDimensions.longSideOfFile(file) != null) art else null
+        }
         return null
     }
 
+    /**
+     * Whether [newArt] should replace [oldArt] in history, measured
+     * rather than ranked by scheme alone: a stale or undecodable file is
+     * worth nothing, a 128px thumbnail is small, and a larger measured
+     * cover beats a smaller one of the same kind.
+     */
     private fun isBetterArt(newArt: String, oldArt: String?): Boolean {
-        if (isAlbumArtUri(newArt)) return false
+        if (isAlbumArtUri(newArt) || isThumbArtUrl(newArt)) return false
+        val context = if (::appContext.isInitialized) appContext else null
+        val candidate = ArtworkDimensions.validate(context, newArt, ArtworkSource.MATCHED_COPY)
+        if (!candidate.isUsable && !newArt.startsWith("local_art://")) return false
         if (oldArt.isNullOrBlank() || isAlbumArtUri(oldArt)) return true
-        if (artworkRank(newArt) > artworkRank(oldArt)) return true
-        if (newArt.startsWith("file://") || newArt.startsWith("/")) {
-            val newFile = File(newArt.removePrefix("file://"))
-            val oldFile = File(oldArt.removePrefix("file://"))
-            if (newFile.exists() && (!oldFile.exists() || oldFile.length() == 0L)) return true
-        }
-        return false
+        val current = ArtworkDimensions.validate(context, oldArt, ArtworkSource.MATCHED_COPY)
+        if (!current.isUsable && !oldArt.startsWith("local_art://")) return true
+        if (current.isSmall && !candidate.isSmall) return true
+        val newSide = candidate.effectiveLongSidePx ?: 0
+        val oldSide = current.effectiveLongSidePx ?: 0
+        if (newSide > oldSide && newSide > 0) return true
+        return artworkRank(newArt) > artworkRank(oldArt)
     }
 
     /**
@@ -201,22 +240,36 @@ object ListeningStats {
     }
 
     /**
-     * Cover art for the top Replay rows, resolved against the device as it
-     * is now. An entry's stored art can name a download that has since
-     * been deleted, and a remote thumbnail is no use offline, so each top
-     * entry is re-answered in order: the saved download sidecar, embedded
-     * or cached local art from a matched Downloads/Local copy, that copy's
-     * thumbnail, the original online cover fetched by title + artist
-     * ([OnlineArtworkStore]), a cached song's thumbnail, and only then the
-     * entry's own online thumbnail. A stale `file://` that no longer
-     * exists is dropped
-     * rather than left to draw a blank note icon. Fixing it here, at
-     * summary level, fixes the chart rows, stories, poster and cards at
-     * once, since they all read the same summary.
+     * Cover art for the top rows, resolved against the device as it is
+     * now through the shared candidate chain
+     * ([com.music.bitchord.data.artwork.orderArtworkCandidates]): custom
+     * cover, saved sidecar, embedded full art from a matched
+     * Downloads/Local copy, the persisted online cover, that copy's
+     * thumbnail, the catalogue video's `hqdefault`, a fresh online
+     * title+artist fetch, a small embedded/sidecar interim, and only then
+     * the entry's own http thumbnail. Every candidate is validated —
+     * exists, decodes, measured — so a stale `file://`, a dead/tiny http
+     * thumbnail, a 128px thumb and a `local_art://` attempt for a file
+     * with no picture are treated as missing/small and the chain advances
+     * instead of stopping on a blank or a blur.
+     *
+     * The candidate set is the union of what the surfaces show: Most
+     * Played's top [MOST_PLAYED_LIMIT] by plays and Replay's top 50 by
+     * time — resolving only by time left Most Played rows past the cut
+     * with whatever stale art history held. Fixing it here, at summary
+     * level, fixes the chart rows, stories, poster and cards at once,
+     * since they all read the same summary. When what draws still needs
+     * an upgrade (nothing, small, video frame, entry thumbnail) the
+     * online fetch is requested; when it lands the summary recomputes.
      */
     private suspend fun resolveTopSongsArt(context: Context, trackEntries: Collection<TrackEntry>) {
-        val candidates = trackEntries.sortedByDescending { it.ms }.take(50)
+        val byPlays = trackEntries.sortedWith(
+            compareByDescending<TrackEntry> { it.plays }.thenByDescending { it.last },
+        ).take(MOST_PLAYED_LIMIT)
+        val byTime = trackEntries.sortedByDescending { it.ms }.take(50)
+        val candidates = (byPlays + byTime).distinctBy { it.id }
         if (candidates.isEmpty()) return
+        val offline = AppSettings.isOffline
         val localSongs = LocalMediaRepository.allLocalSongsFlow.value
         // Gathered once, and only when an entry actually needs a match —
         // the downloads read verifies files on disk.
@@ -237,44 +290,25 @@ object ListeningStats {
                 thumbnailUrl = entry.art,
                 albumName = entry.album,
             )
-            val entryArtFileExists = entry.art?.let { art ->
-                when {
-                    art.startsWith("file://") -> File(art.removePrefix("file://")).exists()
-                    art.startsWith("/") -> File(art).exists()
-                    else -> false
-                }
-            } ?: false
-
-            // The sidecar is keyed by track id / thumbnail hash and is the
-            // highest-quality copy the device holds; it outranks even a
-            // good remote thumbnail because it also draws offline.
+            val custom = com.music.bitchord.data.SongEditStore.edits.value[entry.id]
+                ?.coverPath?.let { "file://$it" }
             val sidecar = MediaTagger.sidecarFor(context, entry.art, entry.id)
-            if (sidecar != null) {
-                entry.art = sidecar
-                continue
-            }
-            val entryArtUsable = !entry.art.isNullOrBlank() &&
-                !isAlbumArtUri(entry.art) &&
-                !entry.art!!.contains("/cache/") &&
-                (entry.art!!.startsWith("http://") || entry.art!!.startsWith("https://") ||
-                    entry.art!!.startsWith("local_art://") || entryArtFileExists)
-            val cachedOnline = OnlineArtworkStore.cachedTrackArt(context, entry.title, entry.artist)
-            if (entryArtFileExists && entryArtUsable) continue
-            if (entryArtUsable && !AppSettings.isOffline &&
-                (entry.art!!.startsWith("http://") || entry.art!!.startsWith("https://"))
+            val sidecarCandidate = ArtworkDimensions.validate(
+                context, sidecar, ArtworkSource.SIDECAR, offline,
+            )
+            // A good sidecar (or the listener's own cover, while its file
+            // exists) is the end of the chain; no pool read, no
+            // extraction, no fetch.
+            val customCandidate = ArtworkDimensions.validate(
+                context, custom, ArtworkSource.CUSTOM, offline,
+            )
+            if (customCandidate.isUsable ||
+                (sidecarCandidate.isUsable && !sidecarCandidate.isSmall)
             ) {
-                // A remote thumbnail while online draws at row quality.
+                entry.art = if (customCandidate.isUsable) custom else sidecar
                 continue
             }
-            // A local_art:// entry only *attempts* embedded extraction; if
-            // that file has no picture the row is a placeholder. Verify by
-            // extracting (matched copy below, or the entry's own device
-            // file), and let a persisted online cover stand in when the
-            // file carries nothing.
-            if (cachedOnline != null && !entryArtUsable) {
-                entry.art = cachedOnline
-                continue
-            }
+            val cachedOnline = OnlineArtworkStore.cachedTrackArt(context, entrySong)
 
             val permanent = downloadPool() + localSongs
             val matched = ReplaySourceResolution.exactMatch(entrySong, permanent)
@@ -282,91 +316,166 @@ object ListeningStats {
             val matchedSidecar = matched?.let {
                 MediaTagger.sidecarFor(context, it.thumbnailUrl, it.videoId)
             }
+            // Embedded full art: the extracted cache when it holds the
+            // full picture, else extraction from the matched copy (or the
+            // entry's own device file). A thumbnail-only cache result is
+            // classified small by its URL, so it draws as the interim
+            // while the online upgrade is fetched below.
             val embedded = matched?.let { copy ->
                 val key = copy.localUri ?: copy.localPath ?: copy.videoId
-                LocalMediaRepository.getCachedLocalArtThumbUri(context, key)
-                    ?: LocalMediaRepository.getCachedLocalArtUri(context, key)
+                LocalMediaRepository.getCachedLocalArtUri(context, key)
                     ?: copy.localUri?.let {
                         LocalMediaRepository.extractAndCacheLocalArt(context, it, key)
                     }
             } ?: entry.id.takeIf { ReplaySourceResolution.isDeviceFileId(it) }?.let { deviceId ->
-                LocalMediaRepository.getCachedLocalArtThumbUri(context, deviceId)
-                    ?: LocalMediaRepository.getCachedLocalArtUri(context, deviceId)
+                LocalMediaRepository.getCachedLocalArtUri(context, deviceId)
                     ?: LocalMediaRepository.extractAndCacheLocalArt(context, deviceId, deviceId)
             }
-            val cachedMatch = if (matched == null && !entryArtUsable) {
+            val cachedMatch = if (matched == null) {
                 ReplaySourceResolution.exactMatch(entrySong, cachedPool())
                     ?: ReplaySourceResolution.titleMatch(entrySong, cachedPool())
             } else {
                 null
             }
+            val matchedArt = matched?.thumbnailUrl ?: cachedMatch?.thumbnailUrl
 
-            entry.art = ReplaySourceResolution.chooseArtwork(
-                sidecar = matchedSidecar,
-                embeddedOrCachedLocal = embedded,
-                matchedCopyArt = matched?.thumbnailUrl,
-                cachedCopyArt = cachedMatch?.thumbnailUrl,
-                entryArt = entry.art,
-                entryArtFileExists = entryArtFileExists,
-                onlineArt = cachedOnline,
+            val chosen = chooseArtworkCandidate(
+                listOf(
+                    customCandidate,
+                    sidecarCandidate,
+                    ArtworkDimensions.validate(
+                        context, matchedSidecar, ArtworkSource.SIDECAR, offline,
+                    ),
+                    ArtworkDimensions.validate(
+                        context, embedded, ArtworkSource.EMBEDDED, offline,
+                    ),
+                    ArtworkDimensions.validate(
+                        context, cachedOnline, ArtworkSource.CACHED_ONLINE, offline,
+                    ),
+                    ArtworkDimensions.validate(
+                        context, matchedArt, ArtworkSource.MATCHED_COPY, offline,
+                    ),
+                    ArtworkDimensions.validate(
+                        context, videoIdArtworkUrl(entry.id), ArtworkSource.VIDEO_ID, offline,
+                    ),
+                    ArtworkDimensions.validate(
+                        context,
+                        entry.art?.takeIf {
+                            it.startsWith("http://") || it.startsWith("https://")
+                        }?.let { it.artworkAt(ROW_ART_PX) ?: it },
+                        ArtworkSource.ENTRY_HTTP,
+                        offline,
+                    ),
+                    // A verified on-device file stored as the entry art
+                    // (online-art / extracted full) still draws when the
+                    // chain above found nothing better.
+                    ArtworkDimensions.validate(
+                        context,
+                        entry.art?.takeIf {
+                            it.startsWith("file://") || it.startsWith("/")
+                        },
+                        ArtworkSource.MATCHED_COPY,
+                        offline,
+                    ),
+                ),
             )
-            // Nothing on device and no usable thumbnail: fetch the
-            // original cover online by title + artist. When it lands the
-            // summary recomputes and this row draws it (and keeps drawing
-            // it offline from online-art/).
-            val art = entry.art
-            val needsOnline = art.isNullOrBlank() || isAlbumArtUri(art) ||
-                (AppSettings.isOffline &&
-                    (art?.startsWith("http://") == true ||
-                        art?.startsWith("https://") == true)) ||
-                art?.startsWith("local_art://") == true
-            if (needsOnline && cachedOnline == null) {
+            entry.art = chosen?.url
+
+            // Nothing good on device: fetch the original cover online by
+            // title + artist (or by catalogue video id when the credit
+            // cannot key a search). When it lands the summary recomputes
+            // and this row draws it — and keeps drawing it offline.
+            if (!offline && artworkNeedsUpgrade(chosen)) {
                 val localKey = matched?.localUri ?: matched?.localPath
                     ?: entry.id.takeIf { ReplaySourceResolution.isDeviceFileId(it) }
-                OnlineArtworkStore.requestTrackArt(
-                    context, entry.title, entry.artist, localKey,
-                ) { scheduleArtRefresh() }
-            } else if (needsOnline && cachedOnline != null &&
-                (art.isNullOrBlank() || art?.startsWith("local_art://") == true ||
-                    art?.startsWith("http") == true)
-            ) {
-                entry.art = cachedOnline
+                OnlineArtworkStore.requestTrackArt(context, entrySong, localKey) {
+                    scheduleArtRefresh()
+                }
             }
         }
     }
 
     /**
-     * Album counterpart of [resolveTopSongsArt]: a top album whose stored
-     * art is missing, stale, folder-grouped, or a remote thumbnail while
-     * offline gets the persisted online album cover (fetched by album
-     * title + artist), triggering that fetch when online. Better art that
-     * arrives later replaces the first-play art — see [NameEntry.absorb]
-     * and the album update in [record].
+     * Album counterpart of [resolveTopSongsArt]: a top album's cover is
+     * cross-resolved from everything the device holds for that release —
+     * the downloaded collection's saved sidecar, member tracks' sidecars
+     * and stored art, the persisted online album cover — through the same
+     * candidate chain, instead of trusting the first-play thumbnail. A
+     * stale, small, thumb-only or offline-http album art triggers the
+     * online album fetch (album title + artist) while the best interim
+     * keeps drawing.
      */
-    private fun resolveTopAlbumsArt(context: Context, albumEntries: Collection<NameEntry>) {
+    private fun resolveTopAlbumsArt(
+        context: Context,
+        albumEntries: Collection<NameEntry>,
+        trackEntries: Collection<TrackEntry> = emptyList(),
+    ) {
         val candidates = albumEntries.sortedByDescending { it.ms }.take(50)
+        if (candidates.isEmpty()) return
+        val offline = AppSettings.isOffline
+        // Downloaded collections by folded title, for the collection
+        // sidecar saved when the album was downloaded.
+        val collections = runCatching { Downloads.collections.value.values }
+            .getOrDefault(emptyList())
         for (entry in candidates) {
             val artist = entry.sub.orEmpty()
             val cachedOnline = OnlineArtworkStore.cachedAlbumArt(context, entry.name, artist)
-            val art = entry.art
-            val fileExists = art?.let {
-                when {
-                    it.startsWith("file://") -> File(it.removePrefix("file://")).exists()
-                    it.startsWith("/") -> File(it).exists()
-                    else -> false
-                }
-            } ?: false
-            val usable = !art.isNullOrBlank() && !isAlbumArtUri(art) &&
-                !art.contains("/cache/") &&
-                (fileExists || art.startsWith("local_art://") ||
-                    ((art.startsWith("http://") || art.startsWith("https://")) &&
-                        !AppSettings.isOffline))
-            if (usable && !art!!.startsWith("local_art://")) continue
-            if (cachedOnline != null) {
-                if (!usable || art!!.startsWith("local_art://")) entry.art = cachedOnline
-                continue
+            val collection = collections.firstOrNull {
+                !it.playlist && it.title.equals(entry.name, ignoreCase = true)
             }
-            if (!usable || art!!.startsWith("local_art://")) {
+            val collectionSidecar = MediaTagger.sidecarFor(
+                context, collection?.thumbnailUrl ?: entry.art, collection?.id,
+            )
+            // Member tracks of this album, best first: their sidecars and
+            // stored art are this release's sleeve.
+            val members = trackEntries.filter { track ->
+                track.album?.equals(entry.name, ignoreCase = true) == true &&
+                    (artist.isBlank() ||
+                        OnlineArtworkStore.primaryArtistKey(track.artist) ==
+                        OnlineArtworkStore.primaryArtistKey(artist))
+            }.sortedByDescending { it.ms }.take(5)
+            val memberCandidates = members.flatMap { member ->
+                listOf(
+                    ArtworkDimensions.validate(
+                        context,
+                        MediaTagger.sidecarFor(context, member.art, member.id),
+                        ArtworkSource.SIDECAR,
+                        offline,
+                    ),
+                    ArtworkDimensions.validate(
+                        context, member.art, ArtworkSource.MATCHED_COPY, offline,
+                    ),
+                )
+            }
+            val chosen = chooseArtworkCandidate(
+                listOf(
+                    ArtworkDimensions.validate(
+                        context, collectionSidecar, ArtworkSource.SIDECAR, offline,
+                    ),
+                    ArtworkDimensions.validate(
+                        context, cachedOnline, ArtworkSource.CACHED_ONLINE, offline,
+                    ),
+                ) + memberCandidates + listOf(
+                    ArtworkDimensions.validate(
+                        context,
+                        entry.art?.takeIf {
+                            it.startsWith("http://") || it.startsWith("https://")
+                        }?.let { it.artworkAt(ROW_ART_PX) ?: it },
+                        ArtworkSource.ENTRY_HTTP,
+                        offline,
+                    ),
+                    ArtworkDimensions.validate(
+                        context,
+                        entry.art?.takeIf {
+                            it.startsWith("file://") || it.startsWith("/")
+                        },
+                        ArtworkSource.MATCHED_COPY,
+                        offline,
+                    ),
+                ),
+            )
+            entry.art = chosen?.url
+            if (!offline && artworkNeedsUpgrade(chosen)) {
                 OnlineArtworkStore.requestAlbumArt(context, entry.name, artist) {
                     scheduleArtRefresh()
                 }
@@ -380,6 +489,14 @@ object ListeningStats {
         // Matched by track id only, never by title: same-titled tracks by
         // different artists must not inherit each other's cover.
         if (!ready || artUri.isBlank() || key.isBlank() || isAlbumArtUri(artUri)) return
+        // The 128px thumbnail is an interim, never history's cover; and a
+        // file that is already gone must not replace art that draws.
+        if (isThumbArtUrl(artUri)) return
+        if ((artUri.startsWith("file://") || artUri.startsWith("/")) &&
+            ArtworkDimensions.longSideOfFile(File(artUri.removePrefix("file://"))) == null
+        ) {
+            return
+        }
         synchronized(lock) {
             val bucket = open ?: runCatching { bucketFor(YearMonth.now()) }.getOrNull() ?: return
             var changed = false
@@ -945,7 +1062,7 @@ object ListeningStats {
             val mergedTracks = mergeSameRecordings(tracks.values.toList())
             if (::appContext.isInitialized) {
                 resolveTopSongsArt(appContext, mergedTracks)
-                resolveTopAlbumsArt(appContext, albums.values)
+                resolveTopAlbumsArt(appContext, albums.values, mergedTracks)
             }
             // For weekly mode, compute per-entity totals from day-level sub-buckets.
             val weekRange = if (period.needsDayFilter()) period.range(today) else null
@@ -1422,23 +1539,45 @@ data class ReplaySummary(
 
 /**
  * How good a stored artwork reference is, for choosing between two.
- * Folder-grouped albumart and cache paths are worthless; a concrete
- * on-device image file (sidecar / extracted / online-art) is best because
- * it draws offline; a remote thumbnail next; a `local_art://` extraction
- * attempt (which may find nothing) last.
+ * Folder-grouped albumart, cache paths, stale/undecodable files and the
+ * 128px thumbnail cache are worthless or small; a concrete measured
+ * on-device image file (sidecar / extracted full / online-art) is best
+ * because it draws offline; a remote thumbnail next; a `local_art://`
+ * extraction attempt (which may find nothing) last.
  */
 internal fun artworkRank(art: String?): Int = when {
     art.isNullOrBlank() || isAlbumArtUri(art) -> 0
     art.contains("/cache/") || art.contains("cacheDir") -> 0
-    art.startsWith("file://") || art.startsWith("/") -> 4
+    isThumbArtUrl(art) -> 1
+    art.startsWith("file://") || art.startsWith("/") ->
+        if (ArtworkDimensions.longSideOfFile(File(art.removePrefix("file://"))) != null) 4 else 0
     art.startsWith("https://") || art.startsWith("http://") -> 3
     art.startsWith("local_art://") -> 2
     else -> 1
 }
 
-/** The better of two artwork references; ties keep [current]. */
-internal fun betterArtwork(current: String?, candidate: String?): String? =
-    if (artworkRank(candidate) > artworkRank(current)) candidate else current
+/**
+ * The better of two artwork references; ties keep [current]. Measured
+ * size breaks same-rank ties, and a small cover never replaces a good
+ * one — merging history must not trade a sleeve for a thumbnail.
+ */
+internal fun betterArtwork(current: String?, candidate: String?): String? {
+    val candidateRank = artworkRank(candidate)
+    val currentRank = artworkRank(current)
+    if (candidateRank != currentRank) {
+        return if (candidateRank > currentRank) candidate else current
+    }
+    if (candidateRank == 4) {
+        val candidateSide = candidate?.let {
+            ArtworkDimensions.longSideOfFile(File(it.removePrefix("file://")))
+        } ?: 0
+        val currentSide = current?.let {
+            ArtworkDimensions.longSideOfFile(File(it.removePrefix("file://")))
+        } ?: 0
+        if (candidateSide > currentSide) return candidate
+    }
+    return current
+}
 
 /**
  * Identity of a recording across the ids it can be heard under: normalized

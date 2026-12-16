@@ -256,6 +256,11 @@ import com.music.bitchord.playback.rememberMediaController
 import com.music.bitchord.playback.rememberPlayerState
 import com.music.bitchord.playback.setQueueDragActive
 import com.music.bitchord.ui.MainViewModel
+import com.music.bitchord.ui.FallbackSpec
+import com.music.bitchord.ui.artistHintFromSubtitle
+import com.music.bitchord.ui.isEntityFallbackPageId
+import com.music.bitchord.ui.shelfItemTypeHint
+import com.music.bitchord.ui.songArtistCredits
 import com.music.bitchord.ui.SearchSource
 import com.music.bitchord.ui.components.BottomFadeScrim
 import com.music.bitchord.ui.components.FloatingBarsTapGuard
@@ -1003,6 +1008,14 @@ private fun BitChordApp(
             if (viewModel.home.value !is UiState.Success) {
                 viewModel.loadHome()
             }
+        }
+    }
+    // Covers that failed while offline are not dead, just unreachable:
+    // forget the failures when connectivity returns so rows retry them
+    // (and advance past the ones that genuinely 404).
+    LaunchedEffect(internetAvailable) {
+        if (internetAvailable) {
+            com.music.bitchord.ui.components.FailedArtworkCache.clear()
         }
     }
     LaunchedEffect(offlineModeEnabled) {
@@ -1759,6 +1772,45 @@ private fun BitChordApp(
      * destroy the queue already playing. Once ready, the whole old queue is
      * replaced in one Media3 operation.
      */
+    /**
+     * Most Played is the same history Replay reads, so it plays through
+     * the same resolver: each entry is matched against the device as it
+     * is now (deleted downloads stream or fall back to a copy, offline
+     * entries with no copy drop out) and carries its cross-resolved
+     * cover, instead of queueing the raw history rows with their dead
+     * files and stale thumbnails. Order is preserved.
+     */
+    val playMostPlayed: (List<Song>, Int, Boolean) -> Unit = { songs, index, shuffle ->
+        val request = ++playRequestGeneration
+        scope.launch {
+            val resolved = ReplayPlaybackResolver.resolveQueue(context, songs, index)
+            if (request != playRequestGeneration) return@launch
+            if (resolved == null) {
+                Toast.makeText(
+                    context,
+                    if (AppSettings.isOffline) {
+                        R.string.replay_unavailable_offline
+                    } else {
+                        R.string.couldnt_load_tracks
+                    },
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } else {
+                if (shuffle) {
+                    QueueShuffle.enableForNextQueue()
+                } else {
+                    AppSettings.setShuffleEnabled(false)
+                    QueueShuffle.setEnabled(false)
+                }
+                playFrom(
+                    resolved.first,
+                    resolved.second,
+                    QueueSource("Most Played", PlaybackSourceType.BROWSE),
+                )
+            }
+        }
+    }
+
     val startRadio: (Song) -> Unit = { song ->
         val originalController = controller
         if (originalController != null && !refusedByHost()) {
@@ -1898,62 +1950,50 @@ private fun BitChordApp(
     }
 
     /**
-     * Opens an artist or release page given its browse id — or, failing that,
-     * its name.
-     *
-     * Replay's charts are the reason this exists. An artist there is counted by
-     * *name*, because a name is the only thing every track carries: a browse id
-     * rides along only when the row that queued the track happened to have one,
-     * which for a home-feed card or an AutoPlay suggestion it does not. So half
-     * the rows on a chart would have nothing to open, and a row that does
-     * nothing when tapped is worse than a row that isn't tappable — it reads as
-     * the app having failed rather than as the app not offering.
-     *
-     * Searching for the name is what the user would do next anyway, and it is
-     * what the app already does to find a video's catalogue release (see
-     * [YtMusicRepository.resolveAudio]). A search that finds nothing says so,
-     * which is at least an answer.
+     * Replay's chart taps, shared by both places Replay is mounted. A chart
+     * row is counted by *name* — a browse id rides along only when the row
+     * that queued the track happened to have one — so both handlers open
+     * by name through the ViewModel's resolver, which pushes the page
+     * immediately and never answers with a toast or a similar-but-wrong
+     * entity. See [MainViewModel.openEntity].
      */
-    fun openByName(
-        browseId: String?,
-        name: String,
-        subtitle: String?,
-        type: BrowseType,
-        artwork: String? = null,
-    ) {
-        if (browseId != null) {
-            val credit = subtitle ?: context.getString(
-                if (type == BrowseType.ARTIST) R.string.artist else R.string.album,
+    val openReplayArtist: (String?, String) -> Unit = { id, name ->
+        settingsSubScreen = null
+        showReplay = false
+        viewModel.openArtist(name = name, browseId = id)
+    }
+    val openReplayAlbum: (String?, String, String?, String?) -> Unit = { id, title, artist, art ->
+        settingsSubScreen = null
+        showReplay = false
+        viewModel.openAlbum(title = title, browseId = id, artist = artist, thumbnailUrl = art)
+    }
+
+    /**
+     * Opens a shelf card as the entity it names. The card's stated type
+     * wins, then its browse id's prefix, then its subtitle's type word;
+     * with a type, a missing or dead id still opens a page that resolves
+     * by name. A card with neither id nor type names nothing openable —
+     * song cards are played by their callers before this is reached.
+     */
+    fun openShelfEntity(item: ShelfItem) {
+        val id = item.browseId?.takeIf { it.isNotBlank() }
+        val type = item.type
+            ?: id?.let { viewModel.browseTypeOf(it) }?.takeIf { it != BrowseType.OTHER }
+            ?: shelfItemTypeHint(item.subtitle)
+        when {
+            type != null && type != BrowseType.OTHER -> viewModel.openEntity(
+                type = type,
+                browseId = id,
+                title = item.title,
+                subtitle = item.subtitle,
+                thumbnailUrl = item.thumbnailUrl,
             )
-            viewModel.openDetail(browseId, name, credit, artwork, type)
-            return
-        }
-        scope.launch {
-            val filter = if (type == BrowseType.ARTIST) {
-                SearchFilter.ARTISTS
-            } else {
-                SearchFilter.ALBUMS
-            }
-            val query = listOfNotNull(name, subtitle).joinToString(" ")
-            val hit = YtMusicRepository.search(query, filter).getOrNull()
-                ?.filterIsInstance<SearchResult.Browse>()
-                ?.firstOrNull()
-                ?.item
-            if (hit == null) {
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.couldnt_find, name),
-                    Toast.LENGTH_SHORT,
-                ).show()
-            } else {
-                viewModel.openDetail(
-                    hit.browseId,
-                    hit.title,
-                    hit.subtitle,
-                    hit.thumbnailUrl ?: artwork,
-                    hit.type,
-                )
-            }
+            id != null -> viewModel.openDetail(
+                browseId = id,
+                title = item.title,
+                subtitle = item.subtitle,
+                thumbnailUrl = item.thumbnailUrl,
+            )
         }
     }
 
@@ -2099,22 +2139,27 @@ private fun BitChordApp(
     /**
      * Holding an album or playlist card, wherever one is drawn.
      *
-     * Artists are left out. An artist page is a selection of their work rather
-     * than a running order, and "add Radiohead to the queue" has no answer that
-     * isn't a guess — so holding an artist card does nothing, as it did before.
+     * Artists included: holding one offers Open (by name when unlinked) and
+     * queueing their tracks, resolved the same way their page is.
      */
     val onBrowseLongPress: (ShelfItem) -> Unit = { item ->
-        val id = item.browseId
-        val type = id?.let { viewModel.browseTypeOf(it) }
-        if (id != null && type != BrowseType.ARTIST) {
+        val id = item.browseId?.takeIf { it.isNotBlank() }
+        val type = item.type
+            ?: id?.let { viewModel.browseTypeOf(it) }?.takeIf { it != BrowseType.OTHER }
+            ?: shelfItemTypeHint(item.subtitle)
+            ?: BrowseType.OTHER
+        // Artists included: the menu's Open row resolves by name, and its
+        // queue rows collect the artist's tracks the same way. A card with
+        // no id and no type names nothing the menu could act on.
+        if (item.title.isNotBlank() && (id != null || type != BrowseType.OTHER)) {
             openBrowseMenu(
                 BrowseTarget(
                     browseId = id,
                     title = item.title,
                     subtitle = item.subtitle,
                     thumbnailUrl = item.thumbnailUrl,
-                    type = type ?: BrowseType.OTHER,
-                    downloadId = downloadIdFor(id),
+                    type = type,
+                    downloadId = id?.let { downloadIdFor(it) },
                 ),
             )
         }
@@ -2186,11 +2231,24 @@ private fun BitChordApp(
                 },
             )
         }
+        val spec = target.takeIf { it.type != BrowseType.OTHER && it.title.isNotBlank() }
+            ?.let {
+                FallbackSpec(
+                    type = it.type,
+                    name = it.title,
+                    artistHint = artistHintFromSubtitle(it.subtitle, it.type),
+                    seedSongs = it.songs,
+                )
+            }
         when {
             target.songs.isNotEmpty() -> stamp(target.songs)
-            target.browseId == null ->
+            target.browseId == null && spec == null ->
                 Toast.makeText(context, context.getString(R.string.no_tracks_here), Toast.LENGTH_SHORT).show()
-            else -> viewModel.collectSongs(target.browseId, target.thumbnailUrl) { result ->
+            else -> viewModel.collectSongs(
+                target.browseId ?: spec!!.syntheticPageId,
+                target.thumbnailUrl,
+                spec,
+            ) { result ->
                 result.fold(
                     onSuccess = stamp,
                     onFailure = {
@@ -2517,27 +2575,22 @@ private fun BitChordApp(
     // Shared by the Library tab itself and by a shelf's "Show all" page, so a
     // card opens the same way from either.
     val onLibraryItemClick: (ShelfItem) -> Unit = { item ->
-        item.browseId?.let { id ->
-            if (id == SPOTIFY_BROWSE_ID) {
-                showSpotify = true
-                return@let
-            }
+        val id = item.browseId?.takeIf { it.isNotBlank() }
+        if (id == SPOTIFY_BROWSE_ID) {
+            showSpotify = true
+        } else {
             if ((id == "local:all" || id == "local:downloads") && !LocalMediaRepository.hasStoragePermission(context) && !LocalMediaRepository.hasCustomFolders()) {
                 mediaPermissionLauncher.launch(mediaPermission)
             }
-            // Left set rather than cleared: a card opened from a shelf's
-            // "Show all" page stacks a detail page over it exactly as one
-            // opened from the Library tab stacks over that, so back from the
-            // release lands on the grid rather than skipping past it. Every
-            // place that reads `libraryShowAll` alongside `detail` favours
-            // `detail` while both are set — see the AnimatedContent below.
-            viewModel.openDetail(
-                browseId = id,
-                title = item.title,
-                subtitle = item.subtitle,
-                thumbnailUrl = item.thumbnailUrl,
-            )
+            openShelfEntity(item)
         }
+        // Left set rather than cleared: a card opened from a shelf's
+        // "Show all" page stacks a detail page over it exactly as one
+        // opened from the Library tab stacks over that, so back from the
+        // release lands on the grid rather than skipping past it. Every
+        // place that reads `libraryShowAll` alongside `detail` favours
+        // `detail` while both are set — see the AnimatedContent below.
+        // A card with no browse id opens by name instead of doing nothing.
     }
     // Takes a list so a single tap on an album/playlist header can queue the
     // whole thing — the permission dance only needs to happen once for the
@@ -2962,58 +3015,30 @@ private fun BitChordApp(
             },
             sleepTimerActive = sleepTimerActive,
             onOpenAlbum = { id ->
-                dismissPlayer()
-                showReplay = false
-                settingsSubScreen = null
-                viewModel.openDetail(
-                    id,
-                    song.albumName ?: song.title,
-                    song.artist,
-                    song.thumbnailUrl,
-                    BrowseType.ALBUM,
+                // The page is pushed first (by id, or by album name when
+                // unlinked); only then does the player come down, so the
+                // tap never lands on a dismissed player and nothing else.
+                viewModel.openAlbum(
+                    title = song.albumName ?: song.title,
+                    browseId = id,
+                    artist = song.artist,
+                    thumbnailUrl = song.thumbnailUrl,
+                    seedSongs = listOf(song),
                 )
-            },
-            // A credit with a channel id opens that channel straight away.
-            // YouTube does not give one to every credited artist - on a two-artist
-            // track it linked only the first, and neither the byline nor the
-            // album header had the second - so the rest go by name, through a
-            // lookup that opens a page only when the answer is that name
-            // exactly. Otherwise nothing opens, which beats opening a stranger.
-            //
-            // No artwork: this track's cover isn't the artist's
-            // picture, and the page fills its own in once loaded.
-            onOpenArtist = { id, name ->
                 dismissPlayer()
                 showReplay = false
                 settingsSubScreen = null
-                if (id != null) {
-                    viewModel.openDetail(
-                        id,
-                        name,
-                        context.getString(R.string.artist),
-                        null,
-                        BrowseType.ARTIST,
-                    )
-                } else {
-                    scope.launch {
-                        val found = YtMusicRepository.findArtistPageId(name).getOrNull()
-                        if (found != null) {
-                            viewModel.openDetail(
-                                found,
-                                name,
-                                context.getString(R.string.artist),
-                                null,
-                                BrowseType.ARTIST,
-                            )
-                        } else {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.couldnt_find, name),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }
-                }
+            },
+            // A credit opens its artist by channel id when it has one and
+            // by exact name when it doesn't; either way the page is pushed
+            // before the player dismisses, and a name that resolves to
+            // nothing says so on its own page — never a toast over a
+            // player that already went away.
+            onOpenArtist = { id, name ->
+                viewModel.openArtist(name = name, browseId = id, seedSongs = listOf(song))
+                dismissPlayer()
+                showReplay = false
+                settingsSubScreen = null
             },
             onOpenPlaybackSource = openSource@{
                 val sourceType = displayedSong.playbackSourceType ?: PlaybackSourceType.QUEUE
@@ -3041,9 +3066,15 @@ private fun BitChordApp(
 
                 when (sourceType) {
                     PlaybackSourceType.BROWSE -> {
-                        val id = sourceId ?: return@openSource
                         viewModel.closeMoodGenre()
-                        viewModel.openDetail(id, sourceTitle)
+                        val id = sourceId?.takeIf { it.isNotBlank() }
+                        val type = id?.let { viewModel.browseTypeOf(it) }
+                            ?.takeIf { it != BrowseType.OTHER }
+                        if (type != null) {
+                            viewModel.openEntity(type, id, sourceTitle)
+                        } else if (id != null) {
+                            viewModel.openDetail(id, sourceTitle)
+                        }
                     }
                     PlaybackSourceType.HOME -> {
                         viewModel.closeMoodGenre()
@@ -3350,14 +3381,8 @@ private fun BitChordApp(
                             // rather than queueing the chart it was on — the
                             // same reading [playRadio] makes of a search hit.
                             onPlaySong = playReplaySong,
-                            onOpenArtist = { id, name ->
-                                showReplay = false
-                                openByName(id, name, null, BrowseType.ARTIST)
-                            },
-                            onOpenAlbum = { id, title, artist, art ->
-                                showReplay = false
-                                openByName(id, title, artist, BrowseType.ALBUM, art)
-                            },
+                            onOpenArtist = openReplayArtist,
+                            onOpenAlbum = openReplayAlbum,
                             onShare = {
                                 replaySharePage = null
                                 showReplayShare = true
@@ -3625,15 +3650,19 @@ private fun BitChordApp(
                                     playDetailSongs(songs, songs.indices.random())
                                 }
                             },
+                            // A section card opens as what it is — album,
+                            // playlist or artist by its own type/id/subtitle,
+                            // by name when it carries no id — never forced
+                            // to ALBUM and never a silent no-op.
                             onSectionItemClick = { item ->
-                                item.browseId?.let { id ->
-                                    viewModel.openDetail(
-                                        browseId = id,
-                                        title = item.title,
-                                        subtitle = item.subtitle,
-                                        thumbnailUrl = item.thumbnailUrl,
-                                        type = BrowseType.ALBUM,
+                                val sectionSong = shelfSong(item)
+                                if (sectionSong != null) {
+                                    playRadio(
+                                        sectionSong,
+                                        QueueSource(page.title, PlaybackSourceType.BROWSE, page.browseId),
                                     )
+                                } else {
+                                    openShelfEntity(item)
                                 }
                             },
                             onSectionItemLongPress = onBrowseLongPress,
@@ -3642,7 +3671,7 @@ private fun BitChordApp(
                             searching = detailSearching && page.browseId == detail?.browseId,
                             onSearchingChange = { detailSearching = it },
                             onArtistClick = { id, name ->
-                                viewModel.openDetail(id, name, "Artist", null, BrowseType.ARTIST)
+                                viewModel.openArtist(name = name, browseId = id)
                             },
                             onAddSuggested = { song -> viewModel.addSuggestedSong(page.browseId, song) },
                             // Saving is an account action, so it isn't offered to a
@@ -3657,6 +3686,7 @@ private fun BitChordApp(
                                 page.type == BrowseType.PLAYLIST &&
                                 signedIn &&
                                 page.library == null &&
+                                !isEntityFallbackPageId(page.browseId) &&
                                 !page.browseId.startsWith("spotify:") &&
                                 !page.browseId.startsWith("local:")
                             ) {
@@ -3668,6 +3698,7 @@ private fun BitChordApp(
                             onToggleExternalLike = if (
                                 page.type == BrowseType.PLAYLIST &&
                                 !(signedIn && viewModel.playlistOwned.collectAsStateWithLifecycle().value[page.browseId] == true) &&
+                                !isEntityFallbackPageId(page.browseId) &&
                                 !page.browseId.startsWith("local:") &&
                                 !page.browseId.startsWith("spotify:")
                             ) {
@@ -3679,6 +3710,7 @@ private fun BitChordApp(
                             onToggleExternalSave = if (
                                 page.type == BrowseType.PLAYLIST &&
                                 !(signedIn && viewModel.playlistOwned.collectAsStateWithLifecycle().value[page.browseId] == true) &&
+                                !isEntityFallbackPageId(page.browseId) &&
                                 !page.browseId.startsWith("local:") &&
                                 !page.browseId.startsWith("spotify:")
                             ) {
@@ -3880,16 +3912,11 @@ private fun BitChordApp(
                                                 song,
                                                 QueueSource(shelfTitle, PlaybackSourceType.HOME),
                                             )
-                                            browseId != null -> viewModel.openDetail(
-                                                browseId = browseId,
-                                                title = item.title,
-                                                subtitle = item.subtitle,
-                                                thumbnailUrl = item.thumbnailUrl,
-                                            )
-                                            else -> {
-                                                onTabSelected(TAB_SEARCH)
-                                                viewModel.searchFor("${item.title} ${item.subtitle.substringBefore(" • ")}")
-                                            }
+                                            // With or without a browse id, the
+                                            // card opens its own page (by name
+                                            // when unlinked) — never dumped
+                                            // into Search.
+                                            else -> openShelfEntity(item)
                                         }
                                     },
                                     onItemLongPress = onShelfLongPress,
@@ -3964,14 +3991,7 @@ private fun BitChordApp(
                                                 category.browseId,
                                             ),
                                         )
-                                    } ?: item.browseId?.let { browseId ->
-                                        viewModel.openDetail(
-                                            browseId = browseId,
-                                            title = item.title,
-                                            subtitle = item.subtitle,
-                                            thumbnailUrl = item.thumbnailUrl,
-                                        )
-                                    }
+                                    } ?: openShelfEntity(item)
                                 },
                                 onRetry = { viewModel.openMoodGenre(category) },
                                 contentPadding = listPadding,
@@ -4075,29 +4095,28 @@ private fun BitChordApp(
                                         else -> EntityType.TRACK
                                     },
                                 ))
-                                viewModel.openDetail(
+                                viewModel.openEntity(
+                                    type = item.type,
                                     browseId = item.browseId,
                                     title = item.title,
                                     subtitle = item.subtitle,
                                     thumbnailUrl = item.thumbnailUrl,
-                                    type = item.type,
                                 )
                             },
                             onBrowseLongPress = { item ->
                                 // A search row does say what it is, so its own type is
                                 // better than what the browse id can be read to mean.
-                                if (item.type != BrowseType.ARTIST) {
-                                    openBrowseMenu(
-                                        BrowseTarget(
-                                            browseId = item.browseId,
-                                            title = item.title,
-                                            subtitle = item.subtitle,
-                                            thumbnailUrl = item.thumbnailUrl,
-                                            type = item.type,
-                                            downloadId = downloadIdFor(item.browseId),
-                                        ),
-                                    )
-                                }
+                                // Artists included, as on every other shelf.
+                                openBrowseMenu(
+                                    BrowseTarget(
+                                        browseId = item.browseId,
+                                        title = item.title,
+                                        subtitle = item.subtitle,
+                                        thumbnailUrl = item.thumbnailUrl,
+                                        type = item.type,
+                                        downloadId = downloadIdFor(item.browseId),
+                                    ),
+                                )
                             },
                             history = searchHistory,
                             suggestions = searchSuggestions,
@@ -4112,6 +4131,15 @@ private fun BitChordApp(
                                 // must not update its timestamp and push it to the top.
                                 when (entity.entityType) {
                                     EntityType.TRACK -> {
+                                        if (entity.id.isBlank()) {
+                                            // No video id stored: search the
+                                            // title instead of playing nothing.
+                                            viewModel.searchFor(
+                                                listOf(entity.title, entity.subtitle)
+                                                    .filter { it.isNotBlank() }
+                                                    .joinToString(" "),
+                                            )
+                                        } else {
                                         // Play the track by its video id
                                         val song = com.music.bitchord.data.model.Song(
                                             videoId = entity.id,
@@ -4134,10 +4162,18 @@ private fun BitChordApp(
                                                 QueueSource(entity.title, PlaybackSourceType.SEARCH),
                                             )
                                         }
+                                        }
                                     }
                                     EntityType.ALBUM, EntityType.ARTIST, EntityType.PLAYLIST -> {
-                                        viewModel.openDetail(
-                                            browseId = entity.id,
+                                        // A blank stored id opens by title
+                                        // and stated type, not a dead page.
+                                        viewModel.openEntity(
+                                            type = when (entity.entityType) {
+                                                EntityType.ALBUM -> BrowseType.ALBUM
+                                                EntityType.ARTIST -> BrowseType.ARTIST
+                                                else -> BrowseType.PLAYLIST
+                                            },
+                                            browseId = entity.id.takeIf { it.isNotBlank() },
                                             title = entity.title,
                                             subtitle = entity.subtitle,
                                             thumbnailUrl = entity.artworkUrl,
@@ -4282,23 +4318,22 @@ private fun BitChordApp(
                             },
                             onOfflineSongMenu = openSongMenu,
                             mostPlayed = mostPlayedTracks,
+                            onMostPlayedSongMenu = openSongMenu,
+                            onMostPlayedArtistClick = { song ->
+                                songArtistCredits(song).firstOrNull()?.let { credit ->
+                                    viewModel.openArtist(
+                                        name = credit.name,
+                                        browseId = credit.browseId,
+                                        seedSongs = listOf(song),
+                                    )
+                                }
+                            },
                             onPlayMostPlayed = { songs, index ->
-                                AppSettings.setShuffleEnabled(false)
-                                QueueShuffle.setEnabled(false)
-                                playFrom(
-                                    songs,
-                                    index,
-                                    QueueSource("Most Played", PlaybackSourceType.BROWSE),
-                                )
+                                playMostPlayed(songs, index, false)
                             },
                             onShuffleMostPlayed = { songs ->
                                 if (songs.isNotEmpty()) {
-                                    QueueShuffle.enableForNextQueue()
-                                    playFrom(
-                                        songs,
-                                        songs.indices.random(),
-                                        QueueSource("Most Played", PlaybackSourceType.BROWSE),
-                                    )
+                                    playMostPlayed(songs, songs.indices.random(), true)
                                 }
                             },
                         )
@@ -4409,16 +4444,8 @@ private fun BitChordApp(
                                     onPeriodChange = setReplayPeriod,
                                     onOpenStory = { replayStory = it },
                                     onPlaySong = playReplaySong,
-                                    onOpenArtist = { id, name ->
-                                        settingsSubScreen = null
-                                        showReplay = false
-                                        openByName(id, name, null, BrowseType.ARTIST)
-                                    },
-                                    onOpenAlbum = { id, title, artist, art ->
-                                        settingsSubScreen = null
-                                        showReplay = false
-                                        openByName(id, title, artist, BrowseType.ALBUM, art)
-                                    },
+                                    onOpenArtist = openReplayArtist,
+                                    onOpenAlbum = openReplayAlbum,
                                     onShare = {
                                         replaySharePage = null
                                         showReplayShare = true
@@ -5178,14 +5205,22 @@ private fun BitChordApp(
                 songActions = null
             }
             // Navigating has to take the player down with the sheet, or the
-            // page it opens lands behind a still-covering player.
-            // The track's cover stands in for an album's, but never for an
-            // artist's picture — that page loads its own.
-            val openPage: (String, String, String, BrowseType) -> Unit = { id, title, sub, type ->
+            // page it opens lands behind a still-covering player — but the
+            // page is pushed first, by id or by name, so the tap always
+            // lands somewhere. The track's cover stands in for an album's,
+            // but never for an artist's picture — that page loads its own.
+            val openPage: (String?, String, String?, BrowseType) -> Unit = { id, title, sub, type ->
+                val art = song.thumbnailUrl.takeUnless { type == BrowseType.ARTIST }
+                viewModel.openEntity(
+                    type = type,
+                    browseId = id,
+                    title = title,
+                    subtitle = sub,
+                    thumbnailUrl = art,
+                    seedSongs = listOf(song),
+                )
                 songActions = null
                 dismissPlayer()
-                val art = song.thumbnailUrl.takeUnless { type == BrowseType.ARTIST }
-                viewModel.openDetail(id, title, sub, art, type)
             }
             // The library toggle needs tokens only YouTube can mint, and the
             // rating it comes back with is more authoritative than anything
@@ -5249,16 +5284,16 @@ private fun BitChordApp(
                         viewModel.removeFromPlaylist(it.browseId, song)
                     }
                 },
-                onOpenAlbum = { id ->
+                onOpenAlbum = { id, albumName ->
                     openPage(
                         id,
-                        song.albumName ?: song.title,
+                        albumName.ifBlank { song.albumName ?: song.title },
                         song.artist,
                         BrowseType.ALBUM,
                     )
                 },
-                onOpenArtist = { id ->
-                    openPage(id, song.artist, context.getString(R.string.artist), BrowseType.ARTIST)
+                onOpenArtist = { id, name ->
+                    openPage(id, name, context.getString(R.string.artist), BrowseType.ARTIST)
                 },
                 // Only the player's copy of a track is ever missing these
                 // and backfilling — a row opened from a list already has
@@ -5430,9 +5465,15 @@ private fun BitChordApp(
             onDismiss = { songActions = null },
             // Tapping the lifted track opens its album, as Apple Music's does.
             onPreviewClick = { song ->
-                song.albumId?.let { id ->
+                if (!song.albumId.isNullOrBlank() || !song.albumName.isNullOrBlank()) {
                     songActions = null
-                    viewModel.openDetail(id, song.albumName ?: song.title, song.artist, song.thumbnailUrl, BrowseType.ALBUM)
+                    viewModel.openAlbum(
+                        title = song.albumName ?: song.title,
+                        browseId = song.albumId,
+                        artist = song.artist,
+                        thumbnailUrl = song.thumbnailUrl,
+                        seedSongs = listOf(song),
+                    )
                 }
             },
         ) { song ->
@@ -5656,9 +5697,16 @@ private fun BitChordApp(
             val playlist = target.browseId
                 ?.takeIf { signedIn && ownedPlaylists[it] == true }
                 ?.let { id -> playlists.firstOrNull { it.browseId == id } }
-            val remote = target.browseId?.startsWith("local:") == false
+            // A synthetic fallback id is not a real page: no share link, no
+            // pin/like/save against it. Queue and download still resolve
+            // it by name through collectSongs.
+            val synthetic = isEntityFallbackPageId(target.browseId)
+            val remote = target.browseId != null && !synthetic &&
+                target.browseId.startsWith("local:") == false
             val pinnedPlaylists by AppSettings.pinnedPlaylists.collectAsStateWithLifecycle()
-            val pinnableId = target.browseId?.takeIf { target.type == BrowseType.PLAYLIST }
+            val pinnableId = target.browseId?.takeIf {
+                target.type == BrowseType.PLAYLIST && !synthetic
+            }
             val isUserOwnedTarget = target.type == BrowseType.PLAYLIST && (
                 (signedIn && pinnableId != null && ownedPlaylists[pinnableId] == true) ||
                     pinnableId?.startsWith("local:") == true ||
@@ -5704,20 +5752,23 @@ private fun BitChordApp(
                     QueueShuffle.enableForNextQueue()
                     play(songs, songs.indices.random())
                 }.takeIf { target.fromCard },
-                onOpen = target.browseId
-                    ?.takeIf { target.fromCard }
-                    ?.let { id ->
-                        {
-                            browseActions = null
-                            viewModel.openDetail(
-                                browseId = id,
-                                title = target.title,
-                                subtitle = target.subtitle,
-                                thumbnailUrl = target.thumbnailUrl,
-                                type = target.type,
-                            )
-                        }
-                    },
+                onOpen = if (target.fromCard &&
+                    (target.browseId != null || target.type != BrowseType.OTHER)
+                ) {
+                    {
+                        browseActions = null
+                        viewModel.openEntity(
+                            type = target.type,
+                            browseId = target.browseId,
+                            title = target.title,
+                            subtitle = target.subtitle,
+                            thumbnailUrl = target.thumbnailUrl,
+                            seedSongs = target.songs,
+                        )
+                    }
+                } else {
+                    null
+                },
                 // The one place a whole release is asked for, from a card and
                 // from the release's own page alike — its header spends that
                 // spot on the search now. Nothing on this device needs
@@ -5729,7 +5780,7 @@ private fun BitChordApp(
                     startDownload(
                         songs,
                         target.browseId
-                            ?.takeIf { target.type != BrowseType.ARTIST }
+                            ?.takeIf { target.type != BrowseType.ARTIST && !synthetic }
                             ?.let { id ->
                                 DownloadTarget(
                                     id = id,
@@ -5740,7 +5791,10 @@ private fun BitChordApp(
                                 )
                             },
                     )
-                }.takeIf { remote },
+                }.takeIf {
+                    remote || synthetic ||
+                        (target.browseId == null && target.type != BrowseType.OTHER)
+                },
                 // The same link a share off YouTube Music's own overflow
                 // gives — built from the browse id rather than fetched,
                 // since nothing about it depends on the tracks or the
@@ -5832,14 +5886,15 @@ private fun BitChordApp(
             // Tapping the lifted card opens it, as a tap on it in the list
             // would have. Not for a Local Music grouping, which has no page.
             onPreviewClick = { target ->
-                target.browseId?.let { id ->
+                if (target.browseId != null || target.type != BrowseType.OTHER) {
                     browseActions = null
-                    viewModel.openDetail(
-                        browseId = id,
+                    viewModel.openEntity(
+                        type = target.type,
+                        browseId = target.browseId,
                         title = target.title,
                         subtitle = target.subtitle,
                         thumbnailUrl = target.thumbnailUrl,
-                        type = target.type,
+                        seedSongs = target.songs,
                     )
                 }
             },

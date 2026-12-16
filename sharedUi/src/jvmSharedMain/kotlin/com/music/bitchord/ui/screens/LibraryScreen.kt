@@ -20,7 +20,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.statusBarsPadding
 import org.jetbrains.compose.resources.stringResource
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -40,6 +42,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -155,6 +158,10 @@ fun LibraryScreen(
     mostPlayed: List<MostPlayedSong> = emptyList(),
     onPlayMostPlayed: (List<Song>, Int) -> Unit = { _, _ -> },
     onShuffleMostPlayed: (List<Song>) -> Unit = {},
+    /** Holding a Most Played row: the same track menu every other row offers. */
+    onMostPlayedSongMenu: ((Song) -> Unit)? = null,
+    /** Tapping a Most Played row's artist credit opens that artist. */
+    onMostPlayedArtistClick: ((Song) -> Unit)? = null,
     /**
      * Offline: no Replay, no sign-in prompt, no network shelves and no
      * pull-to-refresh (there is nothing to refresh from) — just the device
@@ -191,6 +198,8 @@ fun LibraryScreen(
             onBack = { showingMostPlayed = false },
             onPlay = { index -> onPlayMostPlayed(mostPlayed.map { it.song }, index) },
             onShuffle = { onShuffleMostPlayed(mostPlayed.map { it.song }) },
+            onSongMenu = onMostPlayedSongMenu,
+            onArtistClick = onMostPlayedArtistClick,
         )
         return
     }
@@ -368,16 +377,16 @@ fun LibraryScreen(
                             )
                         }
                     }
-                    shelves.forEach { shelf ->
+                    shelves.forEachIndexed { shelfIndex, shelf ->
                         if (shelf.title == PLAYLISTS) {
-                            item(key = "most_played", contentType = "most_played") {
+                            item(key = "most_played:$shelfIndex", contentType = "most_played") {
                                 MostPlayedLibrarySection(
                                     songs = mostPlayed,
                                     onOpen = { showingMostPlayed = true },
                                 )
                             }
                         }
-                        item(key = "shelf:${shelf.title}", contentType = "shelf") {
+                        item(key = "shelf:$shelfIndex:${shelf.title}", contentType = "shelf") {
                             if (shelf.title == PLAYLISTS) {
                                 val pinnedFirst = shelf.pinnedFirst(pinnedPlaylists)
                                 PlaylistShelf(
@@ -605,12 +614,15 @@ private fun MostPlayedArt(song: Song, modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MostPlayedDetailScreen(
     songs: List<MostPlayedSong>,
     onBack: () -> Unit,
     onPlay: (Int) -> Unit,
     onShuffle: () -> Unit,
+    onSongMenu: ((Song) -> Unit)? = null,
+    onArtistClick: ((Song) -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -687,14 +699,17 @@ private fun MostPlayedDetailScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
-                itemsIndexed(songs, key = { _, entry -> entry.song.videoId }) { index, entry ->
+                itemsIndexed(songs, key = { index, entry -> "$index-${entry.song.videoId}" }) { index, entry ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = PAGE_GUTTER, vertical = 4.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .clickable { onPlay(index) }
+                            .combinedClickable(
+                                onClick = { onPlay(index) },
+                                onLongClick = onSongMenu?.let { menu -> { menu(entry.song) } },
+                            )
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -717,6 +732,13 @@ private fun MostPlayedDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = if (onArtistClick != null && entry.song.artist.isNotBlank()) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onArtistClick(entry.song) }
+                                } else {
+                                    Modifier
+                                },
                             )
                         }
                         Text(
@@ -1117,11 +1139,13 @@ internal fun LibraryGridShelf(
             horizontalArrangement = Arrangement.spacedBy(LIBRARY_GRID_SPACING),
         ) {
             leadingCard?.let { card -> item(key = "leading", contentType = "leading_card") { card() } }
-            items(
+            itemsIndexed(
                 items = visibleItems,
-                key = { it.browseId ?: (it.title + it.subtitle.orEmpty()) },
-                contentType = { "shelf_card" },
-            ) { item ->
+                key = { index, item ->
+                    "$index-" + (item.browseId ?: (item.title + item.subtitle.orEmpty()))
+                },
+                contentType = { _, _ -> "shelf_card" },
+            ) { _, item ->
                 ShelfCard(
                     item = item,
                     onClick = { onItemClick(item) },
@@ -1156,7 +1180,9 @@ fun LibraryGridPage(
     // Pinning wins over the default order, but an explicit sort is a stronger,
     // more deliberate signal than a pin and is left to reorder the whole grid,
     // pinned cards included.
-    val sortedShelf = shelf.pinnedFirst(pinnedPlaylists).sortedForLibrary(librarySort)
+    val sortedShelf = remember(shelf, pinnedPlaylists, librarySort) {
+        shelf.pinnedFirst(pinnedPlaylists).sortedForLibrary(librarySort)
+    }
     val validItems = remember(sortedShelf.items) { sortedShelf.items.filter { SongContentFilter.isAllowed(it) } }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val grid = libraryGrid(maxWidth - PAGE_GUTTER * 2)
@@ -1179,11 +1205,13 @@ fun LibraryGridPage(
                     )
                 }
             }
-            items(
+            gridItemsIndexed(
                 items = validItems,
-                key = { it.browseId ?: (it.title + it.subtitle.orEmpty()) },
-                contentType = { "shelf_card" },
-            ) { item ->
+                key = { index, item ->
+                    "$index-" + (item.browseId ?: (item.title + item.subtitle.orEmpty()))
+                },
+                contentType = { _, _ -> "shelf_card" },
+            ) { _, item ->
                 ShelfCard(
                     item = item,
                     onClick = { onItemClick(item) },

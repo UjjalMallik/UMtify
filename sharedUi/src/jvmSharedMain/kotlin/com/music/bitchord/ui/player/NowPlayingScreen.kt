@@ -804,7 +804,7 @@ fun NowPlayingScreen(
     onOpenSleepTimer: () -> Unit,
     /** A sleep timer is armed, so its key reads as an active mode. */
     sleepTimerActive: Boolean = false,
-    onOpenAlbum: (String) -> Unit,
+    onOpenAlbum: (browseId: String?) -> Unit,
     /**
      * Opens an artist's page. [browseId] is null for anyone but the lead credit:
      * a track carries a channel id for its main artist and nothing for the rest,
@@ -2032,6 +2032,11 @@ fun NowPlayingScreen(
                             artRequest = art.request,
                             artLoaded = art.loaded,
                             onArtState = art::onState,
+                            artUrl = art.url,
+                            localUri = song.localUri ?: song.localPath,
+                            title = song.title,
+                            artist = song.artist,
+                            onArtLoaded = { art.markLoaded() },
                             canvas = canvas,
                             canvasRendered = canvasRendered,
                             isPlaying = isPlaying,
@@ -2320,12 +2325,49 @@ fun NowPlayingScreen(
                             repeatMode = repeatMode,
                             likeStatus = likeStatus,
                             artwork = { artMod ->
-                                AsyncImage(
-                                    model = art.request,
-                                    contentDescription = song.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = artMod,
-                                )
+                                // Custom styles draw the same cover the
+                                // default sleeve does: local art through
+                                // the local extractor (Coil cannot decode
+                                // local_art://), remote through Coil with
+                                // state fed back so failures step down a
+                                // rendition instead of blanking.
+                                val customLocalUri = song.localUri ?: song.localPath
+                                val customIsRemote = art.url?.startsWith("http://") == true ||
+                                    art.url?.startsWith("https://") == true
+                                if (!customIsRemote &&
+                                    (com.music.bitchord.ui.components.isLocalArtUrl(art.url) ||
+                                        !customLocalUri.isNullOrBlank())
+                                ) {
+                                    com.music.bitchord.ui.components.LocalArtworkImage(
+                                        url = art.url ?: customLocalUri.orEmpty(),
+                                        localUri = customLocalUri,
+                                        title = song.title,
+                                        artist = song.artist,
+                                        contentDescription = song.title,
+                                        contentScale = ContentScale.Crop,
+                                        maxSizePx = 2048,
+                                        onLoadingStateChanged = { _, success ->
+                                            if (success) art.markLoaded()
+                                        },
+                                        fallback = {
+                                            DefaultCoverTile(
+                                                modifier = artMod,
+                                                contentScale = ContentScale.Crop,
+                                                title = song.title,
+                                            )
+                                        },
+                                        modifier = artMod,
+                                    )
+                                } else {
+                                    AsyncImage(
+                                        model = art.request,
+                                        contentDescription = song.title,
+                                        contentScale = ContentScale.Crop,
+                                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                                        onState = art::onState,
+                                        modifier = artMod,
+                                    )
+                                }
                             },
                             qualityPill = {
                                 PlaybackQualityLabel(
@@ -3610,7 +3652,7 @@ fun NowPlayingScreen(
                                         artist = song?.artist,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
-                                        maxSizePx = 1440,
+                                        maxSizePx = 2048,
                                         onLoadingStateChanged = { _, success ->
                                             if (success) art.markLoaded()
                                         },
@@ -3648,6 +3690,7 @@ fun NowPlayingScreen(
                                         model = art.request,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
+                                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
                                         onState = art::onState,
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -3914,7 +3957,7 @@ fun NowPlayingScreen(
                                             onOverflowChange = { titleOverflowing = it },
                                             // Only the tracks YouTube hands us a browse id for
                                             // lead anywhere; the rest stay plain text.
-                                            modifier = Modifier.opensPage(song.albumId, onOpenAlbum),
+                                            modifier = Modifier.opensAlbum(song, onOpenAlbum),
                                         )
                                         ArtistCreditsMarquee(
                                             text = resolvedArtistDisplay,

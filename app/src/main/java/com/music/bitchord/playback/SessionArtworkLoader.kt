@@ -71,6 +71,42 @@ internal fun decodeLocalBitmap(pathOrUri: String, maxDim: Int = NOTIFICATION_ART
     }.getOrNull()
 }
 
+/** Encoded-art ceiling for content/session bytes read into memory. */
+private const val MAX_ART_BYTES = 8 * 1024 * 1024
+
+/** Reads at most [MAX_ART_BYTES]; null when the stream is larger. */
+internal fun readBoundedArtBytes(stream: java.io.InputStream): ByteArray? {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(32 * 1024)
+    while (true) {
+        val read = stream.read(buffer)
+        if (read < 0) break
+        out.write(buffer, 0, read)
+        if (out.size() > MAX_ART_BYTES) return null
+    }
+    return out.toByteArray().takeIf { it.isNotEmpty() }
+}
+
+/** Bounds-sampled decode of encoded art toward [maxDim]'s long side. */
+internal fun decodeSampledArtBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
+    if (bytes.isEmpty() || bytes.size > MAX_ART_BYTES) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sampleSize = 1
+    val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+    while (maxSide / (sampleSize * 2) >= maxDim) {
+        sampleSize *= 2
+    }
+    return BitmapFactory.decodeByteArray(
+        bytes, 0, bytes.size,
+        BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        },
+    )
+}
+
 /**
  * Loads downsampled JPEG bytes for a local file to attach directly as
  * [androidx.media3.common.MediaMetadata.artworkData] for lock screen & notifications.
@@ -117,7 +153,7 @@ internal class SessionArtworkLoader(
 
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> =
         scope.future(Dispatchers.IO) {
-            BitmapFactory.decodeByteArray(data, /* offset= */ 0, /* size= */ data.size)
+            decodeSampledArtBytes(data, NOTIFICATION_ART_PX)
                 ?: throw IOException("Artwork attached to the session is not a decodable image.")
         }
 
@@ -135,19 +171,9 @@ internal class SessionArtworkLoader(
         } else if (uri.scheme == "content") {
             val contentBitmap = runCatching {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val bytes = stream.readBytes()
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
-                    var sampleSize = 1
-                    while (maxSide / (sampleSize * 2) >= NOTIFICATION_ART_PX) {
-                        sampleSize *= 2
+                    readBoundedArtBytes(stream)?.let {
+                        decodeSampledArtBytes(it, NOTIFICATION_ART_PX)
                     }
-                    val opts = BitmapFactory.Options().apply {
-                        inSampleSize = sampleSize
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                    }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                 }
             }.getOrNull()
             if (contentBitmap != null) return@future contentBitmap
@@ -209,8 +235,8 @@ internal suspend fun sessionArtworkBytes(context: Context, uri: Uri): ByteArray?
         } else if (uri.scheme == "content") {
             val contentBytes = runCatching {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val bytes = stream.readBytes()
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
+                    val bytes = readBoundedArtBytes(stream) ?: return@use null
+                    val bitmap = decodeSampledArtBytes(bytes, SESSION_ART_PX) ?: return@use null
                     val scaled = if (bitmap.width > SESSION_ART_PX || bitmap.height > SESSION_ART_PX) {
                         val scale = minOf(SESSION_ART_PX.toFloat() / bitmap.width, SESSION_ART_PX.toFloat() / bitmap.height)
                         val w = (bitmap.width * scale).toInt().coerceAtLeast(1)

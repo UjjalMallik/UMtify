@@ -65,7 +65,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,9 +88,6 @@ import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.ui.components.DefaultCoverTile
 import com.music.bitchord.ui.components.LocalArtworkImage
 import com.music.bitchord.ui.components.isLocalArtUrl
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -101,7 +97,6 @@ fun LocalMusicManagerDialog(
     onAddFolder: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val isBn = remember { Locale.getDefault().language == "bn" }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -142,9 +137,7 @@ fun LocalMusicManagerDialog(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            scope.launch(Dispatchers.IO) {
-                LocalMediaRepository.refreshLocalMusic(context)
-            }
+            LocalMediaRepository.requestRefresh(context)
         }
     }
 
@@ -183,9 +176,7 @@ fun LocalMusicManagerDialog(
             return@rememberLauncherForActivityResult
         }
         AppSettings.addLocalMusicCustomFolder(folder.toString())
-        scope.launch(Dispatchers.IO) {
-            LocalMediaRepository.refreshLocalMusic(context)
-        }
+        LocalMediaRepository.requestRefresh(context)
     }
     val addFolder: () -> Unit = {
         val hostAddFolder = onAddFolder
@@ -200,21 +191,21 @@ fun LocalMusicManagerDialog(
         if (enabled && !LocalMediaRepository.hasStoragePermission(context)) {
             storagePermissionLauncher.launch(storagePermission)
         }
-        scope.launch(Dispatchers.IO) {
-            LocalMediaRepository.refreshLocalMusic(context)
-        }
+        LocalMediaRepository.requestRefresh(context)
     }
 
     LaunchedEffect(Unit) {
         if (scanAllAudioFolders && !LocalMediaRepository.hasStoragePermission(context)) {
             storagePermissionLauncher.launch(storagePermission)
         }
-        LocalMediaRepository.refreshLocalMusic(context)
+        // Repository-owned: dismissing this dialog must not cancel
+        // the scan (that left cards/Local at 0 with tracks on disk).
+        LocalMediaRepository.requestRefresh(context)
     }
 
     // Display folders: identity-deduped, scan-mode gated (OFF shows
     // custom folders only, never a stale device-wide list).
-    val displayFolders = remember(activeFolders, customFolders, localFolders, singleFolderUri, detectedFolders, scanAllAudioFolders, allLocalSongs, excludedFolders) {
+    val displayFolders = remember(activeFolders, customFolders, localFolders, singleFolderUri, detectedFolders, scanAllAudioFolders, allLocalSongs, discoveredSongs, excludedSongs, excludedFolders) {
         val folders = if (activeFolders.isNotEmpty()) {
             activeFolders
         } else {
@@ -280,9 +271,7 @@ fun LocalMusicManagerDialog(
                 ) {
                     IconButton(
                         onClick = {
-                            scope.launch(Dispatchers.IO) {
-                                LocalMediaRepository.forceRescanLocalMusic(context)
-                            }
+                            LocalMediaRepository.requestRefresh(context, forceRescan = true)
                         },
                         enabled = !isScanning,
                         modifier = Modifier
@@ -316,15 +305,8 @@ fun LocalMusicManagerDialog(
                 }
             }
 
-            // Add folder lives in the header, the empty state and the
-            // footer, in both scan modes — it is the primary action of
-            // this manager, not a hidden host callback.
-            AddFolderButton(
-                isBn = isBn,
-                onClick = addFolder,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
+            // Exactly one Add folder button, in the footer beside
+            // Done — never duplicated in the header or empty state.
             Spacer(Modifier.height(10.dp))
 
             val currentDrill = drilledFolder
@@ -334,29 +316,24 @@ fun LocalMusicManagerDialog(
                 // shown unchecked so they can be re-included. (Listing
                 // from the included-only flow made excluded tracks vanish
                 // from the one place that could bring them back.)
-                var scannedFolderSongs by remember(currentDrill) {
-                    mutableStateOf<List<Song>>(emptyList())
-                }
+                // One dataset: getFolderSongsRaw merges any folder
+                // scan into the discovered flow, and this list reads
+                // that same flow — detail, card and Local can no
+                // longer disagree about the folder's tracks.
                 LaunchedEffect(currentDrill) {
-                    val loaded = withContext(Dispatchers.IO) {
-                        LocalMediaRepository.getFolderSongsRaw(context, currentDrill.path)
-                    }
-                    scannedFolderSongs = loaded
+                    LocalMediaRepository.getFolderSongsRaw(context, currentDrill.path)
                 }
-                val localFolderSongs = remember(discoveredSongs, scannedFolderSongs, currentDrill) {
-                    val inFolder = discoveredSongs.filter { song ->
-                        LocalMediaRepository.folderEntryMatches(currentDrill.path, song.folderUri) ||
-                            LocalMediaRepository.isInSelectedFolder(song.localPath, currentDrill.path) ||
-                            LocalMediaRepository.isInSelectedFolder(song.localUri, currentDrill.path)
-                    }
-                    (inFolder + scannedFolderSongs)
-                        .distinctBy { it.localUri ?: it.localPath ?: it.videoId }
+                val localFolderSongs = remember(discoveredSongs, currentDrill) {
+                    discoveredSongs
+                        .filter { song ->
+                            LocalMediaRepository.songInFolder(song, currentDrill.path)
+                        }
+                        .distinctBy { LocalMediaRepository.primarySongKey(it) }
                         .sortedBy { it.title.lowercase(Locale.ROOT) }
                 }
                 val includedFolderCount = remember(localFolderSongs, excludedSongs) {
                     localFolderSongs.count { song ->
-                        setOfNotNull(song.localPath, song.localUri, song.videoId)
-                            .none { it in excludedSongs }
+                        !LocalMediaRepository.isSongExcluded(song, excludedSongs)
                     }
                 }
 
@@ -453,6 +430,25 @@ fun LocalMusicManagerDialog(
 
                 Spacer(Modifier.height(8.dp))
 
+                // One toggle path for row, checkbox and Select/Deselect
+                // All: persist the exclusion (canonical identities, so
+                // the other scan leg's copy matches), update the
+                // dataset/counts locally at once, and let a debounced
+                // repository-owned rescan confirm — never a full
+                // rescan per tap on this dialog's scope.
+                fun setSongsIncluded(songs: List<Song>, included: Boolean) {
+                    val keys = songs.flatMap {
+                        LocalMediaRepository.songIdentityKeys(it)
+                    }
+                    if (included) {
+                        AppSettings.includeLocalSongs(keys)
+                    } else {
+                        AppSettings.excludeLocalSongs(keys)
+                    }
+                    LocalMediaRepository.applyExclusionChangeLocally(context)
+                    LocalMediaRepository.requestRefreshDebounced(context)
+                }
+
                 // Actions: Select All / Deselect All in this folder
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -466,13 +462,7 @@ fun LocalMusicManagerDialog(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(
-                            onClick = {
-                                val keys = filteredFolderSongs.flatMap { listOfNotNull(it.localPath, it.localUri, it.videoId) }
-                                AppSettings.includeLocalSongs(keys)
-                                scope.launch(Dispatchers.IO) {
-                                    LocalMediaRepository.refreshLocalMusic(context)
-                                }
-                            },
+                            onClick = { setSongsIncluded(filteredFolderSongs, true) },
                         ) {
                             Text(
                                 if (isBn) "সব চালু" else "Select All",
@@ -481,13 +471,7 @@ fun LocalMusicManagerDialog(
                             )
                         }
                         TextButton(
-                            onClick = {
-                                val keys = filteredFolderSongs.flatMap { listOfNotNull(it.localPath, it.localUri, it.videoId) }
-                                AppSettings.excludeLocalSongs(keys)
-                                scope.launch(Dispatchers.IO) {
-                                    LocalMediaRepository.refreshLocalMusic(context)
-                                }
-                            },
+                            onClick = { setSongsIncluded(filteredFolderSongs, false) },
                         ) {
                             Text(
                                 if (isBn) "সব বাদ" else "Deselect All",
@@ -504,12 +488,17 @@ fun LocalMusicManagerDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
                 ) {
-                    items(filteredFolderSongs, key = { it.localPath ?: it.localUri ?: it.videoId }) { song ->
-                        val songKeys = setOfNotNull(song.localPath, song.localUri, song.videoId)
-                        // Included = not excluded. Individually selected
-                        // songs are extra inclusions, not a whitelist that
-                        // unchecks every folder track.
-                        val isIncluded = songKeys.none { it in excludedSongs }
+                    items(
+                        filteredFolderSongs,
+                        key = { LocalMediaRepository.primarySongKey(it) },
+                    ) { song ->
+                        // Included = not excluded (canonical identity, so
+                        // either scan leg's copy reads the same).
+                        // Individually selected songs are extra
+                        // inclusions, not a whitelist that unchecks
+                        // every folder track.
+                        val isIncluded =
+                            !LocalMediaRepository.isSongExcluded(song, excludedSongs)
 
                         Box(
                             modifier = Modifier
@@ -518,15 +507,7 @@ fun LocalMusicManagerDialog(
                                 .background(Color.White.copy(alpha = if (isIncluded) 0.07f else 0.02f))
                                 .border(0.6.dp, Color.White.copy(alpha = if (isIncluded) 0.20f else 0.06f), RoundedCornerShape(14.dp))
                                 .clickable {
-                                    if (isIncluded) {
-                                        AppSettings.excludeLocalSongs(songKeys)
-                                        LocalMediaRepository.removeSong(context, song)
-                                    } else {
-                                        AppSettings.includeLocalSongs(songKeys)
-                                    }
-                                    scope.launch(Dispatchers.IO) {
-                                        LocalMediaRepository.refreshLocalMusic(context)
-                                    }
+                                    setSongsIncluded(listOf(song), !isIncluded)
                                 }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                         ) {
@@ -602,15 +583,7 @@ fun LocalMusicManagerDialog(
                                 Checkbox(
                                     checked = isIncluded,
                                     onCheckedChange = { checked ->
-                                        if (checked) {
-                                            AppSettings.includeLocalSongs(songKeys)
-                                        } else {
-                                            AppSettings.excludeLocalSongs(songKeys)
-                                            LocalMediaRepository.removeSong(context, song)
-                                        }
-                                        scope.launch(Dispatchers.IO) {
-                                            LocalMediaRepository.refreshLocalMusic(context)
-                                        }
+                                        setSongsIncluded(listOf(song), checked)
                                     },
                                     colors = CheckboxDefaults.colors(
                                         checkedColor = MaterialTheme.colorScheme.primary,
@@ -750,7 +723,8 @@ fun LocalMusicManagerDialog(
                                     color = Color.White.copy(alpha = 0.5f),
                                     textAlign = TextAlign.Center,
                                 )
-                                AddFolderButton(isBn = isBn, onClick = addFolder)
+                                // No second Add button here: the one
+                                // persistent footer action below is it.
                             }
                         }
                     }
@@ -801,16 +775,24 @@ fun LocalMusicManagerDialog(
                                                 !LocalMediaRepository.hasPersistedReadGrant(
                                                     context, folder.path,
                                                 )
+                                            // Included/total (0/32) when some
+                                            // tracks are excluded — never a
+                                            // bare 0 for a full folder.
+                                            val countLabel =
+                                                LocalMediaRepository.formatFolderSongCount(
+                                                    folder.songCount,
+                                                    folder.totalSongCount,
+                                                )
                                             Text(
                                                 text = when {
                                                     grantLost ->
                                                         if (isBn) "অনুমতি হারিয়ে গেছে · ফিরে পেতে 'ফোল্ডার যুক্ত করুন' দিয়ে আবার বেছে নিন"
                                                         else "Access lost · re-pick via Add folder to restore"
                                                     folder.name.lowercase(Locale.ROOT) in duplicateFolderNames ->
-                                                        "${folder.songCount} ${if (isBn) "টি গান" else "tracks"} · " +
+                                                        "$countLabel ${if (isBn) "টি গান" else "tracks"} · " +
                                                             LocalMediaRepository.folderIdentityKey(folder.path)
                                                     else ->
-                                                        "${folder.songCount} ${if (isBn) "টি গান" else "tracks"} · ${if (isBn) "গান দেখতে স্পর্শ করুন" else "tap to view tracks"}"
+                                                        "$countLabel ${if (isBn) "টি গান" else "tracks"} · ${if (isBn) "গান দেখতে স্পর্শ করুন" else "tap to view tracks"}"
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = if (grantLost) {
@@ -861,9 +843,7 @@ fun LocalMusicManagerDialog(
                                             // folder clears both records.
                                             AppSettings.addRemovedAudioFolder(folder.path)
                                             AppSettings.addLocalMusicExcludedFolder(folder.path)
-                                            scope.launch(Dispatchers.IO) {
-                                                LocalMediaRepository.refreshLocalMusic(context)
-                                            }
+                                            LocalMediaRepository.requestRefresh(context)
                                         },
                                         modifier = Modifier.size(36.dp),
                                     ) {
@@ -881,7 +861,8 @@ fun LocalMusicManagerDialog(
                 }
             }
 
-            // Footer: Add folder beside Done (Done alone in drill-down).
+            // Footer: the one persistent Add folder button, beside
+            // Done, in list and drill-down alike.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -889,20 +870,18 @@ fun LocalMusicManagerDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (drilledFolder == null) {
-                    AddFolderButton(
-                        isBn = isBn,
-                        onClick = addFolder,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                AddFolderButton(
+                    isBn = isBn,
+                    onClick = addFolder,
+                    modifier = Modifier.weight(1f),
+                )
                 Button(
-                    onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            LocalMediaRepository.refreshLocalMusic(context)
-                        }
-                        onDismiss()
-                    },
+                    // Done just dismisses. Refreshes are repository-
+                    // owned (requestRefresh/requestRefreshDebounced),
+                    // so nothing queued is cancelled by leaving — the
+                    // old launch-then-dismiss killed the scan it had
+                    // just queued on the scan mutex.
+                    onClick = onDismiss,
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp),
@@ -923,7 +902,7 @@ fun LocalMusicManagerDialog(
     }
 }
 
-/** The manager's primary action, shared by header, empty state and footer. */
+/** The manager's one Add folder action, in the footer beside Done. */
 @Composable
 private fun AddFolderButton(
     isBn: Boolean,

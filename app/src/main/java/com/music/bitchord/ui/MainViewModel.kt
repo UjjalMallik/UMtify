@@ -2036,13 +2036,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch {
+            // Every setting that changes what Local/Offline contains:
+            // scan mode and folder exclusion/removal were missing, so
+            // toggling `All audio folders` or removing a folder left
+            // Library/Offline showing the old dataset.
             combine(
                 AppSettings.localMusicFolders,
                 AppSettings.localMusicFolderUri,
                 AppSettings.localMusicCustomFolders,
                 AppSettings.localMusicExcludedSongs,
                 AppSettings.localMusicSelectedSongs,
-            ) { _, _, _, _, _ -> Unit }
+                AppSettings.scanAllAudioFolders,
+                AppSettings.localMusicExcludedFolders,
+                AppSettings.removedAudioFolders,
+            ) { _ -> Unit }
                 .drop(1)
                 .collect {
                     loadOfflineHome()
@@ -2356,7 +2363,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         when (sr) {
                             is SearchResult.Track -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
                             is SearchResult.TopTrack -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                            is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId)
+                            is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId, type = sr.item.type)
                         }
                     }.filter { LanguageTrackFilter.isBengali(it.title, it.subtitle) }
 
@@ -2421,7 +2428,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         when (sr) {
                             is SearchResult.Track -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
                             is SearchResult.TopTrack -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                            is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId)
+                            is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId, type = sr.item.type)
                         }
                     }.filter { LanguageTrackFilter.isHindi(it.title, it.subtitle) }
 
@@ -2485,7 +2492,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 when (sr) {
                                     is SearchResult.Track -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
                                     is SearchResult.TopTrack -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                                    is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId)
+                                    is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId, type = sr.item.type)
                                 }
                             }
                         )
@@ -2496,7 +2503,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             subtitle = "Curated collections & mixes",
                             items = playlists.mapNotNull { sr ->
                                 when (sr) {
-                                    is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId)
+                                    is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId, type = sr.item.type)
                                     is SearchResult.Track -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
                                     is SearchResult.TopTrack -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
                                 }
@@ -2509,7 +2516,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             subtitle = "Albums, EPs & Singles",
                             items = albums.mapNotNull { sr ->
                                 when (sr) {
-                                    is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId)
+                                    is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId, type = sr.item.type)
                                     is SearchResult.Track -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
                                     is SearchResult.TopTrack -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
                                 }
@@ -4011,6 +4018,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     ?.let { BrowseType.ALBUM }
                     ?: BrowseType.PLAYLIST
             browseId == OFFLINE_STAR_BROWSE_ID -> BrowseType.PLAYLIST
+            browseId.startsWith(ARTIST_FALLBACK_PAGE_PREFIX) -> BrowseType.ARTIST
+            browseId.startsWith(ALBUM_FALLBACK_PAGE_PREFIX) -> BrowseType.ALBUM
+            browseId.startsWith(PLAYLIST_FALLBACK_PAGE_PREFIX) -> BrowseType.PLAYLIST
             browseId.startsWith(LocalGroups.PREFIX) -> LocalGroups.typeOf(browseId) ?: fallback
             browseId.startsWith("UC") -> BrowseType.ARTIST
             browseId.startsWith("MPREb") || browseId.startsWith("VLOLAK") || browseId.startsWith("OLAK") -> BrowseType.ALBUM
@@ -4058,84 +4068,157 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Opens an artist, album or playlist page from whatever the tap knew:
+     * a real browse id, a dead one, or only a name. The page is pushed
+     * immediately either way — under the real id when there is one, under a
+     * synthetic `*-fallback:` id when there is not — and resolves itself
+     * from there (see [resolveEntityFallback]). Navigation never waits on
+     * a search and never answers with a toast: a name that resolves to
+     * nothing says so on its own page, where the user can see what was
+     * asked for.
+     */
+    fun openEntity(
+        type: BrowseType,
+        browseId: String?,
+        title: String,
+        subtitle: String? = null,
+        thumbnailUrl: String? = null,
+        seedSongs: List<Song> = emptyList(),
+    ) {
+        val name = title.trim()
+        val id = browseId?.takeIf { it.isNotBlank() }
+        if (name.isEmpty()) {
+            // A link carries an id and nothing else; the page titles itself.
+            if (id != null) openDetail(id, title = "")
+            return
+        }
+        val spec = if (type == BrowseType.OTHER) {
+            null
+        } else {
+            FallbackSpec(
+                type = type,
+                name = name,
+                artistHint = artistHintFromSubtitle(subtitle, type)
+                    ?: seedSongs.firstOrNull()?.artist?.takeIf {
+                        type == BrowseType.ALBUM && it.isNotBlank()
+                    },
+                seedSongs = seedSongs,
+            )
+        }
+        openDetail(
+            browseId = id ?: spec?.syntheticPageId ?: return,
+            title = name,
+            subtitle = subtitle?.takeIf { it.isNotBlank() } ?: text(
+                when (type) {
+                    BrowseType.ARTIST -> R.string.artist
+                    BrowseType.ALBUM -> R.string.album
+                    else -> R.string.playlist
+                },
+            ),
+            thumbnailUrl = thumbnailUrl,
+            type = type,
+            fallbackSpec = spec,
+        )
+    }
+
+    fun openArtist(
+        name: String,
+        browseId: String?,
+        thumbnailUrl: String? = null,
+        seedSongs: List<Song> = emptyList(),
+    ) = openEntity(BrowseType.ARTIST, browseId, name, null, thumbnailUrl, seedSongs)
+
+    fun openAlbum(
+        title: String,
+        browseId: String?,
+        artist: String? = null,
+        thumbnailUrl: String? = null,
+        seedSongs: List<Song> = emptyList(),
+    ) = openEntity(BrowseType.ALBUM, browseId, title, artist, thumbnailUrl, seedSongs)
+
+    fun openPlaylist(
+        title: String,
+        browseId: String?,
+        subtitle: String? = null,
+        thumbnailUrl: String? = null,
+        seedSongs: List<Song> = emptyList(),
+    ) = openEntity(BrowseType.PLAYLIST, browseId, title, subtitle, thumbnailUrl, seedSongs)
+
+    /**
      * Opens an artist from "Your favorite artists", where a row may have no
      * channel id at all (it was built from local tags and taste evidence)
-     * and a stored id may no longer answer. Either way the tap must not
-     * dead-end on an empty screen or be dumped into Search: with an id the
-     * artist page loads as usual and falls back if it fails or comes back
-     * empty; without one, a fallback page opens immediately and resolves
-     * the artist through search, or populates itself from matching local,
-     * downloaded and streaming tracks. See [resolveArtistFallback].
+     * and a stored id may no longer answer. The original never-dead-end
+     * tap; now simply [openArtist], which every artist tap shares.
      */
     fun openFavoriteArtist(
         name: String,
         browseId: String?,
         thumbnailUrl: String? = null,
-    ) {
-        val artistName = name.trim()
-        if (artistName.isEmpty()) return
-        openDetail(
-            browseId = browseId?.takeIf { it.isNotBlank() }
-                ?: artistFallbackPageId(artistName),
-            title = artistName,
-            subtitle = text(R.string.artist),
-            thumbnailUrl = thumbnailUrl,
-            type = BrowseType.ARTIST,
-            artistFallbackName = artistName,
-        )
-    }
+    ) = openArtist(name, browseId, thumbnailUrl)
 
-    /** What a fallback artist page ended up showing. */
-    private data class ArtistFallbackResult(
+    /** What a fallback page ended up showing. */
+    private data class EntityFallbackResult(
         val songs: List<Song>,
-        /** The real channel id, when search resolved one; null keeps the page's own id. */
+        /** The real browse id, when search resolved one; null keeps the page's own id. */
         val browseId: String? = null,
         val sections: List<HomeShelf> = emptyList(),
         val name: String? = null,
+        val subtitle: String? = null,
         val artwork: String? = null,
         val description: String? = null,
         val subscriberCountText: String? = null,
         val monthlyListenerCount: String? = null,
         val subscription: SubscriptionState? = null,
+        val library: LibraryState? = null,
+        val continuation: String? = null,
+        val suggested: List<Song> = emptyList(),
     )
 
     /**
-     * Resolves [artistName] after its page id was missing, failed, or came
-     * back empty. Search first — an exact-name artist hit is the real page,
-     * and its id is cached so the next tap goes straight there. Failing
-     * that, the page is populated from the tracks already known to be
-     * theirs: local files, downloads and the song cache, then streaming
-     * search hits and listening history. All four sources run in parallel
-     * and each is allowed to fail or time out on its own; null means even
-     * the fallback found nothing, and the caller keeps its error state.
+     * Resolves [spec] after its page id was missing, failed, or came back
+     * empty. Search first — an exact hit of the right type (title, plus
+     * artist/owner when known) is the real page, validated non-empty
+     * before its id is swapped in, and an artist's id is cached so the
+     * next tap goes straight there. Failing that, the page is populated
+     * from the tracks already known to belong to it: seeds, local files,
+     * downloads and the song cache, then streaming search hits and
+     * listening history. All sources run in parallel and each is allowed
+     * to fail or time out on its own; offline, only the device sources
+     * run. Null means even the fallback found nothing.
      */
-    private suspend fun resolveArtistFallback(
-        artistName: String,
+    private suspend fun resolveEntityFallback(
+        spec: FallbackSpec,
         failedBrowseId: String,
-    ): ArtistFallbackResult? {
+    ): EntityFallbackResult? {
         val context = getApplication<Application>()
         val offline = AppSettings.isOffline
+        val query = listOfNotNull(spec.name, spec.artistHint).joinToString(" ")
         return coroutineScope {
             val candidate = async {
                 if (offline) {
                     null
                 } else {
+                    val filter = when (spec.type) {
+                        BrowseType.ARTIST -> SearchFilter.ARTISTS
+                        BrowseType.ALBUM -> SearchFilter.ALBUMS
+                        else -> SearchFilter.PLAYLISTS
+                    }
                     withTimeoutOrNull(6_000) {
-                        YtMusicRepository.search(artistName, SearchFilter.ARTISTS)
+                        YtMusicRepository.search(query, filter)
                             .getOrNull()
                             ?.filterIsInstance<SearchResult.Browse>()
                             ?.map { it.item }
                     }?.let { items ->
-                        selectArtistFallbackCandidate(items, artistName, failedBrowseId)
+                        selectEntityFallbackCandidate(items, spec, failedBrowseId)
                     }
                 }
             }
             val streaming = async {
-                if (offline) {
+                if (offline || spec.type == BrowseType.PLAYLIST) {
                     emptyList()
                 } else {
                     withTimeoutOrNull(6_000) {
-                        YtMusicRepository.search(artistName, SearchFilter.SONGS)
+                        YtMusicRepository.search(query, SearchFilter.SONGS)
                             .getOrNull()
                             .orEmpty()
                             .mapNotNull { row ->
@@ -4153,52 +4236,91 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     .getOrDefault(emptyList())
             }
             val downloaded = async(Dispatchers.IO) {
-                runCatching { Downloads.getDownloadedSongs(context) }
-                    .getOrDefault(emptyList()) +
-                    runCatching { AudioCache.cachedSongs().map { it.song } }
-                        .getOrDefault(emptyList())
+                if (spec.type == BrowseType.PLAYLIST) {
+                    // Only a downloaded collection of exactly this title may
+                    // stand in for the playlist; loose downloads are never
+                    // guessed into it.
+                    Downloads.collections.value.values
+                        .filter {
+                            com.music.bitchord.data.model.isExactArtistMatch(it.title, spec.name)
+                        }
+                        .flatMap { collection ->
+                            runCatching {
+                                Downloads.getCollectionSongs(context, collection.id)
+                            }.getOrDefault(emptyList())
+                        }
+                } else {
+                    runCatching { Downloads.getDownloadedSongs(context) }
+                        .getOrDefault(emptyList()) +
+                        runCatching { AudioCache.cachedSongs().map { it.song } }
+                            .getOrDefault(emptyList())
+                }
             }
 
             candidate.await()?.let { hit ->
-                val page = withTimeoutOrNull(10_000) {
-                    YtMusicRepository.artistPage(hit.browseId).getOrNull()
-                }
-                val validSongs = page?.songs?.filterValidDuration().orEmpty()
-                if (page != null && validSongs.isNotEmpty()) {
-                    val resolvedName = page.name?.takeIf { it.isNotBlank() } ?: hit.title
-                    val artwork = page.thumbnailUrl ?: hit.thumbnailUrl
-                    if (!artwork.isNullOrBlank()) {
-                        com.music.bitchord.data.ArtistAvatarCache.put(
-                            resolvedName,
-                            artwork,
-                            hit.browseId,
+                if (spec.type == BrowseType.ARTIST) {
+                    val page = withTimeoutOrNull(10_000) {
+                        YtMusicRepository.artistPage(hit.browseId).getOrNull()
+                    }
+                    val validSongs = page?.songs?.filterValidDuration().orEmpty()
+                    if (page != null && validSongs.isNotEmpty()) {
+                        val resolvedName = page.name?.takeIf { it.isNotBlank() } ?: hit.title
+                        val artwork = page.thumbnailUrl ?: hit.thumbnailUrl
+                        if (!artwork.isNullOrBlank()) {
+                            com.music.bitchord.data.ArtistAvatarCache.put(
+                                resolvedName,
+                                artwork,
+                                hit.browseId,
+                            )
+                        }
+                        return@coroutineScope EntityFallbackResult(
+                            songs = validSongs,
+                            browseId = hit.browseId,
+                            sections = page.sections,
+                            name = resolvedName,
+                            artwork = artwork,
+                            description = page.description,
+                            subscriberCountText = page.subscriberCountText,
+                            monthlyListenerCount = page.monthlyListenerCount,
+                            subscription = page.subscription,
                         )
                     }
-                    return@coroutineScope ArtistFallbackResult(
-                        songs = validSongs,
-                        browseId = hit.browseId,
-                        sections = page.sections,
-                        name = resolvedName,
-                        artwork = artwork,
-                        description = page.description,
-                        subscriberCountText = page.subscriberCountText,
-                        monthlyListenerCount = page.monthlyListenerCount,
-                        subscription = page.subscription,
-                    )
+                } else {
+                    val page = withTimeoutOrNull(10_000) {
+                        YtMusicRepository.browseSongs(hit.browseId).getOrNull()
+                    }
+                    val validSongs = page?.songs?.filterValidDuration().orEmpty()
+                    if (page != null && validSongs.isNotEmpty()) {
+                        page.owned?.let { setPlaylistOwned(hit.browseId, it) }
+                        val artwork = page.header?.thumbnailUrl ?: hit.thumbnailUrl
+                        return@coroutineScope EntityFallbackResult(
+                            songs = validSongs.withArtwork(artwork),
+                            browseId = hit.browseId,
+                            name = page.header?.title?.takeIf { it.isNotBlank() } ?: hit.title,
+                            subtitle = page.header?.subtitle?.takeIf { it.isNotBlank() }
+                                ?: hit.subtitle.takeIf { it.isNotBlank() },
+                            artwork = artwork,
+                            description = page.description,
+                            library = page.library,
+                            continuation = page.continuation,
+                            suggested = page.suggested.filterValidDuration().withArtwork(artwork),
+                        )
+                    }
                 }
             }
 
-            val tracks = mergeArtistFallbackTracks(
-                artistName = artistName,
+            val tracks = mergeFallbackTracks(
+                spec = spec,
                 local = local.await(),
                 downloaded = downloaded.await(),
                 streaming = streaming.await() +
                     com.music.bitchord.data.stats.RecentPlays.songs.value,
+                limit = if (spec.type == BrowseType.ARTIST) 50 else 100,
             ).filterValidDuration()
             if (tracks.isEmpty()) {
                 null
             } else {
-                ArtistFallbackResult(songs = tracks, name = artistName)
+                EntityFallbackResult(songs = tracks, name = spec.name)
             }
         }
     }
@@ -4210,12 +4332,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         thumbnailUrl: String? = null,
         type: BrowseType = BrowseType.OTHER,
         /**
-         * Set when this artist page must never dead-end: if [browseId] is a
-         * fallback id, fails, or returns no tracks, the page resolves the
-         * named artist through search or populates itself from matching
-         * local/downloaded/streaming tracks instead of showing an error.
+         * Set when this page must never dead-end: if [browseId] is a
+         * synthetic fallback id, fails, or returns no tracks, the page
+         * resolves the named entity through search or populates itself
+         * from matching local/downloaded/streaming tracks instead of
+         * showing an error. Derived automatically for a titled
+         * artist/album/playlist page and re-derived from a synthetic id,
+         * so direct callers are covered too; pass it to carry seed songs
+         * or a hint the subtitle doesn't state.
          */
-        artistFallbackName: String? = null,
+        fallbackSpec: FallbackSpec? = null,
     ) {
         // A fast double tap used to push two identical loading pages and launch
         // two identical browse requests. Besides wasting the connection, both
@@ -4230,17 +4356,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             openSpotifyPage(browseId, title, subtitle, thumbnailUrl)
             return
         }
-        // A fallback page id carries no channel, but it is still an artist
-        // page — and reopening one (from "Playing from", say) arrives with
-        // only the id and the artist's name as its title, so the fallback
-        // is re-derived here rather than depending on the first caller.
-        val fallbackName = artistFallbackName?.takeIf { it.isNotBlank() }
-            ?: title.takeIf { isArtistFallbackPageId(browseId) && it.isNotBlank() }
-        val resolved = if (isArtistFallbackPageId(browseId)) {
-            BrowseType.ARTIST
-        } else {
-            browseTypeOf(browseId, type)
+        val resolved = when {
+            browseId.startsWith(ARTIST_FALLBACK_PAGE_PREFIX) -> BrowseType.ARTIST
+            browseId.startsWith(ALBUM_FALLBACK_PAGE_PREFIX) -> BrowseType.ALBUM
+            browseId.startsWith(PLAYLIST_FALLBACK_PAGE_PREFIX) -> BrowseType.PLAYLIST
+            else -> browseTypeOf(browseId, type)
         }
+        // A synthetic id carries no page behind it, but reopening one (from
+        // "Playing from", say) arrives with only the id and the entity's
+        // name as its title, so the spec is re-derived here rather than
+        // depending on the first caller. A direct artist/album/playlist
+        // page derives one from its own title/subtitle, so a dead id
+        // rescues itself the same way. Device folders, Spotify pages and
+        // generated collections are excluded: their titles ("Downloads",
+        // a mix name) are not entities a search may stand in for.
+        val spec = fallbackSpec
+            ?: fallbackSpecFromSyntheticId(browseId, title, subtitle)
+            ?: title.trim().takeIf {
+                it.isNotEmpty() &&
+                    resolved != BrowseType.OTHER &&
+                    !browseId.startsWith("local:") &&
+                    !browseId.startsWith("smart:") &&
+                    !browseId.startsWith("app:") &&
+                    !browseId.startsWith("addons:")
+            }?.let { name ->
+                FallbackSpec(
+                    type = resolved,
+                    name = name,
+                    artistHint = artistHintFromSubtitle(subtitle, resolved),
+                )
+            }
         val initialThumb = if (resolved == BrowseType.ARTIST) {
             com.music.bitchord.data.ArtistAvatarCache.get(title) ?: thumbnailUrl
         } else {
@@ -4306,7 +4451,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 artwork = localPlaylist.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
             }
             val local = localPageState(browseId)
-            // Swapped for the real channel id if the fallback below
+            // Swapped for the real browse id if the fallback below
             // resolves one through search.
             var pageBrowseId = browseId
             var state: UiState<List<Song>> = when {
@@ -4315,9 +4460,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (onDevice.isNotEmpty()) UiState.Success(onDevice)
                     else UiState.Error(text(R.string.offline_mode))
                 }
-                // No channel behind this id to ask; the fallback below is
+                // No page behind this id to ask; the fallback below is
                 // the whole load.
-                isArtistFallbackPageId(browseId) ->
+                isEntityFallbackPageId(browseId) ->
                     UiState.Error(text(R.string.no_tracks_here))
                 resolved == BrowseType.ARTIST -> {
                     YtMusicRepository.artistPage(browseId).fold(
@@ -4384,17 +4529,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
-            // A favorite artist must never dead-end: a missing, failed or
-            // empty channel page resolves through search, or populates
-            // itself from matching local/downloaded/streaming tracks,
-            // instead of landing on the error above. Only when even that
-            // finds nothing does the error stand.
-            if (state is UiState.Error && fallbackName != null) {
-                resolveArtistFallback(fallbackName, browseId)?.let { fallback ->
+            // A named entity must never dead-end: a missing, failed or
+            // empty page resolves through search, or populates itself from
+            // matching local/downloaded/streaming tracks, instead of
+            // landing on the error above. Only when even that finds
+            // nothing does the page say so — in place, naming what was
+            // asked for, never as a toast over whatever is underneath.
+            if (state is UiState.Error && spec != null) {
+                val fallback = resolveEntityFallback(spec, browseId)
+                if (fallback != null) {
                     state = UiState.Success(fallback.songs)
                     fallback.browseId?.let { pageBrowseId = it }
                     sections = fallback.sections
                     name = fallback.name ?: name
+                    credit = fallback.subtitle ?: credit
                     artwork = fallback.artwork ?: artwork
                     description = fallback.description ?: description
                     subscriberCountText =
@@ -4402,6 +4550,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     monthlyListenerCount =
                         fallback.monthlyListenerCount ?: monthlyListenerCount
                     subscription = fallback.subscription ?: subscription
+                    library = fallback.library ?: library
+                    more = fallback.continuation ?: more
+                    suggested = fallback.suggested.ifEmpty { suggested }
+                } else if (onDevice.isEmpty()) {
+                    state = UiState.Error(text(R.string.couldnt_find, spec.name))
                 }
             }
             // Update by id — the user may have pushed another page meanwhile.
@@ -4432,7 +4585,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             // Only once the first page is on screen: [fillIn] appends to it,
             // and has nothing to append to before this.
-            more?.let { fillIn(browseId, it, thumbnailUrl ?: artwork) }
+            more?.let { fillIn(pageBrowseId, it, thumbnailUrl ?: artwork) }
         }
     }
 
@@ -4469,16 +4622,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (it.browseId == browseId) it.copy(thumbnailUrl = cover) else it
                 }
             }
+            // A Spotify page that cannot be read still names a playlist:
+            // resolve it by title (exact search hit, or a downloaded
+            // collection of that title) before giving up in place.
+            suspend fun fallbackOrError() {
+                val spec = FallbackSpec(
+                    type = BrowseType.PLAYLIST,
+                    name = title,
+                    artistHint = artistHintFromSubtitle(subtitle, BrowseType.PLAYLIST)
+                        ?.takeUnless { it.equals(text(R.string.spotify), ignoreCase = true) },
+                )
+                val fallback = title.takeIf { it.isNotBlank() }
+                    ?.let { resolveEntityFallback(spec, browseId) }
+                if (fallback != null) {
+                    _detailStack.value = _detailStack.value.map {
+                        if (it.browseId == browseId) {
+                            it.copy(
+                                browseId = fallback.browseId ?: it.browseId,
+                                songs = UiState.Success(fallback.songs),
+                                thumbnailUrl = fallback.artwork ?: it.thumbnailUrl,
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                } else {
+                    setSongs(UiState.Error(text(R.string.couldnt_find, title)))
+                }
+            }
             val tracks = runCatching {
                 SpotifyLibrary.tracks(playlistId) { soFar ->
                     setSongs(UiState.Success(soFar.map { it.asPendingSong() }))
                 }
-            }.getOrElse {
-                setSongs(UiState.Error(it.message ?: text(R.string.failed)))
+            }.getOrNull()
+            if (tracks == null) {
+                fallbackOrError()
                 return@launch
             }
             if (tracks.isEmpty()) {
-                setSongs(UiState.Error(text(R.string.spotify_empty_tracks)))
+                fallbackOrError()
                 return@launch
             }
             val gate = Semaphore(SPOTIFY_MATCH_PARALLELISM)
@@ -4559,6 +4741,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * and queueing it from a menu can't disagree about what is on it.
      */
     private suspend fun localPageState(browseId: String): UiState<List<Song>>? {
+        // A synthetic fallback id has no listing of its own to read; the
+        // page loader and collectSongs resolve it through
+        // resolveEntityFallback, which can also swap in the real id and
+        // sections a bare track list here could not.
+        if (isEntityFallbackPageId(browseId)) return null
         val context = getApplication<Application>()
         fun nonEmpty(songs: List<Song>, empty: () -> String): UiState<List<Song>> =
             if (songs.isEmpty()) UiState.Error(empty()) else UiState.Success(songs)
@@ -4837,14 +5024,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun collectSongs(
         browseId: String,
         artworkFallback: String? = null,
+        /**
+         * The entity behind a synthetic fallback id (or a dead real one),
+         * so queueing/downloading it resolves by name exactly as opening
+         * its page does. Re-derived from a synthetic id when not passed.
+         */
+        fallbackSpec: FallbackSpec? = null,
         onResult: (Result<List<Song>>) -> Unit,
     ) {
         viewModelScope.launch {
-            val result = when (val local = localPageState(browseId)) {
-                is UiState.Success -> Result.success(local.data)
-                is UiState.Error -> Result.failure(IllegalStateException(local.message))
-                UiState.Loading -> Result.failure(IllegalStateException(text(R.string.no_tracks_here)))
-                null -> YtMusicRepository.allSongs(browseId)
+            val spec = fallbackSpec
+                ?: fallbackSpecFromSyntheticId(browseId, title = "", subtitle = null)
+            val result = when {
+                // No page behind a synthetic id to ask; the resolver is
+                // the whole listing, seeds and device tracks included.
+                isEntityFallbackPageId(browseId) && spec != null ->
+                    resolveEntityFallback(spec, browseId)
+                        ?.let { Result.success(it.songs) }
+                        ?: Result.failure(
+                            IllegalStateException(text(R.string.couldnt_find, spec.name)),
+                        )
+                else -> when (val local = localPageState(browseId)) {
+                    is UiState.Success -> Result.success(local.data)
+                    is UiState.Error -> Result.failure(IllegalStateException(local.message))
+                    UiState.Loading -> Result.failure(IllegalStateException(text(R.string.no_tracks_here)))
+                    null -> YtMusicRepository.allSongs(browseId).recoverCatching { error ->
+                        // A dead real id with a name behind it queues what
+                        // the name resolves to, not an error.
+                        if (spec == null) throw error
+                        resolveEntityFallback(spec, browseId)?.songs
+                            ?: throw IllegalStateException(
+                                text(R.string.couldnt_find, spec.name),
+                            )
+                    }
+                }
             }
             onResult(result.map { it.withArtwork(artworkFallback) })
         }

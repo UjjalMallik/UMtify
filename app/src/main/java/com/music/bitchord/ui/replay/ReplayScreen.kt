@@ -61,6 +61,10 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.music.bitchord.R
 import com.music.bitchord.data.LocalMediaRepository
+import com.music.bitchord.data.artwork.ArtworkDimensions
+import com.music.bitchord.data.artwork.ArtworkSource
+import com.music.bitchord.data.artwork.albumNeedsOnlineArt
+import com.music.bitchord.data.artwork.chooseAlbumArt
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
@@ -481,19 +485,55 @@ private fun ReplayRowThumbnail(
     // pictures are only ever an artist row's fallback, never a song's:
     // the artist's face is not this track's cover.
     val songArt = row.song?.let { rememberRemoteArtworkUrl(it) }
+    // A load failure advances the chain: the failed URL is marked, the
+    // revision bumps, and this row re-resolves to the next candidate
+    // instead of sitting on the note tile.
+    val failedRevision by com.music.bitchord.ui.components.FailedArtworkCache.revision
+        .collectAsStateWithLifecycle()
     // Album rows (not songs, not circular artist rows) fetch the original
-    // album cover online by album title + artist when they have none.
+    // album cover online by album title + artist whenever what they have
+    // cannot draw well — blank, stale file, small/thumb, local_art
+    // attempt, or an http thumbnail offline/already failed — not only
+    // when the art is blank.
+    val rowArtCandidate = remember(row.key, row.artworkUrl, failedRevision) {
+        ArtworkDimensions.validate(
+            context, row.artworkUrl, ArtworkSource.MATCHED_COPY, AppSettings.isOffline,
+        )
+    }
+    val albumNeedsOnline = row.song == null && !circular && albumNeedsOnlineArt(
+        rowArt = row.artworkUrl,
+        rowArtExists = rowArtCandidate.exists,
+        rowArtLongSidePx = rowArtCandidate.longSidePx,
+        isOffline = AppSettings.isOffline,
+        rowArtFailed = rowArtCandidate.failed || !rowArtCandidate.isUsable &&
+            !row.artworkUrl.isNullOrBlank(),
+    )
     val albumOnlineArt = rememberOnlineAlbumArtworkUrl(
         title = row.title,
         artist = row.subtitle,
-        needsOnlineArt = row.song == null && !circular &&
-            row.artworkUrl.isNullOrBlank(),
+        needsOnlineArt = albumNeedsOnline,
     )
-    val artUrl = remember(row.key, row.artworkUrl, localSongs, songArt, albumOnlineArt, circular) {
+    val artUrl = remember(
+        row.key, row.artworkUrl, localSongs, songArt, albumOnlineArt, circular, failedRevision,
+    ) {
         songArt?.takeIf { it.isNotBlank() }
-            ?: row.artworkUrl?.takeIf {
-                it.isNotBlank() &&
-                    !com.music.bitchord.ui.components.isAlbumArtUri(it)
+            ?: if (row.song == null && !circular) {
+                // A fetched online album cover replaces stale/small/failed
+                // row art; a good row art keeps its place.
+                chooseAlbumArt(
+                    rowArt = row.artworkUrl,
+                    onlineArt = albumOnlineArt,
+                    rowArtExists = rowArtCandidate.exists,
+                    rowArtLongSidePx = rowArtCandidate.longSidePx,
+                    isOffline = AppSettings.isOffline,
+                    rowArtFailed = rowArtCandidate.failed,
+                )
+            } else {
+                row.artworkUrl?.takeIf {
+                    it.isNotBlank() &&
+                        !com.music.bitchord.ui.components.isAlbumArtUri(it) &&
+                        !com.music.bitchord.ui.components.FailedArtworkCache.isFailed(it)
+                }
             }
             ?: albumOnlineArt
             ?: if (row.song == null) {
@@ -512,8 +552,11 @@ private fun ReplayRowThumbnail(
                                 it.artist.equals(row.subtitle, ignoreCase = true))
                     }
                 val matchKey = match?.localUri ?: match?.localPath ?: match?.videoId
-                match?.thumbnailUrl
-                    ?: matchKey?.let { LocalMediaRepository.getCachedLocalArtThumbUri(context, it) }
+                match?.thumbnailUrl?.takeUnless {
+                    com.music.bitchord.ui.components.isAlbumArtUri(it)
+                } ?: matchKey?.let {
+                    LocalMediaRepository.getCachedLocalArtUri(context, it)
+                }
             }
     }
     var loadFailed by remember(artUrl) { mutableStateOf(false) }
@@ -556,8 +599,14 @@ private fun ReplayRowThumbnail(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                     // A cover that cannot draw (a file deleted since the
-                    // summary resolved) leaves the note tile, not a blank.
-                    onError = { loadFailed = true },
+                    // summary resolved, a dead URL) is marked failed so
+                    // the row advances to its next candidate; the note
+                    // tile is only what remains when none is left.
+                    onError = {
+                        com.music.bitchord.ui.components.FailedArtworkCache
+                            .markFailed(artUrl)
+                        loadFailed = true
+                    },
                 )
             }
         }

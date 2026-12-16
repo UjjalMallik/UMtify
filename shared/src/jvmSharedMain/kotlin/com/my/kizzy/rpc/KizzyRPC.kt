@@ -19,6 +19,7 @@ import com.my.kizzy.gateway.entities.presence.Metadata
 import com.my.kizzy.gateway.entities.presence.Presence
 import com.my.kizzy.gateway.entities.presence.Timestamps
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
@@ -39,7 +40,9 @@ open class KizzyRPC(
     private val superPropertiesBase64: String? = null,
 ) {
     private val discordWebSocket = DiscordWebSocket(token, os, browser, device)
-    private val discordApiClient = HttpClient()
+    private val discordApiClient = HttpClient {
+        install(HttpTimeout) { requestTimeoutMillis = 15_000 }
+    }
 
     fun closeRPC() {
         discordWebSocket.close()
@@ -165,14 +168,19 @@ open class KizzyRPC(
             userAgent: String = "Discord-Android/314013;RNA",
             superPropertiesBase64: String? = null,
         ): Result<UserInfo> = runCatching {
-            val client = HttpClient()
-            val response = client.get("https://discord.com/api/v9/users/@me") {
-                header("Authorization", token)
-                header("User-Agent", userAgent)
-                if (superPropertiesBase64 != null) {
-                    header("X-Super-Properties", superPropertiesBase64)
-                }
-            }.bodyAsText()
+            // use{}: the old manual close() was skipped on any throw
+            // between get and parse, leaking the client per failure.
+            val response = HttpClient {
+                install(HttpTimeout) { requestTimeoutMillis = 15_000 }
+            }.use { client ->
+                client.get("https://discord.com/api/v9/users/@me") {
+                    header("Authorization", token)
+                    header("User-Agent", userAgent)
+                    if (superPropertiesBase64 != null) {
+                        header("X-Super-Properties", superPropertiesBase64)
+                    }
+                }.bodyAsText()
+            }
             // kotlinx rather than org.json: this module is shared with the
             // desktop, which has no Android JSON on its classpath.
             val json = Json { ignoreUnknownKeys = true }
@@ -188,8 +196,6 @@ open class KizzyRPC(
             } else {
                 null
             }
-            client.close()
-
             UserInfo(id, username, name, avatar)
         }
     }
