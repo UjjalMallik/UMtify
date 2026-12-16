@@ -57,6 +57,23 @@ object UserTasteEngine {
     private val _tasteRevision = MutableStateFlow(0L)
     val tasteRevision: StateFlow<Long> = _tasteRevision.asStateFlow()
 
+    /**
+     * Revisions caused by something the listener just did on purpose — a
+     * like, an un-like, a dislike, an early skip — as opposed to every taste
+     * change (a track playing through, library anchors being ingested, a
+     * backfill). This is the signal the Home shelves re-score on, debounced
+     * so a burst of taps becomes one refresh; see [debouncedTasteActions].
+     * Refreshing on [tasteRevision] instead would re-score after every
+     * track that finished playing.
+     */
+    private val _tasteActionRevision = MutableStateFlow(0L)
+    val tasteActionRevision: StateFlow<Long> = _tasteActionRevision.asStateFlow()
+
+    private fun bumpTasteRevision(fromListenerAction: Boolean = false) {
+        _tasteRevision.value++
+        if (fromListenerAction) _tasteActionRevision.value++
+    }
+
     fun init(context: Context) {
         file = File(context.filesDir, FILE_NAME)
         scope.launch {
@@ -111,7 +128,7 @@ object UserTasteEngine {
         }
         if (changed) {
             persist()
-            _tasteRevision.value++
+            bumpTasteRevision()
         }
     }
 
@@ -208,7 +225,7 @@ object UserTasteEngine {
 
         if (changed) {
             persist()
-            _tasteRevision.value++
+            bumpTasteRevision()
         }
     }
 
@@ -271,7 +288,10 @@ object UserTasteEngine {
         updateArtistAffinity(song, artistDelta)
         updateTagAffinity(song, delta * 0.35 + repeatBoost * 0.15)
         persist()
-        _tasteRevision.value++
+        // An early skip (the negative-delta branch) is a deliberate action;
+        // a track playing through is not, and must not re-score the shelves
+        // after every song.
+        bumpTasteRevision(fromListenerAction = delta < 0.0)
     }
 
     @Synchronized
@@ -298,7 +318,7 @@ object UserTasteEngine {
         updateArtistAffinity(song, 3.5)
         updateTagAffinity(song, 1.75)
         persist()
-        _tasteRevision.value++
+        bumpTasteRevision(fromListenerAction = true)
     }
 
     fun recordExplicitEngagement(videoId: String) {
@@ -340,7 +360,7 @@ object UserTasteEngine {
         updateArtistAffinity(song, -3.0)
         updateTagAffinity(song, -1.5)
         persist()
-        _tasteRevision.value++
+        bumpTasteRevision(fromListenerAction = true)
     }
 
     fun recordNegativeEngagement(videoId: String) {
@@ -353,7 +373,7 @@ object UserTasteEngine {
                 synchronized(this@UserTasteEngine) {
                     profile.dislikedIds.add(videoId)
                     persist()
-                    _tasteRevision.value++
+                    bumpTasteRevision(fromListenerAction = true)
                 }
             }
         }
@@ -371,7 +391,7 @@ object UserTasteEngine {
             track.lastUpdatedAt = System.currentTimeMillis()
         }
         persist()
-        _tasteRevision.value++
+        bumpTasteRevision(fromListenerAction = true)
     }
 
     @Synchronized
@@ -419,7 +439,7 @@ object UserTasteEngine {
         }
         if (changed) {
             persist()
-            _tasteRevision.value++
+            bumpTasteRevision()
         }
     }
 

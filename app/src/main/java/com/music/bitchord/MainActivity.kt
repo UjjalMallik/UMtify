@@ -3791,20 +3791,17 @@ private fun BitChordApp(
                                             shelfTitle.equals("Your Top Artists", ignoreCase = true) ||
                                             shelfTitle.equals("Top Artists", ignoreCase = true)
                                         ) {
-                                            val browseId = item.browseId
-                                                ?: com.music.bitchord.data.ArtistAvatarCache.getBrowseId(item.title)
-                                            if (!browseId.isNullOrBlank()) {
-                                                viewModel.openDetail(
-                                                    browseId = browseId,
-                                                    title = com.music.bitchord.data.ArtistAvatarCache.getDisplayName(item.title) ?: item.title,
-                                                    subtitle = "Artist",
-                                                    thumbnailUrl = com.music.bitchord.data.ArtistAvatarCache.get(item.title) ?: item.thumbnailUrl,
-                                                    type = BrowseType.ARTIST,
-                                                )
-                                            } else {
-                                                onTabSelected(TAB_SEARCH)
-                                                viewModel.searchFor(item.title)
-                                            }
+                                            // Never a dead end and never dumped into
+                                            // Search: a missing or failing browseId
+                                            // resolves through search or opens an
+                                            // artist page of matching local,
+                                            // downloaded and streaming tracks.
+                                            viewModel.openFavoriteArtist(
+                                                name = com.music.bitchord.data.ArtistAvatarCache.getDisplayName(item.title) ?: item.title,
+                                                browseId = item.browseId
+                                                    ?: com.music.bitchord.data.ArtistAvatarCache.getBrowseId(item.title),
+                                                thumbnailUrl = com.music.bitchord.data.ArtistAvatarCache.get(item.title) ?: item.thumbnailUrl,
+                                            )
                                             return@HomeScreen
                                         }
                                         val song = shelfSong(item)

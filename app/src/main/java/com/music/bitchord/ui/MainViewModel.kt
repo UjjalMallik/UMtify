@@ -109,6 +109,7 @@ import com.music.bitchord.playback.StreamChoice
 import com.music.bitchord.ui.screens.CACHE_FOLDER_BROWSE_ID
 import com.music.bitchord.data.LocalGroups
 import com.music.bitchord.data.matchesSearch
+import com.music.bitchord.data.stats.debouncedTasteActions
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -2023,6 +2024,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startSearchPipeline()
         startSuggestPipeline()
         startTypeaheadMediaPipeline()
+        startTasteRefreshPipeline()
         // Offline Mode is a switch that can be thrown with a query already on
         // screen, and a connection can drop under one too. Either way the page
         // has to be re-answered by whichever half owns it now: the same words
@@ -2154,6 +2156,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .drop(1)
                 .debounce(300)
                 .collect { reloadRemoteDetail(com.music.bitchord.data.smb.SmbConfig.BROWSE_ID) }
+        }
+    }
+
+    /**
+     * Re-scores the smart shelves after the listener likes, un-likes,
+     * dislikes or skips — debounced, so a burst of taps coalesces into one
+     * smooth background update instead of a refresh (and a feed reshuffle)
+     * per tap. The shelves already on screen stay up throughout; the new
+     * generation is injected over them when it lands, exactly as the
+     * library collector's refresh does. A plain `collect`, not
+     * `collectLatest`: a refresh already running finishes, and actions
+     * taken during it queue exactly one more debounced pass.
+     */
+    private fun startTasteRefreshPipeline() {
+        viewModelScope.launch(Dispatchers.IO) {
+            com.music.bitchord.data.stats.UserTasteEngine.tasteActionRevision
+                .debouncedTasteActions()
+                .collect {
+                    smartShelvesRefreshStarted()
+                    try {
+                        RecommendationEngine.refreshSmartShelves(getApplication())
+                    } finally {
+                        smartShelvesRefreshFinished()
+                    }
+                    val current = (_home.value as? UiState.Success)?.data.orEmpty()
+                    if (current.isNotEmpty()) {
+                        _home.value = UiState.Success(injectSmartShelves(current))
+                    }
+                }
         }
     }
 
@@ -4063,12 +4094,165 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Opens an artist from "Your favorite artists", where a row may have no
+     * channel id at all (it was built from local tags and taste evidence)
+     * and a stored id may no longer answer. Either way the tap must not
+     * dead-end on an empty screen or be dumped into Search: with an id the
+     * artist page loads as usual and falls back if it fails or comes back
+     * empty; without one, a fallback page opens immediately and resolves
+     * the artist through search, or populates itself from matching local,
+     * downloaded and streaming tracks. See [resolveArtistFallback].
+     */
+    fun openFavoriteArtist(
+        name: String,
+        browseId: String?,
+        thumbnailUrl: String? = null,
+    ) {
+        val artistName = name.trim()
+        if (artistName.isEmpty()) return
+        openDetail(
+            browseId = browseId?.takeIf { it.isNotBlank() }
+                ?: artistFallbackPageId(artistName),
+            title = artistName,
+            subtitle = text(R.string.artist),
+            thumbnailUrl = thumbnailUrl,
+            type = BrowseType.ARTIST,
+            artistFallbackName = artistName,
+        )
+    }
+
+    /** What a fallback artist page ended up showing. */
+    private data class ArtistFallbackResult(
+        val songs: List<Song>,
+        /** The real channel id, when search resolved one; null keeps the page's own id. */
+        val browseId: String? = null,
+        val sections: List<HomeShelf> = emptyList(),
+        val name: String? = null,
+        val artwork: String? = null,
+        val description: String? = null,
+        val subscriberCountText: String? = null,
+        val monthlyListenerCount: String? = null,
+        val subscription: SubscriptionState? = null,
+    )
+
+    /**
+     * Resolves [artistName] after its page id was missing, failed, or came
+     * back empty. Search first — an exact-name artist hit is the real page,
+     * and its id is cached so the next tap goes straight there. Failing
+     * that, the page is populated from the tracks already known to be
+     * theirs: local files, downloads and the song cache, then streaming
+     * search hits and listening history. All four sources run in parallel
+     * and each is allowed to fail or time out on its own; null means even
+     * the fallback found nothing, and the caller keeps its error state.
+     */
+    private suspend fun resolveArtistFallback(
+        artistName: String,
+        failedBrowseId: String,
+    ): ArtistFallbackResult? {
+        val context = getApplication<Application>()
+        val offline = AppSettings.isOffline
+        return coroutineScope {
+            val candidate = async {
+                if (offline) {
+                    null
+                } else {
+                    withTimeoutOrNull(6_000) {
+                        YtMusicRepository.search(artistName, SearchFilter.ARTISTS)
+                            .getOrNull()
+                            ?.filterIsInstance<SearchResult.Browse>()
+                            ?.map { it.item }
+                    }?.let { items ->
+                        selectArtistFallbackCandidate(items, artistName, failedBrowseId)
+                    }
+                }
+            }
+            val streaming = async {
+                if (offline) {
+                    emptyList()
+                } else {
+                    withTimeoutOrNull(6_000) {
+                        YtMusicRepository.search(artistName, SearchFilter.SONGS)
+                            .getOrNull()
+                            .orEmpty()
+                            .mapNotNull { row ->
+                                when (row) {
+                                    is SearchResult.TopTrack -> row.song
+                                    is SearchResult.Track -> row.song
+                                    is SearchResult.Browse -> null
+                                }
+                            }
+                    }.orEmpty()
+                }
+            }
+            val local = async(Dispatchers.IO) {
+                runCatching { LocalMediaRepository.getLocalMusic(context) }
+                    .getOrDefault(emptyList())
+            }
+            val downloaded = async(Dispatchers.IO) {
+                runCatching { Downloads.getDownloadedSongs(context) }
+                    .getOrDefault(emptyList()) +
+                    runCatching { AudioCache.cachedSongs().map { it.song } }
+                        .getOrDefault(emptyList())
+            }
+
+            candidate.await()?.let { hit ->
+                val page = withTimeoutOrNull(10_000) {
+                    YtMusicRepository.artistPage(hit.browseId).getOrNull()
+                }
+                val validSongs = page?.songs?.filterValidDuration().orEmpty()
+                if (page != null && validSongs.isNotEmpty()) {
+                    val resolvedName = page.name?.takeIf { it.isNotBlank() } ?: hit.title
+                    val artwork = page.thumbnailUrl ?: hit.thumbnailUrl
+                    if (!artwork.isNullOrBlank()) {
+                        com.music.bitchord.data.ArtistAvatarCache.put(
+                            resolvedName,
+                            artwork,
+                            hit.browseId,
+                        )
+                    }
+                    return@coroutineScope ArtistFallbackResult(
+                        songs = validSongs,
+                        browseId = hit.browseId,
+                        sections = page.sections,
+                        name = resolvedName,
+                        artwork = artwork,
+                        description = page.description,
+                        subscriberCountText = page.subscriberCountText,
+                        monthlyListenerCount = page.monthlyListenerCount,
+                        subscription = page.subscription,
+                    )
+                }
+            }
+
+            val tracks = mergeArtistFallbackTracks(
+                artistName = artistName,
+                local = local.await(),
+                downloaded = downloaded.await(),
+                streaming = streaming.await() +
+                    com.music.bitchord.data.stats.RecentPlays.songs.value,
+            ).filterValidDuration()
+            if (tracks.isEmpty()) {
+                null
+            } else {
+                ArtistFallbackResult(songs = tracks, name = artistName)
+            }
+        }
+    }
+
     fun openDetail(
         browseId: String,
         title: String,
         subtitle: String = "",
         thumbnailUrl: String? = null,
         type: BrowseType = BrowseType.OTHER,
+        /**
+         * Set when this artist page must never dead-end: if [browseId] is a
+         * fallback id, fails, or returns no tracks, the page resolves the
+         * named artist through search or populates itself from matching
+         * local/downloaded/streaming tracks instead of showing an error.
+         */
+        artistFallbackName: String? = null,
     ) {
         // A fast double tap used to push two identical loading pages and launch
         // two identical browse requests. Besides wasting the connection, both
@@ -4083,7 +4267,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             openSpotifyPage(browseId, title, subtitle, thumbnailUrl)
             return
         }
-        val resolved = browseTypeOf(browseId, type)
+        // A fallback page id carries no channel, but it is still an artist
+        // page — and reopening one (from "Playing from", say) arrives with
+        // only the id and the artist's name as its title, so the fallback
+        // is re-derived here rather than depending on the first caller.
+        val fallbackName = artistFallbackName?.takeIf { it.isNotBlank() }
+            ?: title.takeIf { isArtistFallbackPageId(browseId) && it.isNotBlank() }
+        val resolved = if (isArtistFallbackPageId(browseId)) {
+            BrowseType.ARTIST
+        } else {
+            browseTypeOf(browseId, type)
+        }
         val initialThumb = if (resolved == BrowseType.ARTIST) {
             com.music.bitchord.data.ArtistAvatarCache.get(title) ?: thumbnailUrl
         } else {
@@ -4149,12 +4343,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 artwork = localPlaylist.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
             }
             val local = localPageState(browseId)
-            val state = when {
+            // Swapped for the real channel id if the fallback below
+            // resolves one through search.
+            var pageBrowseId = browseId
+            var state: UiState<List<Song>> = when {
                 local != null -> local
                 AppSettings.isOffline -> {
                     if (onDevice.isNotEmpty()) UiState.Success(onDevice)
                     else UiState.Error(text(R.string.offline_mode))
                 }
+                // No channel behind this id to ask; the fallback below is
+                // the whole load.
+                isArtistFallbackPageId(browseId) ->
+                    UiState.Error(text(R.string.no_tracks_here))
                 resolved == BrowseType.ARTIST -> {
                     YtMusicRepository.artistPage(browseId).fold(
                         onSuccess = { page ->
@@ -4220,6 +4421,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
+            // A favorite artist must never dead-end: a missing, failed or
+            // empty channel page resolves through search, or populates
+            // itself from matching local/downloaded/streaming tracks,
+            // instead of landing on the error above. Only when even that
+            // finds nothing does the error stand.
+            if (state is UiState.Error && fallbackName != null) {
+                resolveArtistFallback(fallbackName, browseId)?.let { fallback ->
+                    state = UiState.Success(fallback.songs)
+                    fallback.browseId?.let { pageBrowseId = it }
+                    sections = fallback.sections
+                    name = fallback.name ?: name
+                    artwork = fallback.artwork ?: artwork
+                    description = fallback.description ?: description
+                    subscriberCountText =
+                        fallback.subscriberCountText ?: subscriberCountText
+                    monthlyListenerCount =
+                        fallback.monthlyListenerCount ?: monthlyListenerCount
+                    subscription = fallback.subscription ?: subscription
+                }
+            }
             // Update by id — the user may have pushed another page meanwhile.
             // A page showing its downloaded copy takes only a real listing: a
             // failed or empty fetch leaves the downloaded tracks up.
@@ -4228,6 +4449,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     (it.songs is UiState.Loading || (onDevice.isNotEmpty() && state is UiState.Success))
                 ) {
                     it.copy(
+                        browseId = pageBrowseId,
                         songs = state,
                         sections = sections,
                         thumbnailUrl = artwork ?: it.thumbnailUrl,

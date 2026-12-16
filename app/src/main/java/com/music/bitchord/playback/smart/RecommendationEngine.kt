@@ -48,6 +48,7 @@ import java.io.File
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.min
 
@@ -442,6 +443,14 @@ object RecommendationEngine {
 
     @Volatile
     private var tasteSeedRotationOffset: Int = 0
+
+    /**
+     * How many times Auto Mix has been tapped this session. Each tap takes
+     * the next rotation, so a re-tap queues a freshly rotated mix instead
+     * of replaying the same order — which is what the pill's fresh-mix
+     * confirmation promises.
+     */
+    private val autoMixTapCount = AtomicInteger(0)
 
     fun init(context: Context) {
         val dir = File(context.filesDir, "recommendations").apply { mkdirs() }
@@ -1825,9 +1834,12 @@ object RecommendationEngine {
         selected.clear()
         seenSignatures.clear()
         val knownQuota = (MAX_INSTANT_MIX_TRACKS * 7) / 10
-        // Seeded rotation by day + tap count: fresh order, still stable
-        // within a day so re-tapping doesn't reshuffle wildly.
-        val daySeed = (System.currentTimeMillis() / 86_400_000L) + tasteSeedRotationOffset
+        // Seeded rotation by day + tap count: the first tap of the day is
+        // the day's mix, and every re-tap rotates to a fresh order of the
+        // same evidence rather than replaying the identical queue.
+        val tapRotation = autoMixTapCount.getAndIncrement()
+        val daySeed = (System.currentTimeMillis() / 86_400_000L) +
+            tasteSeedRotationOffset + tapRotation
         knownPool.shuffled(kotlin.random.Random(daySeed)).forEach { song ->
             if (selected.size < knownQuota) add(song)
         }

@@ -51,6 +51,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -95,6 +97,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cached
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -1683,6 +1686,33 @@ private fun SlimTimeOfDayPill(
     )
     val scope = rememberCoroutineScope()
 
+    // Fresh-mix feedback for the Auto Mix pill: every tap spins the shuffle
+    // icon and pulses the pill, and a re-tap briefly confirms that a freshly
+    // rotated mix was queued (each tap really does take the next rotation —
+    // see RecommendationEngine's Auto Mix tap count).
+    val haptic = LocalHapticFeedback.current
+    var autoMixTaps by remember { mutableStateOf(0) }
+    var showFreshMix by remember { mutableStateOf(false) }
+    val autoMixIconRotation = remember { Animatable(0f) }
+    val autoMixPillScale by animateFloatAsState(
+        targetValue = if (showFreshMix) 1.06f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "autoMixPillScale",
+    )
+    LaunchedEffect(autoMixTaps) {
+        if (autoMixTaps == 0) return@LaunchedEffect
+        showFreshMix = true
+        autoMixIconRotation.animateTo(
+            targetValue = autoMixIconRotation.value + 360f,
+            animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        )
+        delay(1_400L)
+        showFreshMix = false
+    }
+
     LaunchedEffect(items.size) {
         if (items.size <= 1) return@LaunchedEffect
         while (true) {
@@ -1721,17 +1751,53 @@ private fun SlimTimeOfDayPill(
             Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
+                    .graphicsLayer {
+                        scaleX = autoMixPillScale
+                        scaleY = autoMixPillScale
+                    }
                     .clip(RoundedCornerShape(50))
                     .background(primary.copy(alpha = if (isLight) 0.14f else 0.22f))
                     .border(0.6.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(50))
-                    .clickable(enabled = onAutoMixClick != null) { onAutoMixClick?.invoke() }
+                    .clickable(enabled = onAutoMixClick != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        autoMixTaps++
+                        onAutoMixClick?.invoke()
+                    }
+                    .animateContentSize(
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    )
                     .padding(horizontal = 9.dp, vertical = 2.dp),
             ) {
-                Text(
-                    text = "Auto Mix",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (isLight) primary else Color.White,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = null,
+                        tint = if (isLight) primary else Color.White,
+                        modifier = Modifier
+                            .size(13.dp)
+                            .graphicsLayer { rotationZ = autoMixIconRotation.value },
+                    )
+                    if (showFreshMix) {
+                        Spacer(Modifier.width(3.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = if (isLight) primary else Color.White,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = when {
+                            showFreshMix && autoMixTaps > 1 -> "Fresh mix queued"
+                            showFreshMix -> "Mix queued"
+                            else -> "Auto Mix"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (isLight) primary else Color.White,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 
