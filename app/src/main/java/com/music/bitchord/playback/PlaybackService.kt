@@ -4620,6 +4620,12 @@ class PlaybackService : MediaLibraryService() {
             QualityUpgrade.cancelPending(mediaId)
             NerdStats.onLosslessRaceEnd(mediaId)
         }
+        // The badge is also lit by the resolver/read-ahead before
+        // any job exists, and those pendings were keyed to no job:
+        // a skip left them searching (and lit) under the new track
+        // until the badge prune. Cancel every pending except the
+        // track now current, whose own look starts next.
+        QualityUpgrade.cancelPendingExcept(player?.currentMediaItem?.mediaId)
     }
 
     /**
@@ -4633,14 +4639,23 @@ class PlaybackService : MediaLibraryService() {
      * badge comes down with the job.
      */
     private fun cancelUpgradeForStop() {
-        val job = upgradeJob ?: return
-        val mediaId = upgradeFor
+        // No early return when no job exists: the resolver can light
+        // the badge and start the in-flight search before (or
+        // without) the upgrade job, and a pause must cancel that
+        // too — otherwise the search runs on under a paused player
+        // and the badge sits over silence until the prune.
+        val job = upgradeJob
+        val mediaId = upgradeFor ?: player?.currentMediaItem?.mediaId
         if (mediaId != null) {
             QualityUpgrade.forcedForMediaId(mediaId)?.let { QualityUpgrade.shelve(mediaId, it) }
             QualityUpgrade.cancelPending(mediaId)
             NerdStats.onLosslessRaceEnd(mediaId)
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId,
+                "Fallback reason: upgrade cancelled (paused/stopped)",
+            )
         }
-        job.cancel()
+        job?.cancel()
         upgradeJob = null
         upgradeFor = null
     }
@@ -4680,8 +4695,11 @@ class PlaybackService : MediaLibraryService() {
             NerdStats.racingLossless.collect { racing ->
                 if (racing.isEmpty()) return@collect
                 while (true) {
+                    // The same 20s hard cap the job, retries and
+                    // search all spend from — not a second, longer
+                    // deadline stacked behind them.
                     NerdStats.pruneExpiredLosslessRaces(
-                        SourceResolver.losslessUpgradeBudgetMs() + UPGRADE_AUDITION_MS + 8_000L,
+                        com.music.bitchord.data.sources.LosslessPolicy.STAGE2_TOTAL_BUDGET_MS,
                     )
                     if (NerdStats.racingLossless.value.isEmpty()) break
                     delay(UPGRADE_BADGE_POLL_MS)
@@ -5495,9 +5513,16 @@ class PlaybackService : MediaLibraryService() {
             // (with fall-through to the next candidate), instead of
             // budget+8s stacked over everything — which killed a
             // candidate found late in the search mid-audition.
-            val budgetMs = LosslessPolicy.upgradeJobBudgetMs(
-                SourceResolver.losslessUpgradeBudgetMs(),
-                UPGRADE_AUDITION_MS,
+            // Whatever of the one 20s Stage 2 cap is left — the
+            // clock started when the badge lit, which can predate
+            // this job (resolver race, read-ahead).
+            val budgetMs = minOf(
+                LosslessPolicy.upgradeJobBudgetMs(
+                    SourceResolver.losslessUpgradeBudgetMs(),
+                    UPGRADE_AUDITION_MS,
+                ),
+                QualityUpgrade.stage2RemainingMs(mediaId)
+                    .coerceAtLeast(1_000L),
             )
             var timedOut = false
             try {
@@ -5516,6 +5541,31 @@ class PlaybackService : MediaLibraryService() {
                 // so a cancellation cannot skip it; see [QualityUpgrade.lookAgain]
                 // for why a *yes* leaves the badge up until the swap lands.
                 NerdStats.onLosslessRaceEnd(mediaId)
+                // Re-offer a scheduled retry when its backoff
+                // actually elapses, not on the next 15s progress
+                // sample — sampler quantization turned a 2.5s
+                // backoff into a badge re-lighting around 0:15/0:30
+                // and ate the Stage 2 cap waiting. A shelved proved
+                // copy (crossfade/gate stop) is re-offered on the
+                // same short delay while cap remains. Cancellation
+                // paths clear both states, so a skip/pause leaves
+                // nothing here to schedule.
+                val retryDelayMs = QualityUpgrade.retryDelayMs(mediaId)
+                val shelvedReoffer = retryDelayMs == null &&
+                    QualityUpgrade.shelvedFor(mediaId) != null &&
+                    QualityUpgrade.stage2RemainingMs(mediaId) > 2_000L
+                val reofferDelayMs = retryDelayMs ?: if (shelvedReoffer) 3_000L else null
+                if (reofferDelayMs != null) {
+                    scope.launch {
+                        delay(reofferDelayMs)
+                        val current = player ?: return@launch
+                        if (current.currentMediaItem?.mediaId == mediaId &&
+                            current.isPlaying && !AppSettings.isOffline
+                        ) {
+                            lookForBetterCopy(current)
+                        }
+                    }
+                }
             }
         }
     }
@@ -5605,12 +5655,18 @@ class PlaybackService : MediaLibraryService() {
         // itself lands at the exact current position (swapPointFor
         // is re-read at swap time), never a restart to 0:00.
         var lastFailure: String? = null
+        var stoppedReason: String? = null
         val swapped = QualityUpgrade.tryUpgradeCandidates(
             candidates,
             lastFailureReason = { lastFailure = it },
+            lastStoppedReason = { stoppedReason = it },
         ) { candidate -> swapIn(mediaId, candidate) }
         if (swapped == null && lastFailure != null) {
             QualityUpgrade.auditionFailed(mediaId, lastFailure!!)
+        } else if (swapped == null && stoppedReason != null) {
+            // STOPPED used to leak awaitingAudition state and
+            // re-search on every sampler tick; land it explicitly.
+            QualityUpgrade.upgradeStopped(mediaId, stoppedReason!!)
         }
     }
 
@@ -5841,6 +5897,11 @@ class PlaybackService : MediaLibraryService() {
         // reaches its bytes through the same resolving data source the real one
         // does, and that is where a marked URI is turned back into a stream.
         QualityUpgrade.force(mediaId, stream)
+        NerdStats.setLosslessUpgradeStatus(
+            mediaId,
+            "Auditioning ${stream.format.summary} from " +
+                "${stream.sourceName ?: "source"}...",
+        )
         val audition = auditionUpgrade(mediaId, at, upgradedUri, stream, alreadyFilled)
         val warmedThrough = audition.warmedThrough
         if (warmedThrough == null) {
@@ -5894,9 +5955,19 @@ class PlaybackService : MediaLibraryService() {
         // `replaceMediaItem` — both run on the same single-threaded Main
         // dispatcher [scope] does — so that second check is the one this
         // logic actually depends on for correctness, not this one.
+        // Bounded by the Stage 2 cap as well as the crossfade
+        // guard: waiting out a 20s crossfade timeout plus the 5s
+        // settle below held the badge, with zero network, for
+        // longer than the whole upgrade budget. Past the cap the
+        // proved copy is shelved by the authoritative check below
+        // and re-offered, instead of the job dying mid-wait.
+        val crossfadeWaitCapMs = minOf(
+            UPGRADE_CROSSFADE_WAIT_TIMEOUT_MS,
+            (QualityUpgrade.stage2RemainingMs(mediaId) - 1_000L).coerceAtLeast(0L),
+        )
         var waitedForCrossfade = 0L
         while (withContext(Dispatchers.Main) { crossfade?.isTransitioning() } == true &&
-            waitedForCrossfade < UPGRADE_CROSSFADE_WAIT_TIMEOUT_MS
+            waitedForCrossfade < crossfadeWaitCapMs
         ) {
             delay(UPGRADE_CROSSFADE_POLL_MS)
             waitedForCrossfade += UPGRADE_CROSSFADE_POLL_MS
@@ -5920,9 +5991,14 @@ class PlaybackService : MediaLibraryService() {
         // transition: the reading is then already long past the grace.
         withContext(Dispatchers.Main) { crossfade?.msSinceTransition() }?.let { since ->
             if (since < UPGRADE_AFTER_CROSSFADE_MS) {
-                val settle = UPGRADE_AFTER_CROSSFADE_MS - since
-                TrackLog.d("BitChord", "upgrade for $mediaId holding ${settle}ms; a transition just ended")
-                delay(settle)
+                val settle = minOf(
+                    UPGRADE_AFTER_CROSSFADE_MS - since,
+                    (QualityUpgrade.stage2RemainingMs(mediaId) - 1_000L).coerceAtLeast(0L),
+                )
+                if (settle > 0L) {
+                    TrackLog.d("BitChord", "upgrade for $mediaId holding ${settle}ms; a transition just ended")
+                    delay(settle)
+                }
             }
         }
 
@@ -6024,6 +6100,11 @@ class PlaybackService : MediaLibraryService() {
             }
             swappingMediaId = mediaId
             swapCutAt = SystemClock.elapsedRealtime()
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId,
+                "Swapping to ${stream.format.summary} at " +
+                    "${swapTargetNow.position / 1000}s...",
+            )
             val upgradedMetadata = swapTargetNow.item.mediaMetadata.buildUpon()
                 .setExtras(Bundle(swapTargetNow.item.mediaMetadata.extras ?: Bundle()).apply {
                     putBoolean(EXTRA_QUALITY_UPGRADED, true)
@@ -6194,35 +6275,51 @@ class PlaybackService : MediaLibraryService() {
         val startedAt = SystemClock.elapsedRealtime()
         // Bytes actually read, since bufferedPosition can run far ahead of them on DASH.
         val meter = CountingBandwidthMeter(DefaultBandwidthMeter.getSingletonInstance(this))
-        withContext(Dispatchers.IO) {
-            // A clean entry first, because `#hifi` names a *slot* and not a
-            // file. Every audition is a fresh candidate — a different catalogue,
-            // a different master, a different length — and anything left under
-            // that key by an earlier attempt at the same track belongs to a
-            // different one of those. Media3 will happily read the two as one
-            // stream, which is how a whole contiguous 32MB entry ended up
-            // decoding to this:
-            //
-            // ```
-            //   Target buffer size reached with less than 500ms of buffered media
-            //   IllegalStateException: Playback stuck buffering and not loading
-            // ```
-            //
-            // — a spliced file that cost the swap, the recovery, and seven
-            // seconds of silence. The cost of being wrong the other way is one
-            // re-download of a track being upgraded twice in a session, which
-            // is why a re-offered upgrade is exempt: there the bytes under the
-            // key are known to have come from the URL about to be used again.
-            if (!renditionAlreadyFilled) AudioCache.discardRendition(Uri.parse(upgradedUri))
-            // Then the opening, on its own, because the audition will not cache
-            // it: a progressive source parses the container from byte zero and
-            // then *seeks away*, leaving behind only the handful of bytes it
-            // read before jumping. The real player has to parse the same header
-            // from scratch after the swap, and it was reaching the network to do
-            // it — the one read nothing can start without. Ahead of the audition
-            // rather than beside it, since Media3 locks a cache entry to a
-            // single writer.
-            AudioCache.warmRange(Uri.parse(upgradedUri), 0, UPGRADE_HEADER_BYTES)
+        // The header warm spends from the same 6s audition allowance
+        // as the proof itself. It used to run untimed before the
+        // audition clock started, so a stalled warm (near-zero
+        // network, socket accepted and silent) held "Upgrading
+        // quality" indefinitely behind a timeout that never began.
+        val warmed = withTimeoutOrNull(UPGRADE_AUDITION_MS) {
+            withContext(Dispatchers.IO) {
+                // A clean entry first, because `#hifi` names a *slot* and not a
+                // file. Every audition is a fresh candidate — a different catalogue,
+                // a different master, a different length — and anything left under
+                // that key by an earlier attempt at the same track belongs to a
+                // different one of those. Media3 will happily read the two as one
+                // stream, which is how a whole contiguous 32MB entry ended up
+                // decoding to this:
+                //
+                // ```
+                //   Target buffer size reached with less than 500ms of buffered media
+                //   IllegalStateException: Playback stuck buffering and not loading
+                // ```
+                //
+                // — a spliced file that cost the swap, the recovery, and seven
+                // seconds of silence. The cost of being wrong the other way is one
+                // re-download of a track being upgraded twice in a session, which
+                // is why a re-offered upgrade is exempt: there the bytes under the
+                // key are known to have come from the URL about to be used again.
+                if (!renditionAlreadyFilled) AudioCache.discardRendition(Uri.parse(upgradedUri))
+                // Then the opening, on its own, because the audition will not cache
+                // it: a progressive source parses the container from byte zero and
+                // then *seeks away*, leaving behind only the handful of bytes it
+                // read before jumping. The real player has to parse the same header
+                // from scratch after the swap, and it was reaching the network to do
+                // it — the one read nothing can start without. Ahead of the audition
+                // rather than beside it, since Media3 locks a cache entry to a
+                // single writer.
+                AudioCache.warmRange(Uri.parse(upgradedUri), 0, UPGRADE_HEADER_BYTES)
+            }
+            true
+        }
+        if (warmed == null) {
+            QualityUpgrade.endAudition(mediaId)
+            return AuditionResult(
+                null,
+                "audition timed out after ${UPGRADE_AUDITION_MS}ms " +
+                    "warming ${stream.format.summary} header",
+            )
         }
         val audition = withContext(Dispatchers.Main) {
             buildAuditionPlayer(meter).apply {
@@ -6243,10 +6340,17 @@ class PlaybackService : MediaLibraryService() {
             // found, not from when the search started: a FLAC found
             // at the end of the search budget gets the same fair
             // audition as one found instantly.
-            warmedThrough = withTimeoutOrNull(UPGRADE_AUDITION_MS) {
+            val auditionLeftMs = (UPGRADE_AUDITION_MS -
+                (SystemClock.elapsedRealtime() - startedAt)).coerceAtLeast(1L)
+            var lastBytesSeen = meter.bytes.get()
+            var lastBufferedSeen = -1L
+            var lastProgressAtMs = SystemClock.elapsedRealtime()
+            warmedThrough = withTimeoutOrNull(auditionLeftMs) {
                 while (true) {
                     val verdict = withContext(Dispatchers.Main) {
-                        auditionVerdict(audition, at.duration, stream, meter.bytes.get())
+                        auditionVerdict(
+                            audition, at.duration, stream, meter.bytes.get(), at.position,
+                        )
                     }
                     when (verdict) {
                         is Audition.Ready -> return@withTimeoutOrNull verdict.bufferedTo
@@ -6255,7 +6359,31 @@ class PlaybackService : MediaLibraryService() {
                             failureReason = verdict.why
                             return@withTimeoutOrNull null
                         }
-                        Audition.Waiting -> delay(UPGRADE_PROVE_STEP_MS)
+                        is Audition.Waiting -> {
+                            // Stall detection: a candidate whose
+                            // bytes and buffered position both stop
+                            // moving is not going to prove itself —
+                            // fail it after 3s and fall through to
+                            // the next FLAC instead of burning the
+                            // whole audition allowance at near-zero
+                            // network on each candidate in turn.
+                            val bytesNow = meter.bytes.get()
+                            if (bytesNow > lastBytesSeen ||
+                                verdict.bufferedTo > lastBufferedSeen
+                            ) {
+                                lastBytesSeen = bytesNow
+                                lastBufferedSeen = verdict.bufferedTo
+                                lastProgressAtMs = SystemClock.elapsedRealtime()
+                            } else if (SystemClock.elapsedRealtime() - lastProgressAtMs >=
+                                AUDITION_STALL_MS
+                            ) {
+                                failureReason =
+                                    "audition stalled: no bytes/buffer progress for " +
+                                        "${AUDITION_STALL_MS}ms (${stream.format.summary})"
+                                return@withTimeoutOrNull null
+                            }
+                            delay(UPGRADE_PROVE_STEP_MS)
+                        }
                     }
                 }
                 @Suppress("UNREACHABLE_CODE") null
@@ -6310,7 +6438,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** How an audition in progress is coming along — see [auditionUpgrade]. */
     private sealed interface Audition {
-        data object Waiting : Audition
+        class Waiting(val bufferedTo: Long = -1L) : Audition
 
         /** Good, and buffered through this position in the track. */
         class Ready(val bufferedTo: Long) : Audition
@@ -6332,6 +6460,7 @@ class PlaybackService : MediaLibraryService() {
         previousDuration: Long,
         stream: SourceStream,
         bytesLoaded: Long,
+        swapPointMs: Long,
     ): Audition {
         audition.playerError?.let {
             return Audition.Rejected("${it.errorCodeName} opening ${stream.format.summary}")
@@ -6344,9 +6473,11 @@ class PlaybackService : MediaLibraryService() {
         if (audition.playbackState == Player.STATE_ENDED) {
             return Audition.Rejected("replacement ended immediately")
         }
-        if (audition.playbackState != Player.STATE_READY) return Audition.Waiting
+        if (audition.playbackState != Player.STATE_READY) {
+            return Audition.Waiting(audition.bufferedPosition)
+        }
         val length = audition.duration
-        if (length <= 0) return Audition.Waiting
+        if (length <= 0) return Audition.Waiting(audition.bufferedPosition)
         if (previousDuration > 0 && abs(length - previousDuration) > upgradeLengthSlackMs) {
             return Audition.Rejected("replacement is ${length}ms against ${previousDuration}ms")
         }
@@ -6360,13 +6491,15 @@ class PlaybackService : MediaLibraryService() {
             return Audition.Rejected("promised ${stream.format.summary}, decoder was handed $mime")
         }
         val buffered = audition.bufferedPosition
-        // Aimed at where the listener will be, not where they were when this
-        // started: the audition buffers ahead of a track that is still playing,
-        // so the window it has to cover keeps moving. On any connection worth
-        // upgrading over, buffering outruns playback and this converges in a
-        // couple of seconds; on one where it doesn't, the swap would have
-        // stalled anyway and the timeout is the right answer.
-        val wantedThrough = (player?.currentPosition ?: 0L) + UPGRADE_PREBUFFER_MS
+        // A fixed target captured at the swap point, not the live
+        // position: aimed at where the listener *is*, the window
+        // moved at 1x and a FLAC CDN at or below realtime could
+        // never catch it, so every candidate burned its full
+        // audition allowance. The prebuffer window is sized to
+        // cover the drift — the audition is capped at 6s, so
+        // buffered through swap-point + prebuffer is still ahead
+        // of wherever the listener has reached when it lands.
+        val wantedThrough = swapPointMs + UPGRADE_PREBUFFER_MS
         // The only reason to settle for less: there is no more track to buffer.
         //
         // `isLoading` was tried here as a second escape — "the loader has
@@ -6384,10 +6517,10 @@ class PlaybackService : MediaLibraryService() {
         // ```
         if (buffered >= wantedThrough || audition.bufferedPercentage >= 100) {
             // Measured: "buffered through 23466ms" with 2.7kB actually cached, and the swap then looped.
-            if (bytesLoaded < MIN_PROVEN_LOAD_BYTES) return Audition.Waiting
+            if (bytesLoaded < MIN_PROVEN_LOAD_BYTES) return Audition.Waiting(buffered)
             return Audition.Ready(buffered)
         }
-        return Audition.Waiting
+        return Audition.Waiting(buffered)
     }
 
     /**
@@ -11419,18 +11552,21 @@ class PlaybackService : MediaLibraryService() {
         const val UPGRADE_PROVE_STEP_MS = 200L
 
         /**
-         * How long an upgrade gets to prove itself before the swap is dropped.
-         *
-         * Nothing like [UPGRADE_PROVE_MS], and for one reason: that window is
-         * silence and this one is music. The audition runs on a player nobody
-         * is listening to while the old stream plays through the whole of it,
-         * so the only thing a longer ceiling costs is a decoder held open a
-         * few seconds more. Generous enough for a cold hi-res FLAC over a
-         * phone connection, since a stream slow to open is exactly the one
-         * this feature exists to fetch and exactly the one the old
-         * cut-then-wait order threw away.
+         * How long one candidate gets to prove itself — header warm
+         * included — before the next ranked candidate is tried.
+         * Six seconds: the old 25s allowance, times three
+         * fall-through candidates, was by itself enough to hold
+         * "Upgrading quality" past 0:29 on a stalled audition with
+         * near-zero network. A FLAC that cannot open and buffer
+         * ahead inside 6s on Wi-Fi is not the copy to swap to;
+         * the next candidate (or High quality, with the reason in
+         * Audio Pipeline) is.
          */
-        const val UPGRADE_AUDITION_MS = 25_000L
+        const val UPGRADE_AUDITION_MS =
+            com.music.bitchord.data.sources.LosslessPolicy.AUDITION_TIMEOUT_MS
+
+        /** No bytes/buffer progress for this long fails the candidate. */
+        const val AUDITION_STALL_MS = 3_000L
 
         /**
          * How far past the listener an upgrade has to be buffered before it is

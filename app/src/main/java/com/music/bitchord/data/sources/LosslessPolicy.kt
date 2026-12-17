@@ -34,6 +34,37 @@ object LosslessPolicy {
     const val MIN_UPGRADE_BUDGET_MS = 10_000L
 
     /**
+     * Hard cap on the whole Stage 2 upgrade — search, retries,
+     * probes, auditions and swap together. The phases used to stack
+     * (search budget + 25s audition x 3 candidates + 15s slack, then
+     * backed-off retries re-lighting the badge), which is how
+     * "Upgrading quality" was still on screen at 0:29 over JioSaavn
+     * AAC with the FLAC sitting in the download sheet. Twenty
+     * seconds from the badge lighting, the question is settled one
+     * way or the other: swapped, or back to "High quality" with the
+     * exact reason in Audio Pipeline.
+     */
+    const val STAGE2_TOTAL_BUDGET_MS = 20_000L
+
+    /** Per-candidate audition cap: prove it in 6s or try the next. */
+    const val AUDITION_TIMEOUT_MS = 6_000L
+
+    /** Per-candidate probe cap, inside the search deadline. */
+    const val PROBE_TIMEOUT_MS = 2_000L
+
+    /** Milliseconds of the Stage 2 cap left, floored at zero. */
+    fun stage2RemainingMs(startedAtMs: Long, nowMs: Long): Long =
+        (startedAtMs + STAGE2_TOTAL_BUDGET_MS - nowMs).coerceAtLeast(0L)
+
+    /**
+     * Whether a retry scheduled [backoffMs] from [nowMs] can still
+     * do useful work inside the cap — it needs the backoff plus at
+     * least a second of search/audition before the deadline.
+     */
+    fun retryFitsWithinCap(startedAtMs: Long, nowMs: Long, backoffMs: Long): Boolean =
+        stage2RemainingMs(startedAtMs, nowMs) > backoffMs + 1_000L
+
+    /**
      * How long a ready lower-tier lossless candidate waits for a
      * preferred-tier (Hi-Res) answer before it is taken anyway.
      */
@@ -290,15 +321,18 @@ object LosslessPolicy {
         candidates.distinctBy { it.url }.take(MAX_AUDITION_CANDIDATES)
 
     /**
-     * One coherent deadline per phase, instead of stacked timeouts
-     * eating each other: the search gets [searchBudgetMs] from when
-     * it starts (probe included), and a candidate found at the very
-     * end of that search still gets its full [auditionMs] from when
-     * it was found. The outer job ceiling is the sum, with room for
-     * audition fall-through to the next candidate.
+     * The outer upgrade-job ceiling: the phases share one hard
+     * [STAGE2_TOTAL_BUDGET_MS] cap instead of stacking. A candidate
+     * found late gets whatever of the cap is left for its audition
+     * (itself capped at [AUDITION_TIMEOUT_MS] per candidate), and
+     * fall-through to the next candidate spends from the same cap —
+     * so the badge, the job and the retries all terminate together.
      */
     fun upgradeJobBudgetMs(searchBudgetMs: Long, auditionMs: Long): Long =
-        searchBudgetMs + auditionMs * MAX_AUDITION_CANDIDATES + 15_000L
+        minOf(
+            STAGE2_TOTAL_BUDGET_MS,
+            searchBudgetMs + auditionMs * MAX_AUDITION_CANDIDATES + 15_000L,
+        )
 
     /** Milliseconds left until [deadlineMs], floored at zero. */
     fun remainingMs(deadlineMs: Long, nowMs: Long): Long =
@@ -311,7 +345,7 @@ object LosslessPolicy {
      * unprobed for the audition rather than dropped for arriving
      * after its own probe window.
      */
-    fun probeTimeoutMs(deadlineMs: Long, nowMs: Long, capMs: Long = 2_000L): Long =
+    fun probeTimeoutMs(deadlineMs: Long, nowMs: Long, capMs: Long = PROBE_TIMEOUT_MS): Long =
         minOf(capMs, remainingMs(deadlineMs, nowMs))
 
     /**

@@ -14,6 +14,8 @@ import com.music.bitchord.data.sources.builtin.SoundCloudProvider
 import com.music.bitchord.extensions.ExtensionManager
 import com.music.bitchord.extensions.TrackInfo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -145,7 +147,13 @@ object SourceResolver {
                 if (forDownload) {
                     ExtensionManager.activeDownloadExtensions().any { it.id == extId }
                 } else {
-                    ExtensionManager.activeAudioExtensions().any { it.id == extId }
+                    // Streaming-enabled, not audio-hook-only: an
+                    // extension whose FLAC arrives via download.source
+                    // (the picker's row) is queried live by playback,
+                    // so its cached candidate must be reusable too.
+                    // activeAudioExtensions() rejected exactly that
+                    // shape and the picker FLAC never fed the upgrade.
+                    ExtensionManager.streamingEnabledExtensions().any { it.id == extId }
                 }
             } else if (cfgId != null) {
                 if (forDownload) SourceRegistry.isSourceEnabledForDownload(cfgId) else SourceRegistry.isSourceEnabled(cfgId)
@@ -557,6 +565,24 @@ object SourceResolver {
     ): SourceStream? = upgradeCandidates(target, playing, servedBy, trackIdHint).firstOrNull()
 
     /**
+     * The format picker's cached candidates as playback may reuse
+     * them: worth swapping to, same recording, one per URL. Pure,
+     * so the picker-matching path is testable without sources.
+     */
+    internal fun cachedPickerCandidates(
+        cached: List<SourceStream>,
+        playing: StreamFormat?,
+        target: TrackMatcher.Target,
+    ): List<SourceStream> = cached
+        .filter {
+            worthSwapping(it.format, playing) &&
+                !LosslessPolicy.durationSeverelyMismatched(
+                    it.durationSec, target.durationSec,
+                )
+        }
+        .distinctBy { it.url }
+
+    /**
      * [upgradeFor]'s ranked candidate list, best first.
      *
      * The audition used to get exactly one candidate: when it failed
@@ -581,12 +607,42 @@ object SourceResolver {
         servedBy: String? = null,
         trackIdHint: String? = null,
         onDiagnostic: ((String) -> Unit)? = null,
+        onStage: ((String) -> Unit)? = null,
     ): List<SourceStream> {
         if (target.title.isBlank() || target.isVideo) return emptyList()
         if (!losslessAllowedNow()) {
             onDiagnostic?.invoke(
                 "lossless gate: active network is not Lossless (or Lossless streaming is off)",
             )
+        } else {
+            // The format picker's own answer, reused verbatim: same
+            // provider resolution, query, headers, cookies and
+            // User-Agent that just listed working FLAC in Select
+            // Audio Format & Size, cached by the picker (and by the
+            // opening race) in the shared 15-minute cache. Playback
+            // used to ignore that cache here and re-search from
+            // scratch — through a contended extension JS thread —
+            // while the identical candidate sat resolved. The gate
+            // above is what allows reuse; on a non-lossless
+            // connection this branch never runs.
+            val cached = cachedPickerCandidates(
+                getCachedUMtifyStreams(target), playing, target,
+            )
+            if (cached.isNotEmpty()) {
+                onStage?.invoke(
+                    "Searching lossless... reusing format-picker " +
+                        "${cached.first().sourceName ?: "source"} " +
+                        cached.first().format.summary,
+                )
+                TrackLog.d(
+                    TAG,
+                    "upgrade reusing ${cached.size} cached format-picker candidate(s) " +
+                        "for '${target.title}'",
+                )
+                return cached.map {
+                    it.copy(headers = withPlaybackHeaders(it.headers))
+                }
+            }
         }
         // The unified resolver, with the full background budget. A
         // candidate is worth swapping to when it clears
@@ -604,6 +660,13 @@ object SourceResolver {
             servedBy = servedBy,
             allowLossy = true,
             onDiagnostic = onDiagnostic,
+            onStage = onStage,
+            // The picker asks sources in error cooldown and lists
+            // their FLAC; Stage 2 excluding them for 5 minutes
+            // after a transient Stage 1 error is how a track stayed
+            // on AAC with near-zero network while the sheet showed
+            // working Qobuz. Same providers as the picker, here.
+            includeCooldownSources = true,
         )
         val ranked = candidates
             .map { it.stream }
@@ -834,6 +897,7 @@ object SourceResolver {
         trackIdHint: String?,
         servedBy: String?,
         allowLossy: Boolean,
+        includeCooldownSources: Boolean = false,
     ): List<ProviderJob> {
         val playback = purpose == LosslessPurpose.PLAYBACK
         val losslessAllowed = !playback || losslessAllowedNow()
@@ -857,8 +921,12 @@ object SourceResolver {
                 SourceRegistry.activeAddonSources()
                     .filter { it.configId != servedBy }
                     // Healthy selection: an addon in error cooldown is
-                    // skipped for playback; the picker still asks it.
-                    .filterNot { SourceHealthTracker.isInErrorCooldown(it.configId) }
+                    // skipped for the opening race; the picker — and
+                    // Stage 2, which must match the picker — still ask.
+                    .filterNot {
+                        !includeCooldownSources &&
+                            SourceHealthTracker.isInErrorCooldown(it.configId)
+                    }
             } else {
                 SourceRegistry.downloadableAddonSources()
             }
@@ -931,7 +999,8 @@ object SourceResolver {
                     .filter {
                         it.kind.canServeLossless && it !is AddonSource &&
                             it.configId != servedBy &&
-                            !SourceHealthTracker.isInErrorCooldown(it.configId)
+                            (includeCooldownSources ||
+                                !SourceHealthTracker.isInErrorCooldown(it.configId))
                     }
                     .forEach { source ->
                         jobs += ProviderJob(rankOf(source.configId, 200), source.displayName) {
@@ -1127,6 +1196,8 @@ object SourceResolver {
         collectAll: Boolean = false,
         onProgress: ((List<LosslessPolicy.Candidate>) -> Unit)? = null,
         onDiagnostic: ((String) -> Unit)? = null,
+        onStage: ((String) -> Unit)? = null,
+        includeCooldownSources: Boolean = false,
     ): List<LosslessPolicy.Candidate> {
         if (target.title.isBlank() || target.isVideo) return emptyList()
         if (purpose == LosslessPurpose.PLAYBACK && !losslessAllowedNow() && !allowLossy) {
@@ -1134,6 +1205,7 @@ object SourceResolver {
         }
         val jobs = losslessProviderJobs(
             target, timeoutMs, wantsAtmos, purpose, trackIdHint, servedBy, allowLossy,
+            includeCooldownSources,
         )
         if (jobs.isEmpty()) return emptyList()
         val prefersHiRes = LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value)
@@ -1174,8 +1246,18 @@ object SourceResolver {
             // before it is done, and selection must see them then —
             // while still knowing the job may yet deliver more.
             val channel = Channel<Pair<ProviderJob, List<SourceStream>?>>(Channel.UNLIMITED)
+            // Provider jobs run detached from this scope: an
+            // extension hook blocks its IO thread in Future.get on
+            // the single JS thread, which coroutine cancellation
+            // cannot interrupt, and a coroutineScope would join it
+            // past the search deadline — badge lit, near-zero
+            // network, answer already too late to use. Detached,
+            // the deadline below is the deadline; a straggler is
+            // cancelled and abandoned, and its late answer goes to
+            // a channel nobody reads.
+            val providerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val running = jobs.map { job ->
-                async(Dispatchers.IO) {
+                providerScope.async {
                     try {
                         val streaming = job.streamingRun
                         if (streaming != null) {
@@ -1277,6 +1359,7 @@ object SourceResolver {
                             val verified = probeCandidates(
                                 candidates, atmosWanted, prefersHiRes,
                                 deadlineMs = deadlineMs, onDiagnostic = onDiagnostic,
+                                onStage = onStage,
                             )
                             if (verified.isNotEmpty()) {
                                 return@coroutineScope verified
@@ -1302,6 +1385,7 @@ object SourceResolver {
                 probeCandidates(
                     candidates, atmosWanted, prefersHiRes,
                     deadlineMs = deadlineMs, onDiagnostic = onDiagnostic,
+                    onStage = onStage,
                 )
             }
             settled.sortedWith { a, b ->
@@ -1331,8 +1415,10 @@ object SourceResolver {
         prefersHiRes: Boolean,
         deadlineMs: Long = Long.MAX_VALUE,
         onDiagnostic: ((String) -> Unit)? = null,
+        onStage: ((String) -> Unit)? = null,
     ): List<LosslessPolicy.Candidate> {
         if (candidates.isEmpty()) return emptyList()
+        onStage?.invoke("Probing lossless candidates...")
         val sorted = candidates.sortedWith { a, b ->
             LosslessPolicy.compare(b, a, wantsAtmos, prefersHiRes)
         }
@@ -1384,7 +1470,13 @@ object SourceResolver {
     private fun probePlayable(stream: SourceStream, timeoutMs: Long): ProbeOutcome {
         val claimsLossless = stream.format.isLossless == true
         var last: ProbeOutcome? = null
+        // One deadline across both probe URLs: each used to get the
+        // full timeout sequentially, overrunning the search budget
+        // by up to a whole second probe.
+        val probeDeadlineMs = System.currentTimeMillis() + timeoutMs
         for (url in probeUrls(stream)) {
+            val urlTimeoutMs = probeDeadlineMs - System.currentTimeMillis()
+            if (urlTimeoutMs < 250L) break
             // Manifests and inline data cannot be range-probed as
             // audio; the audition proves those.
             if (!(url.startsWith("https://") || url.startsWith("http://")) ||
@@ -1405,9 +1497,9 @@ object SourceResolver {
                 builder.header("Range", "bytes=0-1023")
                 builder.header("Accept", "*/*")
                 val client = com.music.bitchord.data.Http.client.newBuilder()
-                    .connectTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .connectTimeout(urlTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .readTimeout(urlTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .callTimeout(urlTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
                     .build()
                 client.newCall(builder.build()).execute().use { response ->
                     // Drain nothing: headers alone classify the answer.

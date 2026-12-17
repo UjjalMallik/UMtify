@@ -11,6 +11,10 @@ import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.data.sources.StreamRequest
 import com.music.bitchord.data.sources.TrackMatcher
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
@@ -121,6 +125,29 @@ object QualityUpgrade {
     private val searchAttempts = ConcurrentHashMap<String, Int>()
     private val retryAtMs = ConcurrentHashMap<String, Long>()
 
+    /**
+     * When this playback's Stage 2 clock started — the badge
+     * lighting, not the latest retry. Every phase (search, backoff,
+     * probe, audition, swap) spends from the one
+     * [LosslessPolicy.STAGE2_TOTAL_BUDGET_MS] cap measured from
+     * here; before this, each phase and each retry had its own
+     * budget and they stacked past 0:29 with the badge still lit.
+     */
+    private val stage2StartedAtMs = ConcurrentHashMap<String, Long>()
+
+    private fun stage2Start(mediaId: String): Long =
+        stage2StartedAtMs.getOrPut(mediaId) { System.currentTimeMillis() }
+
+    /** Milliseconds of the Stage 2 cap left for [mediaId]. */
+    internal fun stage2RemainingMs(mediaId: String, nowMs: Long = System.currentTimeMillis()): Long =
+        stage2StartedAtMs[mediaId]?.let { LosslessPolicy.stage2RemainingMs(it, nowMs) }
+            ?: LosslessPolicy.STAGE2_TOTAL_BUDGET_MS
+
+    /** Test seam: ages a track's Stage 2 clock. */
+    internal fun ageStage2ForTest(mediaId: String, ageMs: Long) {
+        stage2StartedAtMs[mediaId] = System.currentTimeMillis() - ageMs
+    }
+
     /** The pending snapshot a found candidate is being auditioned against. */
     private val awaitingAudition = ConcurrentHashMap<String, Pending>()
 
@@ -128,8 +155,10 @@ object QualityUpgrade {
 
     /** Backoff before search attempt [attempt] (1-based retry number). */
     internal fun retryBackoffMs(attempt: Int): Long = when (attempt) {
-        1 -> 6_000L
-        else -> 15_000L
+        // Short: retries spend from the same 20s cap as the search
+        // that failed, so a 6s/15s backoff left no room to retry in.
+        1 -> 2_500L
+        else -> 4_000L
     }
 
     /** Whether a scheduled retry for [mediaId] is due (or none is scheduled). */
@@ -137,6 +166,17 @@ object QualityUpgrade {
         (retryAtMs[mediaId] ?: 0L) <= nowMs
 
     internal fun searchAttemptsFor(mediaId: String): Int = searchAttempts[mediaId] ?: 0
+
+    /**
+     * Milliseconds until [mediaId]'s scheduled retry is due, or null
+     * when none is scheduled. The caller schedules the re-offer at
+     * exactly this delay: retries used to wait for the 15s progress
+     * sampler, so a 2.5s backoff landed anywhere in a 15s window and
+     * attempt 2/3 re-lit the badge around 0:15/0:30 regardless of
+     * the backoff that was supposed to govern them.
+     */
+    fun retryDelayMs(mediaId: String, nowMs: Long = System.currentTimeMillis()): Long? =
+        retryAtMs[mediaId]?.let { (it - nowMs).coerceAtLeast(0L) }
 
     /** Test seam: makes a scheduled retry due immediately. */
     internal fun makeRetryDueForTest(mediaId: String) {
@@ -161,7 +201,11 @@ object QualityUpgrade {
         reason: String,
     ): Boolean {
         val attempts = searchAttempts[mediaId] ?: 0
-        if (waiting != null && attempts < MAX_SEARCH_ATTEMPTS) {
+        val startedAt = stage2StartedAtMs[mediaId]
+        val retryFits = startedAt == null || LosslessPolicy.retryFitsWithinCap(
+            startedAt, System.currentTimeMillis(), retryBackoffMs(attempts),
+        )
+        if (waiting != null && attempts < MAX_SEARCH_ATTEMPTS && retryFits) {
             pending[mediaId] = waiting.copy(inFlight = null)
             retryAtMs[mediaId] = System.currentTimeMillis() + retryBackoffMs(attempts)
             NerdStats.setLosslessUpgradeStatus(
@@ -179,7 +223,20 @@ object QualityUpgrade {
         pending.remove(mediaId)
         asked += mediaId
         retryAtMs.remove(mediaId)
-        NerdStats.setLosslessUpgradeStatus(mediaId, "Fallback reason: $reason")
+        stage2StartedAtMs.remove(mediaId)
+        val capped = startedAt != null &&
+            LosslessPolicy.stage2RemainingMs(startedAt, System.currentTimeMillis()) <=
+            retryBackoffMs(attempts) + 1_000L
+        NerdStats.setLosslessUpgradeStatus(
+            mediaId,
+            if (capped) {
+                "Fallback reason: $reason " +
+                    "(20s upgrade cap reached; staying on High quality)"
+            } else {
+                "Fallback reason: $reason"
+            },
+        )
+        NerdStats.onLosslessRaceEnd(mediaId)
         return false
     }
 
@@ -296,7 +353,15 @@ object QualityUpgrade {
             inFlight?.cancel()
             return false
         }
+        if (pending.containsKey(mediaId)) {
+            // Already pending: a re-resolve must not overwrite the
+            // snapshot (dropping the in-flight lookup Stage 2 is
+            // about to await) or restart the Stage 2 clock.
+            inFlight?.cancel()
+            return true
+        }
         pending[mediaId] = Pending(target, inFlight, playing, servedBy)
+        stage2Start(mediaId)
         NerdStats.onLosslessRaceStart(mediaId)
         if (SourceResolver.losslessAllowedNow()) {
             NerdStats.setLosslessUpgradeStatus(mediaId, "Searching lossless...")
@@ -469,6 +534,7 @@ object QualityUpgrade {
             return false
         }
         pending[mediaId] = Pending(target, inFlight = null, playing = playing)
+        stage2Start(mediaId)
         NerdStats.onLosslessRaceStart(mediaId)
         if (SourceResolver.losslessAllowedNow()) {
             NerdStats.setLosslessUpgradeStatus(mediaId, "Searching lossless...")
@@ -577,18 +643,54 @@ object QualityUpgrade {
             diagnostic =
                 "lossless gate: active network is not Lossless (or Lossless streaming is off)"
         }
-        val stageTimeoutMs = SourceResolver.losslessUpgradeBudgetMs()
+        // One cap for everything: the search gets the user's budget
+        // or whatever of the 20s Stage 2 cap is left, whichever is
+        // smaller, keeping a slice in reserve so a candidate found
+        // at the deadline still gets an audition attempt. At/past
+        // the cap the question settles immediately — the badge
+        // never outlives it.
+        stage2Start(mediaId)
+        val capRemainingMs = stage2RemainingMs(mediaId)
+        if (capRemainingMs <= 1_000L) {
+            scheduleRetryOrSettle(
+                mediaId, waiting,
+                diagnostic ?: "lossless upgrade exceeded the 20s cap",
+            )
+            NerdStats.onLosslessRaceEnd(mediaId)
+            return emptyList()
+        }
+        val stageTimeoutMs = minOf(
+            SourceResolver.losslessUpgradeBudgetMs(),
+            (capRemainingMs - LosslessPolicy.AUDITION_TIMEOUT_MS).coerceAtLeast(1_500L),
+        )
         return try {
             val result = withTimeoutOrNull(stageTimeoutMs) {
                 // The lookup still running when the fallback won the
                 // race gets first refusal — checked against the
                 // stricter same-recording bar, as before.
                 waiting.inFlight?.let { lookup ->
+                    // The Stage 1 race gets first refusal, but not
+                    // the whole budget: it and the fresh search used
+                    // to run sequentially under one cap, so a race
+                    // that hung (queued extension hook, silent CDN)
+                    // ate the full 10s and the fresh search — the
+                    // one the format picker proves works — was
+                    // killed after ~0s, burning the attempt. Cap
+                    // the await at 2.5s (or half the stage budget)
+                    // and spend the rest searching afresh.
                     // Not runCatching: it would swallow the search
                     // deadline's cancellation and run the fresh
                     // search past the budget it just exhausted.
                     val late = try {
-                        lookup.await()
+                        withTimeout(minOf(2_500L, stageTimeoutMs / 2)) {
+                            lookup.await()
+                        }
+                    } catch (timedOut: TimeoutCancellationException) {
+                        if (!currentCoroutineContext().isActive) throw timedOut
+                        diagnostic =
+                            "in-flight lossless lookup did not answer within 2.5s; searching afresh"
+                        lookup.cancel()
+                        null
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -622,6 +724,9 @@ object QualityUpgrade {
                     servedBy = waiting.servedBy,
                     trackIdHint = mediaId,
                     onDiagnostic = { reason -> diagnostic = reason },
+                    onStage = { stage ->
+                        NerdStats.setLosslessUpgradeStatus(mediaId, stage)
+                    },
                 )
                 searched.filter {
                     SourceResolver.worthSwapping(it.format, waiting.playing) &&
@@ -700,13 +805,17 @@ object QualityUpgrade {
     suspend fun tryUpgradeCandidates(
         candidates: List<SourceStream>,
         lastFailureReason: (String) -> Unit = {},
+        lastStoppedReason: (String) -> Unit = {},
         attemptSwap: suspend (SourceStream) -> Pair<CandidateOutcome, String?>,
     ): SourceStream? {
         for (candidate in LosslessPolicy.auditionOrder(candidates)) {
             val (outcome, reason) = attemptSwap(candidate)
             when (outcome) {
                 CandidateOutcome.SWAPPED -> return candidate
-                CandidateOutcome.STOPPED -> return null
+                CandidateOutcome.STOPPED -> {
+                    lastStoppedReason(reason ?: "swap stopped")
+                    return null
+                }
                 CandidateOutcome.AUDITION_FAILED ->
                     lastFailureReason(reason ?: "audition failed")
             }
@@ -725,7 +834,64 @@ object QualityUpgrade {
         val waiting = awaitingAudition.remove(mediaId)
         forced.remove(mediaId)
         shelved.remove(mediaId)
+        if (waiting == null) {
+            // A shelved copy that no longer proves itself (signed
+            // URL expired) has no pending snapshot to retry from.
+            // Settling it as answered — what scheduleRetryOrSettle
+            // did with a null waiting — pinned the track to AAC
+            // for the rest of the playback even though a fresh
+            // search is exactly what the download sheet proves
+            // works. Re-open the question instead: the sampler
+            // re-adopts the playing track and searches afresh.
+            asked -= mediaId
+            stage2StartedAtMs.remove(mediaId)
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId,
+                "Fallback reason: audition: $reason (will search afresh)",
+            )
+            NerdStats.onLosslessRaceEnd(mediaId)
+            return
+        }
         scheduleRetryOrSettle(mediaId, waiting, "audition: $reason")
+        NerdStats.onLosslessRaceEnd(mediaId)
+    }
+
+    /**
+     * A swap attempt stopped without auditioning another candidate
+     * (gate closed, queue moved on, crossfade, too little track
+     * left). This state used to leak: [awaitingAudition] stayed
+     * populated with [pending] empty, so the sampler re-adopted and
+     * re-searched every 15s, or the badge outlived the job. Every
+     * stop now lands in an explicit state with the exact reason in
+     * Audio Pipeline and the badge down.
+     */
+    fun upgradeStopped(mediaId: String, reason: String) {
+        val waiting = awaitingAudition.remove(mediaId)
+        when {
+            shelved.containsKey(mediaId) -> {
+                // Proved copy kept for the re-offer; not answered.
+                asked -= mediaId
+                NerdStats.setLosslessUpgradeStatus(
+                    mediaId, "Fallback reason: $reason (upgrade shelved)",
+                )
+            }
+            reason == "queue moved on" -> {
+                waiting?.inFlight?.cancel()
+                stage2StartedAtMs.remove(mediaId)
+                NerdStats.setLosslessUpgradeStatus(
+                    mediaId, "Fallback reason: $reason",
+                )
+            }
+            reason == "too little track left" -> {
+                pending.remove(mediaId)
+                asked += mediaId
+                stage2StartedAtMs.remove(mediaId)
+                NerdStats.setLosslessUpgradeStatus(
+                    mediaId, "Fallback reason: $reason; staying on High quality",
+                )
+            }
+            else -> scheduleRetryOrSettle(mediaId, waiting, reason)
+        }
         NerdStats.onLosslessRaceEnd(mediaId)
     }
 
@@ -735,10 +901,19 @@ object QualityUpgrade {
         retryAtMs.remove(mediaId)
         if (!needsLosslessFollowUp(stream.format)) {
             searchAttempts.remove(mediaId)
+            stage2StartedAtMs.remove(mediaId)
         }
         val provider = stream.sourceName?.takeIf { it.isNotBlank() } ?: "Source"
         val codec = (stream.format.normalizedCodec ?: "audio").uppercase()
-        NerdStats.setLosslessUpgradeStatus(mediaId, "Upgraded: $provider $codec")
+        val rate = stream.format.sampleRateHz?.let {
+            " · ${"%.1f".format(java.util.Locale.ROOT, it / 1000f).removeSuffix(".0")} kHz"
+        }.orEmpty()
+        val depth = stream.format.bitDepth?.let { " · $it-bit" }.orEmpty()
+        val kbps = stream.format.kbps?.let { " · $it kbps" }.orEmpty()
+        NerdStats.setLosslessUpgradeStatus(
+            mediaId, "Upgraded: $codec$depth$rate$kbps · $provider",
+        )
+        NerdStats.onLosslessRaceEnd(mediaId)
     }
 
     /** Drops the parked forced stream without touching retry state. */
@@ -822,6 +997,8 @@ object QualityUpgrade {
         asked -= mediaId
         // A fresh play gets a fresh search budget and no stale status.
         clearRetryState(mediaId)
+        stage2StartedAtMs.remove(mediaId)
+        NerdStats.restartLosslessRaceClock(mediaId)
         NerdStats.clearLosslessUpgradeStatus(mediaId)
     }
 
@@ -883,6 +1060,7 @@ object QualityUpgrade {
         pending.remove(mediaId)?.inFlight?.cancel()
         followUps.remove(mediaId)?.inFlight?.cancel()
         clearRetryState(mediaId)
+        stage2StartedAtMs.remove(mediaId)
         NerdStats.onLosslessRaceEnd(mediaId)
     }
 
@@ -905,6 +1083,7 @@ object QualityUpgrade {
             playing = playing,
         )
         clearRetryState(mediaId)
+        stage2StartedAtMs[mediaId] = System.currentTimeMillis()
         asked -= mediaId
     }
 
@@ -921,6 +1100,7 @@ object QualityUpgrade {
         // the track re-run a search that has already been answered.
         handAsked -= mediaId
         clearRetryState(mediaId)
+        stage2StartedAtMs.remove(mediaId)
         NerdStats.onLosslessRaceEnd(mediaId)
     }
 
@@ -964,6 +1144,8 @@ object QualityUpgrade {
         // The listener asking overrides every automatic verdict,
         // including an exhausted retry budget.
         clearRetryState(mediaId)
+        stage2StartedAtMs[mediaId] = System.currentTimeMillis()
+        NerdStats.restartLosslessRaceClock(mediaId)
         // A completed-but-empty in-flight lookup must not answer the
         // manual retry: drop it so the second look searches afresh.
         pending[mediaId]?.let { waiting ->
@@ -1021,6 +1203,7 @@ object QualityUpgrade {
         refused.clear()
         searchAttempts.clear()
         retryAtMs.clear()
+        stage2StartedAtMs.clear()
         awaitingAudition.clear()
         NerdStats.clearLosslessUpgradeStatus()
     }

@@ -531,6 +531,16 @@ object TrackMatcher {
         val marks = words.filter { it in VERSION_WORDS }
         if (marks.isNotEmpty()) {
             versions += marks
+            // The qualifier is identity too: "(Arabic Version)"
+            // reduced to generic `version` accepted the English
+            // version and discarded "arabic" from the query, so
+            // the one recording asked for was never searched for
+            // by name. Keep qualifier words beside `version`.
+            if ("version" in marks) {
+                versions += words.filter {
+                    it !in VERSION_WORDS && it !in NOISE_WORDS && it.length > 2
+                }
+            }
             return
         }
         context += words.filter { it.length > 2 && it !in NOISE_WORDS }

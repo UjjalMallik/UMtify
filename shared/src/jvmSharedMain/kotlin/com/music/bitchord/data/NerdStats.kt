@@ -274,8 +274,26 @@ object NerdStats {
         // the audible track upgrading in the background while Now Playing fell
         // through to its plain "High quality" label. StateFlow.update retries
         // the transform atomically when another writer wins that race.
-        racingSince[videoId] = System.currentTimeMillis()
+        // First light wins: a retry re-lighting the badge must not
+        // restart its clock, or pruneExpiredLosslessRaces can never
+        // enforce the hard cap — each backed-off attempt bought
+        // itself a fresh deadline and "Upgrading quality" outlived
+        // every budget behind it.
+        racingSince.putIfAbsent(videoId, System.currentTimeMillis())
         racingLossless.update { it + videoId }
+    }
+
+    /**
+     * Restarts the badge clock for a race already lit — used when
+     * the track becomes current (its Stage 2 cap restarts then, so
+     * a badge lit during read-ahead must not be pruned mid-upgrade)
+     * and on a manual upgrade request. Retry re-lights deliberately
+     * do not call this: they spend from the original cap.
+     */
+    fun restartLosslessRaceClock(videoId: String) {
+        if (videoId in racingLossless.value) {
+            racingSince[videoId] = System.currentTimeMillis()
+        }
     }
 
     fun onLosslessRaceEnd(videoId: String) {
@@ -347,6 +365,20 @@ object NerdStats {
         expired.forEach(racingSince::remove)
         val gone = expired.toSet()
         racingLossless.update { it - gone }
+        // The badge dying by prune must not leave "Searching
+        // lossless..." standing in Audio Pipeline as if the search
+        // were still running: name the timeout that ended it.
+        val owner = losslessUpgradeStatusOwner
+        val status = losslessUpgradeStatus.value
+        if (owner != null && owner in gone && status != null &&
+            !status.startsWith("Upgraded:") &&
+            !status.startsWith("Fallback reason:")
+        ) {
+            losslessUpgradeStatus.value =
+                "Fallback reason: lossless upgrade timed out after " +
+                    "${maxAgeMs / 1000}s (20s upgrade cap reached; " +
+                    "staying on High quality)"
+        }
     }
 
     /**

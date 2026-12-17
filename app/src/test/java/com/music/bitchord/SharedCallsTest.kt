@@ -202,6 +202,38 @@ class SharedCallsTest {
     }
 
     @Test
+    fun `a hung call does not block the key forever`() = runBlocking {
+        val calls = AtomicInteger()
+        var clock = 0L
+        val release = CompletableDeferred<Unit>()
+        val shared = shared<String>(ttlMs = 60_000, now = { clock })
+        val hung = async(Dispatchers.Default) {
+            runCatching {
+                shared.get("q", { "" }) {
+                    calls.incrementAndGet()
+                    release.await()
+                    Result.success("late")
+                }
+            }
+        }
+        while (calls.get() < 1) yield()
+        // Past the active ceiling the hung call is abandoned and
+        // the same key is asked afresh instead of joined forever.
+        clock = 31_000L
+        val answer = withTimeout(5_000) {
+            shared.get("q", { "" }) {
+                calls.incrementAndGet()
+                Result.success("flac")
+            }
+        }
+        assertEquals("flac", answer.getOrNull())
+        assertEquals(2, calls.get())
+        release.complete(Unit)
+        hung.await()
+        Unit
+    }
+
+    @Test
     fun `held answers stay bounded`() = runBlocking {
         val shared = shared<String>(ttlMs = 60_000)
         repeat(400) { at -> shared.get("q$at", { "" }) { Result.success("a") } }

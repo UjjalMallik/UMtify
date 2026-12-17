@@ -107,7 +107,7 @@ object BasicHttp {
         val call = client.newBuilder()
             .connectTimeout(timeout, TimeUnit.MILLISECONDS)
             .readTimeout(timeout, TimeUnit.MILLISECONDS)
-            .callTimeout(timeout * 2, TimeUnit.MILLISECONDS)
+            .callTimeout(timeout, TimeUnit.MILLISECONDS)
             .build()
             .newCall(okhttp3.Request.Builder().url(url).headers(headers.build()).method(method, body).build())
         call.execute().use { r ->

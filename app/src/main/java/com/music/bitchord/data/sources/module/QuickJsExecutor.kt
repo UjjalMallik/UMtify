@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -82,6 +83,9 @@ internal object QuickJsExecutor {
      */
     private const val ENGINES_PER_MODULE = 3
 
+    /** Longest a caller queues for a free engine before failing. */
+    private const val ACQUIRE_TIMEOUT_MS = 10_000L
+
     /**
      * One module's interpreters, and the source to make more from.
      *
@@ -106,6 +110,10 @@ internal object QuickJsExecutor {
         OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
+            // A slow-drip body must not hold an engine forever:
+            // three hung fetches exhaust the pool and every later
+            // module call queues with zero network.
+            .callTimeout(25, TimeUnit.SECONDS)
             .build()
     }
 
@@ -214,7 +222,14 @@ internal object QuickJsExecutor {
             pool.started++
             true
         }
-        if (!mine) return pool.free.receive()
+        if (!mine) {
+            // Bounded wait: all engines busy/hung must fail this
+            // call, not queue it indefinitely behind them.
+            return withTimeoutOrNull(ACQUIRE_TIMEOUT_MS) { pool.free.receive() }
+                ?: throw IllegalStateException(
+                    "Module $moduleId engines busy for ${ACQUIRE_TIMEOUT_MS}ms",
+                )
+        }
 
         return try {
             newEngine(pool.jsCode, pool.fetchBase).also { fresh ->

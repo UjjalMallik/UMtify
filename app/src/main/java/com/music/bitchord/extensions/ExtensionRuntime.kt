@@ -106,7 +106,14 @@ class ExtensionRuntime(
         // used to sit in this single thread's queue for timeout+30s
         // and then execute anyway, holding the thread the current
         // track's download hook was waiting for.
-        val out = run(timeoutMs, maxQueueMs = timeoutMs) { cx -> dispatch(cx, "hook", hook.key, inputJson) }
+        // Queue time counts toward the call's timeout: waiting up
+        // to timeoutMs in the single JS thread's queue and then
+        // executing for another timeoutMs doubled every hook
+        // budget and held Stage 2 past its deadline with no
+        // network moving. One deadline, from submit.
+        val out = run(
+            timeoutMs, maxQueueMs = timeoutMs, queueCountsTowardTimeout = true,
+        ) { cx -> dispatch(cx, "hook", hook.key, inputJson) }
         if (out != null) checkMedia(hook, out)
         return out
     }
@@ -170,14 +177,17 @@ class ExtensionRuntime(
         timeoutMs: Long,
         quietWhileQueued: Boolean = false,
         maxQueueMs: Long = timeoutMs + QUEUE_MS,
+        queueCountsTowardTimeout: Boolean = false,
         block: (Context) -> T,
     ): T {
         val pause = Pause()
         val began = AtomicLong(0)
+        val submittedAt = System.nanoTime()
         val task = thread.submit<T> {
             began.set(System.nanoTime())
             activePause = pause
-            deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            deadline = (if (queueCountsTowardTimeout) submittedAt else System.nanoTime()) +
+                TimeUnit.MILLISECONDS.toNanos(timeoutMs)
             try {
                 FACTORY.call { cx -> block(cx) }
             } catch (e: TimeLimit) {
@@ -212,7 +222,11 @@ class ExtensionRuntime(
                 }
                 try { return task.get(10, TimeUnit.MILLISECONDS) } catch (_: TimeoutException) { }
             }
-            await(task, timeoutMs, began.get(), pause)
+            await(
+                task, timeoutMs,
+                if (queueCountsTowardTimeout) submittedAt else began.get(),
+                pause,
+            )
         } catch (e: InterruptedException) {
             task.cancel(true)
             Thread.currentThread().interrupt()

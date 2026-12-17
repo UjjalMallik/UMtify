@@ -310,8 +310,18 @@ object LosslessAudioProvider {
                 """\s*[\(\[](?:[^)\]]*(?:version|ver\.?|official|video|audio|lyric|lyrics|visualizer|remaster|deluxe|explicit|clean|from|edit|mix|ost|soundtrack|live|acoustic|bonus|feat\.?|ft\.?)[^)\]]*)[\)\]]""",
                 RegexOption.IGNORE_CASE,
             ),
-            "",
-        )
+        ) { match ->
+            // A qualified version is identity, not packaging:
+            // stripping "(Arabic Version)" erased the recording
+            // from the extension query and collided its cache key
+            // with the plain title. Neutral qualifiers (album,
+            // original, radio...) still strip with the segment.
+            val segment = match.value.lowercase(java.util.Locale.ROOT)
+            val qualifiedVersion = Regex(
+                """\b(?!album\b|original\b|single\b|radio\b|stereo\b|mono\b|studio\b|full\b|standard\b|deluxe\b|explicit\b|official\b)[a-z]+\s+version\b""",
+            ).containsMatchIn(segment)
+            if (qualifiedVersion) match.value else ""
+        }
             .replace(Regex("""\s+(?:feat\.?|ft\.?|featuring)\s+.*$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\s+[-–—]\s+(?:official|lyric|audio|video|remastered|from).*$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\s+"""), " ")

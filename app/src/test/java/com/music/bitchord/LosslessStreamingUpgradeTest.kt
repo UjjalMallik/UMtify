@@ -375,11 +375,26 @@ class LosslessStreamingUpgradeTest {
 
     @Test
     fun `deadline accounting gives a late candidate its full audition`() {
-        // Search 10s + audition fall-through, not search+8s stacked.
+        // One hard 20s Stage 2 cap over search + probes + auditions
+        // + retries: the phases no longer stack (search 10s + 25s
+        // audition x3 + 15s slack held the badge past 0:29).
+        assertEquals(20_000L, LosslessPolicy.STAGE2_TOTAL_BUDGET_MS)
+        assertTrue(LosslessPolicy.AUDITION_TIMEOUT_MS <= 6_000L)
+        assertTrue(LosslessPolicy.PROBE_TIMEOUT_MS <= 6_000L)
         assertEquals(
-            10_000L + 25_000L * LosslessPolicy.MAX_AUDITION_CANDIDATES + 15_000L,
+            LosslessPolicy.STAGE2_TOTAL_BUDGET_MS,
             LosslessPolicy.upgradeJobBudgetMs(10_000L, 25_000L),
         )
+        assertEquals(
+            LosslessPolicy.STAGE2_TOTAL_BUDGET_MS,
+            LosslessPolicy.upgradeJobBudgetMs(15_000L, LosslessPolicy.AUDITION_TIMEOUT_MS),
+        )
+        // Cap arithmetic: remaining shrinks to zero, retries that
+        // cannot fit inside it are refused.
+        assertEquals(20_000L, LosslessPolicy.stage2RemainingMs(1_000L, 1_000L))
+        assertEquals(0L, LosslessPolicy.stage2RemainingMs(1_000L, 25_000L))
+        assertTrue(LosslessPolicy.retryFitsWithinCap(0L, 10_000L, 2_500L))
+        assertFalse(LosslessPolicy.retryFitsWithinCap(0L, 18_000L, 2_500L))
         // Probe never runs past the search deadline; at/past it, skipped.
         assertEquals(2_000L, LosslessPolicy.probeTimeoutMs(10_000L, 0L))
         assertEquals(500L, LosslessPolicy.probeTimeoutMs(10_000L, 9_500L))
@@ -667,6 +682,7 @@ class LosslessStreamingUpgradeTest {
         sampleRateHz: Int = 96_000,
         sizeBytes: Long = 80_000_000,
         isEstimatedSize: Boolean = false,
+        sourceConfigId: String? = null,
     ) = DownloadFormatOption(
         id = id,
         label = id,
@@ -681,6 +697,7 @@ class LosslessStreamingUpgradeTest {
         fileExtension = "flac",
         isLossless = true,
         sourceName = source,
+        sourceConfigId = sourceConfigId,
     )
 
     @Test
@@ -727,6 +744,238 @@ class LosslessStreamingUpgradeTest {
         assertEquals(
             "lossless flac",
             DownloadFormatResolver.canonicalProviderName("Lossless FLAC (Qobuz)…"),
+        )
+    }
+
+    @Test
+    fun `identical qobuz and generic flac rows collapse to the named provider`() {
+        // The reported sheet: Qobuz 38.0 MB / 1008 kbps and a
+        // generic "FLAC · 16-bit" row with identical figures.
+        val generic = option(
+            "generic", "FLAC \u00b7 16-bit",
+            bitDepth = 16, bitrateKbps = 1008, sampleRateHz = 44_100,
+            sizeBytes = 39_850_000, url = "https://x/g.flac",
+        )
+        val qobuz = option(
+            "qobuz", "Qobuz",
+            bitDepth = 16, bitrateKbps = 1008, sampleRateHz = 44_100,
+            sizeBytes = 39_850_000, url = "https://x/q.flac",
+        )
+        val qobuz2 = option(
+            "qobuz2", "Qobuz",
+            bitDepth = 16, bitrateKbps = 801, sampleRateHz = 44_100,
+            sizeBytes = 21_400_000, url = "https://x/q2.flac",
+        )
+        val generic2 = option(
+            "generic2", "FLAC \u00b7 16-bit",
+            bitDepth = 16, bitrateKbps = 801, sampleRateHz = 44_100,
+            sizeBytes = 21_400_000, url = "https://x/g2.flac",
+        )
+        val deduped = DownloadFormatResolver.dedupeDownloadOptions(
+            listOf(generic, qobuz, qobuz2, generic2),
+        )
+        assertEquals(listOf("qobuz", "qobuz2"), deduped.map { it.id })
+        assertTrue(DownloadFormatResolver.isGenericFormatLabel("FLAC \u00b7 16-bit"))
+        assertFalse(DownloadFormatResolver.isGenericFormatLabel("Qobuz"))
+        assertFalse(DownloadFormatResolver.isGenericFormatLabel("Lossless FLAC"))
+    }
+
+    @Test
+    fun `same source id collapses differently labelled hook twins`() {
+        val audioHook = option(
+            "audio", "Qobuz",
+            bitDepth = 16, bitrateKbps = 1008, sampleRateHz = 44_100,
+            sizeBytes = 39_850_000, url = "https://x/a.flac",
+            sourceConfigId = "ext:audio.lossless.flac",
+        )
+        val downloadHook = option(
+            "download", "Lossless FLAC",
+            bitDepth = 16, bitrateKbps = 1009, sampleRateHz = 44_100,
+            sizeBytes = 39_800_000, url = "https://x/d.flac",
+            sourceConfigId = "ext:audio.lossless.flac",
+        )
+        val deduped = DownloadFormatResolver.dedupeDownloadOptions(
+            listOf(audioHook, downloadHook),
+        )
+        assertEquals(listOf("audio"), deduped.map { it.id })
+    }
+
+    @Test
+    fun `cached format picker flac is reused for playback upgrade`() {
+        val target = TrackMatcher.Target(
+            title = "Tu Mil Jaaye (Arabic Version)",
+            artist = "Artist", durationSec = 300,
+        )
+        val playing = StreamFormat(codec = "aac", kbps = 326)
+        val pickerFlac = flac("https://x/qobuz.flac", sourceName = "Qobuz")
+            .copy(durationSec = 301)
+        val wrongCut = flac("https://x/other.flac", sourceName = "Qobuz")
+            .copy(durationSec = 120)
+        val reused = SourceResolver.cachedPickerCandidates(
+            listOf(pickerFlac, pickerFlac, wrongCut), playing, target,
+        )
+        // The picker's exact candidate, once; the wrong recording never.
+        assertEquals(listOf(pickerFlac), reused)
+    }
+
+    @Test
+    fun `upgrading quality always terminates inside the twenty second cap`() = runBlocking {
+        val mediaId = "cap-terminates"
+        var searches = 0
+        QualityUpgrade.candidateSearchForTest = { _, _, _ -> searches++; emptyList() }
+        try {
+            QualityUpgrade.registerPendingForTest(
+                mediaId,
+                CompletableDeferred<SourceStream?>().apply { complete(null) },
+                playing = StreamFormat(codec = "aac", kbps = 326),
+            )
+            NerdStats.onLosslessRaceStart(mediaId)
+            // 19.5s of the cap already spent (slow search/audition):
+            // no new search, no retry, badge out, exact reason kept.
+            QualityUpgrade.ageStage2ForTest(mediaId, 19_500L)
+            assertTrue(QualityUpgrade.lookAgainCandidates(mediaId, 300).isEmpty())
+            assertEquals(0, searches)
+            assertTrue(QualityUpgrade.hasAnsweredFor(mediaId))
+            assertFalse(QualityUpgrade.isPending(mediaId))
+            assertFalse(mediaId in NerdStats.racingLossless.value)
+            assertTrue(
+                NerdStats.losslessUpgradeStatusFor(mediaId)
+                    ?.contains("20s upgrade cap") == true,
+            )
+        } finally {
+            QualityUpgrade.candidateSearchForTest = null
+            QualityUpgrade.forget(mediaId)
+            NerdStats.clearLosslessUpgradeStatus(mediaId)
+        }
+    }
+
+    @Test
+    fun `badge clock does not restart on retry relight`() {
+        val mediaId = "badge-clock"
+        try {
+            NerdStats.onLosslessRaceStart(mediaId)
+            val firstAge = NerdStats.losslessRaceAgeMs(mediaId) ?: -1L
+            Thread.sleep(30L)
+            // A retry re-lighting must not buy a fresh deadline.
+            NerdStats.onLosslessRaceStart(mediaId)
+            val secondAge = NerdStats.losslessRaceAgeMs(mediaId) ?: -1L
+            assertTrue(secondAge > firstAge)
+            // And pruning at the cap ends it for good.
+            NerdStats.pruneExpiredLosslessRaces(0L)
+            assertFalse(mediaId in NerdStats.racingLossless.value)
+        } finally {
+            NerdStats.onLosslessRaceEnd(mediaId)
+        }
+    }
+
+    @Test
+    fun `hung in-flight lookup cannot starve the fresh search`() = runBlocking {
+        val mediaId = "inflight-hung"
+        var searches = 0
+        QualityUpgrade.candidateSearchForTest = { _, _, _ ->
+            searches++
+            listOf(flac("https://x/fresh.flac", sourceName = "Qobuz"))
+        }
+        try {
+            // The Stage 1 race never answers (queued extension hook /
+            // silent CDN): the fresh search must still run inside the
+            // same pass instead of being killed at the budget edge.
+            QualityUpgrade.registerPendingForTest(
+                mediaId,
+                CompletableDeferred<SourceStream?>(),
+                playing = StreamFormat(codec = "aac", kbps = 326),
+            )
+            val startedAt = System.currentTimeMillis()
+            val found = QualityUpgrade.lookAgainCandidates(mediaId, 200)
+            val elapsedMs = System.currentTimeMillis() - startedAt
+            assertEquals(1, searches)
+            assertEquals("https://x/fresh.flac", found.firstOrNull()?.url)
+            assertTrue("in-flight await capped, was ${elapsedMs}ms", elapsedMs < 5_000L)
+        } finally {
+            QualityUpgrade.candidateSearchForTest = null
+            QualityUpgrade.forget(mediaId)
+            NerdStats.clearLosslessUpgradeStatus(mediaId)
+        }
+    }
+
+    @Test
+    fun `shelved audition failure reopens the search instead of settling`() {
+        val mediaId = "shelved-expired"
+        try {
+            QualityUpgrade.shelve(mediaId, flac("https://x/old.flac", sourceName = "Qobuz"))
+            QualityUpgrade.auditionFailed(mediaId, "HTTP 403 opening FLAC")
+            assertNull(QualityUpgrade.shelvedFor(mediaId))
+            assertFalse(
+                "expired shelved copy must not pin the track to AAC",
+                QualityUpgrade.hasAnsweredFor(mediaId),
+            )
+            assertTrue(
+                NerdStats.losslessUpgradeStatusFor(mediaId)
+                    ?.contains("search afresh") == true,
+            )
+        } finally {
+            QualityUpgrade.forget(mediaId)
+            NerdStats.clearLosslessUpgradeStatus(mediaId)
+        }
+    }
+
+    @Test
+    fun `stopped swap lands in an explicit state with the badge down`() = runBlocking {
+        val mediaId = "stopped-gate"
+        QualityUpgrade.candidateSearchForTest = { _, _, _ ->
+            listOf(flac("https://x/qobuz.flac", sourceName = "Qobuz"))
+        }
+        try {
+            QualityUpgrade.registerPendingForTest(
+                mediaId,
+                CompletableDeferred<SourceStream?>().apply { complete(null) },
+                playing = StreamFormat(codec = "aac", kbps = 326),
+            )
+            NerdStats.onLosslessRaceStart(mediaId)
+            assertTrue(QualityUpgrade.lookAgainCandidates(mediaId, 200).isNotEmpty())
+            QualityUpgrade.upgradeStopped(mediaId, "lossless gate closed")
+            assertFalse(mediaId in NerdStats.racingLossless.value)
+            assertFalse(QualityUpgrade.hasAnsweredFor(mediaId))
+            // Retry is scheduled at its backoff, not the 15s sampler.
+            val delayMs = QualityUpgrade.retryDelayMs(mediaId)
+            assertTrue(delayMs != null && delayMs in 1L..2_500L)
+            assertTrue(
+                NerdStats.losslessUpgradeStatusFor(mediaId)
+                    ?.contains("lossless gate closed") == true,
+            )
+        } finally {
+            QualityUpgrade.candidateSearchForTest = null
+            QualityUpgrade.forget(mediaId)
+            NerdStats.clearLosslessUpgradeStatus(mediaId)
+        }
+    }
+
+    @Test
+    fun `arabic version identity survives query and title cleaning`() {
+        val target = TrackMatcher.Target(
+            title = "Tu Mil Jaaye (Arabic Version)",
+            artist = "Artist", durationSec = 300,
+        )
+        // The qualifier is searched by name, not reduced to a
+        // generic "version" that also matches the English cut.
+        assertTrue(
+            TrackMatcher.queries(target).any { it.contains("arabic") },
+        )
+        assertEquals(
+            "Tu Mil Jaaye (Arabic Version)",
+            com.music.bitchord.data.LosslessAudioProvider
+                .cleanTrackTitle("Tu Mil Jaaye (Arabic Version)"),
+        )
+        // Packaging and neutral versions still strip.
+        assertEquals(
+            "Tu Mil Jaaye",
+            com.music.bitchord.data.LosslessAudioProvider
+                .cleanTrackTitle("Tu Mil Jaaye (Official Audio)"),
+        )
+        assertEquals(
+            "Tu Mil Jaaye",
+            com.music.bitchord.data.LosslessAudioProvider
+                .cleanTrackTitle("Tu Mil Jaaye (Album Version)"),
         )
     }
 

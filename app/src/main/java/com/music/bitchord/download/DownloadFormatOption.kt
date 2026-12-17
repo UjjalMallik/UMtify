@@ -22,4 +22,12 @@ data class DownloadFormatOption(
     val isDolbyAtmos: Boolean = false,
     val headers: Map<String, String> = emptyMap(),
     val sourceName: String? = null,
+    /**
+     * Stable identity of the source that produced this row
+     * (`ext:<id>`, a source config id), when known. Display labels
+     * are not identity: one extension's two hooks label themselves
+     * "Qobuz" and "Lossless FLAC" for the identical file, and
+     * dedupe keyed on the label listed it twice.
+     */
+    val sourceConfigId: String? = null,
 )

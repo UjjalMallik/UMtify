@@ -173,11 +173,36 @@ object DownloadFormatResolver {
      * sizes within 0.1 MB or a percent — the spread between an
      * estimated row and its probed twin.
      */
+    /**
+     * A label that names a format, not a provider — "FLAC · 16-bit",
+     * "FLAC", "16-bit FLAC". Such a row is some provider's file
+     * wearing its codec as a name; when a named provider lists the
+     * identical rendition, they are one row, not two choices.
+     */
+    internal fun isGenericFormatLabel(name: String?): Boolean {
+        val c = canonicalProviderName(name ?: return false)
+        return c in setOf("flac", "alac", "wav", "lossless", "source") ||
+            Regex("""^(flac|alac|wav) \d+ bit$""").matches(c) ||
+            Regex("""^\d+ bit (flac|alac|wav)$""").matches(c)
+    }
+
     internal fun isDuplicateDownloadOption(
         a: DownloadFormatOption,
         b: DownloadFormatOption,
     ): Boolean {
-        if (!sameProvider(a.sourceName, b.sourceName)) return false
+        // Identity, in order: the stable source id when both rows
+        // carry one (one extension's hooks label themselves
+        // differently for the same file), the provider label, or a
+        // generic format label against a named provider.
+        val sameSourceId = a.sourceConfigId != null &&
+            a.sourceConfigId == b.sourceConfigId
+        val genericVsNamed = isGenericFormatLabel(a.sourceName) !=
+            isGenericFormatLabel(b.sourceName)
+        if (!sameSourceId && !sameProvider(a.sourceName, b.sourceName) &&
+            !genericVsNamed
+        ) {
+            return false
+        }
         if (!a.codec.equals(b.codec, ignoreCase = true)) return false
         if ((a.bitDepth ?: 0) != (b.bitDepth ?: 0)) return false
         if ((a.sampleRateHz ?: 0) != (b.sampleRateHz ?: 0)) return false
@@ -213,6 +238,12 @@ object DownloadFormatResolver {
             val index = kept.indexOfFirst { isDuplicateDownloadOption(it, option) }
             when {
                 index < 0 -> kept += option
+                // The named provider's row is the one to keep over a
+                // generic "FLAC · 16-bit" twin; otherwise the probed
+                // (exact) row wins over an estimated one.
+                isGenericFormatLabel(kept[index].sourceName) &&
+                    !isGenericFormatLabel(option.sourceName) ->
+                    kept[index] = option
                 kept[index].isEstimatedSize && !option.isEstimatedSize ->
                     kept[index] = option
             }
@@ -364,6 +395,7 @@ object DownloadFormatResolver {
                         isDolbyAtmos = draft.isDolbyAtmos,
                         headers = draft.headers,
                         sourceName = draft.sourceName,
+                        sourceConfigId = draft.sourceConfigId,
                     )
                     val slug = providerSlug(opt.sourceName ?: providerName ?: "source")
                     // Dedup by (provider, codec, bitDepth, kbps, url) AND (provider, url)
@@ -650,6 +682,7 @@ object DownloadFormatResolver {
                     isDolbyAtmos = true,
                     headers = headers,
                     sourceName = srcName,
+                    sourceConfigId = stream.sourceConfigId,
                 )
             }
             !isKnownLossyCodec &&
@@ -677,6 +710,7 @@ object DownloadFormatResolver {
                     isDolbyAtmos = false,
                     headers = headers,
                     sourceName = srcName,
+                    sourceConfigId = stream.sourceConfigId,
                 )
             }
             codecLower.contains("opus") && (stream.format.kbps ?: 0) >= 128 -> {
@@ -694,6 +728,7 @@ object DownloadFormatResolver {
                     isDolbyAtmos = false,
                     headers = headers,
                     sourceName = srcName,
+                    sourceConfigId = stream.sourceConfigId,
                 )
             }
             codecLower.contains("mp3") && (stream.format.kbps ?: 0) >= 256 -> {
@@ -711,6 +746,7 @@ object DownloadFormatResolver {
                     isDolbyAtmos = false,
                     headers = headers,
                     sourceName = srcName,
+                    sourceConfigId = stream.sourceConfigId,
                 )
             }
             (stream.format.kbps ?: 0) >= 256 -> {
@@ -728,6 +764,7 @@ object DownloadFormatResolver {
                     isDolbyAtmos = false,
                     headers = headers,
                     sourceName = srcName,
+                    sourceConfigId = stream.sourceConfigId,
                 )
             }
             else -> null
@@ -853,6 +890,7 @@ object DownloadFormatResolver {
         val isDolbyAtmos: Boolean = false,
         val headers: Map<String, String> = emptyMap(),
         val sourceName: String? = null,
+        val sourceConfigId: String? = null,
     )
 
     /** Exact size of a local file URL, or null for remote/inline URLs. */

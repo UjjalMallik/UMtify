@@ -59,6 +59,8 @@ internal class SharedCalls<T>(
     /** Where a reuse is reported, so a log still shows one line per question asked. */
     private val log: (String) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
+    /** A still-active call older than this is hung, not in flight. */
+    private val maxActiveMs: Long = 30_000L,
 ) {
 
     /**
@@ -82,7 +84,16 @@ internal class SharedCalls<T>(
 
     suspend fun get(key: String, describe: () -> String, produce: suspend () -> Result<T>): Result<T> {
         val entry = lock.withLock {
-            val live = entries[key]?.takeIf { it.work.isActive || now() - it.startedAtMs < ttlMs }
+            // A call still "active" past maxActiveMs is hung (a
+            // module engine that never answers): joining it would
+            // queue every later caller behind it forever and the
+            // key would never retry. Abandon it (not cancel: its
+            // original awaiters keep their own deadlines) and ask
+            // afresh below.
+            val live = entries[key]?.takeIf {
+                (it.work.isActive && now() - it.startedAtMs <= maxActiveMs) ||
+                    (!it.work.isActive && now() - it.startedAtMs < ttlMs)
+            }
             if (live != null) {
                 log(describe() + if (live.work.isActive) " — ALREADY RUNNING" else " — CACHE HIT")
                 live
