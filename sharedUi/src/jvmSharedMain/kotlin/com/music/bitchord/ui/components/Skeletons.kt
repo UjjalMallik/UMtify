@@ -1,6 +1,10 @@
 package com.music.bitchord.ui.components
 
 import androidx.compose.animation.core.LinearEasing
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -63,12 +67,23 @@ fun ShimmerBox(modifier: Modifier = Modifier, shape: Shape = BlockShape) {
     val highlight = MaterialTheme.colorScheme.onSurfaceVariant
         .copy(alpha = 0.16f)
         .compositeOver(base)
-    val sweep = rememberInfiniteTransition(label = "skeleton").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(SHIMMER_PERIOD_MS, easing = LinearEasing)),
-        label = "sweep",
-    )
+    // One transition per placeholder box adds up across a skeleton
+    // screen; under reduce-animation (the low-RAM default) the boxes
+    // are flat instead of sweeping.
+    val reduceAnimation by com.music.bitchord.ui.player.PlayerSettings.reduceAnimation
+        .collectAsStateWithLifecycle()
+    val transition = rememberInfiniteTransition(label = "skeleton")
+    val restingSweep = remember { mutableFloatStateOf(0f) }
+    val sweep: androidx.compose.runtime.State<Float> = if (reduceAnimation) {
+        restingSweep
+    } else {
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(SHIMMER_PERIOD_MS, easing = LinearEasing)),
+            label = "sweep",
+        )
+    }
     Box(
         modifier
             .clip(shape)

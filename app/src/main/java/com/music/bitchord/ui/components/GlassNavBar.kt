@@ -63,6 +63,7 @@ import androidx.compose.ui.layout.ContentScale
 import com.music.bitchord.R
 import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.data.model.ROW_ART_PX
+import com.music.bitchord.data.model.artworkDecodePx
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.ui.components.floatingtabbar.FloatingTabBar
@@ -403,11 +404,16 @@ private fun GlassNowPlaying(
             } else {
                 val context = coil3.compose.LocalPlatformContext.current
                 val artData = artUrl?.artworkAt(ROW_ART_PX)
-                val cacheKey = artData?.let { "glass_mini_art:${it}_${ROW_ART_PX}" }
-                val artRequest = remember(song.videoId, artData) {
+                val decodePx = artworkDecodePx(
+                    artSize.value,
+                    androidx.compose.ui.platform.LocalDensity.current.density,
+                    com.music.bitchord.ui.components.LocalLowRamDevice.current,
+                )
+                val cacheKey = artData?.let { "glass_mini_art:${it}_$decodePx" }
+                val artRequest = remember(song.videoId, artData, decodePx) {
                     coil3.request.ImageRequest.Builder(context)
                         .data(artData)
-                        .size(256, 256)
+                        .size(decodePx, decodePx)
                         .crossfade(false)
                         .apply {
                             if (cacheKey != null) {

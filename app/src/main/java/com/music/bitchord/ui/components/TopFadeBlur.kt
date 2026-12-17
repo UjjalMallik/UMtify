@@ -108,7 +108,7 @@ fun TopFadeBlur(
      */
     scrimColor: Color,
 ) {
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by AppSettings.effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
     // The bar fills itself solid instead when blur is reduced, so this has
     // nothing left to do.
     if (reduceDynamicBlur) return
@@ -199,7 +199,7 @@ fun TopBarBlur(
     hazeState: HazeState,
     modifier: Modifier = Modifier,
 ) {
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by AppSettings.effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
     // FrostedTopBar supplies the solid surface when dynamic blur is reduced.
     if (reduceDynamicBlur) return
 

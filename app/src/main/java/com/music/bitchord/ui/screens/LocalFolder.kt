@@ -79,6 +79,7 @@ import com.music.bitchord.data.settings.LibraryViewType
 import com.music.bitchord.data.settings.LocalMusicSort
 import com.music.bitchord.download.DownloadedCollection
 import com.music.bitchord.ui.components.CoverPlaceholder
+import com.music.bitchord.ui.components.stableOccurrenceKeys
 import com.music.bitchord.ui.components.ExplicitSongTitle
 import com.music.bitchord.ui.components.LIBRARY_GRID_SPACING
 import com.music.bitchord.ui.components.MessageState
@@ -282,11 +283,12 @@ internal fun LazyListScope.localFolderItems(
     }
 
     val isCurrentRow = playingRowMatcher(songs, currentSong)
-    val seenSongIds = HashSet<String>()
-    val stableSongKeys = songs.mapIndexed { idx, song ->
-        val id = song.videoId
-        if (seenSongIds.add(id)) id else "${id}_$idx"
+    // File identity first: two different files can share a videoId, and
+    // the same file must keep its row across a re-sort.
+    val stableSongKeys = stableOccurrenceKeys(songs) {
+        it.localUri ?: it.localPath ?: it.videoId
     }
+    val stableGroupKeys = stableOccurrenceKeys(groups) { it.browseId }
     when (state.tab) {
         LocalFolderTab.SONGS -> if (grid) {
             gridRows(songs.indices.toList(), columns, key = { stableSongKeys[it] }) { index ->
@@ -333,11 +335,11 @@ internal fun LazyListScope.localFolderItems(
                 ArtistGridCard(group, palette, onClick = { groupClick(group) }, onLongPress = { groupHold(group) })
             }
         } else {
-            items(
+            itemsIndexed(
                 items = groups,
-                key = { it.browseId },
-                contentType = { "artist_row" },
-            ) { group ->
+                key = { index, _ -> stableGroupKeys[index] },
+                contentType = { _, _ -> "artist_row" },
+            ) { _, group ->
                 ArtistRow(group, palette, onClick = { groupClick(group) }, onLongPress = { groupHold(group) })
                 FolderDivider(palette)
             }
@@ -354,11 +356,11 @@ internal fun LazyListScope.localFolderItems(
                 )
             }
         } else {
-            items(
+            itemsIndexed(
                 items = groups,
-                key = { it.browseId },
-                contentType = { "album_row" },
-            ) { group ->
+                key = { index, _ -> stableGroupKeys[index] },
+                contentType = { _, _ -> "album_row" },
+            ) { _, group ->
                 AlbumRow(
                     group = group,
                     palette = palette,
@@ -384,7 +386,10 @@ private fun <T> LazyListScope.gridRows(
     card: @Composable (T) -> Unit,
 ) {
     val rows = items.chunked(columns.coerceAtLeast(1))
-    items(rows.size, key = { "grid-$it-${key(rows[it].first())}" }) { row ->
+    val rowKeys = stableOccurrenceKeys(rows) { row ->
+        "grid-" + row.joinToString("|") { key(it).toString() }
+    }
+    items(rows.size, key = { rowKeys[it] }, contentType = { "grid_row" }) { row ->
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -964,16 +969,22 @@ fun LocalMusicRefreshButton(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isScanning by LocalMediaRepository.isScanningFlow.collectAsStateWithLifecycle()
+    // The transition child exists only while scanning: created
+    // unconditionally it requested frames forever, idle included.
     val infiniteTransition = rememberInfiniteTransition(label = "rescan_rotation")
-    val rotationAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "rescan_angle",
-    )
+    val rotationAngle = if (isScanning) {
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "rescan_angle",
+        ).value
+    } else {
+        0f
+    }
 
     IconButton(
         onClick = {

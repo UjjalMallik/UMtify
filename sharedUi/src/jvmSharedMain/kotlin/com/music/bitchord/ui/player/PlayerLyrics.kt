@@ -1,6 +1,7 @@
 package com.music.bitchord.ui.player
 
 import androidx.compose.animation.AnimatedContent
+import com.music.bitchord.ui.components.stableOccurrenceKeys
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -1977,6 +1978,14 @@ internal fun LyricsPanel(
         return
     }
 
+    // Keyed by line identity (time + text, occurrence-suffixed for
+    // background lines sharing a timestamp) so a provider/translation
+    // swap cannot hand one line's remembered blur/alpha animations to
+    // another, and section headers / gap spacers recycle separately
+    // from lyric rows.
+    val lineKeys = remember(lines) {
+        stableOccurrenceKeys(lines) { "lyric-${it.timeMs}-${it.text.hashCode()}" }
+    }
     LazyColumn(
         state = listState,
         modifier = modifier
@@ -2000,7 +2009,17 @@ internal fun LyricsPanel(
         ),
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
-        itemsIndexed(lines) { index, line ->
+        itemsIndexed(
+            lines,
+            key = { index, _ -> lineKeys[index] },
+            contentType = { _, line ->
+                when {
+                    !isSynced && isGeniusSectionHeader(line.text) -> "lyric_section"
+                    line.isGap -> "lyric_gap"
+                    else -> "lyric_line"
+                }
+            },
+        ) { index, line ->
             if (!isSynced && isGeniusSectionHeader(line.text)) {
                 val sectionTitle = line.text.removePrefix("[").removeSuffix("]").trim()
                 Column(

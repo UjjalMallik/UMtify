@@ -166,3 +166,14 @@
 -dontwarn org.conscrypt.**
 -dontwarn com.android.org.conscrypt.**
 -dontwarn io.github.muntashirakon.adb.**
+
+# ---- Strip debug/verbose logging in release ----
+# 109 Log.d call sites (0 Log.v) ship in release, string interpolation
+# included — several on the playback/scroll hot paths. R8 removes the
+# calls and their argument evaluation. Log.i/w/e are deliberately kept:
+# they are the diagnostics a user report can still carry. TrackLog is a
+# different class and is untouched (Copy Log depends on it in release).
+-assumenosideeffects class android.util.Log {
+    public static *** d(...);
+    public static *** v(...);
+}

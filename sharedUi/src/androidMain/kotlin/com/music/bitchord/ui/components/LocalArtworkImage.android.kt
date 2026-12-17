@@ -95,6 +95,30 @@ fun calculateInSampleSize(width: Int, height: Int, maxSizePx: Int): Int {
     return inSampleSize
 }
 
+/**
+ * Exact long-side cap applied after the power-of-two sampled decode.
+ * Sampling alone lands in [maxSizePx, 2*maxSizePx), so a "1280px cap"
+ * could still hand the GPU a 2559px texture; scaling the sampled bitmap
+ * down to the cap makes the bound real. Only for large requests
+ * (>256px): thumbnail paths keep the sampled size they have always had.
+ */
+fun cappedBitmapSize(width: Int, height: Int, maxSizePx: Int): Pair<Int, Int> {
+    val longSide = maxOf(width, height)
+    if (width <= 0 || height <= 0 || maxSizePx <= 256 || longSide <= maxSizePx) {
+        return width to height
+    }
+    val scale = maxSizePx.toFloat() / longSide
+    return maxOf(1, (width * scale).toInt()) to maxOf(1, (height * scale).toInt())
+}
+
+private fun Bitmap.cappedTo(maxSizePx: Int): Bitmap {
+    val (targetW, targetH) = cappedBitmapSize(width, height, maxSizePx)
+    if (targetW == width && targetH == height) return this
+    val scaled = Bitmap.createScaledBitmap(this, targetW, targetH, true)
+    if (scaled !== this) recycle()
+    return scaled
+}
+
 fun decodeSampledBitmapFromFile(path: String, maxSizePx: Int): Bitmap? {
     return runCatching {
         val boundsOptions = BitmapFactory.Options().apply {
@@ -110,7 +134,7 @@ fun decodeSampledBitmapFromFile(path: String, maxSizePx: Int): Bitmap? {
             inSampleSize = sampleSize
             inPreferredConfig = if (maxSizePx <= 256) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
         }
-        BitmapFactory.decodeFile(path, decodeOptions)
+        BitmapFactory.decodeFile(path, decodeOptions)?.cappedTo(maxSizePx)
     }.getOrNull()
 }
 
@@ -132,6 +156,7 @@ fun decodeSampledBitmapFromUri(context: Context, uri: Uri, maxSizePx: Int): Bitm
                 inPreferredConfig = if (maxSizePx <= 256) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
             }
             BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, decodeOptions)
+                ?.cappedTo(maxSizePx)
         }
     }.getOrNull()
 }

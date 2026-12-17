@@ -100,6 +100,7 @@ import coil3.compose.AsyncImage
 import coil3.request.crossfade
 import androidx.compose.ui.layout.ContentScale
 import com.music.bitchord.data.model.ROW_ART_PX
+import com.music.bitchord.data.model.artworkDecodePx
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.isMatchPending
 import com.music.bitchord.data.model.isMatchMissing
@@ -676,10 +677,17 @@ private fun SongRowContent(
                     )
                 } else {
                     val context = coil3.compose.LocalPlatformContext.current
-                    val imageRequest = remember(remoteArt) {
+                    // Decode at the 52dp bound, not the 544px fetch rung:
+                    // ~12x fewer pixels per visible row on a 3x panel.
+                    val decodePx = artworkDecodePx(
+                        52f,
+                        androidx.compose.ui.platform.LocalDensity.current.density,
+                        LocalLowRamDevice.current,
+                    )
+                    val imageRequest = remember(remoteArt, decodePx) {
                         coil3.request.ImageRequest.Builder(context)
                             .data(remoteArt.artworkAt(ROW_ART_PX))
-                            .size(ROW_ART_PX, ROW_ART_PX)
+                            .size(decodePx, decodePx)
                             .crossfade(false)
                             .build()
                     }
@@ -830,9 +838,16 @@ val PlayingAccent = Color(0xFFFB4A62)
 
 @Composable
 fun SearchPlayingBars(modifier: Modifier = Modifier) {
+    // Callers already gate on isCurrent && isPlaying; this adds the
+    // lifecycle/reduce-animation half so bars under the raised player
+    // sheet or with the screen off stop requesting frames.
+    val reduceAnimation by com.music.bitchord.ui.player.PlayerSettings.reduceAnimation
+        .collectAsStateWithLifecycle()
+    val foreground = com.music.bitchord.ui.rememberIsForeground()
+    val animating = foreground && !reduceAnimation
     val heights = listOf(0.38f, 0.78f, 0.52f).mapIndexed { index, minimum ->
         val transition = rememberInfiniteTransition(label = "search playing bar $index")
-        val height by transition.animateFloat(
+        val height = if (!animating) minimum else transition.animateFloat(
             initialValue = minimum,
             targetValue = 1f - (index * 0.12f),
             animationSpec = infiniteRepeatable(
@@ -845,7 +860,7 @@ fun SearchPlayingBars(modifier: Modifier = Modifier) {
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "search bar height $index",
-        )
+        ).value
         height
     }
     // The plate is a fixed square so only the bars move, never the box around them.

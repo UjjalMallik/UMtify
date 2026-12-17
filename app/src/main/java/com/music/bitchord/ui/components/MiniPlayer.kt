@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.crossfade
 import com.music.bitchord.data.model.ROW_ART_PX
+import com.music.bitchord.data.model.artworkDecodePx
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.settings.AppSettings
@@ -353,7 +354,7 @@ fun MiniPlayer(
     pull: MiniPlayerPull? = null,
     modifier: Modifier = Modifier,
 ) {
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by AppSettings.effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
     val haptics = rememberHaptics()
     // The bar's words, as the listener renamed them. Artwork is already the
     // host's: rememberRemoteArtworkUrl prefers a custom cover below.
@@ -475,11 +476,16 @@ fun MiniPlayer(
             } else {
                 val context = coil3.compose.LocalPlatformContext.current
                 val artData = remoteArt.artworkAt(ROW_ART_PX)
-                val cacheKey = "thumb_${song.videoId}_${ROW_ART_PX}"
-                val imageRequest = remember(song.videoId, artData) {
+                val decodePx = artworkDecodePx(
+                    40f,
+                    androidx.compose.ui.platform.LocalDensity.current.density,
+                    com.music.bitchord.ui.components.LocalLowRamDevice.current,
+                )
+                val cacheKey = "thumb_${song.videoId}_$decodePx"
+                val imageRequest = remember(song.videoId, artData, decodePx) {
                     coil3.request.ImageRequest.Builder(context)
                         .data(artData)
-                        .size(256, 256)
+                        .size(decodePx, decodePx)
                         .crossfade(false)
                         .memoryCacheKey(cacheKey)
                         .placeholderMemoryCacheKey(cacheKey)

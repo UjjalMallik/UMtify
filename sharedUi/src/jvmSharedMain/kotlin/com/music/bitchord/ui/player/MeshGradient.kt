@@ -1,6 +1,7 @@
 package com.music.bitchord.ui.player
 
 import androidx.compose.ui.graphics.ImageBitmap
+import com.music.bitchord.ui.rememberIsForeground
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
@@ -57,6 +58,8 @@ private val FallbackColors = listOf(
 )
 
 /** The four mesh colours, wrapped so the backdrop can skip recomposition. */
+private object NoDriftYet
+
 @Immutable
 data class MeshPalette(val colors: List<Color>)
 
@@ -136,9 +139,16 @@ fun MeshGradientBackground(
     // Read in the draw lambda, not here: an Animatable read during draw
     // invalidates only the drawing, leaving composition out of the loop.
     val phase = remember { Animatable(0f) }
-    LaunchedEffect(trackKey, reduceAnimation, continuous, animated) {
+    // No drift while the app is not RESUMED: Home shelf cards keep this
+    // composed under the raised player sheet and with the screen off,
+    // and a blurred layer re-drawn for nobody is pure battery.
+    val foreground = rememberIsForeground()
+    // Sentinel, not null: a null trackKey is a real key (Offline Star).
+    var driftedFor by remember { mutableStateOf<Any?>(NoDriftYet) }
+    LaunchedEffect(trackKey, reduceAnimation, continuous, animated, foreground) {
         when {
             !animated || reduceAnimation -> phase.snapTo(0f)
+            !foreground -> Unit
             // A full turn at a time, restarted rather than looped with an
             // infinite spec: the blobs' speeds are irrational multiples of each
             // other, so the pattern never repeats, and a linear phase keeps the
@@ -149,10 +159,14 @@ fun MeshGradientBackground(
                     animationSpec = tween(driftMillis * 4, easing = LinearEasing),
                 )
             }
-            else -> phase.animateTo(
-                targetValue = phase.value + DRIFT_RADIANS,
-                animationSpec = tween(driftMillis, easing = FastOutSlowInEasing),
-            )
+            driftedFor != trackKey -> {
+                driftedFor = trackKey
+                phase.animateTo(
+                    targetValue = phase.value + DRIFT_RADIANS,
+                    animationSpec = tween(driftMillis, easing = FastOutSlowInEasing),
+                )
+            }
+            else -> Unit
         }
     }
 
@@ -262,9 +276,12 @@ val WelcomeMeshPalettes: List<MeshPalette> = listOf(
 @Composable
 fun cyclingMeshPalette(palettes: List<MeshPalette>, stepMillis: Int = MESH_CYCLE_MILLIS): MeshPalette {
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val foreground = rememberIsForeground()
     var step by remember { mutableIntStateOf(0) }
-    LaunchedEffect(reduceAnimation, stepMillis) {
-        if (reduceAnimation) return@LaunchedEffect
+    LaunchedEffect(reduceAnimation, stepMillis, foreground) {
+        // A delay loop wakes even with the screen off; don't step palettes
+        // nobody can see.
+        if (reduceAnimation || !foreground) return@LaunchedEffect
         while (isActive) {
             delay(stepMillis.toLong())
             step++

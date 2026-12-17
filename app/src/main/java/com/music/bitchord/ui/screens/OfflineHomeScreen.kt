@@ -48,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -81,6 +82,7 @@ import com.music.bitchord.ui.OfflineHome
 import com.music.bitchord.ui.OfflineHomeDerivation
 import com.music.bitchord.ui.OfflineSegment
 import com.music.bitchord.ui.components.MessageState
+import com.music.bitchord.ui.components.stableOccurrenceKeys
 import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.LocalArtworkImage
 import com.music.bitchord.ui.components.SongRow
@@ -152,7 +154,7 @@ fun OfflineHomeScreen(
         contentPadding = contentPadding,
     ) {
         item(key = "offline-title", contentType = "header") { OfflineTitle(title) }
-        item(key = "offline-network-chip") {
+        item(key = "offline-network-chip", contentType = "network_chip") {
             OfflineChip(
                 networkAvailable = networkAvailable,
                 manualOffline = manualOffline,
@@ -171,14 +173,14 @@ fun OfflineHomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.padding(bottom = 16.dp),
             ) {
-                item(key = "quick-offline-star") {
+                item(key = "quick-offline-star", contentType = "quick_access_card") {
                     StarQuickCard(
                         label = starLabel,
                         songs = snapshot.starred,
                         onClick = onOpenOfflineStar,
                     )
                 }
-                item(key = "quick-downloads") {
+                item(key = "quick-downloads", contentType = "quick_access_card") {
                     QuickCard(
                         label = downloadsLabel,
                         count = snapshot.downloads.size,
@@ -187,7 +189,7 @@ fun OfflineHomeScreen(
                         onClick = { onSegmentChange(OfflineSegment.DOWNLOADS) },
                     )
                 }
-                item(key = "quick-local") {
+                item(key = "quick-local", contentType = "quick_access_card") {
                     QuickCard(
                         label = localLabel,
                         count = snapshot.local.size,
@@ -196,7 +198,7 @@ fun OfflineHomeScreen(
                         onClick = { onSegmentChange(OfflineSegment.LOCAL_FOLDERS) },
                     )
                 }
-                item(key = "quick-cached") {
+                item(key = "quick-cached", contentType = "quick_access_card") {
                     QuickCard(
                         label = cachedLabel,
                         count = snapshot.cached.size,
@@ -263,11 +265,12 @@ fun OfflineHomeScreen(
                 }
             } else {
                 val isCurrent = playingRowMatcher(filteredSongs, currentSong)
+                val songKeys = stableOccurrenceKeys(filteredSongs) {
+                    "song-${OfflineHomeDerivation.identityKey(it)}"
+                }
                 itemsIndexed(
                     items = filteredSongs,
-                    key = { index, song ->
-                        "song-${OfflineHomeDerivation.identityKey(song)}-$index"
-                    },
+                    key = { index, _ -> songKeys[index] },
                     contentType = { _, _ -> "offline_song_row" },
                 ) { index, song ->
                     SongRow(
@@ -875,16 +878,26 @@ private fun OfflineChip(
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val barShape = RoundedCornerShape(22.dp)
 
+    // Pulse only while visible and motion is allowed; otherwise the
+    // chip sits at a static mid alpha instead of recomposing per frame
+    // (the alpha is read in composition for the background/border).
+    val reduceAnimation by com.music.bitchord.data.settings.AppSettings.reduceAnimation
+        .collectAsStateWithLifecycle()
+    val foreground = com.music.bitchord.ui.rememberIsForeground()
     val infiniteTransition = rememberInfiniteTransition(label = "offlinePulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulseAlpha",
-    )
+    val pulseAlpha = if (!reduceAnimation && foreground) {
+        infiniteTransition.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "pulseAlpha",
+        ).value
+    } else {
+        0.8f
+    }
 
     val backgroundGradient = remember(primary, surfaceHigh, surfaceContainer, isLight) {
         if (isLight) {

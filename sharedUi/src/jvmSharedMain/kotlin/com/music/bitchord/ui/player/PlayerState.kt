@@ -30,7 +30,6 @@ import com.music.bitchord.data.canvas.CanvasArtwork
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.model.artworkRenditionFallback
-import coil3.size.Size
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -153,11 +152,13 @@ internal class PlayerArtwork(
         val memKey = if (attempt > 0 && cacheKey != null) "${cacheKey}_retry_$attempt" else cacheKey
         ImageRequest.Builder(context)
             .data(currentUrl)
-            // The source's own pixels: a fixed decode size downscaled a
-            // 1400px sleeve to the card rung and then upscaled it for
-            // the banner, which is the blur. Surfaces draw with
+            // Capped at PLAYER_ART_MAX_DECODE_PX (1280), not the source's
+            // own pixels: Size.ORIGINAL let non-Google sleeves decode at
+            // 3000px+ (~36 MB texture) for a ~350dp surface, which is
+            // where mid-range GPUs hitch on track change. 1280 stays
+            // crisp HD at sleeve size; surfaces draw with
             // FilterQuality.High for the remaining scale.
-            .size(Size.ORIGINAL)
+            .size(com.music.bitchord.data.model.PLAYER_ART_MAX_DECODE_PX)
             .crossfade(false)
             .apply {
                 if (memKey != null) {

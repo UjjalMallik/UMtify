@@ -185,7 +185,7 @@ fun FloatingBottomBar(
     val barContainer = if (isLight) Color(0xFFF0F2F5).copy(alpha = 0.94f) else container
     val barBorderColor = if (isLight) Color.Black.copy(alpha = 0.12f) else GLASS_EDGE_COLOR
     val barBorderWidth = if (isLight) 1.dp else GLASS_EDGE_WIDTH
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by AppSettings.effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
     val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     // The glass settle is exactly the motion "reduce animation" promises to

@@ -587,10 +587,11 @@ private fun ReplayRowThumbnail(
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
-                val imageRequest = remember(artUrl) {
+                val lowRamDevice = com.music.bitchord.ui.components.LocalLowRamDevice.current
+                val imageRequest = remember(artUrl, lowRamDevice) {
                     ImageRequest.Builder(context)
                         .data(artUrl.artworkAt(ROW_ART_PX))
-                        .crossfade(250)
+                        .crossfade(if (lowRamDevice) 0 else 250)
                         .build()
                 }
                 AsyncImage(

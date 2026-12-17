@@ -1,6 +1,7 @@
 package com.music.bitchord.ui.player
 
 import androidx.compose.animation.core.animateFloatAsState
+import com.music.bitchord.ui.rememberIsForeground
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -512,8 +513,9 @@ private fun BespokePlayerUtilityDock(
 @Composable
 private fun rememberSpinAngle(isPlaying: Boolean, degreesPerSecond: Float = 24f): State<Float> {
     val angle = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying, degreesPerSecond) {
-        if (!isPlaying) return@LaunchedEffect
+    val foreground = rememberIsForeground()
+    LaunchedEffect(isPlaying, degreesPerSecond, foreground) {
+        if (!isPlaying || !foreground) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             withFrameNanos { nanos ->

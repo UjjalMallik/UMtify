@@ -399,6 +399,39 @@ const val NOTIFICATION_ART_PX = 544
  */
 const val PLAYER_ART_PX = 1080
 
+/**
+ * Hard ceiling for the Now Playing sleeve decode. The fetch rung above
+ * already caps Google-hosted art at [PLAYER_ART_PX], but non-Google and
+ * local covers used to decode at their true original size — a 3000px
+ * sleeve is ~36 MB of texture for a surface drawn at roughly 350dp,
+ * which is exactly where mid-range GPUs hitch on track change. 1280px
+ * stays crisp HD at sleeve size (drawn with FilterQuality.High) while
+ * bounding the texture.
+ */
+const val PLAYER_ART_MAX_DECODE_PX = 1280
+
+/**
+ * Decode size in px for artwork displayed at [displayDp] dp: the dp bound
+ * scaled by the display [density], never the fetch rung. A 52dp row on a
+ * 3x phone needs ~156px, not the 544px fetch square — decoding the fetch
+ * rung for every visible row is ~12x the pixels (and memory-cache bytes)
+ * the surface can show. On low-RAM devices the effective density is
+ * capped at 2x: a hair softer on a 3x panel, a third fewer bytes, and
+ * those are the panels whose GPUs feel the decode most. The result is
+ * also capped at [PLAYER_ART_MAX_DECODE_PX] so no caller can reintroduce
+ * an unbounded decode through this helper.
+ */
+fun artworkDecodePx(displayDp: Float, density: Float, lowRamDevice: Boolean = false): Int {
+    if (displayDp <= 0f || density <= 0f) return 1
+    val effectiveDensity = if (lowRamDevice) minOf(density, 2f) else density
+    val px = kotlin.math.ceil(displayDp * effectiveDensity).toInt()
+    return px.coerceIn(1, PLAYER_ART_MAX_DECODE_PX)
+}
+
+/** [requestedPx] clamped to at most [maxPx] (and at least 1). */
+fun cappedArtworkPx(requestedPx: Int, maxPx: Int): Int =
+    requestedPx.coerceIn(1, maxOf(1, maxPx))
+
 enum class BrowseType { ALBUM, ARTIST, PLAYLIST, OTHER }
 
 /** A queue-level origin shown above Now Playing, in the style of Spotify. */

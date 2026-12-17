@@ -1,6 +1,7 @@
 package com.music.bitchord.ui.screens
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -103,8 +104,17 @@ internal fun GlowingAvatar(
     size: Dp = 104.dp,
     glow: Color = MaterialTheme.colorScheme.primary,
 ) {
+    // Breathing stops under reduce-animation / when not RESUMED, and
+    // the 28dp blur drops entirely under reduce-dynamic-blur: a glow
+    // re-blurred every frame is the expensive part, not the gradient.
+    val reduceAnimation by com.music.bitchord.data.settings.AppSettings.reduceAnimation
+        .collectAsStateWithLifecycle()
+    val reduceDynamicBlur by com.music.bitchord.data.settings.AppSettings
+        .effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
+    val foreground = com.music.bitchord.ui.rememberIsForeground()
+    val breathing = foreground && !reduceAnimation
     val breathe = rememberInfiniteTransition(label = "partyGlow")
-    val spread by breathe.animateFloat(
+    val spread = if (!breathing) 1f else breathe.animateFloat(
         initialValue = 0.92f,
         targetValue = 1.14f,
         animationSpec = infiniteRepeatable(
@@ -112,8 +122,8 @@ internal fun GlowingAvatar(
             repeatMode = RepeatMode.Reverse,
         ),
         label = "partyGlowSpread",
-    )
-    val intensity by breathe.animateFloat(
+    ).value
+    val intensity = if (!breathing) 0.45f else breathe.animateFloat(
         initialValue = 0.35f,
         targetValue = 0.6f,
         animationSpec = infiniteRepeatable(
@@ -124,7 +134,7 @@ internal fun GlowingAvatar(
             repeatMode = RepeatMode.Reverse,
         ),
         label = "partyGlowIntensity",
-    )
+    ).value
 
     Box(
         modifier = modifier.size(size * 2.1f),
@@ -142,7 +152,10 @@ internal fun GlowingAvatar(
                 // that grows past its own box gets a straight edge sliced
                 // across it — a round light inside a visible square, breathing
                 // in and out of its own corners.
-                .blur(28.dp, BlurredEdgeTreatment.Unbounded)
+                .then(
+                    if (reduceDynamicBlur) Modifier
+                    else Modifier.blur(28.dp, BlurredEdgeTreatment.Unbounded),
+                )
                 .background(
                     brush = Brush.radialGradient(
                         colors = listOf(

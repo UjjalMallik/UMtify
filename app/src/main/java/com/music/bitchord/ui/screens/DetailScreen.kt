@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import com.music.bitchord.ui.components.liquidGlassRim
+import com.music.bitchord.ui.components.stableOccurrenceKeys
 import com.music.bitchord.ui.graphics.forPixelAccess
 import com.music.bitchord.ui.components.longPressMenuClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -764,6 +765,12 @@ fun DetailScreen(
                             horizontalPadding = ARTIST_CONTENT_GUTTER,
                         )
                         BoxWithConstraints {
+                            val topColumns = remember(top) { top.chunked(SONGS_PER_COLUMN) }
+                            val topColumnKeys = remember(topColumns) {
+                                stableOccurrenceKeys(topColumns) { col ->
+                                    "artist-top-" + col.joinToString("-") { it.videoId }
+                                }
+                            }
                             val columnWidth = trackColumnWidth(maxWidth)
                             val topSongsState = rememberLazyListState()
                             LazyRow(
@@ -773,10 +780,8 @@ fun DetailScreen(
                                 flingBehavior = rememberSnapFlingBehavior(lazyListState = topSongsState),
                             ) {
                                 itemsIndexed(
-                                    items = top.chunked(SONGS_PER_COLUMN),
-                                    key = { index, col ->
-                                        "$index-" + col.joinToString("-") { it.videoId }
-                                    },
+                                    items = topColumns,
+                                    key = { index, _ -> topColumnKeys[index] },
                                     contentType = { _, _ -> "artist_top_column" },
                                 ) { _, column ->
                                     Column(Modifier.width(columnWidth)) {
@@ -873,9 +878,10 @@ fun DetailScreen(
                     SectionHeading(stringResource(R.string.suggested), palette)
                 }
                 val isSuggestedCurrent = playingRowMatcher(suggested, currentSong)
+                val suggestedKeys = stableOccurrenceKeys(suggested) { "suggested-${it.videoId}" }
                 itemsIndexed(
                     suggested,
-                    key = { index, song -> "suggested-$index-${song.videoId}" },
+                    key = { index, _ -> suggestedKeys[index] },
                     contentType = { _, _ -> "suggested_song" },
                 ) { index, song ->
                     SuggestedSongRow(
@@ -899,14 +905,20 @@ fun DetailScreen(
             }
 
             // Albums / Singles & EPs carousels (artist pages).
+            val sectionKeys = stableOccurrenceKeys(page.sections) { "section-${it.title}" }
             itemsIndexed(
                 items = page.sections,
-                key = { index, section -> "$index-${section.title}" },
+                key = { index, _ -> sectionKeys[index] },
                 contentType = { _, _ -> "artist_section" },
             ) { _, shelf ->
                 val canShowAll = shelf.items.size > ARTIST_ROW_MAX_ITEMS
                 val displayItems = remember(shelf.items) {
                     if (canShowAll) shelf.items.take(ARTIST_ROW_MAX_ITEMS) else shelf.items
+                }
+                val displayItemKeys = remember(displayItems) {
+                    stableOccurrenceKeys(displayItems) {
+                        it.videoId ?: it.browseId ?: (it.title + it.subtitle.orEmpty())
+                    }
                 }
                 Column(Modifier.padding(top = 22.dp)) {
                     SectionHeading(
@@ -924,9 +936,7 @@ fun DetailScreen(
                     ) {
                         itemsIndexed(
                             items = displayItems,
-                            key = { index, item ->
-                                "$index-" + (item.browseId ?: (item.title + item.subtitle.orEmpty()))
-                            },
+                            key = { index, _ -> displayItemKeys[index] },
                             contentType = { _, _ -> "section_card" },
                         ) { _, item ->
                             SectionCard(
@@ -1666,7 +1676,7 @@ private fun PageBackground(
     heroUrl: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by AppSettings.effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
     // Not under a canvas: a still blurred over the foot of a moving clip would
     // freeze the bottom of the video into the wrong picture.
     val softenFoot = canvas == null && !reduceDynamicBlur &&
@@ -2566,9 +2576,13 @@ private fun ArtistShelfGridPage(
                 .fillMaxSize()
                 .padding(horizontal = PAGE_GUTTER),
         ) {
+            val shelfItemKeys = stableOccurrenceKeys(shelf.items) {
+                it.videoId ?: it.browseId ?: it.title
+            }
             gridItemsIndexed(
                 shelf.items,
-                key = { index, item -> "$index-" + (item.browseId ?: item.title) },
+                key = { index, _ -> shelfItemKeys[index] },
+                contentType = { _, _ -> "section_card" },
             ) { _, item ->
                 SectionCard(
                     item = item,

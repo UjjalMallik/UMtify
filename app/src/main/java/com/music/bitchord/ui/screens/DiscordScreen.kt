@@ -157,7 +157,7 @@ private fun DiscordActivityKind.localizedVerb(): String =
 @Composable
 fun DiscordScreen(
     song: Song?,
-    positionMs: Long,
+    positionMs: () -> Long,
     durationMs: Long,
     onOpenLogin: () -> Unit,
     onOpenDialog: (DiscordDialog) -> Unit,
@@ -570,7 +570,7 @@ private fun NoticeCard(text: String, onDismiss: () -> Unit) {
 @Composable
 private fun RichPresencePreview(
     song: Song?,
-    positionMs: Long,
+    positionMs: () -> Long,
     durationMs: Long,
     heading: String,
     verb: String,
@@ -714,9 +714,12 @@ private fun PresenceButton(label: String, enabled: Boolean, onClick: () -> Unit)
  * into a picture of somewhere else.
  */
 @Composable
-private fun ProgressLine(positionMs: Long, durationMs: Long) {
+private fun ProgressLine(positionMs: () -> Long, durationMs: Long) {
+    // Read here, in the leaf: the 4x/s position poll then invalidates
+    // only this preview line, not the screen (or MainActivity) above it.
+    val position = positionMs()
     val fraction = if (durationMs > 0) {
-        (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+        (position.toFloat() / durationMs).coerceIn(0f, 1f)
     } else {
         0f
     }
@@ -741,7 +744,7 @@ private fun ProgressLine(positionMs: Long, durationMs: Long) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = formatClock(positionMs),
+                text = formatClock(position),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

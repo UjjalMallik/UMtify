@@ -948,8 +948,9 @@ private const val WAVE_PHASE_WRAP = 120f * TAU
 @Composable
 private fun rememberWavePhase(isPlaying: Boolean): MutableFloatState {
     val phaseSeconds = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+    val foreground = rememberIsForeground()
+    LaunchedEffect(isPlaying, foreground) {
+        if (!isPlaying || !foreground) return@LaunchedEffect
         var previous = 0L
         while (true) {
             withFrameNanos { now ->
@@ -1178,7 +1179,7 @@ internal fun TransportRow(
     onNext: () -> Unit,
     compact: Boolean = false,
     buttonHeight: Dp = if (compact) 44.dp else 54.dp,
-    progress: Float = 0f,
+    progress: () -> Float = { 0f },
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().height(buttonHeight)) {
         val disc = buttonHeight
@@ -1514,7 +1515,7 @@ private fun PlayPausePill(
     width: Dp,
     height: Dp,
     compact: Boolean,
-    progress: Float = 0f,
+    progress: () -> Float = { 0f },
     onClick: () -> Unit,
 ) {
     val haptics = rememberHaptics()
@@ -1540,11 +1541,21 @@ private fun PlayPausePill(
     // counter-flowing at speeds that are not whole turns, so a looping 0..1
     // float would visibly snap every few seconds.
     val wavePhase = rememberWavePhase(isPlaying)
-    val smoothProgress by animateFloatAsState(
-        targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 220, easing = LinearEasing),
-        label = "playPillProgress",
-    )
+    // The playhead arrives as a lambda and is read only here, in this
+    // leaf: snapshotFlow turns the 4x/s position poll into animation
+    // targets without recomposing the transport row (or the deck above
+    // it) on every tick. The 220ms linear chase is the smoothing the
+    // old animateFloatAsState target gave, minus the recomposition.
+    val smoothProgress = remember { Animatable(progress().coerceIn(0f, 1f)) }
+    LaunchedEffect(progress) {
+        androidx.compose.runtime.snapshotFlow { progress() }
+            .collect { target ->
+                smoothProgress.animateTo(
+                    target.coerceIn(0f, 1f),
+                    animationSpec = tween(durationMillis = 220, easing = LinearEasing),
+                )
+            }
+    }
     Box(
         modifier = Modifier
             .width(width)
@@ -1562,11 +1573,11 @@ private fun PlayPausePill(
                     waveLevel = waveLevel.value,
                     phaseSeconds = wavePhase.floatValue,
                 )
-                if (smoothProgress > 0.005f) {
+                if (smoothProgress.value > 0.005f) {
                     val w = size.width
                     val h = size.height
-                    val fillTopY = h * (1f - smoothProgress)
-                    val edgeFactor = sin(smoothProgress * PI.toFloat()).coerceIn(0.15f, 1f)
+                    val fillTopY = h * (1f - smoothProgress.value)
+                    val edgeFactor = sin(smoothProgress.value * PI.toFloat()).coerceIn(0.15f, 1f)
                     val waveAmp = 4.5.dp.toPx() * edgeFactor
                     val phase = wavePhase.floatValue * 2.6f
                     val steps = 28
@@ -1617,7 +1628,7 @@ private fun PlayPausePill(
                         ),
                     )
 
-                    if (smoothProgress < 0.99f) {
+                    if (smoothProgress.value < 0.99f) {
                         val crestPath = Path()
                         for (i in 0..steps) {
                             val t = i.toFloat() / steps
@@ -2521,9 +2532,13 @@ internal fun MarqueeText(
             }
 
             val offsetX = remember { Animatable(0f) }
-            LaunchedEffect(text, travelPx, startDelayMillis) {
+            // No crawl while backgrounded or under reduce-animation: the
+            // loop's delay()s would otherwise wake for text nobody sees.
+            val foreground = rememberIsForeground()
+            val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+            LaunchedEffect(text, travelPx, startDelayMillis, foreground, reduceAnimation) {
                 offsetX.snapTo(0f)
-                if (travelPx <= 0) return@LaunchedEffect
+                if (travelPx <= 0 || !foreground || reduceAnimation) return@LaunchedEffect
                 val pxPerMs = with(density) { MARQUEE_DP_PER_SEC.dp.toPx() } / 1000f
                 val scrollMs = (travelPx / pxPerMs).roundToInt().coerceAtLeast(400)
                 delay(startDelayMillis)
@@ -2634,9 +2649,13 @@ internal fun ArtistCreditsMarquee(
             }
 
             val offsetX = remember { Animatable(0f) }
-            LaunchedEffect(text, travelPx, startDelayMillis) {
+            // No crawl while backgrounded or under reduce-animation: the
+            // loop's delay()s would otherwise wake for text nobody sees.
+            val foreground = rememberIsForeground()
+            val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+            LaunchedEffect(text, travelPx, startDelayMillis, foreground, reduceAnimation) {
                 offsetX.snapTo(0f)
-                if (travelPx <= 0) return@LaunchedEffect
+                if (travelPx <= 0 || !foreground || reduceAnimation) return@LaunchedEffect
                 val pxPerMs = with(density) { MARQUEE_DP_PER_SEC.dp.toPx() } / 1000f
                 val scrollMs = (travelPx / pxPerMs).roundToInt().coerceAtLeast(400)
                 delay(startDelayMillis)
@@ -2912,16 +2931,27 @@ private fun ShimmerText(
     ),
     baseAlpha: Float = 0.55f,
 ) {
+    // The sweep ran for the whole track, paused included. It now exists
+    // only while motion is allowed and the app is RESUMED; otherwise the
+    // band rests off-text and the badge is plain.
+    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val foreground = rememberIsForeground()
     val transition = rememberInfiniteTransition(label = "lossless-shimmer")
-    val progress = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "lossless-shimmer-progress",
-    )
+    val restingProgress = remember { mutableFloatStateOf(0f) }
+    val progress: androidx.compose.runtime.State<Float> =
+        if (!reduceAnimation && foreground) {
+            transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 3_000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "lossless-shimmer-progress",
+            )
+        } else {
+            restingProgress
+        }
     val tint = LocalPlayerTint.current
     val baseColor = tint.copy(alpha = baseAlpha)
     // The glyphs are laid out and drawn once, in the plain tint, and the moving

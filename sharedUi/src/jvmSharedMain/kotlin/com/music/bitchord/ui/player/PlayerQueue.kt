@@ -331,7 +331,7 @@ internal fun InlineQueue(
                             modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
                         )
                     }
-                    items(tracks.history, key = { it.key }) { track ->
+                    items(tracks.history, key = { it.key }, contentType = { "queue_track" }) { track ->
                         InlineQueueRow(
                             song = track.song,
                             isCurrent = false,
@@ -431,7 +431,7 @@ private fun LazyListScope.queueSection(
     onJumpTo: (Int) -> Unit,
     onRemove: (Int) -> Unit,
 ) {
-    items(rows, key = { it.key }) { track ->
+    items(rows, key = { it.key }, contentType = { "queue_track" }) { track ->
         val held = drag.held?.key == track.key
         if (held) {
             // Scrolled far enough to be disposed, the row takes its gesture

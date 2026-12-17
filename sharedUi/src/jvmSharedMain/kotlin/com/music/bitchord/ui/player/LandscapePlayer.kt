@@ -351,7 +351,7 @@ internal fun LandscapeArtwork(
                     artist = artist,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    maxSizePx = 2048,
+                    maxSizePx = com.music.bitchord.data.model.PLAYER_ART_MAX_DECODE_PX,
                     onLoadingStateChanged = { _, success ->
                         if (success) onArtLoaded()
                     },

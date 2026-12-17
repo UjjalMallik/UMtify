@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import com.music.bitchord.ui.components.ShelfRow
+import com.music.bitchord.ui.components.stableOccurrenceKeys
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -91,6 +92,7 @@ import com.music.bitchord.ui.components.SongRow
 import com.music.bitchord.ui.components.librarySkeleton
 import coil3.compose.AsyncImage
 import com.music.bitchord.data.model.ROW_ART_PX
+import com.music.bitchord.data.model.artworkDecodePx
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.ui.components.DefaultCoverTile
 import com.music.bitchord.ui.components.FailedArtworkCache
@@ -204,6 +206,11 @@ fun LibraryScreen(
         return
     }
 
+    val offlineSongKeys = remember(offlineSongs) {
+        stableOccurrenceKeys(offlineSongs) {
+            "offline-song-" + (it.localUri ?: it.localPath ?: it.videoId)
+        }
+    }
     if (isOffline) {
         LazyColumn(
             state = listState,
@@ -255,10 +262,7 @@ fun LibraryScreen(
                 val isCurrent = playingRowMatcher(offlineSongs, currentSong)
                 itemsIndexed(
                     items = offlineSongs,
-                    key = { index, song ->
-                        "offline-song-" +
-                            (song.localUri ?: song.localPath ?: song.videoId) + "-$index"
-                    },
+                    key = { index, _ -> offlineSongKeys[index] },
                     contentType = { _, _ -> "offline_song_row" },
                 ) { index, song ->
                     SongRow(
@@ -489,6 +493,7 @@ private fun MostPlayedLibrarySection(
                                     MostPlayedArt(
                                         song = entry.song,
                                         modifier = Modifier.fillMaxSize(),
+                                        displayDp = 28f,
                                     )
                                 } else {
                                     Icon(
@@ -558,7 +563,7 @@ private fun MostPlayedLibrarySection(
  * `w60-h60` hint, and each of those drew a blank or wrong cover here.
  */
 @Composable
-private fun MostPlayedArt(song: Song, modifier: Modifier = Modifier) {
+private fun MostPlayedArt(song: Song, modifier: Modifier = Modifier, displayDp: Float = 52f) {
     val remoteArt = com.music.bitchord.ui.player.rememberRemoteArtworkUrl(song)
     val localUri = song.localUri ?: song.localPath
     val isRemoteArt = remoteArt?.startsWith("http://") == true ||
@@ -591,10 +596,15 @@ private fun MostPlayedArt(song: Song, modifier: Modifier = Modifier) {
             )
             else -> {
                 val context = coil3.compose.LocalPlatformContext.current
-                val imageRequest = remember(remoteArt) {
+                val decodePx = artworkDecodePx(
+                    displayDp,
+                    androidx.compose.ui.platform.LocalDensity.current.density,
+                    com.music.bitchord.ui.components.LocalLowRamDevice.current,
+                )
+                val imageRequest = remember(remoteArt, decodePx) {
                     coil3.request.ImageRequest.Builder(context)
                         .data(remoteArt.artworkAt(ROW_ART_PX))
-                        .size(ROW_ART_PX, ROW_ART_PX)
+                        .size(decodePx, decodePx)
                         .crossfade(false)
                         .build()
                 }
@@ -695,11 +705,18 @@ private fun MostPlayedDetailScreen(
                 modifier = Modifier.padding(PAGE_GUTTER),
             )
         } else {
+            val songKeys = remember(songs) {
+                stableOccurrenceKeys(songs) { "most-played-${it.song.videoId}" }
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
-                itemsIndexed(songs, key = { index, entry -> "$index-${entry.song.videoId}" }) { index, entry ->
+                itemsIndexed(
+                    songs,
+                    key = { index, _ -> songKeys[index] },
+                    contentType = { _, _ -> "most_played_row" },
+                ) { index, entry ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1128,6 +1145,11 @@ internal fun LibraryGridShelf(
     val leadingCount = if (leadingCard != null) 1 else 0
     val validItems = remember(shelf.items) { shelf.items.filter { SongContentFilter.isAllowed(it) } }
     val visibleItems = validItems.take((LIBRARY_ROW_MAX_ITEMS - leadingCount).coerceAtLeast(0))
+    val itemKeys = remember(visibleItems) {
+        stableOccurrenceKeys(visibleItems) {
+            it.videoId ?: it.browseId ?: (it.title + it.subtitle.orEmpty())
+        }
+    }
     Column(Modifier.padding(bottom = 26.dp)) {
         SectionHeader(
             title = shelf.title,
@@ -1141,9 +1163,7 @@ internal fun LibraryGridShelf(
             leadingCard?.let { card -> item(key = "leading", contentType = "leading_card") { card() } }
             itemsIndexed(
                 items = visibleItems,
-                key = { index, item ->
-                    "$index-" + (item.browseId ?: (item.title + item.subtitle.orEmpty()))
-                },
+                key = { index, _ -> itemKeys[index] },
                 contentType = { _, _ -> "shelf_card" },
             ) { _, item ->
                 ShelfCard(
@@ -1184,6 +1204,11 @@ fun LibraryGridPage(
         shelf.pinnedFirst(pinnedPlaylists).sortedForLibrary(librarySort)
     }
     val validItems = remember(sortedShelf.items) { sortedShelf.items.filter { SongContentFilter.isAllowed(it) } }
+    val itemKeys = remember(validItems) {
+        stableOccurrenceKeys(validItems) {
+            it.videoId ?: it.browseId ?: (it.title + it.subtitle.orEmpty())
+        }
+    }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val grid = libraryGrid(maxWidth - PAGE_GUTTER * 2)
         LazyVerticalGrid(
@@ -1207,9 +1232,7 @@ fun LibraryGridPage(
             }
             gridItemsIndexed(
                 items = validItems,
-                key = { index, item ->
-                    "$index-" + (item.browseId ?: (item.title + item.subtitle.orEmpty()))
-                },
+                key = { index, _ -> itemKeys[index] },
                 contentType = { _, _ -> "shelf_card" },
             ) { _, item ->
                 ShelfCard(

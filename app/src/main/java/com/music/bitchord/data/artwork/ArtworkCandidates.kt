@@ -314,11 +314,20 @@ object ArtworkDimensions {
     /**
      * Positive verdicts by path, briefly: rows validate during
      * composition, and keying by length+mtime still cost three stats
-     * per candidate per recompose. Negatives are never cached, so a
-     * cover landing on disk is picked up immediately; a stale positive
-     * is caught by [validate]'s exists check and the TTL.
+     * per candidate per recompose. Negatives get only the short TTL
+     * below, so a cover landing on disk is picked up within a beat; a
+     * stale positive is caught by [validate]'s exists check and the TTL.
      */
     private val positiveCache = ConcurrentHashMap<String, Pair<Int, Long>>()
+
+    /**
+     * Negative verdicts by path, very briefly. Rows validate during
+     * composition, so a missing cover file was stat'ed on every
+     * recompose and every row re-entry while scrolling. The TTL is
+     * short enough that a cover landing on disk is still picked up
+     * within a beat; positives clear the entry immediately.
+     */
+    private val negativeCache = ConcurrentHashMap<String, Long>()
 
     /** Long side of an image file, or null when missing/undecodable. */
     fun longSideOfFile(file: File): Int? {
@@ -326,7 +335,14 @@ object ArtworkDimensions {
         positiveCache[file.absolutePath]?.let { (side, at) ->
             if (now - at < POSITIVE_TTL_MS) return side
         }
-        if (!file.isFile || file.length() <= 0L) return null
+        negativeCache[file.absolutePath]?.let { at ->
+            if (now - at < NEGATIVE_TTL_MS) return null
+        }
+        if (!file.isFile || file.length() <= 0L) {
+            if (negativeCache.size > MAX_CACHED) negativeCache.clear()
+            negativeCache[file.absolutePath] = now
+            return null
+        }
         val key = "${file.absolutePath}|${file.length()}|${file.lastModified()}"
         cache[key]?.let { return it.takeIf { side -> side > 0 } }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -337,6 +353,10 @@ object ArtworkDimensions {
         if (side > 0) {
             if (positiveCache.size > MAX_CACHED) positiveCache.clear()
             positiveCache[file.absolutePath] = side to now
+            negativeCache.remove(file.absolutePath)
+        } else {
+            if (negativeCache.size > MAX_CACHED) negativeCache.clear()
+            negativeCache[file.absolutePath] = now
         }
         return side.takeIf { it > 0 }
     }
@@ -415,6 +435,9 @@ object ArtworkDimensions {
         positiveCache[uri]?.let { (side, at) ->
             if (now - at < POSITIVE_TTL_MS) return side
         }
+        negativeCache[uri]?.let { at ->
+            if (now - at < NEGATIVE_TTL_MS) return null
+        }
         val side = runCatching {
             context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.use { pfd ->
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -425,10 +448,15 @@ object ArtworkDimensions {
         if (side != null) {
             if (positiveCache.size > MAX_CACHED) positiveCache.clear()
             positiveCache[uri] = side to now
+            negativeCache.remove(uri)
+        } else {
+            if (negativeCache.size > MAX_CACHED) negativeCache.clear()
+            negativeCache[uri] = now
         }
         return side
     }
 
     private const val MAX_CACHED = 512
     private const val POSITIVE_TTL_MS = 30_000L
+    private const val NEGATIVE_TTL_MS = 1_500L
 }

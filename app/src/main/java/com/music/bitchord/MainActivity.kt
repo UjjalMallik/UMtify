@@ -273,6 +273,7 @@ import com.music.bitchord.ui.components.floatingtabbar.rememberFloatingTabBarScr
 import com.music.bitchord.ui.components.FrostedTopBar
 import com.music.bitchord.ui.components.LocalAppBackdrop
 import com.music.bitchord.ui.components.LocalLiquidGlassEnabled
+import com.music.bitchord.ui.components.LocalLowRamDevice
 import com.music.bitchord.ui.components.backdrop.backdrops.LayerBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.layerBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.rememberLayerBackdrop
@@ -549,9 +550,11 @@ class MainActivity : AppCompatActivity() {
                         fontScale = systemDensity.fontScale * appFontScale,
                     )
                 }
+                val lowRamDevice by AppSettings.isLowRamDevice.collectAsStateWithLifecycle()
                 CompositionLocalProvider(
                     LocalOverscrollFactory provides iosOverscrollFactory,
                     LocalLiquidGlassEnabled provides liquidGlassEnabled,
+                    LocalLowRamDevice provides lowRamDevice,
                     LocalAppBackdrop provides appBackdrop,
                     LocalDensity provides scaledDensity,
                 ) {
@@ -629,8 +632,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         val appContext = applicationContext
-        AppUpdater.cleanupOldUpdatesIfInstalled(appContext)
         lifecycleScope.launch(Dispatchers.IO) {
+            // Prefs read + directory listing + deletes: disk work that used
+            // to run on the main thread on every resume.
+            AppUpdater.cleanupOldUpdatesIfInstalled(appContext)
             AppUpdater.checkForUpdates(appContext, manual = false)
         }
         val now = System.currentTimeMillis()
@@ -693,7 +698,7 @@ private fun BitChordApp(
     // with a different screen. What it drops is the sampling: the surfaces fill
     // solid (see [Modifier.liquidGlass]) and the whole-page layer recording
     // below goes with them, which is the part that costs a draw pass.
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by AppSettings.effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
     val glassSamplesBackdrop = glassActive && !reduceDynamicBlur
     // What folds [GlassNavBar] between its expanded and inline shapes. Held here
     // rather than inside the bar because the page's scroll is what drives it,
@@ -3473,7 +3478,7 @@ private fun BitChordApp(
                     } else if (key == "discord") {
                         DiscordScreen(
                             song = player.song,
-                            positionMs = player.position.positionMs,
+                            positionMs = { player.position.positionMs },
                             durationMs = player.durationMs,
                             onOpenLogin = { showDiscordLogin = true },
                             onOpenDialog = { discordDialog = it },
@@ -6629,7 +6634,7 @@ private fun FrostedMenuPanel(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by AppSettings.effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
     val shape = MaterialTheme.shapes.extraLarge
     Box(
         Modifier

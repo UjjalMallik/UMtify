@@ -79,7 +79,7 @@ fun AccountProfileSelector(
     modifier: Modifier = Modifier,
 ) {
     var managing by remember { mutableStateOf(false) }
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by AppSettings.effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
     val shape = RoundedCornerShape(28.dp)
     val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
     val borderBrush = Brush.verticalGradient(

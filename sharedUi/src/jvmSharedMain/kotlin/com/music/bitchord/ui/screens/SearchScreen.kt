@@ -3,6 +3,7 @@ package com.music.bitchord.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.Surface
 import com.music.bitchord.ui.components.contextClick
+import com.music.bitchord.ui.components.stableOccurrenceKeys
 import androidx.compose.ui.unit.Dp
 import com.music.bitchord.sharedui.resources.*
 import org.jetbrains.compose.resources.stringResource
@@ -404,15 +405,16 @@ fun SearchScreen(
                                 )
                             }
                         }
+                        val sectionKeys = stableOccurrenceKeys(section.rows) { row ->
+                            when (row) {
+                                is SearchResult.TopTrack -> "top_${row.song.videoId}"
+                                is SearchResult.Track -> "track_${row.song.videoId}"
+                                is SearchResult.Browse -> "browse_${row.item.browseId}"
+                            }
+                        }
                         itemsIndexed(
                             items = section.rows,
-                            key = { index, row ->
-                                when (row) {
-                                    is SearchResult.TopTrack -> "top_${row.song.videoId}_$index"
-                                    is SearchResult.Track -> "track_${row.song.videoId}_$index"
-                                    is SearchResult.Browse -> "browse_${row.item.browseId}_$index"
-                                }
-                            },
+                            key = { index, _ -> sectionKeys[index] },
                             contentType = { _, row ->
                                 when (row) {
                                     is SearchResult.TopTrack -> "top_track"
@@ -548,9 +550,12 @@ private fun LazyListScope.librarySearchResults(
                 }
             } else {
                 val isCurrentRow = playingRowMatcher(tracks, currentSong)
+                val trackKeys = stableOccurrenceKeys(tracks) {
+                    "${if (addons) "addon" else "library"}_${it.videoId}"
+                }
                 itemsIndexed(
                     items = tracks,
-                    key = { index, song -> "${if (addons) "addon" else "library"}_${song.videoId}_$index" },
+                    key = { index, _ -> trackKeys[index] },
                     contentType = { _, _ -> "track" },
                 ) { index, song ->
                     SongRow(
@@ -747,9 +752,12 @@ private fun LazyListScope.offlineSearchResults(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
+                val trackKeys = stableOccurrenceKeys(tracks) {
+                    "offline_${group.label}_${it.videoId}"
+                }
                 itemsIndexed(
                     items = tracks,
-                    key = { index, song -> "offline_${group.label}_${song.videoId}_$index" },
+                    key = { index, _ -> trackKeys[index] },
                     contentType = { _, _ -> "track" },
                 ) { index, song ->
                     SongRow(
@@ -870,9 +878,11 @@ private fun LazyListScope.searchSuggestions(
     // Skip the echo of the typed text (element 0) — it's already visible in
     // the search field itself — and cap at N so the list stays compact above
     // the playable-media cards.
+    val shownSuggestions = suggestions.drop(1).take(3)
+    val suggestionKeys = stableOccurrenceKeys(shownSuggestions) { "suggest:$it" }
     itemsIndexed(
-        items = suggestions.drop(1).take(3),
-        key = { _, term -> "suggest:$term" },
+        items = shownSuggestions,
+        key = { index, _ -> suggestionKeys[index] },
         contentType = { _, _ -> "suggestion" },
     ) { _, term ->
         SuggestionRow(
@@ -983,23 +993,24 @@ private fun LazyListScope.searchTypeaheadDropdown(
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
         )
     }
-    items(
+    val typeaheadKeys = stableOccurrenceKeys(validTypeahead) { result ->
+        when (result) {
+            is SearchResult.Track -> "ta:track:${result.song.videoId}"
+            is SearchResult.Browse -> "ta:browse:${result.item.browseId}"
+            is SearchResult.TopTrack -> "ta:top:${result.song.videoId}"
+        }
+    }
+    itemsIndexed(
         items = validTypeahead,
-        key = { result ->
-            when (result) {
-                is SearchResult.Track -> "ta:track:${result.song.videoId}"
-                is SearchResult.Browse -> "ta:browse:${result.item.browseId}"
-                is SearchResult.TopTrack -> "ta:top:${result.song.videoId}"
-            }
-        },
-        contentType = { result ->
+        key = { index, _ -> typeaheadKeys[index] },
+        contentType = { _, result ->
             when (result) {
                 is SearchResult.Track -> "typeahead_track"
                 is SearchResult.Browse -> "typeahead_browse"
                 is SearchResult.TopTrack -> "typeahead_top"
             }
         },
-    ) { result ->
+    ) { _, result ->
         when (result) {
             is SearchResult.Track -> TypeaheadSongRow(
                 song = result.song,
@@ -1114,11 +1125,12 @@ private fun LazyListScope.recentSearches(
             )
         }
     }
-    items(
+    val historyKeys = stableOccurrenceKeys(history) { "recent:${it.entityType}:${it.id}" }
+    itemsIndexed(
         items = history,
-        key = { "recent:${it.id}" },
-        contentType = { "recent_entity" },
-    ) { entity ->
+        key = { index, _ -> historyKeys[index] },
+        contentType = { _, _ -> "recent_entity" },
+    ) { _, entity ->
         RecentSearchEntityRow(
             entity = entity,
             isCurrent = entity.entityType == EntityType.TRACK && entity.id == currentSong?.videoId,
@@ -1160,11 +1172,12 @@ private fun LazyListScope.recentAddonSearches(
             )
         }
     }
-    items(
+    val historyKeys = stableOccurrenceKeys(history) { "addon-recent:$it" }
+    itemsIndexed(
         items = history,
-        key = { "addon-recent:$it" },
-        contentType = { "recent_addon" },
-    ) { term ->
+        key = { index, _ -> historyKeys[index] },
+        contentType = { _, _ -> "recent_addon" },
+    ) { _, term ->
         Row(
             modifier = Modifier
                 .fillMaxWidth()

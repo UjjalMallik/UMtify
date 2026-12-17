@@ -189,7 +189,7 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val bitPerfectMode get() = AppSettings.bitPerfectMode
         override val prioritizeSpotifyCanvas get() = AppSettings.prioritizeSpotifyCanvas
         override val reduceAnimation get() = AppSettings.reduceAnimation
-        override val reduceDynamicBlur get() = AppSettings.reduceDynamicBlur
+        override val reduceDynamicBlur get() = AppSettings.effectiveReduceDynamicBlur
         override val showNerdStats get() = AppSettings.showNerdStats
         override val smartAnalysis get() = AppSettings.smartAnalysis
         override val smartFadeEnabled get() = AppSettings.smartFadeEnabled

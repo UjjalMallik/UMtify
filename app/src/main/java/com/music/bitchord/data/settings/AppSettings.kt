@@ -1,8 +1,13 @@
 package com.music.bitchord.data.settings
 
 import com.music.bitchord.data.webdav.update
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.os.Build
+import android.os.PowerManager
 import com.music.bitchord.isLowRamDevice
 import android.net.ConnectivityManager
 import android.net.Network
@@ -15,6 +20,7 @@ import com.music.bitchord.data.sources.SourceKind
 import com.music.bitchord.playback.EqLayout
 import com.music.bitchord.playback.EqualizerPreset
 import com.music.bitchord.ui.player.PlayerColorVariant
+import com.music.bitchord.ui.performance.BlurTierPolicy
 import com.music.bitchord.ui.player.PlayerInterfaceStyle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -544,6 +550,54 @@ object AppSettings {
      */
     val reduceDynamicBlur = MutableStateFlow(false)
 
+    /**
+     * What surfaces actually obey: [reduceDynamicBlur] widened by
+     * [BlurTierPolicy] — low-RAM hardware, Android < 12 and Power Saver all
+     * force the translucent fallback even when the setting itself is off.
+     * The Settings toggle keeps reading/writing the stored setting above;
+     * every rendering surface reads this. Starts reduced so nothing blurs
+     * before [init] has priced the device.
+     */
+    val effectiveReduceDynamicBlur = MutableStateFlow(true)
+
+    /** Whether this is a low-RAM device, for image/animation sizing gates. */
+    val isLowRamDevice = MutableStateFlow(false)
+
+    /** Live Power Saver state, feeding [effectiveReduceDynamicBlur]. */
+    private val powerSaveMode = MutableStateFlow(false)
+    private var watchingPowerSaver = false
+
+    private fun refreshEffectiveReduceDynamicBlur() {
+        effectiveReduceDynamicBlur.value = BlurTierPolicy.reduceBlur(
+            reduceDynamicBlurSetting = reduceDynamicBlur.value,
+            lowRamDevice = lowRamDevice,
+            sdkInt = Build.VERSION.SDK_INT,
+            powerSaveMode = powerSaveMode.value,
+        )
+    }
+
+    private fun watchPowerSaver(context: Context) {
+        val power = context.getSystemService(PowerManager::class.java)
+        powerSaveMode.value = power?.isPowerSaveMode == true
+        refreshEffectiveReduceDynamicBlur()
+        if (watchingPowerSaver) return
+        watchingPowerSaver = true
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context, intent: Intent) {
+                powerSaveMode.value =
+                    (receiverContext.getSystemService(PowerManager::class.java))
+                        ?.isPowerSaveMode == true
+                refreshEffectiveReduceDynamicBlur()
+            }
+        }
+        runCatching {
+            context.applicationContext.registerReceiver(
+                receiver,
+                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+            )
+        }
+    }
+
     /** Real backdrop-sampled glass (blur, lens refraction) on the floating nav bar, Android 12+ only. */
     val liquidGlass = MutableStateFlow(true)
 
@@ -983,10 +1037,12 @@ object AppSettings {
         prefs = newPrefs
         this.authStore = authStore
         lowRamDevice = context.isLowRamDevice()
+        isLowRamDevice.value = lowRamDevice
         com.music.bitchord.data.spotify.LocalPlaylistStore.init(context)
         com.music.bitchord.data.OfflineStarStore.init(context)
         readAll()
         watchConnection(context)
+        watchPowerSaver(context)
     }
 
     /**
@@ -1209,6 +1265,7 @@ object AppSettings {
             reduceAnimation.value = false
             reduceDynamicBlur.value = false
         }
+        refreshEffectiveReduceDynamicBlur()
         animatedCanvas.value = prefs.getBoolean(KEY_ANIMATED_CANVAS, false)
         canvasOverCellular.value = prefs.getBoolean(KEY_CANVAS_OVER_CELLULAR, false)
         spotifyCanvasAutoHide.value = prefs.getBoolean(KEY_SPOTIFY_CANVAS_AUTO_HIDE, true)
@@ -2077,6 +2134,7 @@ object AppSettings {
 
     fun setReduceDynamicBlur(value: Boolean) {
         reduceDynamicBlur.value = value
+        refreshEffectiveReduceDynamicBlur()
         if (value) highPerformanceMode.value = false
         val editor = prefs.edit().putBoolean(KEY_REDUCE_BLUR, value)
         if (value) editor.putBoolean(KEY_HIGH_PERFORMANCE_MODE, false)
@@ -2117,6 +2175,7 @@ object AppSettings {
         if (value) {
             reduceAnimation.value = false
             reduceDynamicBlur.value = false
+            refreshEffectiveReduceDynamicBlur()
         }
         val editor = prefs.edit().putBoolean(KEY_HIGH_PERFORMANCE_MODE, value)
         if (value) {
@@ -2694,12 +2753,17 @@ object AppSettings {
 
     fun setLocalMusicFolders(values: Set<String>) {
         localMusicFolders.value = values
-        prefs.edit().putStringSet(KEY_LOCAL_MUSIC_FOLDERS, values).commit()
+        // apply(), not commit(): the StateFlow above is already the
+        // in-process truth and nothing re-reads these prefs
+        // synchronously, so blocking the main thread on the disk write
+        // (three of these fire in one Settings tap) bought nothing.
+        // The same applies to the local-music setters below.
+        prefs.edit().putStringSet(KEY_LOCAL_MUSIC_FOLDERS, values).apply()
     }
 
     fun setScanAllAudioFolders(enabled: Boolean) {
         scanAllAudioFolders.value = enabled
-        prefs.edit().putBoolean(KEY_SCAN_ALL_AUDIO_FOLDERS, enabled).commit()
+        prefs.edit().putBoolean(KEY_SCAN_ALL_AUDIO_FOLDERS, enabled).apply()
         if (enabled) {
             // Turning device-wide scanning on is a fresh start for folder
             // visibility, whichever surface flips it (manager row, manager
@@ -2730,7 +2794,7 @@ object AppSettings {
 
     fun setLocalMusicCustomFolders(values: Set<String>) {
         localMusicCustomFolders.value = values
-        prefs.edit().putStringSet(KEY_LOCAL_MUSIC_CUSTOM_FOLDERS, values).commit()
+        prefs.edit().putStringSet(KEY_LOCAL_MUSIC_CUSTOM_FOLDERS, values).apply()
     }
 
     /**
@@ -2778,7 +2842,7 @@ object AppSettings {
 
     fun setLocalMusicSelectedSongs(songs: Set<String>) {
         localMusicSelectedSongs.value = songs
-        prefs.edit().putStringSet(KEY_LOCAL_MUSIC_SELECTED_SONGS, songs).commit()
+        prefs.edit().putStringSet(KEY_LOCAL_MUSIC_SELECTED_SONGS, songs).apply()
     }
 
     fun setLocalMusicIndividualFiles(files: Set<String>) {
@@ -2797,7 +2861,7 @@ object AppSettings {
 
     fun setLocalMusicExcludedSongs(songs: Set<String>) {
         localMusicExcludedSongs.value = songs
-        prefs.edit().putStringSet(KEY_LOCAL_MUSIC_EXCLUDED_SONGS, songs).commit()
+        prefs.edit().putStringSet(KEY_LOCAL_MUSIC_EXCLUDED_SONGS, songs).apply()
     }
 
     fun toggleLocalMusicExcludedSong(songIdentifier: String) {
@@ -2846,7 +2910,7 @@ object AppSettings {
 
     fun setLocalMusicExcludedFolders(folders: Set<String>) {
         localMusicExcludedFolders.value = folders
-        prefs.edit().putStringSet(KEY_LOCAL_MUSIC_EXCLUDED_FOLDERS, folders).commit()
+        prefs.edit().putStringSet(KEY_LOCAL_MUSIC_EXCLUDED_FOLDERS, folders).apply()
     }
 
     fun addLocalMusicExcludedFolder(folderPath: String) {
@@ -2873,7 +2937,7 @@ object AppSettings {
 
     fun setRemovedAudioFolders(folders: Set<String>) {
         removedAudioFolders.value = folders
-        prefs.edit().putStringSet(KEY_REMOVED_AUDIO_FOLDERS, folders).commit()
+        prefs.edit().putStringSet(KEY_REMOVED_AUDIO_FOLDERS, folders).apply()
     }
 
     /**

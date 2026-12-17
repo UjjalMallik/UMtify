@@ -113,16 +113,22 @@ fun LocalMusicManagerDialog(
     val discoveredSongs by LocalMediaRepository.discoveredLocalSongsFlow.collectAsStateWithLifecycle()
     val isScanning by LocalMediaRepository.isScanningFlow.collectAsStateWithLifecycle()
 
+    // The transition child exists only while scanning: created
+    // unconditionally it requested frames forever, idle included.
     val infiniteTransition = rememberInfiniteTransition(label = "scanning_rotation")
-    val rotationAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "scanning_angle",
-    )
+    val rotationAngle = if (isScanning) {
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "scanning_angle",
+        ).value
+    } else {
+        0f
+    }
 
     var folderSongSearchQuery by remember { mutableStateOf("") }
     var drilledFolder by remember { mutableStateOf<LocalMediaRepository.DeviceFolder?>(null) }

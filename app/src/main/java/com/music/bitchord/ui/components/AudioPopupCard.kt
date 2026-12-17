@@ -72,7 +72,7 @@ internal fun AudioPopupCard(
     badgeText: String? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by AppSettings.effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
     val expansionState = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         expansionState.animateTo(

@@ -978,9 +978,10 @@ fun NowPlayingScreen(
     val meshRefreshMs = MESH_REFRESH_MS
 
     val scrub = rememberPlayerScrub(song.videoId, position, durationMs)
-    // Read by the scrubber itself — see [PlayerScrubber.shown].
-    val shown: () -> Float = {
-        scrub.shown(position.positionMs, durationMs)
+    // Read by the scrubber itself — see [PlayerScrubber.shown]. Remembered
+    // so passing it down does not defeat skipping in the transport row.
+    val shown: () -> Float = remember(scrub, position, durationMs) {
+        { scrub.shown(position.positionMs, durationMs) }
     }
     // Back restarts the track rather than stepping back once it is a few
     // seconds in. Derived, so this scope hears about the playhead once, when
@@ -2345,7 +2346,7 @@ fun NowPlayingScreen(
                                         artist = song.artist,
                                         contentDescription = song.title,
                                         contentScale = ContentScale.Crop,
-                                        maxSizePx = 2048,
+                                        maxSizePx = com.music.bitchord.data.model.PLAYER_ART_MAX_DECODE_PX,
                                         onLoadingStateChanged = { _, success ->
                                             if (success) art.markLoaded()
                                         },
@@ -3652,7 +3653,7 @@ fun NowPlayingScreen(
                                         artist = song?.artist,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
-                                        maxSizePx = 2048,
+                                        maxSizePx = com.music.bitchord.data.model.PLAYER_ART_MAX_DECODE_PX,
                                         onLoadingStateChanged = { _, success ->
                                             if (success) art.markLoaded()
                                         },
@@ -4386,11 +4387,9 @@ fun NowPlayingScreen(
                             ),
                         )
 
-                        val playProgress = if (durationMs > 0L) {
-                            scrub.shown(position.positionMs, durationMs).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
+                        // Progress as the `shown` lambda, never a value:
+                        // reading positionMs here recomposed this whole
+                        // deck block on every 250ms poll tick.
                         TransportRow(
                             isPlaying = isPlaying,
                             isLoading = isLoading || audioVersionSwitching,
@@ -4402,7 +4401,7 @@ fun NowPlayingScreen(
                             onNext = onNext,
                             compact = densePortrait,
                             buttonHeight = if (densePortrait) 44.dp else (54.dp * uiScale).coerceAtLeast(44.dp),
-                            progress = playProgress,
+                            progress = shown,
                         )
 
                         Spacer(

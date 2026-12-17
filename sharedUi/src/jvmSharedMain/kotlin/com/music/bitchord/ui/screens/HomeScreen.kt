@@ -1,8 +1,10 @@
 package com.music.bitchord.ui.screens
 
 import androidx.compose.material3.surfaceColorAtElevation
+import com.music.bitchord.ui.rememberIsForeground
 
 import com.music.bitchord.ui.components.contextClick
+import com.music.bitchord.ui.components.stableOccurrenceKeys
 import com.music.bitchord.ui.AppUi
 import com.music.bitchord.sharedui.resources.*
 import org.jetbrains.compose.resources.painterResource
@@ -122,6 +124,7 @@ import com.music.bitchord.data.model.isGeneratedHomeShelf
 import com.music.bitchord.data.model.isRenderableHomeShelf
 import com.music.bitchord.data.model.PodcastContentFilter
 import com.music.bitchord.data.model.ROW_ART_PX
+import com.music.bitchord.data.model.artworkDecodePx
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SongContentFilter
@@ -564,33 +567,6 @@ fun HomeScreen(
     }
 }
 
-/**
- * Stable lazy-list keys for [items]: the item's own id, suffixed with its
- * occurrence index ONLY when that id repeats in the list.
- *
- * The id is what survives a refresh — a track that is still the same track
- * keeps its scroll position and its already-decoded thumbnail. The old keys
- * prefixed every item with its position, which prevented duplicate-key
- * crashes (a home feed can show one video twice in a carousel) at the cost
- * of defeating identity for every card whenever the list shifted. Occurrence
- * suffixes keep duplicates distinct while unique items key purely by id.
- */
-internal fun <T> stableOccurrenceKeys(items: List<T>, idOf: (T) -> String): List<String> {
-    val totals = HashMap<String, Int>()
-    items.forEach { val id = idOf(it); totals[id] = (totals[id] ?: 0) + 1 }
-    val seen = HashMap<String, Int>()
-    return items.map { item ->
-        val id = idOf(item)
-        if ((totals[id] ?: 0) <= 1) {
-            id
-        } else {
-            val occurrence = seen[id] ?: 0
-            seen[id] = occurrence + 1
-            "$id#$occurrence"
-        }
-    }
-}
-
 private fun shelfItemId(item: ShelfItem): String =
     item.videoId ?: item.browseId ?: item.title
 
@@ -857,10 +833,13 @@ private fun CircularArtistItem(
                 )
             } else {
                 val context = LocalPlatformContext.current
-                val imageRequest = remember(effectiveThumbnail) {
+                val lowRamDevice = com.music.bitchord.ui.components.LocalLowRamDevice.current
+                val imageRequest = remember(effectiveThumbnail, lowRamDevice) {
                     ImageRequest.Builder(context)
-                        .data(effectiveThumbnail.artworkAt(HEADER_ART_PX))
-                        .crossfade(250)
+                        .data(effectiveThumbnail.artworkAt(ROW_ART_PX))
+                        // No crossfade on low-RAM: it keeps two decodes
+                        // alive per circle through the fade.
+                        .crossfade(if (lowRamDevice) 0 else 250)
                         .build()
                 }
                 AsyncImage(
@@ -1377,13 +1356,18 @@ fun CompactTrackRow(
                 )
             } else {
                 val context = coil3.compose.LocalPlatformContext.current
-                val imageRequest = remember(thumbnailUrl) {
+                val decodePx = artworkDecodePx(
+                    44f,
+                    LocalDensity.current.density,
+                    com.music.bitchord.ui.components.LocalLowRamDevice.current,
+                )
+                val imageRequest = remember(thumbnailUrl, decodePx) {
                     coil3.request.ImageRequest.Builder(context)
                         .data(thumbnailUrl.artworkAt(ROW_ART_PX))
-                        .size(ROW_ART_PX, ROW_ART_PX)
+                        .size(decodePx, decodePx)
                         .crossfade(false)
-                        .memoryCacheKey("thumb_${thumbnailUrl}_$ROW_ART_PX")
-                        .placeholderMemoryCacheKey("thumb_${thumbnailUrl}_$ROW_ART_PX")
+                        .memoryCacheKey("thumb_${thumbnailUrl}_$decodePx")
+                        .placeholderMemoryCacheKey("thumb_${thumbnailUrl}_$decodePx")
                         .build()
                 }
                 AsyncImage(
@@ -1710,8 +1694,14 @@ private fun SlimTimeOfDayPill(
         showFreshMix = false
     }
 
-    LaunchedEffect(items.size) {
-        if (items.size <= 1) return@LaunchedEffect
+    // Auto-advance only while the app is RESUMED and motion is allowed:
+    // this delay loop otherwise pages the shelf with the screen off and
+    // under the raised player sheet.
+    val foreground = rememberIsForeground()
+    val reduceAnimation by com.music.bitchord.ui.player.PlayerSettings.reduceAnimation
+        .collectAsStateWithLifecycle()
+    LaunchedEffect(items.size, foreground, reduceAnimation) {
+        if (items.size <= 1 || !foreground || reduceAnimation) return@LaunchedEffect
         while (true) {
             delay(3_000L)
             if (!pagerState.isScrollInProgress) {
@@ -3397,10 +3387,13 @@ private fun HomeCategorySongRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val context = LocalPlatformContext.current
-        val imageRequest = remember(song.thumbnailUrl) {
+        val lowRamDevice = com.music.bitchord.ui.components.LocalLowRamDevice.current
+        val decodePx = artworkDecodePx(52f, LocalDensity.current.density, lowRamDevice)
+        val imageRequest = remember(song.thumbnailUrl, lowRamDevice, decodePx) {
             ImageRequest.Builder(context)
-                .data(song.thumbnailUrl?.artworkAt(HEADER_ART_PX))
-                .crossfade(200)
+                .data(song.thumbnailUrl?.artworkAt(ROW_ART_PX))
+                .size(decodePx, decodePx)
+                .crossfade(if (lowRamDevice) 0 else 200)
                 .build()
         }
         AsyncImage(
