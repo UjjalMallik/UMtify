@@ -1284,15 +1284,4 @@
     <string name="custom_lossless_endpoint_subtitle">Your own lossless API server. Empty uses the built-in pool</string>
     <string name="jamendo_client_id">Jamendo client ID</string>
     <string name="jamendo_client_id_subtitle">Optional. Empty uses the built-in public ID</string>
-    <string name="app_icon_custom">Custom</string>
-    <string name="app_icon_custom_add">Add custom logo</string>
-    <string name="app_icon_custom_replace">Replace</string>
-    <string name="app_icon_custom_remove">Remove custom logo</string>
-    <string name="app_icon_custom_crop_title">Crop your logo</string>
-    <string name="app_icon_custom_crop_hint">Drag to position, pinch or slide to zoom.</string>
-    <string name="app_icon_custom_crop_zoom">Zoom</string>
-    <string name="app_icon_custom_crop_reset">Reset</string>
-    <string name="app_icon_custom_use">Use logo</string>
-    <string name="app_icon_custom_helper">Used for UMtify’s in-app branding in the Home header and Settings preview.</string>
-    <string name="app_icon_custom_load_failed">That image could not be loaded.</string>
 </resources>

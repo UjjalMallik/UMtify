@@ -433,12 +433,8 @@ class MainActivity : AppCompatActivity() {
             // so the chosen variant has to be handed over here — and handed over
             // again the moment a pick in Settings changes it.
             val selectedIcon by AppIcon.selected.collectAsStateWithLifecycle()
-            val customLogo by CustomAppLogo.state.collectAsStateWithLifecycle()
             LaunchedEffect(selectedIcon) {
                 AppIcon.refreshTaskDescription(this@MainActivity)
-            }
-            LaunchedEffect(customLogo.revision) {
-                CustomAppLogo.verifyOrFallback(this@MainActivity)
             }
             val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
             val highPerformance by AppSettings.highPerformanceMode.collectAsStateWithLifecycle()
