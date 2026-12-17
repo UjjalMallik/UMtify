@@ -186,22 +186,45 @@ class SettingsCustomLogoTest {
         assertEquals(800, tallRect.size)
         assertEquals(0, tallRect.left)
         assertEquals(1600, tallRect.top)
+
+        // Zoom slider helper zooms around the centre and clamps to MAX_ZOOM.
+        val tallInitial = CustomLogoCropMath.initial(800, 2400, 400f)
+        val tallZoomed = CustomLogoCropMath.zoomTo(tallInitial, 800, 2400, 400f, 2f)
+        assertEquals(1f, tallZoomed.scale, 0.001f)
+        val overZoomed = CustomLogoCropMath.zoomTo(tallInitial, 800, 2400, 400f, 99f)
+        assertEquals(
+            CustomLogoCropMath.coverScale(800, 2400, 400f) * CustomLogoCropMath.MAX_ZOOM,
+            overZoomed.scale,
+            0.001f,
+        )
     }
 
     @Test
-    fun `custom logo wiring uses photo picker pin shortcut and helper text`() {
+    fun `custom logo wiring uses in-app branding, safe IO decode, and unbounded cropper`() {
         val settings = source("com/music/bitchord/ui/screens/SettingsSheet.kt")
         assertTrue(settings.contains("ActivityResultContracts.PickVisualMedia()"))
         assertTrue(settings.contains("PickVisualMedia.ImageOnly"))
-        assertTrue(settings.contains("R.string.app_icon_custom_helper"))
-        assertTrue(settings.contains("R.string.app_icon_custom_pin"))
+        assertTrue(settings.contains("R.string.app_icon_custom_replace"))
+        assertTrue(settings.contains("R.string.app_icon_custom_remove"))
+        assertFalse(settings.contains("R.string.app_icon_custom_pin"))
         // Delete reverts to Default; a built-in pick deselects the custom logo.
         assertTrue(settings.contains("AppIcon.apply(context, AppIcon.Default)"))
         assertTrue(settings.contains("CustomAppLogo.deselectForBuiltIn(context)"))
 
         val store = source("com/music/bitchord/CustomAppLogo.kt")
-        assertTrue(store.contains("ShortcutManagerCompat.requestPinShortcut"))
-        assertTrue(store.contains("isRequestPinShortcutSupported"))
-        assertTrue(store.contains("IconCompat.createWithBitmap"))
+        assertTrue(store.contains("const val STORED_PX = 512"))
+        assertTrue(store.contains("Dispatchers.IO"))
+        assertTrue(store.contains("suspend fun verifyOrFallback"))
+        assertTrue(store.contains("ExifInterface"))
+        assertFalse(store.contains("ShortcutManagerCompat.requestPinShortcut"))
+
+        val dialog = source("com/music/bitchord/ui/components/CustomLogoCropDialog.kt")
+        assertTrue(dialog.contains("wrapContentSize(align = Alignment.TopStart, unbounded = true)"))
+        assertTrue(dialog.contains("graphicsLayer"))
+        assertTrue(dialog.contains("Slider("))
+        assertTrue(dialog.contains("R.string.app_icon_custom_crop_reset"))
+
+        val mainActivity = source("com/music/bitchord/MainActivity.kt")
+        assertTrue(mainActivity.contains("CustomAppLogo.verifyOrFallback"))
     }
 }

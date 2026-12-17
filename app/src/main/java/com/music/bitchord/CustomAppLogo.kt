@@ -1,26 +1,25 @@
 package com.music.bitchord
 
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
-import androidx.core.content.pm.ShortcutInfoCompat
-import androidx.core.content.pm.ShortcutManagerCompat
-import androidx.core.graphics.drawable.IconCompat
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 
 /**
  * The listener's one custom logo, kept at a fixed path under the app's files
@@ -28,14 +27,11 @@ import kotlinx.coroutines.flow.asStateFlow
  * picking a new image replaces it in place, so there is never a second file
  * to choose between, and clearing app data takes it with everything else.
  *
+ * Simplified to in-app branding only (Home header and Settings preview):
  * Android cannot put an arbitrary runtime bitmap on the manifest launcher
- * icon — that entry is one of the [AppIcon] activity-aliases — so a selected
- * custom logo drives the in-app branding and the Recents task description,
- * and [requestPin] offers the one home-screen route Android does allow: a
- * pinned shortcut carrying the cropped bitmap. Selecting the custom logo
- * therefore deliberately does not touch the aliases; whichever built-in was
- * last applied stays the launcher icon, and picking a built-in again simply
- * deselects the custom logo (the file is kept for next time).
+ * icon — that entry is one of the [AppIcon] activity-aliases — so selecting
+ * or removing the custom logo leaves the launcher alias alone (except
+ * reverting to Default when the active custom logo is removed or unreadable).
  */
 object CustomAppLogo {
 
@@ -82,9 +78,8 @@ object CustomAppLogo {
     /** Longest edge kept from a pick, so the crop dialog has detail to zoom into. */
     private const val MAX_SOURCE_PX = 2048
 
-    /** Stored square size bounds: crisp for Recents/shortcuts, never huge. */
-    private const val MIN_STORED_PX = 512
-    private const val MAX_STORED_PX = 1024
+    /** Stored square size: 512x512 PNG for crisp in-app branding. */
+    const val STORED_PX = 512
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
@@ -200,33 +195,61 @@ object CustomAppLogo {
     }
 
     /**
-     * The stored bitmap, decoded once per [State.revision]. Small (at most
-     * [MAX_STORED_PX] square) and only read for Recents and pinning, so the
-     * decode may run wherever those callers already are.
+     * The stored bitmap, decoded once per [State.revision] with safe error
+     * handling. Callers on the UI thread should use [loadBitmap] so decoding
+     * runs on [Dispatchers.IO].
      */
     fun bitmap(context: Context): Bitmap? {
         val revision = _state.value.revision
         cachedBitmap?.takeIf { it.first == revision }?.let { return it.second }
-        val file = file(context).takeIf { it.length() > 0L } ?: return null
-        val decoded = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
-            ?: return null
-        // Recents and the pin request hand this bitmap over IPC, where a
-        // 1024px raw bitmap is needlessly close to the transaction limit;
-        // 512px is still sharper than either surface draws.
-        val capped = if (decoded.width > 512) {
-            Bitmap.createScaledBitmap(decoded, 512, 512, true)
-        } else {
-            decoded
-        }
-        cachedBitmap = revision to capped
-        return capped
+        return runCatching {
+            val file = file(context).takeIf { it.exists() && it.length() > 0L } ?: return null
+            val decoded = BitmapFactory.decodeFile(file.absolutePath) ?: return null
+            if (decoded.width <= 0 || decoded.height <= 0) return null
+            val capped = if (decoded.width != STORED_PX || decoded.height != STORED_PX) {
+                Bitmap.createScaledBitmap(decoded, STORED_PX, STORED_PX, true)
+            } else {
+                decoded
+            }
+            cachedBitmap = revision to capped
+            capped
+        }.getOrNull()
+    }
+
+    /** Loads the stored custom logo safely on [Dispatchers.IO]. */
+    suspend fun loadBitmap(context: Context): Bitmap? = withContext(Dispatchers.IO) {
+        bitmap(context)
     }
 
     /**
-     * Decodes a photo-picker result for the crop dialog, EXIF-aware on
-     * API 28+ (mirroring SongEditStore's cover decode) and capped at
-     * [MAX_SOURCE_PX] so a 50 MP pick never lands in memory whole.
-     * Call off the main thread; null means the pick could not be read.
+     * Verifies on [Dispatchers.IO] that any persisted custom logo file can be
+     * read and decoded; if it cannot, removes the broken logo and falls back
+     * to [AppIcon.Default].
+     */
+    suspend fun verifyOrFallback(context: Context): Boolean = withContext(Dispatchers.IO) {
+        val current = _state.value
+        if (!current.exists && !current.selected) return@withContext true
+        val readable = runCatching {
+            val target = file(context)
+            if (!target.exists() || target.length() <= 0L) return@runCatching false
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(target.absolutePath, opts)
+            opts.outWidth > 0 && opts.outHeight > 0
+        }.getOrDefault(false)
+        if (!readable) {
+            val wasSelected = current.selected
+            remove(context)
+            if (wasSelected) AppIcon.apply(context, AppIcon.Default)
+            return@withContext false
+        }
+        true
+    }
+
+    /**
+     * Decodes a photo-picker result for the crop dialog, applying EXIF
+     * orientation on all API levels and capping at [MAX_SOURCE_PX] so a
+     * large photo never lands in memory whole. Call off the main thread;
+     * null means the pick could not be read.
      */
     fun decodePicked(context: Context, uri: Uri): Bitmap? = runCatching {
         val resolver = context.contentResolver
@@ -244,7 +267,14 @@ object CustomAppLogo {
                 }
             }
         } else {
-            // API 26–27: bounds first, power-of-two sample, no EXIF rotation.
+            val orientation = resolver.openInputStream(uri)?.use { stream ->
+                runCatching {
+                    ExifInterface(stream).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL,
+                    )
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            } ?: ExifInterface.ORIENTATION_NORMAL
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             val longest = max(bounds.outWidth, bounds.outHeight)
@@ -252,52 +282,50 @@ object CustomAppLogo {
             var sample = 1
             while (longest / sample > MAX_SOURCE_PX) sample *= 2
             val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            val decoded = resolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, options)
+            } ?: return@runCatching null
+            applyExifOrientation(decoded, orientation)
         }
     }.getOrNull()
 
-    /** Renders the crop dialog's square [rect] of [source] to a stored-size bitmap. */
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.preScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.preScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        if (matrix.isIdentity) return bitmap
+        val transformed = Bitmap.createBitmap(
+            bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true,
+        )
+        if (transformed != bitmap) bitmap.recycle()
+        return transformed
+    }
+
+    /** Renders the crop dialog's square [rect] of [source] to a 512x512 bitmap. */
     fun renderCropped(source: Bitmap, rect: CustomLogoCropMath.SourceRect): Bitmap {
-        val outSize = rect.size.coerceIn(MIN_STORED_PX, MAX_STORED_PX)
-        val out = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
+        val out = Bitmap.createBitmap(STORED_PX, STORED_PX, Bitmap.Config.ARGB_8888)
         val src = Rect(rect.left, rect.top, rect.left + rect.size, rect.top + rect.size)
         Canvas(out).drawBitmap(
             source,
             src,
-            Rect(0, 0, outSize, outSize),
+            Rect(0, 0, STORED_PX, STORED_PX),
             Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG),
         )
         return out
-    }
-
-    fun pinSupported(context: Context): Boolean =
-        ShortcutManagerCompat.isRequestPinShortcutSupported(context)
-
-    /**
-     * Asks the launcher to pin a shortcut carrying the custom bitmap — the
-     * only way a runtime image can sit on the home screen, since the
-     * launcher icon itself is a manifest alias. The intent names
-     * [MainActivity] explicitly: it is exported and singleTask, so an
-     * explicit-component ACTION_MAIN resolves and lands in the running task
-     * even though the MAIN/LAUNCHER filters live on the aliases (category
-     * matching only applies to implicit intents). Returns whether the
-     * request was sent; the launcher still shows its own confirmation, and
-     * pinning again may add a second shortcut on some launchers.
-     */
-    fun requestPin(context: Context): Boolean {
-        if (!pinSupported(context)) return false
-        val bitmap = bitmap(context) ?: return false
-        val intent = Intent(Intent.ACTION_MAIN)
-            .setComponent(ComponentName(context, MainActivity::class.java))
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-        val shortcut = ShortcutInfoCompat.Builder(context, "custom_logo")
-            .setShortLabel(context.getString(R.string.app_name))
-            .setIcon(IconCompat.createWithBitmap(bitmap))
-            .setIntent(intent)
-            .build()
-        return runCatching {
-            ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
-        }.getOrDefault(false)
     }
 }
 
@@ -310,6 +338,8 @@ object CustomAppLogo {
  * positive and never past the far edge.
  */
 object CustomLogoCropMath {
+
+    const val MAX_ZOOM = 4f
 
     data class Transform(val scale: Float, val offsetX: Float, val offsetY: Float)
 
@@ -339,11 +369,34 @@ object CustomLogoCropMath {
         offsetX: Float,
         offsetY: Float,
     ): Transform {
-        val clampedScale = max(scale, coverScale(imageWidth, imageHeight, viewportPx))
+        val minScale = coverScale(imageWidth, imageHeight, viewportPx)
+        val clampedScale = scale.coerceIn(minScale, minScale * MAX_ZOOM)
         return Transform(
             scale = clampedScale,
             offsetX = offsetX.coerceIn(viewportPx - imageWidth * clampedScale, 0f),
             offsetY = offsetY.coerceIn(viewportPx - imageHeight * clampedScale, 0f),
+        )
+    }
+
+    /** Zooms to a [zoomFactor] in `1f..MAX_ZOOM` around the viewport centre. */
+    fun zoomTo(
+        previous: Transform,
+        imageWidth: Int,
+        imageHeight: Int,
+        viewportPx: Float,
+        zoomFactor: Float,
+    ): Transform {
+        val targetScale = coverScale(imageWidth, imageHeight, viewportPx) *
+            zoomFactor.coerceIn(1f, MAX_ZOOM)
+        val ratio = targetScale / previous.scale
+        val center = viewportPx / 2f
+        return clamp(
+            imageWidth = imageWidth,
+            imageHeight = imageHeight,
+            viewportPx = viewportPx,
+            scale = targetScale,
+            offsetX = center - (center - previous.offsetX) * ratio,
+            offsetY = center - (center - previous.offsetY) * ratio,
         )
     }
 

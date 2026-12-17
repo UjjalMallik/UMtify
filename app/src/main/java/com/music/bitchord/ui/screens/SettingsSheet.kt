@@ -4491,7 +4491,6 @@ private fun AppIconPicker() {
     val custom by CustomAppLogo.state.collectAsStateWithLifecycle()
     var cropSource by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     val loadFailed = stringResource(R.string.app_icon_custom_load_failed)
-    val pinRequested = stringResource(R.string.app_icon_custom_pin_requested)
 
     // PickVisualMedia, not GetContent: the system photo picker, granting
     // access to just the one image chosen — same route as the cover picker.
@@ -4599,6 +4598,7 @@ private fun AppIconPicker() {
                                 .build(),
                             contentDescription = stringResource(R.string.app_icon_custom),
                             contentScale = ContentScale.Crop,
+                            onError = { removeCustom() },
                             modifier = Modifier
                                 .size(68.dp)
                                 .clip(RoundedCornerShape(22.dp)),
@@ -4667,9 +4667,6 @@ private fun AppIconPicker() {
         }
 
         if (custom.exists) {
-            val pinSupported = remember(custom.revision) {
-                CustomAppLogo.pinSupported(context)
-            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4680,16 +4677,6 @@ private fun AppIconPicker() {
             ) {
                 TextButton(onClick = launchPicker) {
                     Text(stringResource(R.string.app_icon_custom_replace))
-                }
-                TextButton(
-                    enabled = pinSupported,
-                    onClick = {
-                        if (CustomAppLogo.requestPin(context)) {
-                            Toast.makeText(context, pinRequested, Toast.LENGTH_LONG).show()
-                        }
-                    },
-                ) {
-                    Text(stringResource(R.string.app_icon_custom_pin))
                 }
                 TextButton(onClick = removeCustom) {
                     Text(
@@ -4706,16 +4693,6 @@ private fun AppIconPicker() {
                     start = ROW_INSET, end = ROW_INSET, bottom = 14.dp,
                 ),
             )
-            if (!pinSupported) {
-                Text(
-                    text = stringResource(R.string.app_icon_custom_pin_unsupported),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(
-                        start = ROW_INSET, end = ROW_INSET, bottom = 14.dp,
-                    ),
-                )
-            }
         }
     }
 

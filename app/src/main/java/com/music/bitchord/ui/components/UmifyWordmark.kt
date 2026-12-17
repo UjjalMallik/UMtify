@@ -11,6 +11,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,11 +70,12 @@ fun UmifyBrand(
 ) {
     val custom by CustomAppLogo.state
         .collectAsStateWithLifecycle()
+    var loadFailed by remember(custom.revision) { mutableStateOf(false) }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (custom.selected) {
+        if (custom.selected && !loadFailed) {
             val file = CustomAppLogo.currentFile()
             if (file != null) {
                 AsyncImage(
@@ -84,6 +88,7 @@ fun UmifyBrand(
                         .build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    onError = { loadFailed = true },
                     modifier = Modifier
                         .size(height)
                         .clip(RoundedCornerShape(height / 4)),
