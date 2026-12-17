@@ -21,9 +21,17 @@ import java.io.FileOutputStream
 /**
  * Persists the most recent Home feed to local disk so the home screen
  * renders instantly on app launch with zero blank shimmer / skeleton delay.
+ *
+ * Stale-while-revalidate: the snapshot renders on the first frame
+ * however old it is, and the fresh legs replace shelves silently as
+ * they land. The snapshot is identity-keyed (account:profile, or
+ * "signed-out") and version-checked: after sign-out or an account
+ * switch the previous listener's personalised shelves must never
+ * render, and a schema/app upgrade discards rather than misreads.
  */
 object HomeCache {
-    private const val HOME_CACHE_SCHEMA_VERSION = 4
+    // v5: identityKey + savedAtMs; ShelfItem gained playlistId/seedVideoId.
+    private const val HOME_CACHE_SCHEMA_VERSION = 5
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -32,11 +40,28 @@ object HomeCache {
     }
 
     @Serializable
-    private data class Snapshot(
+    internal data class Snapshot(
         val versionCode: Int,
         val schemaVersion: Int,
         val shelves: List<HomeShelf>,
+        val identityKey: String? = null,
+        val savedAtMs: Long = 0L,
     )
+
+    /**
+     * Whether [snapshot] may render for [identityKey] on this build.
+     * Pure, so identity/version rejection is unit-testable. Age is
+     * deliberately not a rejection: stale shelves render while the
+     * refresh runs (SWR); age only informs refresh urgency.
+     */
+    internal fun isUsable(
+        snapshot: Snapshot,
+        identityKey: String?,
+        versionCode: Int = BuildConfig.VERSION_CODE,
+    ): Boolean =
+        snapshot.schemaVersion == HOME_CACHE_SCHEMA_VERSION &&
+            snapshot.versionCode == versionCode &&
+            snapshot.identityKey == identityKey
 
     private const val FILE_NAME = "umtify_cached_home_feed.json"
     private const val CACHE_MAX_AGE_MS = 30 * 60 * 1000L // 30 minutes
@@ -59,9 +84,12 @@ object HomeCache {
      * [load] on IO. The JSON decode used to run synchronously in
      * MainViewModel's constructor, on the main thread, before first frame.
      */
-    suspend fun loadAsync(context: Context): List<HomeShelf>? =
+    suspend fun loadAsync(
+        context: Context,
+        identityKey: String? = null,
+    ): List<HomeShelf>? =
         try {
-            withContext(Dispatchers.IO) { load(context) }
+            withContext(Dispatchers.IO) { load(context, identityKey) }
         } finally {
             _snapshotReady.value = true
         }
@@ -75,8 +103,8 @@ object HomeCache {
         }.getOrDefault(false)
     }
 
-    fun load(context: Context): List<HomeShelf>? {
-        inMemory?.takeIf(::isCurrent)?.let { return it.shelves }
+    fun load(context: Context, identityKey: String? = null): List<HomeShelf>? {
+        inMemory?.takeIf { isUsable(it, identityKey) }?.let { return it.shelves }
         val file = File(context.filesDir, FILE_NAME)
         val backup = File(context.filesDir, "$FILE_NAME.bak")
         if (!file.exists() && !backup.exists()) {
@@ -88,7 +116,10 @@ object HomeCache {
             if (text.isBlank()) null else json.decodeFromString<Snapshot>(text)
         }.onFailure { Log.w("HomeCache", "Discarding unreadable Home snapshot", it) }
             .getOrNull()
-        if (decoded == null || !isCurrent(decoded)) {
+        if (decoded == null || !isUsable(decoded, identityKey)) {
+            // Identity/version mismatch: delete so another listener's
+            // shelves cannot render on a later launch either.
+            if (decoded != null) runCatching { file.delete() }
             inMemory = null
             return null
         }
@@ -102,13 +133,19 @@ object HomeCache {
         return validShelves
     }
 
-    suspend fun save(context: Context, shelves: List<HomeShelf>) = withContext(Dispatchers.IO) {
+    suspend fun save(
+        context: Context,
+        shelves: List<HomeShelf>,
+        identityKey: String? = null,
+    ) = withContext(Dispatchers.IO) {
         val validShelves = shelves.filter { it.title.isNotBlank() && it.items.isNotEmpty() }.take(16)
         if (validShelves.isEmpty()) return@withContext
         val snapshot = Snapshot(
             versionCode = BuildConfig.VERSION_CODE,
             schemaVersion = HOME_CACHE_SCHEMA_VERSION,
             shelves = validShelves,
+            identityKey = identityKey,
+            savedAtMs = System.currentTimeMillis(),
         )
         writeMutex.withLock {
             val atomicFile = AtomicFile(File(context.filesDir, FILE_NAME))
@@ -128,7 +165,10 @@ object HomeCache {
         }
     }
 
-    private fun isCurrent(snapshot: Snapshot): Boolean =
-        snapshot.schemaVersion == HOME_CACHE_SCHEMA_VERSION
-
+    /** Drops the snapshot (sign-out / account removal). */
+    fun clear(context: Context) {
+        inMemory = null
+        runCatching { File(context.filesDir, FILE_NAME).delete() }
+        runCatching { File(context.filesDir, "$FILE_NAME.bak").delete() }
+    }
 }

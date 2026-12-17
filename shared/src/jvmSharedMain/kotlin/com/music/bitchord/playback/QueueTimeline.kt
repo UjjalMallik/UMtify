@@ -90,15 +90,37 @@ object QueueTimeline {
         if (newContextSongs.isEmpty()) return ContextQueueResult(emptyList(), 0)
 
         val selectedTarget = newContextSongs.getOrNull(selectedIndex)
-        val validContextSongs = newContextSongs.filter { SongContentFilter.isAllowed(it) }
+        val filtered = newContextSongs.filter { SongContentFilter.isAllowed(it) }
+        // The tapped track is never substituted by a neighbour: if
+        // the content filter removed the exact selection, it is kept
+        // at its position (the user explicitly tapped it) while the
+        // rest of the context stays filtered.
+        val validContextSongs = if (selectedTarget != null &&
+            filtered.none {
+                it === selectedTarget ||
+                    (it.videoId == selectedTarget.videoId &&
+                        it.setVideoId == selectedTarget.setVideoId)
+            }
+        ) {
+            filtered.toMutableList().apply {
+                add(selectedIndex.coerceIn(0, size), selectedTarget)
+            }
+        } else {
+            filtered
+        }
         if (validContextSongs.isEmpty()) return ContextQueueResult(emptyList(), 0)
 
         val upcomingUserQueue = upcomingUserQueue(currentTimeline, currentIndex)
         val contextEntries = validContextSongs.map { it.from(contextSource).asQueueEntry(QueueTier.CONTEXT) }
 
         val mappedIndex = selectedTarget?.let { target ->
-            validContextSongs.indexOfFirst { it === target || (it.videoId == target.videoId && it.setVideoId == target.setVideoId) }
+            // Identity first: an earlier duplicate row with the same
+            // ids must not steal the tapped occurrence.
+            validContextSongs.indexOfFirst { it === target }
                 .takeIf { it >= 0 }
+                ?: validContextSongs.indexOfFirst {
+                    it.videoId == target.videoId && it.setVideoId == target.setVideoId
+                }.takeIf { it >= 0 }
         } ?: selectedIndex
         val safeIndex = mappedIndex.coerceIn(contextEntries.indices)
         val precedingContext = contextEntries.subList(0, safeIndex)

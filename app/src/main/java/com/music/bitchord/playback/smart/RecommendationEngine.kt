@@ -73,6 +73,78 @@ object RecommendationEngine {
     const val SMART_MIX_PREFIX = "smart:mix:"
     const val SMART_RADIO_PREFIX = "smart:radio:"
 
+    /**
+     * A generated mix card's exact identity, encoded in its browseId
+     * at build time: kind, displayed label, artist, and the seed
+     * track whose cover the card shows. Previously cards carried
+     * only a generic key (`smart:mix:top_artist`, `vibe_cluster`, …)
+     * and tap-time resolution recomputed the mix from the *current*
+     * taste profile — so "Artist A Mix" could play Artist B's mix
+     * after any taste change, refresh rotation, or cache restore,
+     * and the queue head was never the cover track. Resolution now
+     * reads only this identity; taste is never re-read for identity.
+     */
+    internal data class SmartMixIdentity(
+        val kind: String,
+        val label: String,
+        val artist: String,
+        val seedVideoId: String?,
+        val seedTitle: String?,
+        val seedArtist: String?,
+    )
+
+    internal fun encodeSmartMix(identity: SmartMixIdentity): String {
+        fun enc(value: String?): String =
+            java.net.URLEncoder.encode(value.orEmpty(), "UTF-8")
+        return SMART_MIX_PREFIX + "v2:" + listOf(
+            enc(identity.kind),
+            enc(identity.label),
+            enc(identity.artist),
+            enc(identity.seedVideoId),
+            enc(identity.seedTitle),
+            enc(identity.seedArtist),
+        ).joinToString(":")
+    }
+
+    /** Null for legacy generic keys (pre-v2 cards still in memory). */
+    internal fun parseSmartMix(browseId: String): SmartMixIdentity? {
+        val rest = browseId.removePrefix(SMART_MIX_PREFIX)
+        if (!rest.startsWith("v2:")) return null
+        val parts = rest.removePrefix("v2:").split(":")
+        if (parts.size != 6) return null
+        fun dec(value: String): String =
+            runCatching { java.net.URLDecoder.decode(value, "UTF-8") }
+                .getOrDefault(value)
+        return SmartMixIdentity(
+            kind = dec(parts[0]),
+            label = dec(parts[1]),
+            artist = dec(parts[2]),
+            seedVideoId = dec(parts[3]).takeIf { it.isNotBlank() },
+            seedTitle = dec(parts[4]).takeIf { it.isNotBlank() },
+            seedArtist = dec(parts[5]).takeIf { it.isNotBlank() },
+        )
+    }
+
+    /**
+     * Mix queue assembly: the card's seed track is always the head
+     * (shuffle keeps the head; see QueueShuffle.startingOrder), the
+     * rest deduplicated behind it.
+     */
+    internal fun mixQueue(seed: Song?, candidates: List<Song>, limit: Int = 25): List<Song> {
+        val seen = HashSet<String>()
+        val out = mutableListOf<Song>()
+        if (seed != null && seed.videoId.isNotBlank()) {
+            seen += seed.videoId
+            out += seed
+        }
+        for (song in candidates) {
+            if (song.videoId.isBlank() || !seen.add(song.videoId)) continue
+            out += song
+            if (out.size >= limit) break
+        }
+        return out.take(limit)
+    }
+
     private const val SKIP_EXPIRY_MS = 24 * 60 * 60 * 1000L // 24 hours
     private val recentSkips = ConcurrentHashMap<String, Long>()
 
@@ -881,7 +953,16 @@ object RecommendationEngine {
                 // identity is just as authoritative for dedupe.
                 val videoId = item.videoId?.trim().orEmpty()
                 val localId = (item.localUri ?: item.localPath)?.trim().orEmpty()
-                val trackId = videoId.ifBlank { localId }
+                // A mix card's identity is its playlist, not its seed
+                // track: two mixes seeded by one song, or a mix and
+                // the plain track, are distinct cards and must not
+                // collapse into each other.
+                val mixId = item.playlistId?.trim().orEmpty()
+                val trackId = if (mixId.isNotBlank()) {
+                    "mix:$mixId"
+                } else {
+                    videoId.ifBlank { localId }
+                }
                 val browseId = item.browseId?.trim().orEmpty()
 
                 if (trackId.isNotBlank()) {
@@ -1534,20 +1615,53 @@ object RecommendationEngine {
     ): List<ShelfItem> {
         if (topArtistNames.isEmpty() && seedTracks.isEmpty()) return emptyList()
         val mixes = mutableListOf<ShelfItem>()
-        val leadCover = seedTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
-        val secondCover = seedTracks.drop(1).firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl ?: leadCover
-        val thirdCover = seedTracks.drop(2).firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl ?: leadCover
+        // Each card's seed is a specific track: its cover is the
+        // card cover and it heads the queue on tap.
+        fun seedAt(index: Int): Song? =
+            seedTracks.filter { it.videoId.isNotBlank() }
+                .getOrNull(index)
+                ?: seedTracks.firstOrNull { it.videoId.isNotBlank() }
+        fun mixCard(
+            kind: String,
+            title: String,
+            subtitle: String,
+            artist: String,
+            seed: Song?,
+            cover: String?,
+        ) = ShelfItem(
+            title = title,
+            subtitle = subtitle,
+            thumbnailUrl = cover ?: seed?.thumbnailUrl,
+            videoId = null,
+            browseId = encodeSmartMix(
+                SmartMixIdentity(
+                    kind = kind,
+                    label = title,
+                    artist = artist,
+                    seedVideoId = seed?.videoId?.takeIf { it.isNotBlank() },
+                    seedTitle = seed?.title,
+                    seedArtist = seed?.artist,
+                ),
+            ),
+            seedVideoId = seed?.videoId?.takeIf { it.isNotBlank() },
+        )
 
         if (topArtistNames.isNotEmpty()) {
+            val artist = topArtistNames.first()
+            val seed = seedTracks.firstOrNull {
+                it.artist.contains(artist, ignoreCase = true) && it.videoId.isNotBlank()
+            } ?: seedAt(0)
             val artistSubtitle = topArtistNames.take(3).joinToString(", ") +
                 if (topArtistNames.size > 3) " and more" else ""
             mixes.add(
-                ShelfItem(
-                    title = "${topArtistNames.first()} Mix",
+                mixCard(
+                    kind = "artist",
+                    title = "$artist Mix",
                     subtitle = artistSubtitle,
-                    thumbnailUrl = ArtistAvatarCache.get(topArtistNames.first().lowercase(Locale.ROOT)) ?: leadCover,
-                    videoId = null,
-                    browseId = "${SMART_MIX_PREFIX}top_artist",
+                    artist = artist,
+                    seed = seed,
+                    cover = ArtistAvatarCache.get(artist.lowercase(Locale.ROOT))
+                        ?: seed?.thumbnailUrl,
                 ),
             )
         }
@@ -1560,43 +1674,54 @@ object RecommendationEngine {
             "sad" -> "Melancholy & Unplugged Mix"
             else -> "Indie & Acoustic Mix"
         }
+        val vibeSeed = seedAt(1)
         mixes.add(
-            ShelfItem(
+            mixCard(
+                kind = "vibe",
                 title = vibeLabel,
                 subtitle = "Curated from your listening mood",
-                thumbnailUrl = secondCover,
-                videoId = null,
-                browseId = "${SMART_MIX_PREFIX}vibe_cluster",
+                artist = vibeSeed?.artist ?: topArtistNames.firstOrNull().orEmpty(),
+                seed = vibeSeed,
+                cover = vibeSeed?.thumbnailUrl,
             ),
         )
 
+        val decadeSeed = seedAt(2)
         mixes.add(
-            ShelfItem(
+            mixCard(
+                kind = "decade",
                 title = "2010s & Classics Mix",
                 subtitle = "Timeless favorites & similar era tracks",
-                thumbnailUrl = thirdCover,
-                videoId = null,
-                browseId = "${SMART_MIX_PREFIX}decade_2010s",
+                artist = decadeSeed?.artist ?: topArtistNames.firstOrNull().orEmpty(),
+                seed = decadeSeed,
+                cover = decadeSeed?.thumbnailUrl,
             ),
         )
 
+        val chillSeed = seedTracks.lastOrNull { it.videoId.isNotBlank() } ?: seedAt(0)
         mixes.add(
-            ShelfItem(
+            mixCard(
+                kind = "chill",
                 title = "Chill Mix",
                 subtitle = "Laid-back tracks tailored to your taste",
-                thumbnailUrl = seedTracks.lastOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl ?: leadCover,
-                videoId = null,
-                browseId = "${SMART_MIX_PREFIX}chill",
+                artist = chillSeed?.artist ?: topArtistNames.firstOrNull().orEmpty(),
+                seed = chillSeed,
+                cover = chillSeed?.thumbnailUrl,
             ),
         )
         topArtistNames.drop(1).take(7).forEach { artist ->
+            val seed = seedTracks.firstOrNull {
+                it.artist.contains(artist, ignoreCase = true) && it.videoId.isNotBlank()
+            } ?: seedAt(0)
             mixes.add(
-                ShelfItem(
+                mixCard(
+                    kind = "artist",
                     title = "$artist Mix",
                     subtitle = "Songs picked from your listening",
-                    thumbnailUrl = ArtistAvatarCache.get(artist.lowercase(Locale.ROOT)) ?: leadCover,
-                    videoId = null,
-                    browseId = "${SMART_MIX_PREFIX}artist:$artist",
+                    artist = artist,
+                    seed = seed,
+                    cover = ArtistAvatarCache.get(artist.lowercase(Locale.ROOT))
+                        ?: seed?.thumbnailUrl,
                 ),
             )
         }
@@ -1646,6 +1771,51 @@ object RecommendationEngine {
                     },
                 ).take(25)
                 "$artist Radio" to songs
+            }
+            parseSmartMix(browseId) != null -> {
+                // Exact identity from the card: label, artist and seed
+                // were fixed when the card was built. Current taste
+                // is never consulted for identity, so the mix that
+                // plays is the mix the card displays, headed by the
+                // cover track.
+                val identity = parseSmartMix(browseId)!!
+                val seedSong = identity.seedVideoId?.let { seedId ->
+                    Song(
+                        videoId = seedId,
+                        title = identity.seedTitle ?: identity.label,
+                        artist = identity.seedArtist ?: identity.artist,
+                        thumbnailUrl = null,
+                    )
+                }
+                val query = when (identity.kind) {
+                    "decade" -> "${identity.artist} 2010s hits"
+                    "chill" -> "${identity.artist} acoustic chill lofi"
+                    "vibe" -> "${identity.artist} ${identity.label.removeSuffix(" Mix")}"
+                    else -> "${identity.artist} songs"
+                }.trim()
+                val radioTracks = identity.seedVideoId?.let { seedId ->
+                    runCatching {
+                        YtMusicRepository.radio(seedId).getOrNull().orEmpty()
+                    }.getOrDefault(emptyList())
+                }.orEmpty()
+                val searchTracks = if (query.isNotBlank()) {
+                    runCatching { searchSongs(query) }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                val candidates = deduplicateSongs(
+                    (radioTracks + searchTracks).filter {
+                        SongContentFilter.isAllowed(it) &&
+                            !isAiSlop(it.title, it.artist, it.albumName) &&
+                            UserTasteEngine.isLanguageAllowed(it)
+                    },
+                )
+                // Prefer the resolved copy of the seed (real title/art)
+                // as head when the search/radio returned it.
+                val head = identity.seedVideoId?.let { seedId ->
+                    candidates.firstOrNull { it.videoId == seedId } ?: seedSong
+                }
+                identity.label to mixQueue(head, candidates)
             }
             browseId.startsWith("${SMART_MIX_PREFIX}artist:") -> {
                 val artist = browseId.removePrefix("${SMART_MIX_PREFIX}artist:").trim()

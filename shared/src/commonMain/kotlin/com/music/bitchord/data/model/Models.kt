@@ -213,6 +213,29 @@ data class MostPlayedSong(
     val lastPlayedAt: Long,
 )
 
+/** How the Library Most Played card may render. */
+enum class MostPlayedCardState {
+    /** Not known yet: skeleton tiles, no count — never "0 songs". */
+    LOADING,
+
+    /** Known empty (new listener): the genuine empty card. */
+    EMPTY,
+
+    /** Known rows: count + top tracks. */
+    POPULATED,
+}
+
+/**
+ * Loading is distinct from empty: an unknown Most Played list must
+ * not render as a fully-formed "0 songs" card that populates a beat
+ * later. Once loaded (snapshot or fresh), empty is honest.
+ */
+fun mostPlayedCardState(loaded: Boolean, songCount: Int): MostPlayedCardState = when {
+    songCount > 0 -> MostPlayedCardState.POPULATED
+    !loaded -> MostPlayedCardState.LOADING
+    else -> MostPlayedCardState.EMPTY
+}
+
 /**
  * Artwork at a given pixel size.
  *
@@ -512,7 +535,83 @@ data class ShelfItem(
      * subtitle's type word, then to the browse id's prefix.
      */
     val type: BrowseType? = null,
+    /**
+     * The mix/radio playlist this card represents (`RD…`/`RDTM…` from
+     * `watchEndpoint.playlistId`), when the row was a mix rather than
+     * a plain track. Tapping plays this exact mix seeded by
+     * [videoId]/[seedVideoId] instead of a one-off seed + generic
+     * AutoPlay radio.
+     */
+    val playlistId: String? = null,
+    /**
+     * For generated mix cards: the exact seed track whose cover the
+     * card displays. The queue head on tap is this track, so the
+     * card and the first thing heard always agree.
+     */
+    val seedVideoId: String? = null,
 )
+
+/** What tapping a Home shelf card must do — the card's own identity decides. */
+sealed interface HomeTapAction {
+    /** Generated smart mix/collection: resolve [browseId], queue head is its seed. */
+    data class SmartCollection(val browseId: String) : HomeTapAction
+
+    /** Remote mix card: play the exact [playlistId] mix seeded by [seedVideoId]. */
+    data class RadioMix(val seedVideoId: String, val playlistId: String) : HomeTapAction
+
+    /** Curated playlist card inside Song mixes: play the playlist itself. */
+    data class PlayPlaylist(val browseId: String) : HomeTapAction
+
+    /** Plain track card: play exactly [videoId] (or the local file). */
+    data class PlayTrack(val videoId: String) : HomeTapAction
+
+    /** Album/artist/playlist card elsewhere: open its page. */
+    data class OpenPage(val browseId: String?) : HomeTapAction
+}
+
+/**
+ * Exact card-to-action mapping for the Home feed. The displayed
+ * title/artist/cover and the tap target come from the same
+ * [ShelfItem] identity — never a list index, a recomputed taste
+ * profile, or a neighbouring card:
+ *  - `smart:` cards resolve their encoded identity;
+ *  - a card carrying a mix [ShelfItem.playlistId] plays that mix;
+ *  - playlist cards in "Song mixes" play (one behaviour per shelf;
+ *    long-press still opens the page), elsewhere they open;
+ *  - a track card plays its exact videoId/local identity;
+ *  - anything else opens its page.
+ */
+fun homeTapAction(item: ShelfItem, shelfTitle: String): HomeTapAction {
+    val browseId = item.browseId?.takeIf { it.isNotBlank() }
+    if (browseId != null && browseId.startsWith("smart:")) {
+        return HomeTapAction.SmartCollection(browseId)
+    }
+    val playlistId = item.playlistId?.takeIf { it.isNotBlank() }
+    val seed = item.seedVideoId?.takeIf { it.isNotBlank() }
+        ?: item.videoId?.takeIf { it.isNotBlank() }
+    if (playlistId != null && seed != null &&
+        (playlistId.startsWith("RD") || playlistId.startsWith("RDTM"))
+    ) {
+        return HomeTapAction.RadioMix(seed, playlistId)
+    }
+    val isPlaylistCard = item.type == BrowseType.PLAYLIST ||
+        (browseId != null && (browseId.startsWith("VL") || browseId.startsWith("PL")))
+    if (isPlaylistCard && browseId != null &&
+        shelfTitle.equals("Song mixes", ignoreCase = true)
+    ) {
+        return HomeTapAction.PlayPlaylist(browseId)
+    }
+    val videoId = item.videoId?.takeIf { it.isNotBlank() }
+    if (videoId != null && item.type != BrowseType.ALBUM &&
+        item.type != BrowseType.ARTIST && item.type != BrowseType.PLAYLIST
+    ) {
+        return HomeTapAction.PlayTrack(videoId)
+    }
+    val localId = item.localUri?.takeIf { it.isNotBlank() }
+        ?: item.localPath?.takeIf { it.isNotBlank() }
+    if (localId != null && browseId == null) return HomeTapAction.PlayTrack(localId)
+    return HomeTapAction.OpenPage(browseId)
+}
 
 /** The signed-in Google account, as YouTube Music reports it. */
 data class Account(

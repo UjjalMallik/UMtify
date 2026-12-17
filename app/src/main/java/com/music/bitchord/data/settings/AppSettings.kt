@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.PowerManager
+import com.music.bitchord.isBlurConstrainedDevice
 import com.music.bitchord.isLowRamDevice
 import android.net.ConnectivityManager
 import android.net.Network
@@ -178,6 +179,14 @@ object AppSettings {
 
     private lateinit var prefs: SharedPreferences
     private var lowRamDevice = false
+
+    /**
+     * OEM-declared low-RAM only, for the blur gate/default. Distinct from
+     * [lowRamDevice] (which also treats a <=256 MB heap class as low-RAM for
+     * image sizing): that clause falsely dropped capable Android 12+ phones
+     * into the opaque blur fallback.
+     */
+    private var blurConstrainedDevice = false
 
     /** Only for the Discord, WebDAV and SMB secrets — everything else on here is plain prefs. */
     private lateinit var authStore: AuthStore
@@ -570,7 +579,7 @@ object AppSettings {
     private fun refreshEffectiveReduceDynamicBlur() {
         effectiveReduceDynamicBlur.value = BlurTierPolicy.reduceBlur(
             reduceDynamicBlurSetting = reduceDynamicBlur.value,
-            lowRamDevice = lowRamDevice,
+            lowRamDevice = blurConstrainedDevice,
             sdkInt = Build.VERSION.SDK_INT,
             powerSaveMode = powerSaveMode.value,
         )
@@ -1037,6 +1046,7 @@ object AppSettings {
         prefs = newPrefs
         this.authStore = authStore
         lowRamDevice = context.isLowRamDevice()
+        blurConstrainedDevice = context.isBlurConstrainedDevice()
         isLowRamDevice.value = lowRamDevice
         com.music.bitchord.data.spotify.LocalPlaylistStore.init(context)
         com.music.bitchord.data.OfflineStarStore.init(context)
@@ -1218,7 +1228,7 @@ object AppSettings {
         }.getOrDefault(ThemeMode.DARK)
         amoledBlack.value = prefs.getBoolean(KEY_AMOLED_BLACK, true)
         val savedDynamicVariant = prefs.getString(KEY_DYNAMIC_THEME_VARIANT, null)
-        dynamicThemeVariant.value = if (savedDynamicVariant.isNullOrBlank() || savedDynamicVariant == "COVER_ART") {
+        dynamicThemeVariant.value = if (savedDynamicVariant.isNullOrBlank()) {
             "EMERALD_GLASS"
         } else {
             savedDynamicVariant
@@ -1252,7 +1262,7 @@ object AppSettings {
         dontRepeatSuggestions.value = prefs.getBoolean(KEY_DONT_REPEAT_SUGGESTIONS, false)
         preferMusicOnly.value = prefs.getBoolean(KEY_PREFER_MUSIC_ONLY, false)
         smartVersionAlignment.value = prefs.getBoolean(KEY_SMART_VERSION_ALIGNMENT, true)
-        reduceDynamicBlur.value = prefs.getBoolean(KEY_REDUCE_BLUR, lowRamDevice)
+        reduceDynamicBlur.value = prefs.getBoolean(KEY_REDUCE_BLUR, blurConstrainedDevice)
         liquidGlass.value = prefs.getBoolean(KEY_LIQUID_GLASS, true)
         fontScale.value = prefs.getFloat(KEY_FONT_SCALE, 1f).coerceIn(MIN_INTERFACE_SCALE, MAX_INTERFACE_SCALE)
         displayScale.value = prefs.getFloat(KEY_DISPLAY_SCALE, 0.90f).coerceIn(MIN_INTERFACE_SCALE, MAX_INTERFACE_SCALE)

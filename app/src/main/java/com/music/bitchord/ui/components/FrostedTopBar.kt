@@ -199,7 +199,7 @@ fun FrostedTopBar(
             .fillMaxWidth()
             .then(
                 if (reduceDynamicBlur && !transparentBackdrop) {
-                    Modifier.background(MaterialTheme.colorScheme.surface)
+                    Modifier.background(glassFallbackColor(MaterialTheme.colorScheme))
                 } else Modifier,
             ),
     ) {
@@ -435,7 +435,8 @@ private fun artworkPageSurface(
     shape: CornerBasedShape,
     hazeState: HazeState?,
 ): Modifier {
-    val container = MaterialTheme.colorScheme.surface
+    val container = glassOffColor(MaterialTheme.colorScheme)
+    val fallbackContainer = glassFallbackColor(MaterialTheme.colorScheme)
     val reduceDynamicBlur by AppSettings.effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
     val useLiquidGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
 
@@ -444,7 +445,7 @@ private fun artworkPageSurface(
         .then(
             when {
                 useLiquidGlass -> Modifier.liquidGlass(shape)
-                reduceDynamicBlur || hazeState == null -> Modifier.background(container)
+                reduceDynamicBlur || hazeState == null -> Modifier.background(fallbackContainer)
                 else -> Modifier.optimizedHazeEffect(
                     state = hazeState,
                     style = HazeMaterials.regular(container),

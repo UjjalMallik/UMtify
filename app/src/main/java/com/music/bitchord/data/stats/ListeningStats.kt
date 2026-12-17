@@ -119,8 +119,16 @@ object ListeningStats {
     @Volatile
     private var version = 0L
 
-    /** The last summary handed out, and what it was computed from. */
-    private var cached: Cached? = null
+    /**
+     * The last summary handed out per period, and what it was
+     * computed from. Per-period: a single-entry cache thrashed
+     * between THIS_YEAR (Library cards) and ALL_TIME (Most Played),
+     * so opening Library recomputed the year merge + art pass even
+     * though prewarm had just done it. Invalidated by [version]
+     * (new playback records / import), artist facts, day and art
+     * revision — not by tab opens.
+     */
+    private val cachedByPeriod = mutableMapOf<ReplayPeriod, Cached>()
 
     private class Cached(
         val period: ReplayPeriod,
@@ -137,6 +145,29 @@ object ListeningStats {
     private val _mostPlayedFlow = MutableStateFlow<List<MostPlayedSong>>(emptyList())
     val mostPlayedFlow: StateFlow<List<MostPlayedSong>> = _mostPlayedFlow.asStateFlow()
 
+    /**
+     * Last-known Library snapshot (stale-while-revalidate): rendered
+     * on the first Library frame, replaced silently by the fresh
+     * aggregation. Null until the snapshot file has been read (or
+     * found absent/discarded — see [snapshotReady]).
+     */
+    private val _snapshotFlow = MutableStateFlow<LibrarySnapshot?>(null)
+    val snapshotFlow: StateFlow<LibrarySnapshot?> = _snapshotFlow.asStateFlow()
+
+    /** True once the snapshot read has settled (present or absent). */
+    private val _snapshotReady = MutableStateFlow(false)
+    val snapshotReady: StateFlow<Boolean> = _snapshotReady.asStateFlow()
+
+    /**
+     * Whether [mostPlayedFlow] is known yet. The list alone cannot
+     * distinguish "still loading" from "genuinely empty", which is
+     * how Library rendered a fully-formed "0 songs" card before
+     * populating. False only until the snapshot or the first fresh
+     * computation lands.
+     */
+    private val _mostPlayedLoaded = MutableStateFlow(false)
+    val mostPlayedLoaded: StateFlow<Boolean> = _mostPlayedLoaded.asStateFlow()
+
     private lateinit var appContext: Context
 
     fun init(context: Context) {
@@ -147,11 +178,16 @@ object ListeningStats {
         // seconds into the first track. Done here instead, it has happened long
         // before anything is playing.
         writer.launch {
+            // Snapshot first: it is one small JSON read and seeds the
+            // Library head before the expensive aggregation runs.
+            loadSnapshot()
             synchronized(lock) { bucketFor(YearMonth.now()) }
             runCatching {
                 val prewarmed = summary(ReplayPeriod.THIS_YEAR)
                 _summaryFlow.value = prewarmed
                 _mostPlayedFlow.value = mostPlayedSongs()
+                _mostPlayedLoaded.value = true
+                saveSnapshot(prewarmed, _mostPlayedFlow.value)
             }
         }
     }
@@ -227,7 +263,7 @@ object ListeningStats {
     private val artRefreshScheduled = AtomicBoolean(false)
 
     private fun scheduleArtRefresh() {
-        synchronized(lock) { cached = null }
+        synchronized(lock) { cachedByPeriod.clear() }
         if (!artRefreshScheduled.compareAndSet(false, true)) return
         writer.launch {
             delay(1_500L)
@@ -235,6 +271,8 @@ object ListeningStats {
             runCatching {
                 _summaryFlow.value = summary(ReplayPeriod.THIS_YEAR)
                 _mostPlayedFlow.value = mostPlayedSongs()
+                _mostPlayedLoaded.value = true
+                _summaryFlow.value?.let { saveSnapshot(it, _mostPlayedFlow.value) }
             }
         }
     }
@@ -511,7 +549,7 @@ object ListeningStats {
             if (changed) {
                 dirty = true
                 version++
-                cached = null
+                cachedByPeriod.clear()
             }
         }
     }
@@ -652,7 +690,15 @@ object ListeningStats {
             dirty = true
         }
         if (countsAsPlay) {
-            writer.launch { _mostPlayedFlow.value = mostPlayedSongs() }
+            writer.launch {
+                _mostPlayedFlow.value = mostPlayedSongs()
+                _mostPlayedLoaded.value = true
+                // Keep the persisted snapshot current with new
+                // playback records (the only invalidation source).
+                runCatching {
+                    saveSnapshot(summary(ReplayPeriod.THIS_YEAR), _mostPlayedFlow.value)
+                }
+            }
         }
     }
 
@@ -747,8 +793,8 @@ object ListeningStats {
         // Library tab asks for this, so it is asked often and usually for an
         // answer that has not changed.
         val artRevision = OnlineArtworkStore.revision.value
-        cached?.takeIf {
-            it.period == period && it.version == version && it.facts == facts &&
+        synchronized(lock) { cachedByPeriod[period] }?.takeIf {
+            it.version == version && it.facts == facts &&
                 it.day == today && it.artRevision == artRevision
         }?.let {
             if (period == ReplayPeriod.THIS_YEAR && _summaryFlow.value == null) {
@@ -775,7 +821,10 @@ object ListeningStats {
             }
         }
         merged.toSummary(period, today).also {
-            cached = Cached(period, version, facts, today, artRevision, it)
+            synchronized(lock) {
+                cachedByPeriod[period] =
+                    Cached(period, version, facts, today, artRevision, it)
+            }
             if (period == ReplayPeriod.THIS_YEAR) {
                 _summaryFlow.value = it
             }
@@ -923,8 +972,124 @@ object ListeningStats {
             open = null
             dirty = false
             version++
-            cached = null
+            cachedByPeriod.clear()
         }
+        // Imported history replaces what the snapshot described:
+        // drop it (and the flows it seeded) and recompute, instead
+        // of showing pre-import numbers until something else asks.
+        deleteSnapshotFile()
+        _snapshotFlow.value = null
+        _summaryFlow.value = null
+        _mostPlayedFlow.value = emptyList()
+        _mostPlayedLoaded.value = false
+        writer.launch {
+            runCatching {
+                val fresh = summary(ReplayPeriod.THIS_YEAR)
+                _summaryFlow.value = fresh
+                _mostPlayedFlow.value = mostPlayedSongs()
+                _mostPlayedLoaded.value = true
+                saveSnapshot(fresh, _mostPlayedFlow.value)
+            }
+        }
+    }
+
+    // ── Library snapshot (stale-while-revalidate) ───────────────────
+
+    private fun snapshotFile(): File? =
+        if (::appContext.isInitialized) {
+            File(appContext.filesDir, SNAPSHOT_FILE)
+        } else {
+            null
+        }
+
+    private fun bucketFingerprint(): String {
+        if (!ready) return ""
+        val files = directory.listFiles().orEmpty()
+            .filter { it.name.endsWith(".json") }
+        return LibrarySnapshotCodec.fingerprint(
+            files.map { Triple(it.name, it.length(), it.lastModified()) },
+        )
+    }
+
+    /**
+     * Reads and validates the persisted snapshot, seeding
+     * [snapshotFlow] and [mostPlayedFlow]. Safe to call early (from
+     * MainViewModel init, in parallel with the Home snapshot) and
+     * repeatedly; a fresh computation already in hand wins.
+     */
+    fun loadSnapshotAsync(context: Context) {
+        if (!::appContext.isInitialized) {
+            appContext = context.applicationContext
+        }
+        if (!ready) {
+            directory = File(context.filesDir, DIRECTORY)
+        }
+        writer.launch { loadSnapshot() }
+    }
+
+    private fun loadSnapshot() {
+        try {
+            val file = snapshotFile() ?: return
+            val decoded = LibrarySnapshotCodec.decode(
+                runCatching { file.takeIf { it.exists() }?.readText() }.getOrNull(),
+            )
+            if (decoded == null) {
+                if (file.exists()) file.delete()
+                return
+            }
+            val bucketCount = months().size
+            val verdict = LibrarySnapshotCodec.validate(
+                decoded,
+                currentYear = LocalDate.now().year,
+                bucketCount = bucketCount,
+                currentFingerprint = bucketFingerprint(),
+            )
+            if (verdict == LibrarySnapshotCodec.Verdict.DISCARD) {
+                file.delete()
+                return
+            }
+            val renderable = LibrarySnapshotCodec.forYear(
+                decoded, LocalDate.now().year,
+            )
+            _snapshotFlow.value = renderable
+            if (!_mostPlayedLoaded.value) {
+                _mostPlayedFlow.value =
+                    renderable.mostPlayed.map { it.toMostPlayedSong() }
+                _mostPlayedLoaded.value = true
+            }
+        } finally {
+            _snapshotReady.value = true
+        }
+    }
+
+    /**
+     * Persists the Library head snapshot. An empty result only
+     * overwrites when there are genuinely no bucket files (new
+     * listener); an empty aggregation over existing buckets (read
+     * failure) never clobbers a good snapshot.
+     */
+    private fun saveSnapshot(summary: ReplaySummary, mostPlayed: List<MostPlayedSong>) {
+        val file = snapshotFile() ?: return
+        if (summary.isEmpty && mostPlayed.isEmpty() && months().isNotEmpty()) return
+        val snapshot = LibrarySnapshotCodec.fromSummary(
+            summary = summary,
+            mostPlayed = mostPlayed,
+            year = LocalDate.now().year,
+            bucketFingerprint = bucketFingerprint(),
+            savedAtMs = System.currentTimeMillis(),
+        )
+        runCatching {
+            val temporary = File(file.parentFile, "$SNAPSHOT_FILE.tmp")
+            temporary.writeText(LibrarySnapshotCodec.encode(snapshot))
+            if (!temporary.renameTo(file)) {
+                if (file.delete() && temporary.renameTo(file)) Unit else temporary.delete()
+            }
+            _snapshotFlow.value = snapshot
+        }.onFailure { Log.w(TAG, "Could not write library snapshot", it) }
+    }
+
+    private fun deleteSnapshotFile() {
+        runCatching { snapshotFile()?.delete() }
     }
 
     // ── Shapes ──────────────────────────────────────────────────────────────
@@ -1264,6 +1429,7 @@ object ListeningStats {
 
     private const val TAG = "BitChordListening"
     private const val DIRECTORY = "listening"
+    private const val SNAPSHOT_FILE = "umtify_library_snapshot.json"
     private const val MOST_PLAYED_LIMIT = 100
     private const val MOST_PLAYED_MIN_PLAYS = 2
 

@@ -18,6 +18,9 @@ object HomeRefreshPolicy {
     /** Smart shelves refresh off the indicator's path, with their own cap. */
     const val SMART_SHELF_TIMEOUT_MS = 20_000L
 
+    /** Whole Library page budget; snapshot shelves stay up on timeout. */
+    const val LIBRARY_TIMEOUT_MS = 8_000L
+
     /**
      * Runs [block] with a [timeoutMs] budget. Returns null on timeout or
      * failure — a slow leg is dropped, never waited on — while cancellation

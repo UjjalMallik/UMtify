@@ -377,7 +377,9 @@ fun HomeScreen(
     )
 
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val homeBg = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)
+    // Transparent: the app-level ambient dynamic gradient is the floor
+    // (true #000000 only in Dark AMOLED), so glass refracts colour.
+    val homeBg = Color.Transparent
     PullToRefresh(
         refreshing = refreshing,
         onRefresh = onRefresh,
@@ -567,8 +569,20 @@ fun HomeScreen(
     }
 }
 
-private fun shelfItemId(item: ShelfItem): String =
-    item.videoId ?: item.browseId ?: item.title
+/**
+ * Composite card identity for lazy keys: a changed mix/artist/seed
+ * re-keys instead of reusing the previous card's composition (and
+ * its cover) under a new title/click target.
+ */
+fun shelfItemId(item: ShelfItem): String = listOf(
+    item.browseId.orEmpty(),
+    item.videoId.orEmpty(),
+    item.playlistId.orEmpty(),
+    item.seedVideoId.orEmpty(),
+    item.localUri ?: item.localPath ?: "",
+    item.title,
+    item.subtitle,
+).joinToString("|")
 
 /**
  * Recents mirrors the artist page's top-tracks pager. Any other lead shelf keeps
@@ -952,7 +966,7 @@ private fun WideFeatureCard(
             .height(128.dp)
             .clip(cardShape)
             .border(1.dp, glassBorder, cardShape)
-            .background(if (isLight) Color(0xFFF2F4F8).copy(alpha = 0.95f) else Color(0xFF10141D).copy(alpha = 0.90f))
+            .background(if (isLight) Color(0xFFF2F4F8).copy(alpha = 0.95f) else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.90f))
             .clickable(onClick = onClick),
     ) {
         // Subtle ambient blurred background from cover thumbnail
@@ -961,6 +975,7 @@ private fun WideFeatureCard(
             val bgRequest = remember(item.thumbnailUrl) {
                 ImageRequest.Builder(context)
                     .data(item.thumbnailUrl.artworkAt(HEADER_ART_PX))
+                    .placeholderMemoryCacheKey("home_" + item.thumbnailUrl)
                     .crossfade(false)
                     .build()
             }
@@ -988,9 +1003,9 @@ private fun WideFeatureCard(
                             )
                         } else {
                             listOf(
-                                Color(0xFF0C0F17).copy(alpha = 0.94f),
-                                Color(0xFF121724).copy(alpha = 0.82f),
-                                Color(0xFF0C0F17).copy(alpha = 0.96f),
+                                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
+                                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f),
                             )
                         },
                     ),
@@ -1025,6 +1040,7 @@ private fun WideFeatureCard(
                     val thumbRequest = remember(item.thumbnailUrl) {
                         ImageRequest.Builder(context)
                             .data(item.thumbnailUrl.artworkAt(CARD_ART_PX))
+                            .placeholderMemoryCacheKey("home_" + item.thumbnailUrl)
                             .crossfade(false)
                             .build()
                     }
@@ -1867,6 +1883,7 @@ private fun SlimTimeOfDayPill(
                             val req = remember(thumb) {
                                 ImageRequest.Builder(context)
                                     .data(thumb.artworkAt(CARD_ART_PX))
+                                    .placeholderMemoryCacheKey("home_" + thumb)
                                     .crossfade(false)
                                     .build()
                             }
@@ -2026,7 +2043,7 @@ private fun SpotlightDiscoverShelf(
                 .height(122.dp)
                 .clip(cardShape)
                 .border(1.dp, glassBorder, cardShape)
-                .background(if (isLight) Color(0xFFF2F4F8).copy(alpha = 0.95f) else Color(0xFF0A0D14).copy(alpha = 0.92f))
+                .background(if (isLight) Color(0xFFF2F4F8).copy(alpha = 0.95f) else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f))
                 .longPressMenuClickable(
                     onClick = { onItemClick(leadItem) },
                     onLongClick = onItemLongPress?.let { { it(leadItem) } },
@@ -2038,6 +2055,7 @@ private fun SpotlightDiscoverShelf(
                 val bgRequest = remember(leadItem.thumbnailUrl) {
                     ImageRequest.Builder(context)
                         .data(leadItem.thumbnailUrl.artworkAt(HEADER_ART_PX))
+                        .placeholderMemoryCacheKey("home_" + leadItem.thumbnailUrl)
                         .crossfade(false)
                         .build()
                 }
@@ -2063,9 +2081,9 @@ private fun SpotlightDiscoverShelf(
                                 )
                             } else {
                                 listOf(
-                                    Color(0xFF080A10).copy(alpha = 0.94f),
+                                    MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
                                     primary.copy(alpha = 0.16f),
-                                    Color(0xFF080A10).copy(alpha = 0.96f),
+                                    MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f),
                                 )
                             },
                         ),
@@ -2096,6 +2114,7 @@ private fun SpotlightDiscoverShelf(
                         val thumbRequest = remember(leadItem.thumbnailUrl) {
                             ImageRequest.Builder(context)
                                 .data(leadItem.thumbnailUrl.artworkAt(CARD_ART_PX))
+                                .placeholderMemoryCacheKey("home_" + leadItem.thumbnailUrl)
                                 .crossfade(false)
                                 .build()
                         }
@@ -2232,7 +2251,7 @@ private fun CompactTrackListShelf(
         }
         val columnKeys = remember(columns) {
             stableOccurrenceKeys(columns) { column ->
-                "compact-col-${column.firstOrNull()?.let(::shelfItemId) ?: "empty"}"
+                "compact-col-" + column.joinToString(",") { shelfItemId(it) }
             }
         }
         BoxWithConstraints {
@@ -2515,6 +2534,7 @@ private fun HeroCard(
             val imageRequest = remember(item.thumbnailUrl) {
                 coil3.request.ImageRequest.Builder(context)
                     .data(item.thumbnailUrl.artworkAt(HEADER_ART_PX))
+                    .placeholderMemoryCacheKey("home_" + item.thumbnailUrl)
                     .crossfade(false)
                     .build()
             }
@@ -2818,6 +2838,7 @@ internal fun ShelfCard(
                         val imageRequest = remember(likedArt) {
                             coil3.request.ImageRequest.Builder(context)
                                 .data(likedArt.artworkAt(CARD_ART_PX))
+                                .placeholderMemoryCacheKey("home_" + likedArt)
                                 .crossfade(false)
                                 .build()
                         }
@@ -2997,6 +3018,7 @@ internal fun ShelfCard(
                             val imageRequest = remember(item.thumbnailUrl) {
                                 coil3.request.ImageRequest.Builder(context)
                                     .data(item.thumbnailUrl.artworkAt(CARD_ART_PX))
+                                    .placeholderMemoryCacheKey("home_" + item.thumbnailUrl)
                                     .crossfade(false)
                                     .build()
                             }

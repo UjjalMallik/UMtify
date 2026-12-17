@@ -175,6 +175,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import com.music.bitchord.ui.components.LocalLiquidGlassEnabled
 import com.music.bitchord.ui.components.isGlassSupported
 import com.music.bitchord.ui.components.languageDisplayNameRes
 import com.music.bitchord.ui.components.MessageState
@@ -1109,22 +1110,31 @@ fun SettingsScreen(
                         modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
                     )
                 }
-                SettingsRow(
-                    icon = Icons.Rounded.Brightness4,
-                    title = stringResource(R.string.amoled_black),
-                    subtitle = stringResource(R.string.amoled_black_subtitle),
-                    trailing = {
-                        Switch(
-                            checked = amoledBlack,
-                            onCheckedChange = AppSettings::setAmoledBlack,
-                            colors = SwitchDefaults.colors(
-                                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                checkedBorderColor = MaterialTheme.colorScheme.primary,
-                            ),
-                        )
-                    },
-                    onClick = { AppSettings.setAmoledBlack(!amoledBlack) },
-                )
+                // AMOLED only applies to the fixed Dark palette; in Dynamic
+                // it has no effect, so the row is hidden rather than misleading.
+                // The stored value is preserved for when Dark is reselected.
+                AnimatedVisibility(
+                    visible = theme != ThemeMode.DYNAMIC,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    SettingsRow(
+                        icon = Icons.Rounded.Brightness4,
+                        title = stringResource(R.string.amoled_black),
+                        subtitle = stringResource(R.string.amoled_black_subtitle),
+                        trailing = {
+                            Switch(
+                                checked = amoledBlack,
+                                onCheckedChange = AppSettings::setAmoledBlack,
+                                colors = SwitchDefaults.colors(
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                    checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                ),
+                            )
+                        },
+                        onClick = { AppSettings.setAmoledBlack(!amoledBlack) },
+                    )
+                }
                 val showTimeOfDayMixes by AppSettings.showTimeOfDayMixes.collectAsStateWithLifecycle()
                 SettingsRow(
                     icon = Icons.Rounded.Schedule,
@@ -3420,12 +3430,16 @@ internal fun Modifier.liquidGlassCard(
     val primary = MaterialTheme.colorScheme.primary
     val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
     val surfaceNormal = MaterialTheme.colorScheme.surfaceContainer
+    // Liquid Glass ON: translucent frosted gradient the ambient backdrop
+    // shows through, with a bright specular edge. OFF: soft tinted slate,
+    // near-opaque and flat. Cards previously ignored the toggle entirely.
+    val glassOn = LocalLiquidGlassEnabled.current
 
     val darkSurface = Brush.linearGradient(
         colors = listOf(
-            surfaceHigh.copy(alpha = 0.72f),
-            primary.copy(alpha = 0.16f),
-            surfaceNormal.copy(alpha = 0.48f),
+            surfaceHigh.copy(alpha = if (glassOn) 0.55f else 0.88f),
+            primary.copy(alpha = if (glassOn) 0.22f else 0.10f),
+            surfaceNormal.copy(alpha = if (glassOn) 0.38f else 0.82f),
         ),
         start = Offset.Zero,
         end = Offset.Infinite,
@@ -3442,9 +3456,9 @@ internal fun Modifier.liquidGlassCard(
 
     val darkBorder = Brush.linearGradient(
         colors = listOf(
-            Color.White.copy(alpha = 0.34f),
-            primary.copy(alpha = 0.28f),
-            Color.White.copy(alpha = 0.08f),
+            Color.White.copy(alpha = if (glassOn) 0.38f else 0.14f),
+            primary.copy(alpha = if (glassOn) 0.32f else 0.12f),
+            Color.White.copy(alpha = if (glassOn) 0.10f else 0.06f),
         ),
         start = Offset.Zero,
         end = Offset.Infinite,
@@ -3469,7 +3483,7 @@ internal fun Modifier.liquidGlassCard(
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.14f),
+                            Color.White.copy(alpha = if (glassOn) 0.18f else 0.05f),
                             Color.Transparent,
                         ),
                         startY = 0f,
@@ -4109,7 +4123,7 @@ private fun DynamicThemeVariantSelector(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 0. Dynamic Album Cover Swatch Pill
-        val isCoverSelected = selectedVariant.isBlank() || selectedVariant == "COVER"
+        val isCoverSelected = selectedVariant.isBlank() || selectedVariant == "COVER" || selectedVariant == "COVER_ART"
         Row(
             modifier = Modifier
                 .clip(pillShape)
@@ -4122,7 +4136,7 @@ private fun DynamicThemeVariantSelector(
                     color = if (isCoverSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
                     shape = pillShape,
                 )
-                .clickable { onSelectVariant("COVER") }
+                .clickable { onSelectVariant("COVER_ART") }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),

@@ -1656,6 +1656,10 @@ object InnertubeParser {
         // the actual video id, not a real browsable page.
         val videoId = endpoint.o("watchEndpoint").s("videoId")
             ?: browseId?.takeIf { it.startsWith("MPED") }?.removePrefix("MPED")
+        // A mix card's actual identity: watchEndpoint.playlistId
+        // (RD…/RDTM…). Dropping it made tapping a mix play only its
+        // seed as a one-off with generic AutoPlay radio.
+        val playlistId = endpoint.o("watchEndpoint").s("playlistId")
         val resolvedBrowseId = browseId?.takeUnless { it.startsWith("MPED") }
         val thumbnails = renderer.o("thumbnailRenderer").o("musicThumbnailRenderer")
             .o("thumbnail").a("thumbnails")
@@ -1687,6 +1691,8 @@ object InnertubeParser {
             thumbnailUrl = thumbnails.best(),
             videoId = videoId,
             browseId = resolvedBrowseId,
+            playlistId = playlistId,
+            seedVideoId = if (playlistId != null) videoId else null,
             isPodcast = resolvedBrowseId?.startsWith("MPSP") == true ||
                 musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" ||
                 PodcastContentFilter.isPodcastSong(Song(videoId.orEmpty(), title, artistFromSubtitle(subtitle), null)),

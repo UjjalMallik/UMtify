@@ -774,6 +774,14 @@ object LosslessAudioProvider {
             for (candidate in candidates) {
                 for (tier in tiers) {
                     val streamResult = fetchStream(endpoint, candidate.id, tier, sourceLabel) ?: continue
+                    // Plain Lossless is 16-bit only: a stated-24-bit /
+                    // >48kHz answer to a plain request is refused and
+                    // the next tier/candidate gets its turn.
+                    if (qualityTier.uppercase(Locale.ROOT) in setOf("LOSSLESS", "FLAC") &&
+                        (streamResult.bitDepth > 16 || streamResult.sampleRate > 48000)
+                    ) {
+                        continue
+                    }
                     if (isStreamUrlPlayable(streamResult.streamUrl)) {
                         recordMirrorSuccess(endpoint, System.currentTimeMillis() - start)
                         return if (streamResult.durationSec <= 0 && candidate.durationSec > 0) {
@@ -1137,8 +1145,12 @@ object LosslessAudioProvider {
                 ?: root.optString("manifest").takeIf { it.isNotBlank() }
                 ?: dataObj.optJSONObject("track")?.optString("manifest")?.takeIf { it.isNotBlank() }
 
-            var bitDepth = if (qualityTier == "HI_RES_LOSSLESS") 24 else 16
-            var sampleRate = if (qualityTier == "HI_RES_LOSSLESS") 96000 else 44100
+            // Unstated depth/rate stay conservative 16-bit/44.1kHz: the
+            // requested tier is not evidence the file is 24-bit, and
+            // claiming Hi-Res from the request alone badged actual
+            // 16-bit files as Hi-Res and stopped Stage 3 hunting.
+            var bitDepth = 16
+            var sampleRate = 44100
 
             if (dataObj.has("bitDepth")) bitDepth = dataObj.optInt("bitDepth", bitDepth)
             else if (dataObj.has("bit_depth")) bitDepth = dataObj.optInt("bit_depth", bitDepth)

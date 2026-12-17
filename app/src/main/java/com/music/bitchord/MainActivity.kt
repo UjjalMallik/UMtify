@@ -353,6 +353,8 @@ import com.music.bitchord.ui.replay.ReplayStories
 import com.music.bitchord.ui.replay.ReplayStoryPage
 import com.music.bitchord.ui.replay.rememberReplayState
 import com.music.bitchord.ui.theme.BitChordTheme
+import com.music.bitchord.ui.theme.LocalAmoledBlack
+import com.music.bitchord.ui.theme.ambientBackdropBrush
 import com.music.bitchord.ui.theme.appTypography
 import com.music.bitchord.ui.theme.customFontFamily
 import com.music.bitchord.ui.theme.rememberCoverColorScheme
@@ -476,11 +478,6 @@ class MainActivity : AppCompatActivity() {
                 androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
                     androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES,
                 )
-                window.setBackgroundDrawable(
-                    android.graphics.drawable.ColorDrawable(
-                        android.graphics.Color.parseColor("#110E13"),
-                    ),
-                )
             }
             val dynamicScheme = if (theme == ThemeMode.DYNAMIC) {
                 if (variantColor != null) {
@@ -502,6 +499,22 @@ class MainActivity : AppCompatActivity() {
                 appTypography(file?.let { customFontFamily(it) })
             }
             val amoledBlack by AppSettings.amoledBlack.collectAsState()
+            // Window floor follows the resolved theme background (dynamic
+            // slate / Dark slate / AMOLED #000000), not a fixed near-black.
+            val windowFloor = dynamicScheme?.background
+                ?: if (amoledBlack) Color.Black else Color(0xFF12161F)
+            LaunchedEffect(windowFloor) {
+                window.setBackgroundDrawable(
+                    android.graphics.drawable.ColorDrawable(
+                        android.graphics.Color.argb(
+                            (windowFloor.alpha * 255).toInt(),
+                            (windowFloor.red * 255).toInt(),
+                            (windowFloor.green * 255).toInt(),
+                            (windowFloor.blue * 255).toInt(),
+                        ),
+                    ),
+                )
+            }
             BitChordTheme(
                 // The AMOLED toggle decides; Dark no longer forces pure
                 // black over it (the pref defaults on, preserving the
@@ -519,10 +532,17 @@ class MainActivity : AppCompatActivity() {
                 // and text came through it untouched. The window's background is
                 // the floor the pages have always been drawn against, so it is
                 // laid down here too and the recording is opaque like the screen.
-                val windowBackground = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)
-                val paintBackdrop: ContentDrawScope.() -> Unit = remember(windowBackground) {
+                // Ambient dynamic gradient floor (true #000000 only in Dark
+                // AMOLED): the glass backdrop samples the same brush the
+                // pages sit on, so it refracts colour rather than black.
+                val scheme = MaterialTheme.colorScheme
+                val amoledActive = LocalAmoledBlack.current
+                val ambientBrush = remember(scheme, amoledActive) {
+                    ambientBackdropBrush(scheme, amoledActive)
+                }
+                val paintBackdrop: ContentDrawScope.() -> Unit = remember(ambientBrush) {
                     {
-                        drawRect(windowBackground)
+                        drawRect(brush = ambientBrush, size = size)
                         drawContent()
                     }
                 }
@@ -1101,6 +1121,8 @@ private fun BitChordApp(
     val moodGenreShelves by viewModel.moodGenreShelves.collectAsStateWithLifecycle()
     val libraryState by viewModel.library.collectAsStateWithLifecycle()
     val mostPlayedTracks by ListeningStats.mostPlayedFlow.collectAsStateWithLifecycle()
+    val mostPlayedLoaded by ListeningStats.mostPlayedLoaded.collectAsStateWithLifecycle()
+    val librarySnapshotShelves by viewModel.librarySnapshotShelves.collectAsStateWithLifecycle()
     val filter by viewModel.filter.collectAsStateWithLifecycle()
     val searchSource by viewModel.searchSource.collectAsStateWithLifecycle()
     val libraryResults by viewModel.libraryResults.collectAsStateWithLifecycle()
@@ -1643,7 +1665,14 @@ private fun BitChordApp(
         // never will); those can't be queued, so play the rest in their order.
         if (allSongs.getOrNull(allIndex)?.isUnresolvedSpotify == true) return
         val songs = allSongs.filterNot { it.isUnresolvedSpotify }
-        val index = songs.indexOf(allSongs.getOrNull(allIndex)).coerceAtLeast(0)
+        // Identity, not equality: duplicate identical rows must start
+        // at the occurrence actually tapped, not the first equal one.
+        val target = allSongs.getOrNull(allIndex)
+        val index = songs.indexOfFirst { it === target }
+            .takeIf { it >= 0 }
+            ?: songs.indexOfFirst {
+                it.videoId == target?.videoId && it.setVideoId == target?.setVideoId
+            }.coerceAtLeast(0)
         val selectedSong = songs.getOrNull(index) ?: allSongs.getOrNull(allIndex)
 
         if (isSameSong(selectedSong, player.song)) {
@@ -2241,7 +2270,11 @@ private fun BitChordApp(
      * downstream read.
      */
     val shelfSong: (ShelfItem) -> Song? = { item ->
-        item.videoId?.let { videoId ->
+        // Blank videoId is not a track identity (local rows padded
+        // into Listen again carried ""); local identity stands in.
+        (item.videoId?.takeIf { it.isNotBlank() }
+            ?: item.localUri?.takeIf { it.isNotBlank() }
+            ?: item.localPath?.takeIf { it.isNotBlank() })?.let { videoId ->
             Song(
                 videoId = videoId,
                 title = item.title,
@@ -3197,7 +3230,12 @@ private fun BitChordApp(
     Box(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)),
+            .background(
+                ambientBackdropBrush(
+                    MaterialTheme.colorScheme,
+                    LocalAmoledBlack.current,
+                ),
+            ),
     ) {
         // A pushed album/artist/playlist page replaces the tab content but
         // leaves the tab bar and mini player in place.
@@ -3284,7 +3322,7 @@ private fun BitChordApp(
         // a row, and the player is the right. Off a tablet the row has the
         // one child it always had and changes nothing.
         Row(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp))) {
+            Box(Modifier.weight(1f).fillMaxHeight()) {
                 AnimatedContent(
                     targetState = when {
                         showSpotify && detail == null -> "spotify"
@@ -3923,25 +3961,30 @@ private fun BitChordApp(
                                     signedIn = signedIn,
                                     onSignIn = { webSession = WebSessionMode.SIGN_IN },
                                     onItemClick = { item, shelfTitle ->
-                                        if (com.music.bitchord.playback.smart.RecommendationEngine.isTimeOfDayTitle(shelfTitle) ||
-                                            com.music.bitchord.playback.smart.RecommendationEngine.isTimeOfDayTitle(item.title)
-                                        ) {
+                                        // Time-of-Day shelf only (never a card
+                                        // whose title happens to match a slot):
+                                        // exact tapped track, or that track
+                                        // alone — never mix[0] by fallback.
+                                        if (com.music.bitchord.playback.smart.RecommendationEngine.isTimeOfDayTitle(shelfTitle)) {
                                             val mix = com.music.bitchord.playback.smart.RecommendationEngine.getTimeOfDayTracks()
-                                            if (mix.isNotEmpty()) {
-                                                val startIndex = mix.indexOfFirst { it.videoId == item.videoId }.coerceAtLeast(0)
-                                                playFrom(mix, startIndex, QueueSource(shelfTitle, PlaybackSourceType.HOME))
-                                                return@HomeScreen
+                                            val startIndex = mix.indexOfFirst { it.videoId == item.videoId }
+                                            when {
+                                                startIndex >= 0 -> playFrom(
+                                                    mix, startIndex,
+                                                    QueueSource(shelfTitle, PlaybackSourceType.HOME),
+                                                )
+                                                shelfSong(item) != null -> playRadio(
+                                                    shelfSong(item)!!,
+                                                    QueueSource(shelfTitle, PlaybackSourceType.HOME),
+                                                )
+                                                else -> openShelfEntity(item)
                                             }
+                                            return@HomeScreen
                                         }
                                         if (shelfTitle.equals("Your favorite artists", ignoreCase = true) ||
                                             shelfTitle.equals("Your Top Artists", ignoreCase = true) ||
                                             shelfTitle.equals("Top Artists", ignoreCase = true)
                                         ) {
-                                            // Never a dead end and never dumped into
-                                            // Search: a missing or failing browseId
-                                            // resolves through search or opens an
-                                            // artist page of matching local,
-                                            // downloaded and streaming tracks.
                                             viewModel.openFavoriteArtist(
                                                 name = com.music.bitchord.data.ArtistAvatarCache.getDisplayName(item.title) ?: item.title,
                                                 browseId = item.browseId
@@ -3950,37 +3993,84 @@ private fun BitChordApp(
                                             )
                                             return@HomeScreen
                                         }
-                                        val song = shelfSong(item)
-                                        // Hoisted because ShelfItem lives in :shared, and
-                                        // Kotlin will not smart-cast a public nullable
-                                        // property declared in another module.
-                                        val browseId = item.browseId
-                                        if (browseId != null && browseId.startsWith("smart:")) {
-                                            scope.launch {
-                                                val (resolvedTitle, songs) = viewModel.resolveSmartCollection(browseId)
-                                                if (songs.isNotEmpty()) {
+                                        // Exact card-to-action mapping: the
+                                        // card's own identity decides, never
+                                        // an index or recomputed taste.
+                                        when (val action = com.music.bitchord.data.model.homeTapAction(item, shelfTitle)) {
+                                            is com.music.bitchord.data.model.HomeTapAction.SmartCollection -> {
+                                                val request = ++playRequestGeneration
+                                                scope.launch {
+                                                    val (resolvedTitle, songs) =
+                                                        viewModel.resolveSmartCollection(action.browseId)
+                                                    // A later tap wins: a slow
+                                                    // resolve must not overwrite it.
+                                                    if (request != playRequestGeneration) return@launch
+                                                    if (songs.isNotEmpty()) {
+                                                        playFrom(
+                                                            songs, 0,
+                                                            QueueSource(
+                                                                resolvedTitle.ifBlank { item.title },
+                                                                PlaybackSourceType.HOME,
+                                                            ),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            is com.music.bitchord.data.model.HomeTapAction.RadioMix -> {
+                                                val request = ++playRequestGeneration
+                                                val seedSong = shelfSong(item) ?: Song(
+                                                    videoId = action.seedVideoId,
+                                                    title = item.title,
+                                                    artist = InnertubeParser.artistFromSubtitle(item.subtitle),
+                                                    thumbnailUrl = item.thumbnailUrl,
+                                                )
+                                                scope.launch {
+                                                    val mixSongs = withContext(Dispatchers.IO) {
+                                                        YtMusicRepository.radio(
+                                                            action.seedVideoId,
+                                                            action.playlistId,
+                                                        ).getOrNull().orEmpty()
+                                                    }
+                                                    if (request != playRequestGeneration) return@launch
+                                                    // Head is the exact seed the
+                                                    // card displays; the mix
+                                                    // follows in its own order.
+                                                    val queue = listOf(seedSong) +
+                                                        mixSongs.filter { it.videoId != seedSong.videoId }
                                                     playFrom(
-                                                        songs,
-                                                        0,
-                                                        QueueSource(
-                                                            resolvedTitle.ifBlank { item.title },
-                                                            PlaybackSourceType.HOME,
-                                                        ),
+                                                        queue, 0,
+                                                        QueueSource(item.title, PlaybackSourceType.HOME),
                                                     )
                                                 }
                                             }
-                                            return@HomeScreen
-                                        }
-                                        when {
-                                            song != null -> playRadio(
-                                                song,
-                                                QueueSource(shelfTitle, PlaybackSourceType.HOME),
-                                            )
-                                            // With or without a browse id, the
-                                            // card opens its own page (by name
-                                            // when unlinked) — never dumped
-                                            // into Search.
-                                            else -> openShelfEntity(item)
+                                            is com.music.bitchord.data.model.HomeTapAction.PlayPlaylist -> {
+                                                val request = ++playRequestGeneration
+                                                viewModel.collectSongs(action.browseId, item.thumbnailUrl) { result ->
+                                                    if (request != playRequestGeneration) return@collectSongs
+                                                    val songs = result.getOrNull().orEmpty()
+                                                    if (songs.isNotEmpty()) {
+                                                        playFrom(
+                                                            songs, 0,
+                                                            QueueSource(item.title, PlaybackSourceType.HOME),
+                                                        )
+                                                    } else {
+                                                        openShelfEntity(item)
+                                                    }
+                                                }
+                                            }
+                                            is com.music.bitchord.data.model.HomeTapAction.PlayTrack -> {
+                                                val song = shelfSong(item)
+                                                if (song != null) {
+                                                    playRadio(
+                                                        song,
+                                                        QueueSource(shelfTitle, PlaybackSourceType.HOME),
+                                                    )
+                                                } else {
+                                                    openShelfEntity(item)
+                                                }
+                                            }
+                                            is com.music.bitchord.data.model.HomeTapAction.OpenPage ->
+                                                openShelfEntity(item)
                                         }
                                     },
                                     onItemLongPress = onShelfLongPress,
@@ -4018,8 +4108,10 @@ private fun BitChordApp(
                                         playFrom(songs, index, QueueSource(label, PlaybackSourceType.HOME))
                                     },
                                     onInstantMixClick = {
+                                        val request = ++playRequestGeneration
                                         scope.launch {
                                             val mix = viewModel.getInstantMixQueue()
+                                            if (request != playRequestGeneration) return@launch
                                             if (mix.isNotEmpty()) {
                                                 playFrom(
                                                     mix,
@@ -4382,6 +4474,8 @@ private fun BitChordApp(
                             },
                             onOfflineSongMenu = openSongMenu,
                             mostPlayed = mostPlayedTracks,
+                            mostPlayedLoaded = mostPlayedLoaded,
+                            snapshotShelves = librarySnapshotShelves,
                             onMostPlayedSongMenu = openSongMenu,
                             onMostPlayedArtistClick = { song ->
                                 songArtistCredits(song).firstOrNull()?.let { credit ->
@@ -4535,7 +4629,8 @@ private fun BitChordApp(
                 val chromePageColor = if (isDetailVisible) {
                     detailPalette.background
                 } else {
-                    MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)
+                    // Gradient foot colour; exact #000000 in Dark AMOLED.
+                    MaterialTheme.colorScheme.background
                 }
                 // This is the bottom floor itself turned upside down, not a
                 // separately maintained approximation. Both edges therefore
@@ -6818,7 +6913,12 @@ private fun isSameSong(a: Song?, b: Song?): Boolean {
     if (!aPath.isNullOrEmpty() && (aPath == bPath || aPath == bUri || aPath == bId)) return true
     if (!bPath.isNullOrEmpty() && (bPath == aUri || bPath == aId)) return true
 
-    if (a.title.isNotBlank() && a.title.equals(b.title, ignoreCase = true) &&
+    // Title+artist fallback only when at least one side has no
+    // catalogue id: tapping a cover/version (different videoId,
+    // same title+artist — the Covers and remixes case) must play
+    // that version, not resume the one already playing.
+    if ((aId.isEmpty() || bId.isEmpty()) &&
+        a.title.isNotBlank() && a.title.equals(b.title, ignoreCase = true) &&
         a.artist.isNotBlank() && a.artist.equals(b.artist, ignoreCase = true)
     ) {
         return true

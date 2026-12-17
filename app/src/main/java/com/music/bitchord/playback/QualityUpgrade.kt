@@ -571,6 +571,11 @@ object QualityUpgrade {
         shelved.remove(mediaId)
     }
 
+    /** Drops a shelved upgrade that must never be re-offered (tier change). */
+    fun dropShelved(mediaId: String) {
+        shelved.remove(mediaId)
+    }
+
     /**
      * Records that [mediaId] is playing on less than was asked for — whether
      * that is a lossy stream a module handed over, or YouTube's own because no

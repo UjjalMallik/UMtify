@@ -54,6 +54,28 @@ class PerfSmoothnessTest {
         assertTrue(BlurTierPolicy.reduceBlur(false, lowRamDevice = false, sdkInt = 34, powerSaveMode = true))
     }
 
+    @Test
+    fun `memory class alone does not drop a capable phone to blur fallback`() {
+        // 256 MB heap class is common on capable 6-12 GB Android 12+ phones;
+        // only the OEM low-RAM flag constrains blur. Image sizing keeps the
+        // stricter classification (bounded decoding preserved).
+        assertFalse(isBlurConstrainedDevice(oemLowRam = false, memoryClassMb = 256))
+        assertFalse(isBlurConstrainedDevice(oemLowRam = false, memoryClassMb = 128))
+        assertTrue(isBlurConstrainedDevice(oemLowRam = true, memoryClassMb = 512))
+        assertTrue(isLowRamDevice(oemLowRam = false, memoryClassMb = 256))
+        assertFalse(isLowRamDevice(oemLowRam = false, memoryClassMb = 512))
+        // Capable non-Power-Saver Android 12+ phone: realtime blur.
+        assertEquals(
+            BlurTier.REALTIME_BLUR,
+            BlurTierPolicy.tier(
+                reduceDynamicBlurSetting = false,
+                lowRamDevice = isBlurConstrainedDevice(oemLowRam = false, memoryClassMb = 256),
+                sdkInt = 31,
+                powerSaveMode = false,
+            ),
+        )
+    }
+
     // ---- Artwork decode bounds ----
 
     @Test

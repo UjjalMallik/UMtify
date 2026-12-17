@@ -286,6 +286,24 @@ class AddonClient(rawBaseUrl: String) {
             }?.let { return it }
         }
         options.firstOrNull { it.equals(tier, ignoreCase = true) }?.let { return it }
+        // Plain Lossless is 16-bit only: never pick a hi-res/max-labelled
+        // option while a non-hi-res option exists ("hi-res flac" used to
+        // win over "flac 16-bit" because "flac" matched first).
+        if (tier.equals(TIER_LOSSLESS, ignoreCase = true) &&
+            AppSettings.losslessQualityTier.value == "LOSSLESS"
+        ) {
+            val plainWords = listOf("16-bit", "16bit", "cd", "lossless", "flac", "hifi")
+            val nonHiRes = options.filter { option ->
+                HI_RES_WORDS.none { it in option.lowercase() }
+            }
+            plainWords.firstNotNullOfOrNull { word ->
+                nonHiRes.firstOrNull { word in it.lowercase() }
+            }?.let { return it }
+            nonHiRes.firstOrNull()?.let { return it }
+            // Every option is hi-res-labelled: fall through to the
+            // generic match; downstream tier filtering refuses a
+            // stated-24-bit answer for playback.
+        }
         val wanted = when (tier.uppercase()) {
             TIER_HI_RES_LOSSLESS -> HI_RES_WORDS + LOSSLESS_WORDS
             TIER_LOSSLESS -> LOSSLESS_WORDS

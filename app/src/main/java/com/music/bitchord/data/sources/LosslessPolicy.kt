@@ -97,10 +97,22 @@ object LosslessPolicy {
     fun stage3SearchBudgetMs(remainingMs: Long): Long =
         (remainingMs - STAGE3_AUDITION_TIMEOUT_MS - 1_000L).coerceAtLeast(0L)
 
-    /** Whether [format] is the 16-bit lossless tier Stage 3 upgrades from. */
-    fun is16BitLossless(format: StreamFormat?): Boolean =
-        format != null && format.isLossless == true && !format.isDolbyAtmos &&
-            !isHiRes(format)
+    /**
+     * Whether [format] is the 16-bit lossless tier Stage 3 upgrades from.
+     * A stated 16-bit depth counts at any sample rate (16-bit/96kHz is
+     * still not 24-bit Hi-Res and must not settle permanently under a
+     * Hi-Res preference); an unstated depth counts only at CD-family
+     * rates, where the file cannot be a Hi-Res master in disguise.
+     */
+    fun is16BitLossless(format: StreamFormat?): Boolean {
+        if (format == null || format.isLossless != true || format.isDolbyAtmos) return false
+        val depth = format.bitDepth
+        return if (depth != null) {
+            depth <= 16
+        } else {
+            (format.sampleRateHz ?: 44_100) <= 48_000
+        }
+    }
 
     /**
      * Whether [format] is a genuine 24-bit Hi-Res candidate.
@@ -152,15 +164,40 @@ object LosslessPolicy {
      * shape). Null when neither can be stated, in which case the
      * buffer-growth half of [stage3ThroughputOk] decides alone.
      */
-    fun stage3RequiredKbps(format: StreamFormat): Int? =
-        format.kbps?.takeIf { it > 0 } ?: run {
-            val depth = format.bitDepth ?: return@run null
-            val rate = format.sampleRateHz ?: return@run null
-            (depth.toLong() * rate * 2L * 7L / 10_000L).toInt().takeIf { it > 0 }
+    fun stage3RequiredKbps(format: StreamFormat): Int? {
+        val stated = format.kbps?.takeIf { it > 0 }
+        val depth = format.bitDepth
+        val rate = format.sampleRateHz
+        // Some catalogues state the PCM rate (2117 kbps for 24/44.1)
+        // rather than the compressed FLAC rate (~1690); requiring
+        // headroom over the PCM figure falsely rejects healthy Wi-Fi.
+        // FLAC above 0.85x PCM is vanishingly rare, so cap the stated
+        // rate there when depth/rate are known.
+        val pcmCap = if (depth != null && rate != null) {
+            (depth.toLong() * rate * 2L * 85L / 100_000L).toInt().takeIf { it > 0 }
+        } else {
+            null
         }
+        if (stated != null) return if (pcmCap != null) minOf(stated, pcmCap) else stated
+        if (depth == null || rate == null) return null
+        return (depth.toLong() * rate * 2L * 7L / 10_000L).toInt().takeIf { it > 0 }
+    }
 
-    /** Headroom over realtime a Stage 3 audition must sustain. */
-    const val STAGE3_THROUGHPUT_HEADROOM = 1.5
+    /**
+     * Headroom over realtime a Stage 3 audition must sustain.
+     *
+     * 1.25x, not the original 1.5x: the long-run stall condition is
+     * >=1.0x, the swap lands with ~12s already buffered ahead, buffer
+     * rebuilds at 0.25s/s at this rate, and the audition rate
+     * understates the post-swap rate because the playing 16-bit
+     * stream stops competing for the link. At 1.5x a 1690 kbps
+     * Hi-Res file needed 2535 kbps sustained over a short,
+     * startup-dominated window, so healthy Wi-Fi (e.g. 2400 kbps
+     * delivered, buffer growing 2.4x realtime on a quiet section)
+     * was falsely rejected and playback settled on 16-bit. Exactly
+     * realtime and trickle links still fail.
+     */
+    const val STAGE3_THROUGHPUT_HEADROOM = 1.25
 
     /**
      * Whether an audition proved the connection can carry this
@@ -292,16 +329,54 @@ object LosslessPolicy {
         prefersHiRes: Boolean,
     ): Int = when {
         wantsAtmos && format.isDolbyAtmos -> 4
+        // Plain Lossless is a hard cap, not a preference: a 24-bit /
+        // >48kHz candidate ranks below lossy so it can never settle.
+        !tierAllowed(format, prefersHiRes, wantsAtmos) -> -1
         format.isLossless == true && isPreferredTier(format, prefersHiRes) -> 3
         format.isLossless == true -> 2
         format.isDolbyAtmos -> 1
         else -> 0
     }
 
+    /**
+     * Strict tier semantics. The network ceiling (On Wi-Fi: Lossless)
+     * decides whether lossless may run at all; this selector decides
+     * which tier inside lossless:
+     *  - **Lossless selected:** 16-bit FLAC only. A candidate stating
+     *    >16-bit depth or >48kHz is never selected for playback, on
+     *    any path (direct, Stage 2, picker-cache, manual, shelved).
+     *    Unstated depth at CD rates is allowed and verified by the
+     *    audition's decoder check.
+     *  - **Hi-Res Lossless selected:** every lossless tier is allowed;
+     *    24-bit is preferred (see [isPreferredTier]) and 16-bit is the
+     *    fallback Stage 3 later upgrades from.
+     * Wanted Atmos is a separate setting and exempt. Download-picker
+     * listing is explicit user choice and does not consult this.
+     */
+    fun tierAllowed(
+        format: StreamFormat,
+        prefersHiRes: Boolean,
+        wantsAtmos: Boolean = false,
+    ): Boolean {
+        if (prefersHiRes) return true
+        if (wantsAtmos && format.isDolbyAtmos) return true
+        if (format.isLossless != true) return true
+        if ((format.bitDepth ?: 16) > 16) return false
+        if ((format.sampleRateHz ?: 44_100) > 48_000) return false
+        return true
+    }
+
     fun isPreferredTier(format: StreamFormat, prefersHiRes: Boolean): Boolean {
         if (format.isLossless != true) return false
-        val hiRes = (format.bitDepth ?: 16) > 16 || (format.sampleRateHz ?: 44_100) > 48_000
-        return hiRes == prefersHiRes
+        return if (prefersHiRes) {
+            // Genuine 24-bit only: 16-bit/96kHz (or unstated depth at
+            // 96kHz) is the fallback tier, not the preferred one, so
+            // selection keeps waiting for / Stage 3 keeps hunting a
+            // stated-24-bit copy instead of settling permanently.
+            (format.bitDepth ?: 0) > 16
+        } else {
+            tierAllowed(format, prefersHiRes = false)
+        }
     }
 
     fun isHiRes(format: StreamFormat): Boolean =
@@ -331,7 +406,10 @@ object LosslessPolicy {
         wantsAtmos: Boolean,
         prefersHiRes: Boolean,
     ): Candidate? = candidates
-        .filter { it.enabled && it.stream.url.isNotBlank() }
+        .filter {
+            it.enabled && it.stream.url.isNotBlank() &&
+                tierAllowed(it.stream.format, prefersHiRes, wantsAtmos)
+        }
         .maxWithOrNull { a, b -> compare(a, b, wantsAtmos, prefersHiRes) }
 
     /** Positive when [a] should win over [b]. */

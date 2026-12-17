@@ -126,11 +126,12 @@ class Stage3HiResUpgradeTest {
     fun `only stated 24-bit depth counts as a hi-res candidate`() {
         assertTrue(LosslessPolicy.is24BitHiRes(hiRes24))
         assertTrue(LosslessPolicy.is16BitLossless(playing16))
-        // 16-bit/96kHz is Hi-Res by sample rate, but it is not the
-        // 24-bit stream Stage 3 promises.
+        // 16-bit/96kHz is not the 24-bit stream Stage 3 promises, and
+        // it IS the 16-bit tier Stage 3 upgrades from — it must not
+        // settle permanently under a Hi-Res preference.
         val sixteen96 = StreamFormat(codec = "flac", sampleRateHz = 96_000, bitDepth = 16)
         assertFalse(LosslessPolicy.is24BitHiRes(sixteen96))
-        assertFalse(LosslessPolicy.is16BitLossless(sixteen96))
+        assertTrue(LosslessPolicy.is16BitLossless(sixteen96))
         // Unstated depth earns neither label.
         val unstated = StreamFormat(codec = "flac", sampleRateHz = 48_000)
         assertFalse(LosslessPolicy.is24BitHiRes(unstated))
@@ -182,14 +183,36 @@ class Stage3HiResUpgradeTest {
                 requiredKbps = 2898,
             ),
         )
-        // Buffer growing slower than 1.5x realtime stalls eventually,
-        // whatever the byte count says.
+        // Buffer growing slower than the 1.25x headroom stalls
+        // eventually, whatever the byte count says.
         assertFalse(
             LosslessPolicy.stage3ThroughputOk(
                 bytesLoaded = 4_347_000L,
                 elapsedMs = 7_000L,
-                bufferedAdvanceMs = 9_000L,
+                bufferedAdvanceMs = 8_000L,
                 requiredKbps = 1619,
+            ),
+        )
+        // Healthy Wi-Fi, 1690 kbps / 33.3 MB shape: delivered
+        // 2400 kbps (1.42x realtime) with buffer growing 2.4x on a
+        // quiet section must pass — at the old 1.5x headroom this
+        // was falsely rejected and playback settled on 16-bit.
+        assertTrue(
+            LosslessPolicy.stage3ThroughputOk(
+                bytesLoaded = 1_500_000L,
+                elapsedMs = 5_000L,
+                bufferedAdvanceMs = 12_000L,
+                requiredKbps = 1690,
+            ),
+        )
+        // Exactly realtime delivery still fails: no headroom to
+        // rebuild buffer after any hiccup.
+        assertFalse(
+            LosslessPolicy.stage3ThroughputOk(
+                bytesLoaded = 1_056_250L,
+                elapsedMs = 5_000L,
+                bufferedAdvanceMs = 12_000L,
+                requiredKbps = 1690,
             ),
         )
         // Tere Ishq Mein shape at a modest but sufficient rate:
@@ -219,6 +242,18 @@ class Stage3HiResUpgradeTest {
         // 24-bit/48kHz PCM is 2304 kbps, ~0.7x compressed.
         val unstated = StreamFormat(codec = "flac", sampleRateHz = 48_000, bitDepth = 24)
         assertEquals(1612, LosslessPolicy.stage3RequiredKbps(unstated))
+        // A catalogue stating the PCM rate (2117 for 24/44.1) is
+        // capped at 0.85x PCM so healthy Wi-Fi is not charged
+        // headroom over a rate the file never actually sustains.
+        val pcmStated = StreamFormat(
+            codec = "flac", sampleRateHz = 44_100, bitDepth = 24, kbps = 2117,
+        )
+        assertEquals(1799, LosslessPolicy.stage3RequiredKbps(pcmStated))
+        // A true compressed rate below the cap is unchanged.
+        val compressed = StreamFormat(
+            codec = "flac", sampleRateHz = 44_100, bitDepth = 24, kbps = 1690,
+        )
+        assertEquals(1690, LosslessPolicy.stage3RequiredKbps(compressed))
     }
 
     // ---- picker-cache candidate reuse --------------------------------

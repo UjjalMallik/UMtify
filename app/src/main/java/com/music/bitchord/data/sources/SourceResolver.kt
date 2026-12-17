@@ -232,6 +232,37 @@ object SourceResolver {
     internal fun gateAllows(format: StreamFormat, losslessAllowed: Boolean): Boolean =
         losslessAllowed || (format.isLossless != true && !format.isDolbyAtmos)
 
+    /** Whether the Hi-Res tier is selected right now. */
+    fun prefersHiResNow(): Boolean =
+        LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value)
+
+    /**
+     * Whether [format] may serve playback under the selected lossless
+     * tier right now: plain Lossless is 16-bit only (see
+     * [LosslessPolicy.tierAllowed]); Hi-Res Lossless allows both tiers
+     * with 24-bit preferred. Re-read per call so a mid-search tier
+     * change is honoured by the next arrival/swap.
+     */
+    fun tierAllowsNow(format: StreamFormat): Boolean =
+        LosslessPolicy.tierAllowed(format, prefersHiResNow(), AppSettings.dolbyAtmos.value)
+
+    /**
+     * Playback candidates in tier order: tier-disallowed candidates
+     * removed (plain Lossless drops every stated-24-bit/>48kHz row),
+     * preferred tier first (Hi-Res: stated 24-bit before 16-bit),
+     * stable within a tier. The picker cache is stored 24-bit-first,
+     * so without this plain Lossless auditioned 24-bit first and
+     * Hi-Res was right only by accident of cache order.
+     */
+    internal fun tierOrdered(
+        streams: List<SourceStream>,
+        prefersHiRes: Boolean = prefersHiResNow(),
+    ): List<SourceStream> = streams
+        .filter { LosslessPolicy.tierAllowed(it.format, prefersHiRes, AppSettings.dolbyAtmos.value) }
+        .sortedByDescending {
+            LosslessPolicy.tierRank(it.format, AppSettings.dolbyAtmos.value, prefersHiRes)
+        }
+
     /** Background lossless search budget: the user's setting, floored at ~10s. */
     fun losslessUpgradeBudgetMs(): Long =
         LosslessPolicy.upgradeBudgetMs(streamSearchTimeoutMs())
@@ -382,6 +413,7 @@ object SourceResolver {
                 // well hold something better. It falls through to the pinned
                 // source instead, and to [bestAcross] below if that fails.
                 if (upgraded.format.isLossless != true) continue
+                if (!tierAllowsNow(upgraded.format)) continue
                 TrackLog.d(TAG, "lossless upgrade: '${target.title}' served by ${source.displayName}")
                 return upgraded
             }
@@ -398,7 +430,12 @@ object SourceResolver {
                 // A pinned lossless source asked for "best" on a High
                 // connection still answers FLAC; the gate refuses it
                 // and the lossy fallbacks below serve instead.
-                ?.takeIf { gateAllows(it.format, losslessAllowedNow()) }
+                ?.takeIf {
+                    gateAllows(it.format, losslessAllowedNow()) &&
+                        // A hand-picked addon row is explicit choice;
+                        // every other pinned stream obeys the tier cap.
+                        (picked || tierAllowsNow(it.format))
+                }
                 ?.let { return it.copy(sourceConfigId = pinned.configId) }
         }
 
@@ -415,7 +452,10 @@ object SourceResolver {
         }
         val (fallbackSource, stream) = bestAcross(
             fallbacks, target, request,
-            accept = { _, candidate -> gateAllows(candidate.format, losslessAllowedNow()) },
+            accept = { _, candidate ->
+                gateAllows(candidate.format, losslessAllowedNow()) &&
+                    tierAllowsNow(candidate.format)
+            },
         ) ?: return null
         TrackLog.d(TAG, "fallback: '${target.title}' served by ${fallbackSource.displayName}")
         return stream
@@ -528,7 +568,10 @@ object SourceResolver {
         if (quick.isEmpty()) return null
         val (source, stream) = bestAcross(
             quick, target, requestForNow(),
-            accept = { _, candidate -> gateAllows(candidate.format, losslessAllowedNow()) },
+            accept = { _, candidate ->
+                gateAllows(candidate.format, losslessAllowedNow()) &&
+                    tierAllowsNow(candidate.format)
+            },
         ) ?: return null
         TrackLog.d(
             TAG,
@@ -604,14 +647,16 @@ object SourceResolver {
         cached: List<SourceStream>,
         playing: StreamFormat?,
         target: TrackMatcher.Target,
-    ): List<SourceStream> = cached
-        .filter {
+        prefersHiRes: Boolean = prefersHiResNow(),
+    ): List<SourceStream> = tierOrdered(
+        cached.filter {
             worthSwapping(it.format, playing) &&
                 !LosslessPolicy.durationSeverelyMismatched(
                     it.durationSec, target.durationSec,
                 )
-        }
-        .distinctBy { it.url }
+        },
+        prefersHiRes,
+    ).distinctBy { it.url }
 
     /**
      * [upgradeFor]'s ranked candidate list, best first.
@@ -699,10 +744,9 @@ object SourceResolver {
             // working Qobuz. Same providers as the picker, here.
             includeCooldownSources = true,
         )
-        val ranked = candidates
-            .map { it.stream }
-            .filter { worthSwapping(it.format, playing) }
-            .distinctBy { it.url }
+        val ranked = tierOrdered(
+            candidates.map { it.stream }.filter { worthSwapping(it.format, playing) },
+        ).distinctBy { it.url }
         val best = ranked.firstOrNull()
         if (best != null && (best.format.isLossless == true || best.format.isDolbyAtmos)) {
             rememberUMtifyStream(target.title, target.artist, best)
@@ -715,6 +759,14 @@ object SourceResolver {
             )
         } else if (candidates.isEmpty()) {
             onDiagnostic?.invoke("no lossless candidate from any enabled source in budget")
+        } else if (ranked.isEmpty()) {
+            onDiagnostic?.invoke(
+                if (!prefersHiResNow()) {
+                    "only 24-bit Hi-Res available; Lossless (16-bit) is selected"
+                } else {
+                    "lossless candidates found but none worth swapping to"
+                },
+            )
         }
         return ranked
     }
@@ -1360,6 +1412,7 @@ object SourceResolver {
             (purpose == LosslessPurpose.DOWNLOAD || losslessAllowedNow())
         val deadlineMs = System.currentTimeMillis() + timeoutMs
         val rejectedUrls = HashSet<String>()
+        var tierRejected = 0
 
         fun acceptable(stream: SourceStream): Boolean {
             if (stream.url.isBlank() || stream.url in rejectedUrls) return false
@@ -1375,6 +1428,20 @@ object SourceResolver {
                 return false
             }
             if (hiResOnly && !LosslessPolicy.is24BitHiRes(stream.format)) {
+                return false
+            }
+            // Strict tier cap for playback (picker listing exempt):
+            // plain Lossless never selects stated-24-bit/>48kHz, even
+            // when it is the only lossless on offer. Re-read the tier
+            // so a mid-search change applies to the next arrival.
+            if (purpose == LosslessPurpose.PLAYBACK &&
+                !LosslessPolicy.tierAllowed(
+                    stream.format,
+                    LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value),
+                    atmosWanted,
+                )
+            ) {
+                tierRejected++
                 return false
             }
             if (collectAll) return true
@@ -1538,6 +1605,13 @@ object SourceResolver {
                     onStage = onStage,
                 )
             }
+            if (tierRejected > 0 &&
+                settled.none { it.stream.format.isLossless == true }
+            ) {
+                onDiagnostic?.invoke(
+                    "only 24-bit Hi-Res available; Lossless (16-bit) is selected",
+                )
+            }
             settled.sortedWith { a, b ->
                 LosslessPolicy.compare(b, a, atmosWanted, prefersHiRes)
             }
@@ -1695,11 +1769,13 @@ object SourceResolver {
         allowLossy: Boolean = false,
     ): SourceStream? {
         val cached = if (losslessAllowedNow()) {
-            getCachedUMtifyStreams(target, allowAtmos = wantsAtmos).firstOrNull {
-                !it.belowRequest &&
-                    (it.format.isLossless == true || (wantsAtmos && it.format.isDolbyAtmos)) &&
-                    !LosslessPolicy.durationSeverelyMismatched(it.durationSec, target.durationSec)
-            }
+            tierOrdered(
+                getCachedUMtifyStreams(target, allowAtmos = wantsAtmos).filter {
+                    !it.belowRequest &&
+                        (it.format.isLossless == true || (wantsAtmos && it.format.isDolbyAtmos)) &&
+                        !LosslessPolicy.durationSeverelyMismatched(it.durationSec, target.durationSec)
+                },
+            ).firstOrNull()
         } else {
             null
         }
@@ -1969,6 +2045,8 @@ object SourceResolver {
         // so this is the belt to that braces — it also covers the late answer
         // that arrives from a pass started before the Atmos stream landed.
         if (playing?.isDolbyAtmos == true && !candidate.isDolbyAtmos) return false
+        // Plain Lossless is 16-bit only, on every swap path.
+        if (!tierAllowsNow(candidate)) return false
         if (candidate.isLossless == true || candidate.isDolbyAtmos) return true
         val gain = (candidate.kbps ?: return false) - (playing?.kbps ?: return false)
         return gain >= UPGRADE_MIN_GAIN_KBPS
@@ -2289,6 +2367,7 @@ object SourceResolver {
         matches: List<Song>,
         target: TrackMatcher.Target,
         wantsLossless: Boolean,
+        prefersHiRes: Boolean = prefersHiResNow(),
     ): List<Song> {
         val sameLength = matches.filter { TrackMatcher.withinSeconds(it, target, lengthToleranceSec()) }
         val eligible = sameLength.ifEmpty { matches }
@@ -2306,11 +2385,15 @@ object SourceResolver {
             if (immersiveFirst.firstOrNull()?.sourceQuality == ModuleSource.DOLBY) return immersiveFirst
         }
         if (!wantsLossless) return eligible
-        // Strict quality priority: Hi-Res 24-bit -> Lossless FLAC -> unknown tier -> explicitly lossy (HIGH/LOW).
+        // Tier priority follows the selector: Hi-Res Lossless opens
+        // 24-bit rows first; plain Lossless opens 16-bit rows first and
+        // Hi-Res rows last (streamBest skips a stated-24-bit answer).
         return eligible.sortedByDescending { song ->
             when {
-                song.sourceQuality == ModuleSource.LOSSLESS && song.sourceHiRes -> 3
-                song.sourceQuality == ModuleSource.LOSSLESS -> 2
+                song.sourceQuality == ModuleSource.LOSSLESS && song.sourceHiRes ->
+                    if (prefersHiRes) 3 else 0
+                song.sourceQuality == ModuleSource.LOSSLESS ->
+                    if (prefersHiRes) 2 else 3
                 song.sourceQuality == null -> 1
                 else -> 0
             }
@@ -2340,9 +2423,11 @@ object SourceResolver {
     ): SourceStream? {
         if (target.title.isBlank() || target.isVideo || (!wantsDolbyAtmos && !wantsLossless)) return null
         if (!losslessAllowedNow()) return null
-        return getCachedUMtifyStreams(target, allowAtmos = wantsDolbyAtmos).firstOrNull {
-            !it.belowRequest && ((wantsDolbyAtmos && it.format.isDolbyAtmos) || (wantsLossless && it.format.isLossless == true))
-        }
+        return tierOrdered(
+            getCachedUMtifyStreams(target, allowAtmos = wantsDolbyAtmos).filter {
+                !it.belowRequest && ((wantsDolbyAtmos && it.format.isDolbyAtmos) || (wantsLossless && it.format.isLossless == true))
+            },
+        ).firstOrNull()
     }
 
     /**
@@ -2366,7 +2451,10 @@ object SourceResolver {
                 // Fast fallback on a High connection is JioSaavn/
                 // YouTube only: an addon asked for "best" answering
                 // FLAC must not slip past the gate here.
-                accept = { _, candidate -> gateAllows(candidate.format, losslessAllowedNow()) },
+                accept = { _, candidate ->
+                gateAllows(candidate.format, losslessAllowedNow()) &&
+                    tierAllowsNow(candidate.format)
+            },
             )?.let { (source, stream) ->
                 stream.copy(
                     sourceConfigId = stream.sourceConfigId ?: source.configId,
@@ -2437,7 +2525,7 @@ object SourceResolver {
             collectAll = true,
         ).map { it.stream }
         val atmos = candidates.firstOrNull { it.format.isDolbyAtmos }
-        val flac = candidates.firstOrNull { it.format.isLossless == true }
+        val flac = tierOrdered(candidates).firstOrNull { it.format.isLossless == true }
         return Pair(
             if (wantsDolbyAtmos) atmos else null,
             if (wantsLossless) flac else null,
@@ -2511,13 +2599,18 @@ object SourceResolver {
 
             val flacDeferred = if (wantsLossless) {
                 async {
-                    // Prioritize Hi-Res 24-bit rows, then 16-bit Lossless rows, then untagged rows; never prefer HIGH/LOW.
+                    // Row order follows the tier selector: Hi-Res opens
+                    // 24-bit rows first; plain Lossless opens 16-bit rows
+                    // first (a stated-24-bit answer is skipped below).
+                    val prefersHiRes = prefersHiResNow()
                     val flacCandidates = eligible
                         .filter { it.sourceQuality != ModuleSource.DOLBY }
                         .sortedByDescending { row ->
                             when {
-                                row.sourceHiRes && row.sourceQuality == ModuleSource.LOSSLESS -> 3
-                                row.sourceQuality == ModuleSource.LOSSLESS -> 2
+                                row.sourceHiRes && row.sourceQuality == ModuleSource.LOSSLESS ->
+                                    if (prefersHiRes) 3 else 0
+                                row.sourceQuality == ModuleSource.LOSSLESS ->
+                                    if (prefersHiRes) 2 else 3
                                 row.sourceQuality == null -> 1
                                 else -> 0
                             }
@@ -2533,6 +2626,28 @@ object SourceResolver {
                                 (opened.format.isLossless == null && opened.format.kbps == null &&
                                     (flacRow.sourceHiRes || flacRow.sourceQuality == ModuleSource.LOSSLESS))
                             )
+                        // Wrong tier for the selector (plain Lossless +
+                        // stated 24-bit): keep opening rows for a 16-bit
+                        // answer instead of settling on this one. Under
+                        // Hi-Res a 16-bit answer is kept only as fallback
+                        // while later rows may still hold 24-bit.
+                        if (looksLossless && !tierAllowsNow(opened.format)) continue
+                        if (looksLossless && prefersHiResNow() &&
+                            !LosslessPolicy.is24BitHiRes(opened.format) &&
+                            foundFlac == null
+                        ) {
+                            foundFlac = opened.copy(
+                                format = if (opened.format.codec == null) {
+                                    opened.format.copy(codec = "flac")
+                                } else {
+                                    opened.format
+                                },
+                                sourceConfigId = addon.configId,
+                                sourceName = addon.displayName,
+                                durationSec = TrackMatcher.secondsOf(flacRow.durationText),
+                            )
+                            continue
+                        }
                         if (looksLossless) {
                             val normalizedFormat = if (opened.format.codec == null) {
                                 opened.format.copy(codec = "flac")
@@ -2590,6 +2705,27 @@ object SourceResolver {
                 sourceConfigId = source.configId,
             )
             val served = stream.format
+            if (wantsLossless && served.isLossless == true && !tierAllowsNow(served)) {
+                // Plain Lossless + stated 24-bit: not a settle-for, not
+                // a return — keep walking rows for the 16-bit copy.
+                TrackLog.d(
+                    TAG,
+                    "${source.displayName} offered ${served.summary} for '${match.title}'; " +
+                        "24-bit refused under Lossless (16-bit) tier, looking further",
+                )
+                continue
+            }
+            if (wantsLossless && prefersHiResNow() && served.isLossless == true &&
+                !served.isDolbyAtmos && !LosslessPolicy.is24BitHiRes(served) &&
+                ordered.drop(ordered.indexOf(match) + 1).take(attemptLimit)
+                    .any { it.sourceHiRes && it.sourceQuality == ModuleSource.LOSSLESS }
+            ) {
+                // Hi-Res selected and a later row advertises 24-bit:
+                // hold this 16-bit copy as the fallback and keep
+                // walking instead of settling permanently on 16-bit.
+                settleFor = betterOf(settleFor, stream.copy(belowRequest = true))
+                continue
+            }
             if (!wantsLossless || served.isLossless == true || served.isDolbyAtmos || served.statesNothingLossy) {
                 TrackLog.d(
                     TAG,

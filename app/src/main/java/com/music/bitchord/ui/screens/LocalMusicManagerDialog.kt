@@ -231,7 +231,7 @@ fun LocalMusicManagerDialog(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF141923),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 16.dp,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {

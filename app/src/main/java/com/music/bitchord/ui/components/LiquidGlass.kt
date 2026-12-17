@@ -38,8 +38,8 @@ import com.music.bitchord.ui.components.backdrop.internal.ShapeProvider
 import com.music.bitchord.ui.components.backdrop.shadow.Shadow
 import androidx.compose.ui.unit.dp
 
-/** Whether the liquid glass nav bar is turned on — see [AppSettings.liquidGlass]. */
-val LocalLiquidGlassEnabled = staticCompositionLocalOf { false }
+// LocalLiquidGlassEnabled lives in sharedUi PerformanceLocals.kt (same
+// package) so shared cards can read the toggle too.
 
 /** The backdrop content (app UI) that a liquid glass surface samples from. */
 val LocalAppBackdrop = staticCompositionLocalOf<Backdrop> { error("No AppBackdrop provided") }
@@ -65,7 +65,29 @@ private const val BLUR_RADIUS_DP = 8f
 private const val LENS_HEIGHT = 0.5f
 private const val LENS_AMOUNT = 0.5f
 private const val LENS_MAX_DP = 48f
-private const val SURFACE_OPACITY = 0.4f
+/**
+ * Glass material alphas. ON is a clearly translucent tint (0.30) so the
+ * ambient dynamic gradient refracts through; OFF is a soft tinted slate
+ * (0.86, no refraction); the BlurTier fallback (Power Saver / low-RAM /
+ * API < 31) is near-opaque tinted slate (0.94) — never opaque black outside
+ * Dark AMOLED. Previously ON laid #121212 at 0.40 over a near-black page and
+ * OFF/fallback filled the same near-black surface, so all three converged.
+ */
+internal const val GLASS_ON_ALPHA = 0.30f
+internal const val GLASS_OFF_ALPHA = 0.86f
+internal const val GLASS_FALLBACK_ALPHA = 0.94f
+
+/** Scheme-derived glass tint: elevated surface warmed toward the accent. */
+internal fun glassTintColor(scheme: androidx.compose.material3.ColorScheme): Color =
+    androidx.compose.ui.graphics.lerp(scheme.surfaceContainerHigh, scheme.primary, 0.20f)
+
+/** Liquid Glass OFF fill: soft tinted translucent slate. */
+internal fun glassOffColor(scheme: androidx.compose.material3.ColorScheme): Color =
+    scheme.surfaceContainerHigh.copy(alpha = GLASS_OFF_ALPHA)
+
+/** BlurTier fallback fill: tinted slate, distinct from AMOLED #000000. */
+internal fun glassFallbackColor(scheme: androidx.compose.material3.ColorScheme): Color =
+    scheme.surfaceContainerHigh.copy(alpha = GLASS_FALLBACK_ALPHA)
 
 /**
  * Resolution fraction the glass surface records and processes its backdrop at.
@@ -131,16 +153,12 @@ fun Modifier.lightweightLiquidGlass(
     fallbackColor: Color,
 ): Modifier {
     val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
-    val glassTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-        Color(0xFFFAFAFA)
-    } else {
-        Color(0xFF121212)
-    }
+    val glassTint = glassTintColor(MaterialTheme.colorScheme)
     val shapeProvider = ShapeProvider { shape }
 
     return clip(shape)
         .background(
-            color = if (useGlass) glassTint.copy(alpha = SURFACE_OPACITY) else fallbackColor,
+            color = if (useGlass) glassTint.copy(alpha = GLASS_ON_ALPHA) else fallbackColor,
             shape = shape,
         )
         .then(
@@ -198,7 +216,7 @@ fun Modifier.liquidGlass(shape: CornerBasedShape): Modifier {
     if (!isGlassSupported()) return this
     val reduceDynamicBlur by AppSettings.effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
     if (reduceDynamicBlur) {
-        return background(MaterialTheme.colorScheme.surface, shape)
+        return background(glassFallbackColor(MaterialTheme.colorScheme), shape)
             .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
     }
     val backdrop = LocalAppBackdrop.current
@@ -207,11 +225,7 @@ fun Modifier.liquidGlass(shape: CornerBasedShape): Modifier {
     val blurPx = with(density) { BLUR_RADIUS_DP.dp.toPx() } * GLASS_RESOLUTION_SCALE
     val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP).dp.toPx() } * GLASS_RESOLUTION_SCALE
     val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * GLASS_RESOLUTION_SCALE
-    val surfaceTintColor = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-        Color(0xFFFAFAFA)
-    } else {
-        Color(0xFF121212)
-    }
+    val surfaceTintColor = glassTintColor(MaterialTheme.colorScheme)
 
     return drawBackdrop(
         backdrop = backdrop,
@@ -231,9 +245,9 @@ fun Modifier.liquidGlass(shape: CornerBasedShape): Modifier {
         highlight = { Highlight.Default },
         shadow = { Shadow.Default },
         onDrawSurface = {
-            drawRect(color = surfaceTintColor.copy(alpha = SURFACE_OPACITY), size = size)
+            drawRect(color = surfaceTintColor.copy(alpha = GLASS_ON_ALPHA), size = size)
         },
         exportedBackdrop = exportedBackdrop,
         backdropScale = GLASS_RESOLUTION_SCALE,
-    )
+    ).border(0.75.dp, Color.White.copy(alpha = 0.22f), shape)
 }

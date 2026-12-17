@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import com.music.bitchord.ui.components.LocalLiquidGlassEnabled
 import com.music.bitchord.ui.components.ShelfRow
 import com.music.bitchord.ui.components.stableOccurrenceKeys
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -158,6 +159,10 @@ fun LibraryScreen(
     /** The big "Library" heading; the desktop's pages carry none. */
     showTitle: Boolean = true,
     mostPlayed: List<MostPlayedSong> = emptyList(),
+    /** False until Most Played is known (snapshot or fresh): no "0 songs". */
+    mostPlayedLoaded: Boolean = true,
+    /** Last-known library shelves, rendered while the fresh page loads. */
+    snapshotShelves: List<HomeShelf> = emptyList(),
     onPlayMostPlayed: (List<Song>, Int) -> Unit = { _, _ -> },
     onShuffleMostPlayed: (List<Song>) -> Unit = {},
     /** Holding a Most Played row: the same track menu every other row offers. */
@@ -192,6 +197,11 @@ fun LibraryScreen(
         cachedLibraryPage = state.data
     }
     val effectivePage = (state as? UiState.Success)?.data ?: cachedLibraryPage
+        ?: snapshotShelves.takeIf { it.isNotEmpty() }?.let {
+            // Stale-while-revalidate shelves only; liked/library songs
+            // stay unknown until the fresh page lands.
+            LibraryPage(likedSongs = emptyList(), librarySongs = emptyList(), shelves = it)
+        }
 
     PlayerBackHandler(showingMostPlayed) { showingMostPlayed = false }
     if (showingMostPlayed) {
@@ -325,6 +335,7 @@ fun LibraryScreen(
                 item(key = "most_played", contentType = "most_played") {
                     MostPlayedLibrarySection(
                         songs = mostPlayed,
+                        loaded = mostPlayedLoaded,
                         onOpen = { showingMostPlayed = true },
                     )
                 }
@@ -366,6 +377,7 @@ fun LibraryScreen(
                         item(key = "most_played", contentType = "most_played") {
                             MostPlayedLibrarySection(
                                 songs = mostPlayed,
+                                loaded = mostPlayedLoaded,
                                 onOpen = { showingMostPlayed = true },
                             )
                         }
@@ -425,18 +437,21 @@ fun LibraryScreen(
 @Composable
 private fun MostPlayedLibrarySection(
     songs: List<MostPlayedSong>,
+    loaded: Boolean = true,
     onOpen: () -> Unit,
 ) {
+    val cardState = com.music.bitchord.data.model.mostPlayedCardState(loaded, songs.size)
     val shape = RoundedCornerShape(18.dp)
     val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
+    val glassOn = LocalLiquidGlassEnabled.current
     val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
     val outlineVariant = MaterialTheme.colorScheme.outlineVariant
     val accent = MaterialTheme.colorScheme.primary
     val cardBackground = Brush.linearGradient(
         listOf(
-            surfaceHigh.copy(alpha = 0.72f),
-            accent.copy(alpha = 0.14f),
-            surfaceContainer.copy(alpha = 0.52f),
+            surfaceHigh.copy(alpha = if (glassOn) 0.55f else 0.88f),
+            accent.copy(alpha = if (glassOn) 0.22f else 0.10f),
+            surfaceContainer.copy(alpha = if (glassOn) 0.38f else 0.82f),
         ),
         start = Offset.Zero,
         end = Offset.Infinite,
@@ -520,6 +535,10 @@ private fun MostPlayedLibrarySection(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                // Unknown renders no count pill at all — a "0 songs"
+                // card that becomes "100 songs" is the flicker this
+                // state exists to prevent.
+                if (cardState != com.music.bitchord.data.model.MostPlayedCardState.LOADING) {
                 Text(
                     text = "${songs.size} songs",
                     modifier = Modifier
@@ -530,6 +549,7 @@ private fun MostPlayedLibrarySection(
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     maxLines = 1,
                 )
+                }
             }
             Column(
                 modifier = Modifier.weight(1f),
@@ -922,14 +942,15 @@ private fun LibraryBentoCard(
     val cardShape = RoundedCornerShape(20.dp)
 
     val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
+    val glassOn = LocalLiquidGlassEnabled.current
     val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
     val outlineVariant = MaterialTheme.colorScheme.outlineVariant
 
     val cardBg = Brush.linearGradient(
         listOf(
-            surfaceHigh.copy(alpha = 0.72f),
-            accent.copy(alpha = 0.14f),
-            surfaceContainer.copy(alpha = 0.52f),
+            surfaceHigh.copy(alpha = if (glassOn) 0.55f else 0.88f),
+            accent.copy(alpha = if (glassOn) 0.22f else 0.10f),
+            surfaceContainer.copy(alpha = if (glassOn) 0.38f else 0.82f),
         ),
         start = Offset.Zero,
         end = Offset.Infinite,
@@ -1031,13 +1052,14 @@ private fun LibraryGenericLinkCard(
 ) {
     val cardShape = RoundedCornerShape(18.dp)
     val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
+    val glassOn = LocalLiquidGlassEnabled.current
     val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
     val primary = MaterialTheme.colorScheme.primary
     val outlineVariant = MaterialTheme.colorScheme.outlineVariant
     val cardBg = Brush.linearGradient(
         listOf(
-            surfaceHigh.copy(alpha = 0.72f),
-            surfaceContainer.copy(alpha = 0.52f),
+            surfaceHigh.copy(alpha = if (glassOn) 0.55f else 0.88f),
+            surfaceContainer.copy(alpha = if (glassOn) 0.38f else 0.82f),
         ),
     )
 

@@ -9,7 +9,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.ExperimentalTextApi
@@ -25,19 +27,40 @@ import com.music.bitchord.R
 // spots (Replay's rank badge) that want that specific red regardless of theme.
 val AccentRed = Color(0xFFFA2D48)
 
-private val DarkColors = darkColorScheme(
+/**
+ * Fixed Dark (non-AMOLED): a lifted slate ladder, clearly distinct from
+ * AMOLED pure black. Every container role is specified — unspecified roles
+ * fall back to Material3 baseline defaults, which previously made sheets and
+ * elevated surfaces neither slate nor black.
+ */
+internal val DarkColors = darkColorScheme(
     primary = Color.White,
     onPrimary = Color.Black,
-    background = Color(0xFF08090C),
+    background = Color(0xFF12161F),
     onBackground = Color.White,
-    surface = Color(0xFF0B0D12),
+    surface = Color(0xFF171C27),
     onSurface = Color.White,
-    surfaceVariant = Color(0xFF141720),
-    onSurfaceVariant = Color(0xFF8E8E93),
-    outline = Color(0xFF2C2C2E),
+    surfaceVariant = Color(0xFF222A38),
+    onSurfaceVariant = Color(0xFF9AA3B2),
+    outline = Color(0xFF3D4657),
+    outlineVariant = Color(0xFF2A3242),
+    surfaceTint = Color(0xFF5B6B84),
+    scrim = Color(0xFF05070A),
+    surfaceDim = Color(0xFF0E1219),
+    surfaceBright = Color(0xFF384357),
+    surfaceContainerLowest = Color(0xFF0B0E14),
+    surfaceContainerLow = Color(0xFF1A202C),
+    surfaceContainer = Color(0xFF1E2532),
+    surfaceContainerHigh = Color(0xFF27303F),
+    surfaceContainerHighest = Color(0xFF313B4D),
 )
 
-private val AmoledDarkColors = darkColorScheme(
+/**
+ * Dark AMOLED: true #000000 backgrounds/surfaces, strictly for when the user
+ * explicitly selects AMOLED. [surfaceTint] is black so elevation overlays
+ * (surfaceColorAtElevation) cannot lift the floor off pure black.
+ */
+internal val AmoledDarkColors = darkColorScheme(
     primary = Color.White,
     onPrimary = Color.Black,
     background = Color(0xFF000000),
@@ -48,9 +71,39 @@ private val AmoledDarkColors = darkColorScheme(
     onSurfaceVariant = Color(0xFF8E8E93),
     outline = Color(0x24FFFFFF),
     outlineVariant = Color(0x29FFFFFF),
+    surfaceTint = Color.Black,
+    scrim = Color.Black,
+    surfaceDim = Color(0xFF000000),
+    surfaceBright = Color(0xFF17171C),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF000000),
+    surfaceContainer = Color(0xFF000000),
+    surfaceContainerHigh = Color(0xFF0B0B0E),
+    surfaceContainerHighest = Color(0xFF121216),
 )
 
 val LocalAmoledBlack = compositionLocalOf { true }
+
+/**
+ * Ambient backdrop colours behind Home/Library/Settings: a soft diagonal
+ * dynamic gradient (elevated tint -> background -> tertiary-washed
+ * background) so Liquid Glass refracts colour/depth instead of black.
+ * Dark AMOLED stays true #000000 with no gradient. Static brush, no
+ * animation; blur remains static-chrome-only.
+ */
+internal fun ambientBackdropColors(scheme: ColorScheme, amoled: Boolean): List<Color> =
+    if (amoled) {
+        listOf(Color.Black, Color.Black, Color.Black)
+    } else {
+        listOf(
+            scheme.surfaceContainerHighest,
+            scheme.background,
+            lerp(scheme.background, scheme.tertiary, 0.35f),
+        )
+    }
+
+internal fun ambientBackdropBrush(scheme: ColorScheme, amoled: Boolean): Brush =
+    Brush.linearGradient(ambientBackdropColors(scheme, amoled))
 
 /**
  * Plus Jakarta Sans, a clean geometric sans in the same spirit as the
@@ -145,7 +198,9 @@ fun BitChordTheme(
     content: @Composable () -> Unit,
 ) {
     val resolvedScheme = colorScheme ?: if (amoledBlack) AmoledDarkColors else DarkColors
-    CompositionLocalProvider(LocalAmoledBlack provides amoledBlack) {
+    // AMOLED is only in effect for the fixed palette; a dynamic scheme
+    // overrides it, so the local must not claim AMOLED inside Dynamic.
+    CompositionLocalProvider(LocalAmoledBlack provides (amoledBlack && colorScheme == null)) {
         MaterialTheme(
             colorScheme = resolvedScheme,
             typography = typography,

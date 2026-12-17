@@ -558,7 +558,7 @@ fun MoodGenreSleeve(
                     colors = listOf(
                         tone.stripe.copy(alpha = 0.72f),
                         tone.placeholder.copy(alpha = 0.40f),
-                        Color(0xFF0D121B).copy(alpha = 0.94f),
+                        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
                     ),
                     start = Offset(0f, 0f),
                     end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY),

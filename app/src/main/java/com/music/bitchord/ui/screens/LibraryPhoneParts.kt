@@ -37,6 +37,9 @@ import com.music.bitchord.ui.replay.ReplayCardRow
 import com.music.bitchord.ui.replay.ReplayHeroCard
 import com.music.bitchord.ui.replay.ReplayStoryPage
 import com.music.bitchord.ui.replay.cards
+import com.music.bitchord.ui.replay.formatListening
+import com.music.bitchord.ui.replay.formatMinutes
+import com.music.bitchord.ui.replay.replayCount
 
 // The phone's halves of the shared Library page: its list of folders, what
 // sits on its "On device" shelf, and the way in to Replay at its head.
@@ -231,14 +234,77 @@ fun LibraryReplayEntry(
 ) {
     val context = LocalContext.current
     val prewarmedSummary by ListeningStats.summaryFlow.collectAsStateWithLifecycle()
-    val effectiveCards = remember(cards, prewarmedSummary) {
-        if (cards.isNotEmpty()) {
-            cards
-        } else {
-            prewarmedSummary?.takeUnless { it.isEmpty }?.cards(context).orEmpty()
+    // Stale-while-revalidate: last-known cards render on the first
+    // frame; the fresh summary replaces them silently. No blank
+    // skeleton boxes for a returning listener.
+    val snapshot by ListeningStats.snapshotFlow.collectAsStateWithLifecycle()
+    val snapshotReady by ListeningStats.snapshotReady.collectAsStateWithLifecycle()
+    val effectiveCards = remember(cards, prewarmedSummary, snapshot) {
+        when {
+            cards.isNotEmpty() -> cards
+            prewarmedSummary != null && !prewarmedSummary!!.isEmpty ->
+                prewarmedSummary!!.cards(context)
+            else -> snapshot?.summary?.let { summary ->
+                buildList {
+                    add(
+                        ReplayHeroCard(
+                            label = context.getString(R.string.minutes_listened),
+                            value = formatMinutes(summary.totalMs),
+                            detail = context.replayCount(
+                                summary.totalPlays, R.plurals.replay_play_count,
+                            ),
+                            artworkUrl = summary.topSong?.artworkUrl,
+                            page = ReplayStoryPage.MINUTES,
+                        ),
+                    )
+                    summary.topSong?.let {
+                        add(
+                            ReplayHeroCard(
+                                label = context.getString(R.string.top_song),
+                                value = it.title,
+                                detail = listOfNotNull(
+                                    it.subtitle,
+                                    context.replayCount(it.plays, R.plurals.replay_play_count),
+                                ).joinToString(" · "),
+                                artworkUrl = it.artworkUrl,
+                                page = ReplayStoryPage.SONGS,
+                            ),
+                        )
+                    }
+                    summary.topArtist?.let {
+                        add(
+                            ReplayHeroCard(
+                                label = context.getString(R.string.top_artist),
+                                value = it.title,
+                                detail = "${formatListening(context, it.ms)} · " +
+                                    context.replayCount(it.plays, R.plurals.replay_play_count),
+                                artworkUrl = it.artworkUrl,
+                                page = ReplayStoryPage.ARTISTS,
+                            ),
+                        )
+                    }
+                    summary.topAlbum?.let {
+                        add(
+                            ReplayHeroCard(
+                                label = context.getString(R.string.top_album),
+                                value = it.title,
+                                detail = listOfNotNull(
+                                    it.subtitle, formatListening(context, it.ms),
+                                ).joinToString(" · "),
+                                artworkUrl = it.artworkUrl,
+                                page = ReplayStoryPage.ALBUMS,
+                            ),
+                        )
+                    }
+                }
+            }.orEmpty()
         }
     }
-    val effectiveLoading = loading && effectiveCards.isEmpty()
+    // Skeleton only while genuinely unknown: an explicitly empty
+    // snapshot (new listener) renders nothing, with no flash.
+    val knownEmpty = snapshotReady && snapshot?.summary == null &&
+        prewarmedSummary?.isEmpty != false
+    val effectiveLoading = loading && effectiveCards.isEmpty() && !knownEmpty
 
     if (effectiveLoading) {
         ReplayCardRowSkeleton()

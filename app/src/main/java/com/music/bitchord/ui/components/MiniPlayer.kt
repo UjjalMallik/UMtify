@@ -365,7 +365,7 @@ fun MiniPlayer(
     // directly below it, so the two shapes are the same family.
     val shape = RoundedCornerShape(percent = 50)
     val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f || MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val containerColor = if (isLight) Color(0xFFF0F2F5).copy(alpha = 0.94f) else MaterialTheme.colorScheme.surface
+    val containerColor = if (isLight) Color(0xFFF0F2F5).copy(alpha = 0.94f) else glassFallbackColor(MaterialTheme.colorScheme)
     val controlTint = if (isLight) Color(0xFF121212) else MaterialTheme.colorScheme.onBackground
     Box(
         modifier = modifier
@@ -398,7 +398,7 @@ fun MiniPlayer(
                 } else {
                     Modifier.optimizedHazeEffect(
                         state = hazeState,
-                        style = HazeMaterials.thin(MaterialTheme.colorScheme.surface),
+                        style = HazeMaterials.thin(glassOffColor(MaterialTheme.colorScheme)),
                     )
                 },
             )

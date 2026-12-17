@@ -355,7 +355,8 @@ private val NEUTRAL_SEED = Seed(
 private const val SECONDARY_HUE_SHIFT = 15f
 private const val TERTIARY_HUE_SHIFT = 35f
 
-internal fun dynamicDarkScheme(dominant: Color, accent: Color): ColorScheme {
+/** Public so app unit tests can assert Dynamic-vs-AMOLED token separation. */
+fun dynamicDarkScheme(dominant: Color, accent: Color): ColorScheme {
     fun Color.hasChroma() = chroma() >= TINT_MIN_CHROMA
     val base = when {
         dominant.hasChroma() -> dominant
@@ -375,16 +376,22 @@ internal fun dynamicDarkScheme(dominant: Color, accent: Color): ColorScheme {
     val secondary = secondarySource.tone(0.26f, 0.54f, 0.80f)
     val tertiary = tertiarySource.tone(0.34f, 0.62f, 0.80f)
 
-    val dimBackground = lerp(Color(0xFF08090C), base, 0.05f)
-    val dimSurface = lerp(Color(0xFF0B0D12), base, 0.06f)
-    val dimSurfaceVariant = lerp(Color(0xFF141720), base, 0.06f)
-    val dimSurfaceDim = Color(0xFF060709)
-    val dimSurfaceBright = lerp(Color(0xFF222630), base, 0.08f)
-    val dimSurfaceContainerLowest = Color(0xFF040507)
-    val dimSurfaceContainerLow = lerp(Color(0xFF0D0F14), base, 0.05f)
-    val dimSurfaceContainer = lerp(Color(0xFF11141A), base, 0.06f)
-    val dimSurfaceContainerHigh = lerp(Color(0xFF171A22), base, 0.07f)
-    val dimSurfaceContainerHighest = lerp(Color(0xFF1D212A), base, 0.08f)
+    // Dynamic surfaces are richly tinted slate tones of the artwork hue,
+    // visibly lifted above black (background HSL lightness 0.12, cards up to
+    // 0.26) so Liquid Glass has colour/depth to refract. True #000000 is
+    // reserved strictly for the explicitly selected Dark AMOLED theme; the
+    // old 5-8% lerps from near-black crushed Dynamic to charcoal (#081212
+    // for an emerald seed), indistinguishable from AMOLED with glass on or off.
+    val dimBackground = base.tone(0.30f, 0.55f, 0.12f)
+    val dimSurface = base.tone(0.30f, 0.55f, 0.14f)
+    val dimSurfaceVariant = base.tone(0.30f, 0.55f, 0.18f)
+    val dimSurfaceDim = base.tone(0.28f, 0.50f, 0.09f)
+    val dimSurfaceBright = base.tone(0.30f, 0.55f, 0.30f)
+    val dimSurfaceContainerLowest = base.tone(0.28f, 0.50f, 0.08f)
+    val dimSurfaceContainerLow = base.tone(0.30f, 0.55f, 0.15f)
+    val dimSurfaceContainer = base.tone(0.30f, 0.55f, 0.18f)
+    val dimSurfaceContainerHigh = base.tone(0.30f, 0.55f, 0.22f)
+    val dimSurfaceContainerHighest = base.tone(0.30f, 0.55f, 0.26f)
 
     return darkColorScheme(
         primary = primary,
@@ -415,7 +422,7 @@ internal fun dynamicDarkScheme(dominant: Color, accent: Color): ColorScheme {
         onErrorContainer = Color(0xFFFFDAD6),
         outline = base.tone(0.10f, 0.20f, 0.45f),
         outlineVariant = base.tone(0.08f, 0.16f, 0.22f),
-        scrim = Color.Black,
+        scrim = base.tone(0.20f, 0.40f, 0.04f),
         surfaceBright = dimSurfaceBright,
         surfaceDim = dimSurfaceDim,
         surfaceContainer = dimSurfaceContainer,

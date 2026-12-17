@@ -1994,6 +1994,18 @@ class PlaybackService : MediaLibraryService() {
                     StreamChoice.forget(videoId)
                     return@takeIf false
                 }
+                // A 24-bit pin made under Hi-Res Lossless is not served
+                // for a fresh play after switching to plain Lossless
+                // (16-bit only); the race below re-resolves. Continuation
+                // fetches keep the pin so one cache entry never mixes
+                // two files.
+                if (dataSpec.position == 0L &&
+                    stream.format.isLossless == true &&
+                    !SourceResolver.tierAllowsNow(stream.format)
+                ) {
+                    StreamChoice.forget(videoId)
+                    return@takeIf false
+                }
                 val cfgId = stream.sourceConfigId
                 when {
                     cfgId != null && cfgId.startsWith("ext:") ->
@@ -5540,7 +5552,27 @@ class PlaybackService : MediaLibraryService() {
             ?: serving?.format?.takeIf { it.isLossless == true }
             ?: NerdStats.measuredFormat(mediaId)
             ?: NerdStats.declaredFormat(mediaId)
-        if (!SourceResolver.stage3AllowedNow(playing)) return
+        if (!SourceResolver.stage3AllowedNow(playing)) {
+            // Never silent when 16-bit is playing and Hi-Res was asked
+            // for: say exactly why the 24-bit check is not running.
+            if (playing != null && LosslessPolicy.is16BitLossless(playing) &&
+                SourceResolver.prefersHiResNow()
+            ) {
+                val reason = when {
+                    !SourceResolver.losslessAllowedNow() ->
+                        "Hi-Res check: staying on 16-bit Lossless " +
+                            "(lossless gate closed on this network)"
+                    AppSettings.meteredConnection.value != false ->
+                        "Hi-Res check: staying on 16-bit Lossless " +
+                            "(metered/mobile data; Hi-Res is Wi-Fi only)"
+                    else -> null
+                }
+                if (reason != null) {
+                    NerdStats.setLosslessUpgradeStatus(mediaId, reason)
+                }
+            }
+            return
+        }
         val target = SourceResolver.targetIn(uri)
         if (target.title.isBlank() || target.isVideo) return
         val playingFormat = playing ?: return
@@ -6101,6 +6133,21 @@ class PlaybackService : MediaLibraryService() {
         // re-offered when a lossless connection returns. Stage 3 is
         // never shelved and its gate is stricter: metered data at a
         // Lossless ceiling still refuses the heavy 24-bit file.
+        // Tier recheck at swap time: plain Lossless (16-bit only)
+        // refuses a stated-24-bit candidate however it was found —
+        // shelved under Hi-Res, manual upgrade, or a mid-search tier
+        // change. Dropped, not shelved: re-offering it under plain
+        // would loop; switching back to Hi-Res re-searches.
+        if (!hiResStage3 && !SourceResolver.tierAllowsNow(stream.format)) {
+            QualityUpgrade.dropShelved(mediaId)
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId,
+                "Fallback reason: only 24-bit Hi-Res available; " +
+                    "Lossless (16-bit) is selected",
+            )
+            return QualityUpgrade.CandidateOutcome.STOPPED to
+                "24-bit refused under Lossless (16-bit) tier"
+        }
         if (hiResStage3 && !SourceResolver.stage3GateNow()) {
             QualityUpgrade.restoreStage3Forced(mediaId)
             return QualityUpgrade.CandidateOutcome.STOPPED to
@@ -6195,7 +6242,7 @@ class PlaybackService : MediaLibraryService() {
         // Stage 3's extra proof: the audition opened the file, but a
         // heavy 24-bit stream also has to be *carried* by this
         // connection. Delivered bytes and buffer growth over the
-        // audition must both clear 1.5x realtime headroom, or the
+        // audition must both clear the realtime headroom, or the
         // track stays on the 16-bit stream that is already playing
         // smoothly — never a swap into rebuffering.
         if (hiResStage3) {
@@ -6704,6 +6751,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         var failureReason: String? = null
+        var readyAtMs = 0L
         val warmedThrough: Long?
         try {
             // The audition allowance runs from when the candidate was
@@ -6723,7 +6771,10 @@ class PlaybackService : MediaLibraryService() {
                         )
                     }
                     when (verdict) {
-                        is Audition.Ready -> return@withTimeoutOrNull verdict.bufferedTo
+                        is Audition.Ready -> {
+                            readyAtMs = SystemClock.elapsedRealtime()
+                            return@withTimeoutOrNull verdict.bufferedTo
+                        }
                         is Audition.Rejected -> {
                             TrackLog.w("BitChord", "upgrade dropped before it was heard: ${verdict.why}")
                             failureReason = verdict.why
@@ -6770,8 +6821,13 @@ class PlaybackService : MediaLibraryService() {
             QualityUpgrade.endAudition(mediaId)
         }
         val took = SystemClock.elapsedRealtime() - startedAt
-        val auditionElapsedMs =
-            (SystemClock.elapsedRealtime() - auditionStartedAt).coerceAtLeast(1L)
+        // Throughput elapsed ends at the Ready verdict, not after
+        // player release: release/poll dead time is not delivery time
+        // and charging it falsely rejected healthy Wi-Fi.
+        val auditionElapsedMs = (
+            (if (readyAtMs > 0L) readyAtMs else SystemClock.elapsedRealtime()) -
+                auditionStartedAt
+            ).coerceAtLeast(1L)
         if (warmedThrough == null) {
             TrackLog.d("BitChord", "upgrade for $mediaId never proved itself in ${took}ms: $failureReason")
             return AuditionResult(
@@ -6869,6 +6925,28 @@ class PlaybackService : MediaLibraryService() {
         val mime = audition.audioFormat?.sampleMimeType
         if (mime != null && stream.format.isLossless == true && !NerdStats.isLosslessMime(mime)) {
             return Audition.Rejected("promised ${stream.format.summary}, decoder was handed $mime")
+        }
+        // Decoder-measured depth/rate against the tier: an unstated-
+        // depth candidate that is actually 24-bit must not swap in
+        // under plain Lossless, and a claimed-24-bit candidate the
+        // decoder hands 16-bit must not earn the Hi-Res pill/badge.
+        val actualDepth = audition.audioFormat?.pcmEncoding?.let { bitDepthOf(it) }
+        val actualRate = audition.audioFormat?.sampleRate?.takeIf { it > 0 }
+        if (stream.format.isLossless == true && !SourceResolver.prefersHiResNow() &&
+            ((actualDepth ?: 16) > 16 || (actualRate ?: 44_100) > 48_000)
+        ) {
+            return Audition.Rejected(
+                "actual ${actualDepth ?: "?"}-bit/${actualRate ?: "?"}Hz refused " +
+                    "under Lossless (16-bit) tier",
+            )
+        }
+        if (LosslessPolicy.is24BitHiRes(stream.format) &&
+            actualDepth != null && actualDepth <= 16
+        ) {
+            return Audition.Rejected(
+                "promised ${stream.format.summary}, decoder was handed " +
+                    "$actualDepth-bit audio",
+            )
         }
         val buffered = audition.bufferedPosition
         // A fixed target captured at the swap point, not the live
@@ -8383,9 +8461,11 @@ class PlaybackService : MediaLibraryService() {
                 var prefetched = false
 
                 if (!prefetched && (wantsAtmos || wantsLossless)) {
-                    val cached = SourceResolver.getCachedUMtifyStreams(target, allowAtmos = wantsAtmos).firstOrNull {
-                        !it.belowRequest && ((wantsAtmos && it.format.isDolbyAtmos) || (wantsLossless && it.format.isLossless == true))
-                    }
+                    // Tier-ordered cache reuse: plain Lossless never
+                    // pins a cached 24-bit stream for the next track.
+                    val cached = SourceResolver.cachedIdealPlaybackStream(
+                        target, wantsAtmos, wantsLossless,
+                    )
                     if (cached != null) {
                         StreamChoice.remember(nextItem.videoId, cached, substituted = true)
                         prefetched = true

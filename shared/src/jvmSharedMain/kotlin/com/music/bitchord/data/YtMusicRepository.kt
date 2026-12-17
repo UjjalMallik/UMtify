@@ -616,12 +616,28 @@ object YtMusicRepository {
             // background, so a liked track past the first page still reads as
             // liked without holding this page open behind the whole list —
             // see [syncLikedMusic] and MainViewModel's fetchLibrary.
-            val liked = async { browseSongs(LIKED_MUSIC).getOrNull() }
-            val added = async { runCatching { songsPaged(LIBRARY_SONGS) }.getOrDefault(emptyList()) }
+            // Every leg bounded: one hung paged feed drops instead of
+            // gating the whole Library page (failures already dropped
+            // per-feed; a hang was unbounded).
+            val liked = async {
+                kotlinx.coroutines.withTimeoutOrNull(LIBRARY_LEG_TIMEOUT_MS) {
+                    browseSongs(LIKED_MUSIC).getOrNull()
+                }
+            }
+            val added = async {
+                kotlinx.coroutines.withTimeoutOrNull(LIBRARY_LEG_TIMEOUT_MS) {
+                    runCatching { songsPaged(LIBRARY_SONGS) }.getOrDefault(emptyList())
+                } ?: emptyList()
+            }
             val shelves = LIBRARY_FEEDS
                 .map { (title, browseId) ->
                     async {
-                        val items = runCatching { libraryItemsPaged(browseId) }.getOrDefault(emptyList())
+                        val items = kotlinx.coroutines.withTimeoutOrNull(
+                            LIBRARY_LEG_TIMEOUT_MS,
+                        ) {
+                            runCatching { libraryItemsPaged(browseId) }
+                                .getOrDefault(emptyList())
+                        } ?: emptyList()
                         val filteredItems = if (title == "Podcasts") {
                             items.filter { PodcastContentFilter.isPodcastShelfItem(it) }
                         } else {
@@ -688,8 +704,11 @@ object YtMusicRepository {
      * What YouTube Music would play on after [videoId]. Feeds AutoPlay; the
      * seed track itself comes back first, so callers filter what they have.
      */
-    suspend fun radio(videoId: String): Result<List<Song>> = call("radio:$videoId") {
-        InnertubeParser.parseWatchQueue(Innertube.next(videoId))
+    suspend fun radio(
+        videoId: String,
+        playlistId: String? = null,
+    ): Result<List<Song>> = call("radio:$videoId:${playlistId.orEmpty()}") {
+        InnertubeParser.parseWatchQueue(Innertube.next(videoId, playlistId))
     }
 
     /**
@@ -964,6 +983,9 @@ object YtMusicRepository {
     private suspend fun libraryItemsPaged(browseId: String): List<ShelfItem> = itemsPaged(browseId, null)
 
     const val MAX_PAGES = 10
+
+    /** Per-leg Library budget: a hung feed drops, the page still lands. */
+    private const val LIBRARY_LEG_TIMEOUT_MS = 6_000L
 
     /**
      * Liked Music: the `LM` auto-playlist, addressed as a playlist browse id.

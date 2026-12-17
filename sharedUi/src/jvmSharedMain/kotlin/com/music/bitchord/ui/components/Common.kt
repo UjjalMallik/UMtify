@@ -222,14 +222,18 @@ fun Modifier.liquidGlassCard(
     val primary = MaterialTheme.colorScheme.primary
     val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
     val surfaceNormal = MaterialTheme.colorScheme.surfaceContainer
+    // Liquid Glass ON: translucent frosted gradient the ambient backdrop
+    // shows through, with a bright specular edge. OFF: soft tinted slate,
+    // near-opaque and flat. Cards previously ignored the toggle entirely.
+    val glassOn = LocalLiquidGlassEnabled.current
 
     // Layer 1 (Distinct Elevated Tinted Fill):
     // Brighter/richer translucent diagonal glass gradient
     val darkSurface = Brush.linearGradient(
         colors = listOf(
-            surfaceHigh.copy(alpha = 0.72f),
-            primary.copy(alpha = 0.16f),
-            surfaceNormal.copy(alpha = 0.48f),
+            surfaceHigh.copy(alpha = if (glassOn) 0.55f else 0.88f),
+            primary.copy(alpha = if (glassOn) 0.22f else 0.10f),
+            surfaceNormal.copy(alpha = if (glassOn) 0.38f else 0.82f),
         ),
         start = Offset.Zero,
         end = Offset.Infinite,
@@ -248,9 +252,9 @@ fun Modifier.liquidGlassCard(
     // 1.2.dp border that gleams at top-left
     val darkBorder = Brush.linearGradient(
         colors = listOf(
-            Color.White.copy(alpha = 0.34f),
-            primary.copy(alpha = 0.28f),
-            Color.White.copy(alpha = 0.08f),
+            Color.White.copy(alpha = if (glassOn) 0.38f else 0.14f),
+            primary.copy(alpha = if (glassOn) 0.32f else 0.12f),
+            Color.White.copy(alpha = if (glassOn) 0.10f else 0.06f),
         ),
         start = Offset.Zero,
         end = Offset.Infinite,
@@ -276,7 +280,7 @@ fun Modifier.liquidGlassCard(
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.14f),
+                            Color.White.copy(alpha = if (glassOn) 0.18f else 0.05f),
                             Color.Transparent,
                         ),
                         startY = 0f,

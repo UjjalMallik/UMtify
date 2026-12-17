@@ -180,7 +180,10 @@ fun FloatingBottomBar(
     val pillTabs = if (tabs.size > 3) tabs.dropLast(1) else tabs
     val pillShape = RoundedCornerShape(percent = 50)
     val circleShape = CircleShape
-    val container = MaterialTheme.colorScheme.surface
+    // Glass OFF material: soft tinted translucent slate (distinct from
+    // AMOLED #000000 and from the translucent ON glass tint).
+    val container = glassOffColor(MaterialTheme.colorScheme)
+    val fallbackContainer = glassFallbackColor(MaterialTheme.colorScheme)
     val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f || MaterialTheme.colorScheme.background.luminance() > 0.5f
     val barContainer = if (isLight) Color(0xFFF0F2F5).copy(alpha = 0.94f) else container
     val barBorderColor = if (isLight) Color.Black.copy(alpha = 0.12f) else GLASS_EDGE_COLOR
@@ -240,7 +243,7 @@ fun FloatingBottomBar(
     val glassModifier = if (isLight) {
         Modifier.background(barContainer)
     } else if (reduceDynamicBlur) {
-        Modifier.background(container)
+        Modifier.background(fallbackContainer)
     } else if (useGlass) {
         Modifier.liquidGlass(shape = pillShape)
     } else {
@@ -253,7 +256,7 @@ fun FloatingBottomBar(
     val circleGlassModifier = if (isLight) {
         Modifier.background(barContainer)
     } else if (reduceDynamicBlur) {
-        Modifier.background(container)
+        Modifier.background(fallbackContainer)
     } else if (useGlass) {
         Modifier.liquidGlass(shape = circleShape)
     } else {

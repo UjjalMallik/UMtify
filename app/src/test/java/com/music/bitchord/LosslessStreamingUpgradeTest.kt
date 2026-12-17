@@ -217,11 +217,9 @@ class LosslessStreamingUpgradeTest {
             "https://x/cd.flac",
             LosslessPolicy.best(listOf(cd, hiRes), false, prefersHiRes = false)?.stream?.url,
         )
-        // Hi-Res still usable when it is the only lossless on offer.
-        assertEquals(
-            "https://x/hi.flac",
-            LosslessPolicy.best(listOf(hiRes), false, prefersHiRes = false)?.stream?.url,
-        )
+        // Strict cap: plain Lossless never takes 24-bit, even when it
+        // is the only lossless on offer (16-bit fallback or lossy).
+        assertNull(LosslessPolicy.best(listOf(hiRes), false, prefersHiRes = false))
     }
 
     @Test

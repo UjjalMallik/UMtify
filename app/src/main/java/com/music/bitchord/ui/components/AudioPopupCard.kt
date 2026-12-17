@@ -114,14 +114,14 @@ internal fun AudioPopupCard(
                 }
                 .then(
                     if (reduceDynamicBlur) {
-                        Modifier.background(Color(0xFF121212))
+                        Modifier.background(glassFallbackColor(MaterialTheme.colorScheme))
                     } else {
                         Modifier
                             .optimizedHazeEffect(
                                 state = hazeState,
-                                style = HazeMaterials.regular(Color(0xFF141414)),
+                                style = HazeMaterials.regular(glassOffColor(MaterialTheme.colorScheme)),
                             )
-                            .background(Color(0xFF121212).copy(alpha = 0.9f))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f))
                     }
                 )
                 // Swallows the tap before it reaches the scrim behind, so
