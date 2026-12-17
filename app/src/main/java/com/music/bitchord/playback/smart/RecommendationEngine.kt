@@ -17,6 +17,8 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.model.isGeneratedHomeShelf
+import com.music.bitchord.data.model.isRawArtistHomeShelf
+import com.music.bitchord.data.model.isSimilarToHomeShelf
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.stats.ArtistFacts
 import com.music.bitchord.data.stats.ListeningStats
@@ -805,8 +807,10 @@ object RecommendationEngine {
             val titleLower = title.lowercase(Locale.ROOT)
             if (titleLower.isEmpty()) continue
 
-            // Completely remove "Because You Played" & "Similar to"
-            if (isForbiddenShelfTitle(titleLower)) continue
+            // Completely remove "Because You Played" & "Similar to" — in
+            // the title or in the strapline ("Javed Ali" / "SIMILAR TO
+            // SHREYA GHOSHAL"), which the title-only check never saw.
+            if (isForbiddenShelfTitle(titleLower) || rawShelf.isSimilarToHomeShelf) continue
 
             // The unpersonalized community shelf is replaced by the curated
             // "Recommended playlists" shelf from [generateTasteShelves].
@@ -944,7 +948,13 @@ object RecommendationEngine {
             // mix is generated, so it obeys the three-card floor too.
             val isGeneratedShelf = isPopulationShelf || isArtistRow ||
                 isTimeOfDayShelf || rawShelf.isGeneratedHomeShelf
-            if (shelfItems.isNotEmpty() && (!isGeneratedShelf || shelfItems.size >= 3)) {
+            // A sparse raw artist shelf (the "SIMILAR TO" shape without
+            // its strapline) is hidden under three cards too; history
+            // shelves are exempt by construction in the predicate.
+            val isSparseRawArtistShelf = rawShelf.copy(items = shelfItems).isRawArtistHomeShelf &&
+                shelfItems.size < 3
+            if (shelfItems.isNotEmpty() && !isSparseRawArtistShelf &&
+                (!isGeneratedShelf || shelfItems.size >= 3)) {
                 result.add(
                     if (shelfItems == rawShelf.items) rawShelf else rawShelf.copy(items = shelfItems),
                 )

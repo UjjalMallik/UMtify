@@ -105,7 +105,7 @@ object QualityUpgrade {
     private val forced = ConcurrentHashMap<String, SourceStream>()
 
     internal fun needsLosslessFollowUp(format: StreamFormat): Boolean =
-        SourceResolver.requestForNow() is StreamRequest.Lossless &&
+        SourceResolver.losslessAllowedNow() &&
             format.isLossless != true &&
             !format.isDolbyAtmos
 
@@ -448,7 +448,7 @@ object QualityUpgrade {
                 about = mediaId,
             )
         }
-        val stageTimeoutMs = SourceResolver.streamSearchTimeoutMs()
+        val stageTimeoutMs = SourceResolver.losslessUpgradeBudgetMs()
         return try {
             withTimeoutOrNull(stageTimeoutMs) {
                 // The lookup that was still running when the fallback won the race
@@ -487,10 +487,16 @@ object QualityUpgrade {
                         return@withTimeoutOrNull late
                     }
                 }
-                // It finished with nothing better, so the question gets asked
-                // again from scratch — this time waiting on every module, which is
-                // what the live path could not afford to do. The source already
-                // serving the track is left out — see [SourceResolver.upgradeFor].
+                // An in-flight lookup that finished with nothing was the
+                // unified resolver itself: every enabled source was
+                // already asked inside the full budget, so asking again
+                // from scratch only repeats the same search past the
+                // upgrade window. Only a track with no in-flight lookup
+                // (adopted from cache, manual retry) searches here.
+                if (waiting.inFlight != null) {
+                    answered = true
+                    return@withTimeoutOrNull null
+                }
                 SourceResolver.upgradeFor(
                     waiting.target.copy(durationSec = effectiveDurationSec),
                     playing = waiting.playing,
@@ -660,6 +666,39 @@ object QualityUpgrade {
         asked += mediaId
     }
 
+    /**
+     * Cancels the in-flight lossless search for [mediaId] because the
+     * queue moved on (Next / Skip). Cancelling the upgrade *job* alone
+     * does not cancel the resolver deferred it was awaiting, so a stale
+     * search kept spending radio under the new track; this cancels the
+     * deferred itself. The track is not marked answered — coming back
+     * to it starts a fresh search — and a shelved proved upgrade is
+     * kept for that return.
+     */
+    fun cancelPending(mediaId: String) {
+        pending.remove(mediaId)?.inFlight?.cancel()
+        followUps.remove(mediaId)?.inFlight?.cancel()
+        NerdStats.onLosslessRaceEnd(mediaId)
+    }
+
+    /** Cancels every pending search except [keepMediaId]'s — rapid skips. */
+    fun cancelPendingExcept(keepMediaId: String?) {
+        (pending.keys + followUps.keys)
+            .filter { it != keepMediaId }
+            .forEach(::cancelPending)
+    }
+
+    /** Test seam: registers a pending search with a live deferred. */
+    internal fun registerPendingForTest(
+        mediaId: String,
+        inFlight: Deferred<SourceStream?>,
+    ) {
+        pending[mediaId] = Pending(
+            target = TrackMatcher.Target(title = "Test", artist = "Artist"),
+            inFlight = inFlight,
+        )
+    }
+
     /** Abandons the second look for [mediaId] — the queue has moved on. */
     fun forget(mediaId: String) {
         pending.remove(mediaId)?.inFlight?.cancel()
@@ -712,6 +751,13 @@ object QualityUpgrade {
         handAsked += mediaId
         asked -= mediaId
         refused -= mediaId
+        // A completed-but-empty in-flight lookup must not answer the
+        // manual retry: drop it so the second look searches afresh.
+        pending[mediaId]?.let { waiting ->
+            if (waiting.inFlight?.isCompleted == true) {
+                pending[mediaId] = waiting.copy(inFlight = null)
+            }
+        }
     }
 
     /**

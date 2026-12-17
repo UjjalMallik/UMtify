@@ -561,14 +561,62 @@ val HomeShelf.isGeneratedHomeShelf: Boolean
 const val MIN_GENERATED_SHELF_ITEMS = 3
 
 /**
+ * Whether this is a YouTube Music "SIMILAR TO" artist recommendation shelf.
+ *
+ * The eyebrow lives in the strapline, not the title: the shelf arrives as
+ * title "Javed Ali" with subtitle "SIMILAR TO SHREYA GHOSHAL", so the
+ * title-only forbidden checks both Home passes used to run never saw it and
+ * a sparse single-card block rendered. Checked against title *and*
+ * subtitle here, beside the model, so the dedupe pass and the ordering
+ * pass cannot drift apart on it. The "because you play" strapline form is
+ * the same shelf family and is refused on the same terms.
+ */
+val HomeShelf.isSimilarToHomeShelf: Boolean
+    get() {
+        val titleLower = title.trim().lowercase()
+        val subtitleLower = subtitle.trim().lowercase()
+        return titleLower.startsWith("similar to") ||
+            subtitleLower.startsWith("similar to") ||
+            titleLower.startsWith("tương tự như") ||
+            subtitleLower.startsWith("tương tự như") ||
+            subtitleLower.contains("because you play")
+    }
+
+/** History shelves are the listener's own rows and keep any non-empty size. */
+val HomeShelf.isHistoryHomeShelf: Boolean
+    get() = title.trim().lowercase() in setOf("recents", "listen again")
+
+/**
+ * Whether this is a raw (feed-served, not generated, not history) shelf of
+ * artist cards — the shape a "SIMILAR TO" block takes when its strapline
+ * is missing or localised beyond recognition. Artist cards are browsable
+ * rows with no playable id whose type/subtitle/browse id names an artist.
+ */
+val HomeShelf.isRawArtistHomeShelf: Boolean
+    get() {
+        if (isGeneratedHomeShelf || isHistoryHomeShelf || items.isEmpty()) return false
+        val artistCards = items.count { item ->
+            item.videoId.isNullOrBlank() && (
+                item.type == BrowseType.ARTIST ||
+                    item.subtitle.trim().equals("Artist", ignoreCase = true) ||
+                    item.browseId?.startsWith("UC") == true
+                )
+        }
+        return artistCards > 0 && artistCards * 2 >= items.size
+    }
+
+/**
  * Whether this shelf may render on Home at its current size. A generated
  * shelf that dedupe/language filtering shrank below
  * [MIN_GENERATED_SHELF_ITEMS] is hidden rather than shown as a near-empty
- * row; history and feed shelves render at any non-empty size.
+ * row, and so is a sparse raw artist shelf; history and other feed
+ * shelves render at any non-empty size. "SIMILAR TO" shelves never render.
  */
 val HomeShelf.isRenderableHomeShelf: Boolean
     get() = items.isNotEmpty() &&
-        (!isGeneratedHomeShelf || items.size >= MIN_GENERATED_SHELF_ITEMS)
+        !isSimilarToHomeShelf &&
+        (!isGeneratedHomeShelf || items.size >= MIN_GENERATED_SHELF_ITEMS) &&
+        (!isRawArtistHomeShelf || items.size >= MIN_GENERATED_SHELF_ITEMS)
 
 /**
  * These shelves minus any that mostly repeat one already on the page, or one earlier in this

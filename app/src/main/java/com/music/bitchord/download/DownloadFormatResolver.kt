@@ -19,7 +19,6 @@ import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamRequest
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.extensions.ExtensionManager
-import com.music.bitchord.extensions.TrackInfo
 import com.music.bitchord.playback.QualityUpgrade
 import com.music.bitchord.playback.StreamChoice
 import kotlinx.coroutines.Dispatchers
@@ -111,6 +110,30 @@ object DownloadFormatResolver {
     private fun providerSlug(raw: String): String =
         raw.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9]+"""), "_").trim('_').ifBlank { "src" }
 
+    /**
+     * Identity of a row as the listener sees it: same source, codec,
+     * bit depth, sample rate, bitrate and size is the same row twice,
+     * however different the signed URLs behind them are. The audio and
+     * download hooks of one extension (Lossless FLAC, Qobuz) routinely
+     * return the identical FLAC through both, which used to list each
+     * of them twice with identical bitrate/size.
+     */
+    internal fun downloadOptionKey(option: DownloadFormatOption): String =
+        listOf(
+            providerSlug(option.sourceName ?: "source"),
+            option.codec.lowercase(Locale.ROOT),
+            (option.bitDepth ?: 0).toString(),
+            (option.sampleRateHz ?: 0).toString(),
+            (option.bitrateKbps ?: 0).toString(),
+            option.sizeBytes.toString(),
+            option.isDolbyAtmos.toString(),
+        ).joinToString("|")
+
+    /** [options] with identical rows collapsed, first occurrence kept. */
+    internal fun dedupeDownloadOptions(
+        options: List<DownloadFormatOption>,
+    ): List<DownloadFormatOption> = options.distinctBy(::downloadOptionKey)
+
     suspend fun resolveFormats(song: Song): List<DownloadFormatOption> = withContext(Dispatchers.IO) {
         resolveFormatsFlow(song).last().formats
     }
@@ -121,8 +144,6 @@ object DownloadFormatResolver {
      */
     fun resolveFormatsFlow(song: Song): Flow<DownloadFormatProgress> = channelFlow {
         val durationSec = (song.durationMillis() / 1000).toInt().takeIf { it > 0 } ?: 210
-        val cleanTitle = LosslessAudioProvider.cleanTrackTitle(song.title)
-        val primaryArtist = LosslessAudioProvider.primaryArtistName(LosslessAudioProvider.cleanTrackTitle(song.artist))
         val target = TrackMatcher.targetOf(song)
         val allowAtmos = AppSettings.dolbyAtmos.value
         val producerScope = this
@@ -131,7 +152,7 @@ object DownloadFormatResolver {
         manifestCache.get(cacheKey)?.let { cached ->
             send(
                 DownloadFormatProgress(
-                    formats = cached,
+                    formats = dedupeDownloadOptions(cached),
                     pendingProviders = emptyList(),
                     isComplete = true,
                 ),
@@ -144,7 +165,6 @@ object DownloadFormatResolver {
         val youtubeEnabled = song.videoId.isNotBlank()
         val extensionDownloadEnabled = ExtensionManager.activeDownloadExtensions().isNotEmpty()
         val extensionAudioEnabled = ExtensionManager.activeAudioExtensions().isNotEmpty()
-        val losslessFallbackEnabled = addonSourcesEnabled
 
         val pendingNames = linkedSetOf<String>()
         if (addonSourcesEnabled) pendingNames.add("UMtify")
@@ -157,7 +177,7 @@ object DownloadFormatResolver {
         val seenProviderFormatKeys = HashSet<String>()
 
         fun sortOptions(list: List<DownloadFormatOption>): List<DownloadFormatOption> =
-            list.sortedWith(
+            dedupeDownloadOptions(list).sortedWith(
                 compareByDescending<DownloadFormatOption> { it.isDolbyAtmos }
                     .thenByDescending { it.isLossless && (it.bitDepth ?: 16) > 16 }
                     .thenByDescending { it.isLossless }
@@ -265,9 +285,13 @@ object DownloadFormatResolver {
                     // adding a duplicate 16-bit copy of the exact same URL.
                     val tierKey = "${slug}_${opt.codec}_${opt.bitDepth ?: 0}_${opt.bitrateKbps ?: 0}_${opt.streamUrl}"
                     val urlKey = "url:${slug}:${opt.streamUrl}"
+                    // Identical row through another hook/URL of the same
+                    // source: same display identity, one row.
+                    val displayKey = "row:${downloadOptionKey(opt)}"
                     val isNewTier = seenProviderFormatKeys.add(tierKey)
                     val isNewUrl = seenProviderFormatKeys.add(urlKey)
-                    if (isNewTier && isNewUrl) {
+                    val isNewRow = seenProviderFormatKeys.add(displayKey)
+                    if (isNewTier && isNewUrl && isNewRow) {
                         // Ensure globally unique option ID across all providers & LazyColumn items
                         val baseId = if (opt.id.startsWith(slug)) opt.id else "${slug}_${opt.id}"
                         val uniqueId = if (collected.any { it.id == baseId }) "${baseId}_${collected.size}" else baseId
@@ -309,22 +333,41 @@ object DownloadFormatResolver {
 
         // Launch all providers concurrently on Dispatchers.IO
         coroutineScope {
-            // 2. UMtify / Custom Addons
-            if (addonSourcesEnabled) {
+            // 2. Addons + extensions through the unified lossless
+            // resolver — the exact provider jobs, metadata query,
+            // headers and candidate conversion playback upgrade uses,
+            // so a FLAC listed here is a FLAC playback can stream.
+            // Candidates emit progressively as each provider answers.
+            if (addonSourcesEnabled || extensionDownloadEnabled || extensionAudioEnabled) {
                 launch(Dispatchers.IO) {
-                    val addonStreams = runCatching {
-                        withTimeoutOrNull(5000L) {
+                    val streams = runCatching {
+                        withTimeoutOrNull(8_000L) {
                             SourceResolver.resolveAllAddonDownloadStreams(
                                 target = target,
                                 wantsDolbyAtmos = allowAtmos,
                                 wantsLossless = true,
+                                trackIdHint = song.videoId,
+                                timeoutMs = 7_500L,
+                                onProgress = { partial ->
+                                    val drafts = partial.mapIndexedNotNull { idx, stream ->
+                                        draftFromStream(
+                                            "unified_$idx",
+                                            stream,
+                                            stream.sourceName ?: "UMtify",
+                                        )
+                                    }
+                                    producerScope.launch(Dispatchers.IO) {
+                                        finalizeDraftsAndEmit(null, drafts, markDone = false)
+                                    }
+                                },
                             )
                         }
                     }.getOrNull().orEmpty()
-                    val drafts = addonStreams.mapIndexedNotNull { idx, stream ->
-                        draftFromStream("addon_$idx", stream, "UMtify")
+                    val drafts = streams.mapIndexedNotNull { idx, stream ->
+                        draftFromStream("unified_$idx", stream, stream.sourceName ?: "UMtify")
                     }
                     finalizeDraftsAndEmit("UMtify", drafts)
+                    finalizeDraftsAndEmit("Extensions", emptyList())
                 }
             }
 
@@ -449,139 +492,6 @@ object DownloadFormatResolver {
                         )
                     }
                     finalizeDraftsAndEmit("YouTube Music", drafts)
-                }
-            }
-
-            // 6. Orpheon-compatible download.source & audio.source extensions
-            if (extensionDownloadEnabled || extensionAudioEnabled) {
-                launch(Dispatchers.IO) {
-                    val trackInfo = TrackInfo(
-                        id = song.isrc ?: song.videoId,
-                        uri = "",
-                        title = cleanTitle,
-                        artist = primaryArtist,
-                        artists = song.artist.split(',', '&').map { it.trim() }.filter { it.isNotBlank() },
-                        album = song.albumName.orEmpty(),
-                        durationMs = song.durationMillis(),
-                        isrc = song.isrc,
-                    )
-                    val (results, audioResults) = coroutineScope {
-                        val dlDeferred = if (extensionDownloadEnabled) {
-                            async(Dispatchers.IO) {
-                                runCatching {
-                                    withTimeoutOrNull(8000L) {
-                                        ExtensionManager.queryDownloadSources(trackInfo, quality = "hi-res", timeoutMs = 7500L)
-                                    }
-                                }.getOrNull().orEmpty()
-                            }
-                        } else null
-                        val audioDeferred = if (extensionAudioEnabled) {
-                            async(Dispatchers.IO) {
-                                runCatching {
-                                    withTimeoutOrNull(8000L) {
-                                        ExtensionManager.queryAudioSources(trackInfo, timeoutMs = 7500L)
-                                    }
-                                }.getOrNull().orEmpty()
-                            }
-                        } else null
-                        (dlDeferred?.await().orEmpty()) to (audioDeferred?.await().orEmpty())
-                    }
-
-                    val audioDrafts = audioResults.mapIndexedNotNull { idx, (ext, stream) ->
-                        val url = stream.url.ifBlank {
-                            stream.manifest?.let { "data:application/dash+xml;base64,$it" }.orEmpty()
-                        }
-                        if (url.isBlank()) return@mapIndexedNotNull null
-                        val codec = stream.codec ?: if (stream.manifest != null || url.contains(".flac", ignoreCase = true)) "flac" else "aac"
-                        val srcStream = SourceStream(
-                            url = url,
-                            format = com.music.bitchord.data.sources.StreamFormat(
-                                codec = codec,
-                                bitDepth = stream.bitDepth,
-                                sampleRateHz = stream.sampleRate,
-                            ),
-                            headers = stream.headers,
-                            durationSec = stream.durationMs?.let { (it / 1000L).toInt() } ?: durationSec,
-                            sourceConfigId = "ext:${ext.id}",
-                            sourceName = ext.manifest.name,
-                        )
-                        draftFromStream("ext_audio_$idx", srcStream, ext.manifest.name)
-                    }
-
-                    val drafts = results.flatMap { (ext, files) ->
-                        files.mapIndexedNotNull { idx, file ->
-                            val url = file.url
-                            val srcName = file.provider?.takeIf { it.isNotBlank() } ?: ext.manifest.name
-                            val pSlug = providerSlug(srcName)
-                            when (file.format) {
-                                "flac" -> {
-                                    if (url.isNullOrBlank()) null
-                                    else OptionDraft(
-                                        id = "${pSlug}_flac_${file.bitDepth ?: 16}_ext$idx",
-                                        label = "FLAC${if ((file.bitDepth ?: 16) > 16) " · ${file.bitDepth}-bit" else ""} ($srcName)",
-                                        codec = "flac",
-                                        bitrateKbps = if ((file.bitDepth ?: 16) > 16) 2304 else 1411,
-                                        sampleRateHz = file.sampleRate ?: 44100,
-                                        bitDepth = file.bitDepth ?: 16,
-                                        streamUrl = url,
-                                        fileExtension = "flac",
-                                        isLossless = true,
-                                        headers = file.headers + ("User-Agent" to DEFAULT_UA),
-                                        sourceName = srcName,
-                                    )
-                                }
-                                "m4a" -> {
-                                    if (url.isNullOrBlank()) null
-                                    else OptionDraft(
-                                        id = "${pSlug}_m4a_ext$idx",
-                                        label = "M4A / AAC ($srcName)",
-                                        codec = "aac",
-                                        bitrateKbps = 320,
-                                        sampleRateHz = 44100,
-                                        bitDepth = 16,
-                                        streamUrl = url,
-                                        fileExtension = "m4a",
-                                        isLossless = false,
-                                        headers = file.headers + ("User-Agent" to DEFAULT_UA),
-                                        sourceName = srcName,
-                                    )
-                                }
-                                "mp3" -> {
-                                    if (url.isNullOrBlank()) null
-                                    else OptionDraft(
-                                        id = "${pSlug}_mp3_ext$idx",
-                                        label = "MP3 ($srcName)",
-                                        codec = "mp3",
-                                        bitrateKbps = 320,
-                                        sampleRateHz = 44100,
-                                        bitDepth = 16,
-                                        streamUrl = url,
-                                        fileExtension = "mp3",
-                                        isLossless = false,
-                                        headers = file.headers + ("User-Agent" to DEFAULT_UA),
-                                        sourceName = srcName,
-                                    )
-                                }
-                                "dash-flac" -> file.manifest?.takeIf { it.isNotBlank() }?.let { manifest ->
-                                    OptionDraft(
-                                        id = "${pSlug}_dashflac_ext$idx",
-                                        label = "FLAC DASH ($srcName)",
-                                        codec = "flac",
-                                        bitrateKbps = if ((file.bitDepth ?: 16) > 16) 2304 else 1411,
-                                        sampleRateHz = file.sampleRate ?: 44100,
-                                        bitDepth = file.bitDepth ?: 16,
-                                        streamUrl = if (manifest.startsWith("data:") || manifest.startsWith("http")) manifest else "data:application/dash+xml;base64,$manifest",
-                                        fileExtension = "flac",
-                                        isLossless = true,
-                                        headers = file.headers,
-                                        sourceName = srcName,
-                                    )
-                                }
-                                else -> null
-                            }
-                        }
-                    }
-                    finalizeDraftsAndEmit("Extensions", drafts + audioDrafts)
                 }
             }
 

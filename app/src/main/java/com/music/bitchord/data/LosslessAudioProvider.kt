@@ -116,15 +116,17 @@ object LosslessAudioProvider {
     }
 
     /**
-     * Whether lossless playback is actually in play: the explicit lossless
-     * streaming switch, or a quality ceiling / built-in source that lets
-     * lossless substitution happen. Note the default quality ceiling IS
-     * Lossless, so for most installs the TTL below is the operative gate;
-     * a listener who capped quality below lossless and never enabled a
-     * lossless source pays no radio wakeup at all.
+     * Whether lossless playback is actually in play on the connection in
+     * hand: its ceiling is Lossless *and* the Lossless streaming switch
+     * is on — the same gate the playback resolver applies. On mobile
+     * data capped at High this is false, so no mirror benchmark (or any
+     * other background lossless search) spends metered data.
      */
     fun losslessEnabled(): Boolean =
-        AppSettings.enableLosslessStreaming.value || AppSettings.hasAnyBuiltInLossless()
+        com.music.bitchord.data.sources.LosslessPolicy.losslessAllowed(
+            AppSettings.effectiveAudioQuality,
+            AppSettings.enableLosslessStreaming.value,
+        )
 
     /**
      * Pure benchmark decision (Phase 5), unit-tested:

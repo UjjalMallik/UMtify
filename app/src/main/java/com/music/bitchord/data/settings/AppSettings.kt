@@ -448,8 +448,17 @@ object AppSettings {
     /** Put the playing track's codec, bitrate and sample rate on the player. */
     val showNerdStats = MutableStateFlow(true)
 
-    /** Stream 16-bit/24-bit FLAC when available, auto-fallback to standard. */
-    val enableLosslessStreaming = MutableStateFlow(false)
+    /**
+     * Stream 16-bit/24-bit FLAC when available, auto-fallback to standard.
+     *
+     * Defaults on, and an absent preference reads as on: this switch used
+     * to be decorative (lossless substitution ran off the quality ceiling
+     * alone), so installs that never touched it were already streaming
+     * lossless on a Lossless ceiling. Defaulting it off now that it
+     * actually gates the search would silently take FLAC away from every
+     * one of them. An explicitly stored off is preserved.
+     */
+    val enableLosslessStreaming = MutableStateFlow(true)
 
     /** Quality tier for lossless requests: "LOSSLESS" (16-bit) or "HI_RES_LOSSLESS" (24-bit). */
     val losslessQualityTier = MutableStateFlow("HI_RES_LOSSLESS")
@@ -631,8 +640,7 @@ object AppSettings {
         effectiveAudioQuality == AudioQuality.LOSSLESS ||
         enableInternetArchiveLossless.value ||
         enableJamendoLossless.value ||
-        com.music.bitchord.data.sources.builtin.SoundCloudProvider.isEnabled ||
-        (com.music.bitchord.data.sources.SourceRegistry.configs.value.firstOrNull { it.kind == SourceKind.JIOSAAVN }?.enabled == true)
+        com.music.bitchord.data.sources.builtin.SoundCloudProvider.isEnabled
 
     /**
      * Blows the player's cover art out to a full-bleed banner running off the
@@ -1011,7 +1019,7 @@ object AppSettings {
         ).coerceIn(MIN_STREAM_SEARCH_TIMEOUT_SECONDS, MAX_STREAM_SEARCH_TIMEOUT_SECONDS)
         migrateDownloadQuality()
         downloadQuality.value = readDownloadQuality()
-        enableLosslessStreaming.value = prefs.getBoolean(KEY_ENABLE_LOSSLESS_STREAMING, false)
+        enableLosslessStreaming.value = prefs.getBoolean(KEY_ENABLE_LOSSLESS_STREAMING, true)
         losslessQualityTier.value = prefs.getString(KEY_LOSSLESS_QUALITY_TIER, "HI_RES_LOSSLESS") ?: "HI_RES_LOSSLESS"
         customLosslessEndpoint.value = prefs.getString(KEY_CUSTOM_LOSSLESS_ENDPOINT, "") ?: ""
         wifiOnlyDownloads.value = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, true)

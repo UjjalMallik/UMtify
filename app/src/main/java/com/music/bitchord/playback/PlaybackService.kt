@@ -1972,11 +1972,33 @@ class PlaybackService : MediaLibraryService() {
             // the end of the cached bytes. Deciding afresh each time is how
             // the middle of an MP4 ended up appended to a WebM. See
             // [StreamChoice].
-            val wantsDolbyAtmos = AppSettings.dolbyAtmos.value && !StreamChoice.substitutesRefused(videoId)
-            val wantsLossless = (AppSettings.effectiveAudioQuality == AudioQuality.LOSSLESS) && !StreamChoice.substitutesRefused(videoId)
+            // Strict network-aware gating: lossless (and Atmos addon)
+            // searches run only when the active network's ceiling is
+            // Lossless and Lossless streaming is on. On mobile data =
+            // High every lossless source is bypassed and playback is
+            // JioSaavn / YouTube Music exclusively.
+            val losslessAllowed = SourceResolver.losslessAllowedNow() &&
+                !StreamChoice.substitutesRefused(videoId)
+            val wantsLossless = losslessAllowed
+            val wantsDolbyAtmos = AppSettings.dolbyAtmos.value && losslessAllowed
             val existingServing = StreamChoice.of(videoId)?.takeIf { stream ->
+                // A lossless pin from Wi-Fi is not served for a fresh
+                // play on capped mobile data; the race below re-resolves
+                // lossy. Continuation fetches (position > 0) keep the
+                // pin so one cache entry never mixes two files.
+                if (dataSpec.position == 0L &&
+                    (stream.format.isLossless == true || stream.format.isDolbyAtmos) &&
+                    !SourceResolver.losslessAllowedNow()
+                ) {
+                    StreamChoice.forget(videoId)
+                    return@takeIf false
+                }
                 val cfgId = stream.sourceConfigId
                 when {
+                    cfgId != null && cfgId.startsWith("ext:") ->
+                        com.music.bitchord.extensions.ExtensionManager
+                            .streamingEnabledExtensions()
+                            .any { it.id == cfgId.removePrefix("ext:") }
                     cfgId != null -> SourceRegistry.isSourceEnabled(cfgId)
                     StreamChoice.isSubstitute(videoId) -> SourceRegistry.isAnyAddonEnabledForStreaming()
                     else -> true
@@ -2000,12 +2022,16 @@ class PlaybackService : MediaLibraryService() {
                     .build()
             }
 
-            // Strict Source Priority (YouTube Music = absolute last resort):
-            //   Priority 1: UMtify / Lossless / Dolby Atmos (cached 0ms, <=2.5s Stage 1, or up to Stream search timeout in Stage 2)
-            //   Priority 2: JioSaavn 320k / SoundCloud 256k / enabled sources (user's Sources order)
-            //   Priority 3: YouTube Music — ONLY if none of the enabled sources above matched in Stage 1
-            //  Stage 2 keeps both UMtify and fast-fallback lookups alive up to Stream search timeout so any
-            //  YouTube start upgrades off Opus immediately once a match arrives.
+            // Instant-start progressive upgrade:
+            //   Stage 1: start immediately from JioSaavn / YouTube Music
+            //     (or a lossless answer that is already in hand) — never
+            //     wait on the lossless search to make sound, so Next /
+            //     Skip has no silence.
+            //   Stage 2: the unified lossless resolver keeps running in
+            //     the background inside its ~10-12s budget; when a valid
+            //     FLAC lands, QualityUpgrade hot-swaps it in at the
+            //     exact current position. On a capped connection there
+            //     is no Stage 2 at all.
             if (existingServing == null &&
                 !StreamChoice.substitutesRefused(videoId) &&
                 (wantsDolbyAtmos || wantsLossless || SourceResolver.canSubstituteForYouTube())
@@ -2032,7 +2058,7 @@ class PlaybackService : MediaLibraryService() {
                         }
                     }
 
-                    val stage2TimeoutMs = SourceResolver.streamSearchTimeoutMs()
+                    val stage2TimeoutMs = SourceResolver.losslessUpgradeBudgetMs()
                     val losslessInFlight: Deferred<SourceStream?>? = if (wantsDolbyAtmos || wantsLossless) {
                         scope.async(Dispatchers.IO + TrackLog.about(videoId)) {
                             runCatching {
@@ -2040,7 +2066,7 @@ class PlaybackService : MediaLibraryService() {
                                     target = target,
                                     wantsDolbyAtmos = wantsDolbyAtmos,
                                     wantsLossless = wantsLossless,
-                                    timeoutMs = if (wantsLossless) 4_500L else stage2TimeoutMs,
+                                    timeoutMs = stage2TimeoutMs,
                                     idealOnly = true,
                                 )
                             }.getOrNull()
@@ -2052,7 +2078,7 @@ class PlaybackService : MediaLibraryService() {
                         runCatching {
                             SourceResolver.raceFastFallbackSources(
                                 target = target,
-                                timeoutMs = stage2TimeoutMs,
+                                timeoutMs = 6_000L,
                                 includeAllNonYouTube = !(wantsDolbyAtmos || wantsLossless),
                             )
                         }.getOrNull()
@@ -2070,22 +2096,59 @@ class PlaybackService : MediaLibraryService() {
                         ?.takeIf { it.isCompleted && !it.isCancelled }
                         ?.let { runCatching { it.getCompleted() }.getOrNull()?.takeIf { s -> s.url.isNotBlank() } }
 
+                    // Stage 1: first playable stream wins the start.
+                    // A lossless answer already in hand plays from the
+                    // first note; otherwise JioSaavn (preferred, with a
+                    // brief grace over a YouTube answer that lands
+                    // first) or YouTube starts immediately while the
+                    // lossless search continues in the background.
+                    var stage1Youtube: Result<String>? = null
                     val (stage1Ideal, fallbackStream) = runBlocking(about) {
-                        val deadlineMs = SystemClock.elapsedRealtime() + 2_500L
-                        val remainingMs = (deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(150L)
-                        val fastIdeal = losslessInFlight?.let { lookup ->
-                            withTimeoutOrNull(remainingMs) { lookup.await() }
+                        var fallbackDone = false
+                        var fallbackResult: SourceStream? = null
+                        var youtubeDone = youtubeInFlight == null
+                        var youtubeReadyAtMs = 0L
+                        while (true) {
+                            completedIdeal()?.let { return@runBlocking it to null }
+                            if (fallbackInFlight.isCompleted && !fallbackDone) {
+                                fallbackDone = true
+                                fallbackResult = runCatching { fallbackInFlight.getCompleted() }
+                                    .getOrNull()?.takeIf { it.url.isNotBlank() }
+                            }
+                            fallbackResult?.let { return@runBlocking null to it }
+                            if (youtubeInFlight != null && youtubeInFlight.isCompleted && !youtubeDone) {
+                                youtubeDone = true
+                                stage1Youtube = runCatching { youtubeInFlight.getCompleted() }
+                                    .getOrNull()
+                                youtubeReadyAtMs = SystemClock.elapsedRealtime()
+                            }
+                            val ytUrl = stage1Youtube?.getOrNull()?.takeIf { it.isNotBlank() }
+                            if (ytUrl != null &&
+                                (fallbackDone ||
+                                    SystemClock.elapsedRealtime() - youtubeReadyAtMs >= 350L)
+                            ) {
+                                return@runBlocking null to null
+                            }
+                            if (fallbackDone && youtubeDone && ytUrl == null) {
+                                // Nothing lossy can start this track; the
+                                // lossless search is the last hope and
+                                // gets its remaining budget.
+                                val ideal = losslessInFlight?.let { lookup ->
+                                    runCatching { lookup.await() }.getOrNull()
+                                        ?.takeIf { it.url.isNotBlank() }
+                                }
+                                return@runBlocking ideal to null
+                            }
+                            withTimeoutOrNull(50L) {
+                                select {
+                                    losslessInFlight?.let { d -> d.onAwait { } }
+                                    fallbackInFlight.onAwait { }
+                                    youtubeInFlight?.let { d -> d.onAwait { } }
+                                }
+                            }
                         }
-                        val resolvedIdeal = fastIdeal?.takeIf { it.url.isNotBlank() } ?: completedIdeal()
-                        if (resolvedIdeal != null) {
-                            fallbackInFlight.cancel()
-                            resolvedIdeal to null
-                        } else {
-                            val fallbackRemaining = (deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(150L)
-                            val fallback = withTimeoutOrNull(fallbackRemaining) { fallbackInFlight.await() }
-                                ?.takeIf { it.url.isNotBlank() }
-                            completedIdeal() to fallback
-                        }
+                        @Suppress("UNREACHABLE_CODE")
+                        null to null
                     }
 
                     if (stage1Ideal != null) {
@@ -2120,7 +2183,8 @@ class PlaybackService : MediaLibraryService() {
 
                     // Priority 3: YouTube Music (absolute last resort — only if no higher-priority source matched in Stage 1).
                     if (youtubeInFlight != null) {
-                        val ytResult = runBlocking(about) { youtubeInFlight.await() }
+                        val ytResult = stage1Youtube
+                            ?: runBlocking(about) { youtubeInFlight.await() }
                         val lateIdeal = completedIdeal()
                         if (lateIdeal != null) {
                             fallbackInFlight.cancel()
@@ -4544,7 +4608,14 @@ class PlaybackService : MediaLibraryService() {
         upgradeJob?.cancel()
         upgradeJob = null
         upgradeFor = null
-        if (mediaId != null) NerdStats.onLosslessRaceEnd(mediaId)
+        if (mediaId != null) {
+            // Cancelling the job only cancels its await; the resolver
+            // deferred behind it would keep searching under the new
+            // track. Cancel that too — a stale upgrade must neither
+            // spend radio nor ever hijack the song that replaced it.
+            QualityUpgrade.cancelPending(mediaId)
+            NerdStats.onLosslessRaceEnd(mediaId)
+        }
     }
 
     /**
@@ -4562,6 +4633,7 @@ class PlaybackService : MediaLibraryService() {
         val mediaId = upgradeFor
         if (mediaId != null) {
             QualityUpgrade.forcedForMediaId(mediaId)?.let { QualityUpgrade.shelve(mediaId, it) }
+            QualityUpgrade.cancelPending(mediaId)
             NerdStats.onLosslessRaceEnd(mediaId)
         }
         job.cancel()
@@ -4604,7 +4676,7 @@ class PlaybackService : MediaLibraryService() {
             NerdStats.racingLossless.collect { racing ->
                 if (racing.isEmpty()) return@collect
                 while (true) {
-                    NerdStats.pruneExpiredLosslessRaces(SourceResolver.streamSearchTimeoutMs())
+                    NerdStats.pruneExpiredLosslessRaces(SourceResolver.losslessUpgradeBudgetMs() + 8_000L)
                     if (NerdStats.racingLossless.value.isEmpty()) break
                     delay(UPGRADE_BADGE_POLL_MS)
                 }
@@ -5351,8 +5423,11 @@ class PlaybackService : MediaLibraryService() {
      * served from the disk cache was never resolved at all and is judged here
      * instead — see [adoptCachedTrack] and [QualityUpgrade.adoptUnresolved].
      */
-    private fun lookForBetterCopy(player: ExoPlayer) {
+    private fun lookForBetterCopy(player: ExoPlayer, manual: Boolean = false) {
         if (AppSettings.isOffline) return
+        // A paused skip must not start a search/audition/swap; a manual
+        // upgrade request while paused is the listener asking, so it may.
+        if (!manual && !player.isPlaying && !player.playWhenReady) return
         val item = player.currentMediaItem ?: return
         val mediaId = item.mediaId
         val uri = item.localConfiguration?.uri
@@ -5360,6 +5435,13 @@ class PlaybackService : MediaLibraryService() {
         if (scheme == "file" || scheme == "content" || mediaId.startsWith("file://") || mediaId.startsWith("content://")) return
         val alreadyPending = QualityUpgrade.isPending(mediaId)
         val shelved = QualityUpgrade.shelvedFor(mediaId)
+        // A shelved lossless copy proved on Wi-Fi is not swapped in
+        // after a switch to capped mobile data; it stays shelved for
+        // the next lossless connection instead of looping here.
+        if (shelved != null && !alreadyPending &&
+            (shelved.format.isLossless == true || shelved.format.isDolbyAtmos) &&
+            !SourceResolver.losslessAllowedNow()
+        ) return
         if (shelved == null && !alreadyPending && !QualityUpgrade.couldStillUpgrade(mediaId, uri)) return
         if (upgradeJob?.isActive == true) {
             // Already hunting for this track. One left over from a track the
@@ -5389,7 +5471,10 @@ class PlaybackService : MediaLibraryService() {
             // given up on instead of being left on screen indefinitely. See
             // [NerdStats.pruneExpiredLosslessRaces], which is the second half
             // of the same guarantee for badges lit before this job exists.
-            val budgetMs = 15_000L
+            // Search budget (~10-12s) plus audition/swap allowance, so
+            // a FLAC found at the end of the search still gets proved
+            // and swapped instead of dying with the search deadline.
+            val budgetMs = SourceResolver.losslessUpgradeBudgetMs() + 8_000L
             var timedOut = false
             try {
                 timedOut = withTimeoutOrNull(budgetMs) {
@@ -5448,7 +5533,7 @@ class PlaybackService : MediaLibraryService() {
         // not the search, and letting it eat the whole ceiling meant a track
         // slow to report its length was given no time to be searched for at
         // all.
-        val settleMs = minOf(DURATION_SETTLE_MS, SourceResolver.streamSearchTimeoutMs() / 3)
+        val settleMs = minOf(DURATION_SETTLE_MS, 1_500L)
             .coerceAtLeast(UPGRADE_PROVE_STEP_MS)
         val playingSeconds = withTimeoutOrNull(settleMs) {
             while (true) {
@@ -5542,7 +5627,7 @@ class PlaybackService : MediaLibraryService() {
         SourceRegistry.clearCompletedAddonTrackCalls()
         QualityUpgrade.askByHand(mediaId)
         TrackLog.d("BitChord", "upgrade asked for by hand for $mediaId", about = mediaId)
-        lookForBetterCopy(player)
+        lookForBetterCopy(player, manual = true)
     }
 
     /**
@@ -5667,6 +5752,16 @@ class PlaybackService : MediaLibraryService() {
      * and quietly keep playing the old stream.
      */
     private suspend fun swapIn(mediaId: String, stream: SourceStream) {
+        // Network switch mid-search: a lossless copy found on Wi-Fi is
+        // not swapped in over capped mobile data. Shelved, so it is
+        // re-offered when a lossless connection returns.
+        if ((stream.format.isLossless == true || stream.format.isDolbyAtmos) &&
+            !SourceResolver.losslessAllowedNow()
+        ) {
+            QualityUpgrade.shelve(mediaId, stream)
+            TrackLog.d("BitChord", "upgrade shelved: lossless not allowed on active network", about = mediaId)
+            return
+        }
         val at = withContext(Dispatchers.Main) { swapPointFor(mediaId) } ?: return
         if (at.duration > 0 && at.duration - at.position < UPGRADE_MIN_REMAINING_MS) {
             TrackLog.d("BitChord", "upgrade abandoned: only ${at.duration - at.position}ms of the track left")
@@ -7668,8 +7763,10 @@ class PlaybackService : MediaLibraryService() {
         toPrefetch.forEach { prefetchedNextTracksAtMs[it.videoId] = now }
 
         scope.launch(Dispatchers.IO) {
-            val wantsAtmos = AppSettings.dolbyAtmos.value
-            val wantsLossless = AppSettings.effectiveAudioQuality == AudioQuality.LOSSLESS
+            // Strict gating applies to prefetch too: on mobile data =
+            // High no lossless source is searched for the next track.
+            val wantsLossless = SourceResolver.losslessAllowedNow()
+            val wantsAtmos = AppSettings.dolbyAtmos.value && wantsLossless
 
             for (nextItem in toPrefetch) {
                 if (nextItem.videoId in Downloads.saved.value) continue
@@ -7685,7 +7782,7 @@ class PlaybackService : MediaLibraryService() {
                         prefetched = true
                     } else {
                         val addonPair = runCatching {
-                            SourceResolver.resolveAddonStreamsFor(target, wantsAtmos, wantsLossless)
+                            SourceResolver.resolveAddonStreamsFor(target, wantsAtmos, wantsLossless, timeoutMs = 6_000L)
                         }.getOrNull()
                         val atmosStream = addonPair?.first
                         val addonFlac = addonPair?.second
@@ -7706,7 +7803,7 @@ class PlaybackService : MediaLibraryService() {
                                     title = nextItem.title,
                                     artist = nextItem.artist,
                                     durationSec = durationSec,
-                                    timeoutMs = SourceResolver.streamSearchTimeoutMs(),
+                                    timeoutMs = 6_000L,
                                     isrc = nextItem.isrc,
                                 )
                             }.getOrNull()?.let { lossless ->

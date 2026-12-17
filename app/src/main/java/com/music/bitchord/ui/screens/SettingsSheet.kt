@@ -497,9 +497,6 @@ fun SettingsScreen(
         }
     }
 
-    var showCustomLosslessEndpointDialog by remember { mutableStateOf(false) }
-    var showJamendoClientIdDialog by remember { mutableStateOf(false) }
-
     val version = remember(context) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -682,14 +679,13 @@ fun SettingsScreen(
                 )
             }
 
-            // Lossless source controls. These AppSettings values were read by
-            // the providers but no UI could set them, so the custom endpoint,
-            // quality tier and Jamendo ID were unreachable and the streaming
-            // switch could never be turned on.
+            // Lossless streaming switch and quality tier. The custom
+            // endpoint / Jamendo client ID rows that used to sit here were
+            // removed from this screen; the underlying settings and the
+            // installed extension sources keep working as before, and
+            // Jamendo stays OFF by default in Sources.
             val enableLosslessStreaming by AppSettings.enableLosslessStreaming.collectAsStateWithLifecycle()
             val losslessQualityTier by AppSettings.losslessQualityTier.collectAsStateWithLifecycle()
-            val customLosslessEndpoint by AppSettings.customLosslessEndpoint.collectAsStateWithLifecycle()
-            val jamendoClientId by AppSettings.jamendoClientId.collectAsStateWithLifecycle()
             val losslessStreamingTitle = stringResource(R.string.lossless_streaming)
             row(losslessStreamingTitle, "flac", "lossless", "hi-res") {
                 SettingsRow(
@@ -725,30 +721,6 @@ fun SettingsScreen(
                         )
                     },
                     modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
-                )
-            }
-            val customEndpointTitle = stringResource(R.string.custom_lossless_endpoint)
-            row(customEndpointTitle, "flac", "server", "api", "endpoint") {
-                SettingsRow(
-                    icon = Icons.Rounded.Extension,
-                    title = customEndpointTitle,
-                    subtitle = customLosslessEndpoint.ifBlank {
-                        stringResource(R.string.custom_lossless_endpoint_subtitle)
-                    },
-                    onClick = { showCustomLosslessEndpointDialog = true },
-                )
-            }
-            val jamendoIdTitle = stringResource(R.string.jamendo_client_id)
-            row(jamendoIdTitle, "jamendo", "api", "client") {
-                SettingsRow(
-                    icon = Icons.Rounded.Extension,
-                    title = jamendoIdTitle,
-                    subtitle = if (jamendoClientId.isBlank()) {
-                        stringResource(R.string.jamendo_client_id_subtitle)
-                    } else {
-                        "••••" + jamendoClientId.takeLast(4)
-                    },
-                    onClick = { showJamendoClientIdDialog = true },
                 )
             }
         }
@@ -2920,68 +2892,6 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showBitPerfectWarning = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-        )
-    }
-
-    if (showCustomLosslessEndpointDialog) {
-        val currentEndpoint by AppSettings.customLosslessEndpoint.collectAsStateWithLifecycle()
-        var endpointInput by remember { mutableStateOf(currentEndpoint) }
-        AlertDialog(
-            onDismissRequest = { showCustomLosslessEndpointDialog = false },
-            title = { Text(stringResource(R.string.custom_lossless_endpoint)) },
-            text = {
-                OutlinedTextField(
-                    value = endpointInput,
-                    onValueChange = { endpointInput = it },
-                    label = { Text("https://…") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    AppSettings.setCustomLosslessEndpoint(endpointInput.trim())
-                    showCustomLosslessEndpointDialog = false
-                }) {
-                    Text(stringResource(R.string.save))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCustomLosslessEndpointDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-        )
-    }
-
-    if (showJamendoClientIdDialog) {
-        val currentJamendoId by AppSettings.jamendoClientId.collectAsStateWithLifecycle()
-        var jamendoInput by remember { mutableStateOf(currentJamendoId) }
-        AlertDialog(
-            onDismissRequest = { showJamendoClientIdDialog = false },
-            title = { Text(stringResource(R.string.jamendo_client_id)) },
-            text = {
-                OutlinedTextField(
-                    value = jamendoInput,
-                    onValueChange = { jamendoInput = it },
-                    label = { Text(stringResource(R.string.api_token)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    AppSettings.setJamendoClientId(jamendoInput.trim())
-                    showJamendoClientIdDialog = false
-                }) {
-                    Text(stringResource(R.string.save))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showJamendoClientIdDialog = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             },

@@ -1,5 +1,6 @@
 package com.music.bitchord
 
+import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.isGeneratedHomeShelf
@@ -129,5 +130,68 @@ class HomeShelfPolishTest {
             ),
         )
         assertEquals(listOf("Recents"), out.map { it.title })
+    }
+
+    private fun artistItem(id: String) = ShelfItem(
+        title = "Artist $id",
+        subtitle = "Artist",
+        thumbnailUrl = null,
+        videoId = null,
+        browseId = "UC$id",
+        type = BrowseType.ARTIST,
+    )
+
+    @Test
+    fun similarToArtistShelfNeverRendersOnHome() {
+        // The reported shape: artist in the title, strapline above it.
+        val similar = HomeShelf(
+            title = "Javed Ali",
+            items = listOf(artistItem("javed")),
+            subtitle = "SIMILAR TO SHREYA GHOSHAL",
+        )
+        assertFalse(similar.isRenderableHomeShelf)
+        // Even a full SIMILAR TO row is filtered, not just sparse ones.
+        val full = HomeShelf(
+            title = "Similar to Shreya Ghoshal",
+            items = (1..5).map { artistItem("a$it") },
+        )
+        assertFalse(full.isRenderableHomeShelf)
+        val because = shelf("Javed Ali", count = 3, subtitle = "Because you play Shreya Ghoshal")
+        assertFalse(because.isRenderableHomeShelf)
+
+        val ordered = orderHomeShelvesStrictly(
+            listOf(similar, shelf("Recents", count = 1), full),
+        )
+        assertEquals(listOf("Recents"), ordered.map { it.title })
+
+        val deduped = RecommendationEngine.deduplicateAndFilterHomeShelves(
+            listOf(similar, shelf("Recents", count = 2), full),
+        )
+        assertEquals(listOf("Recents"), deduped.map { it.title })
+    }
+
+    @Test
+    fun sparseRawArtistShelvesAreHiddenButHistoryAndSongShelvesStay() {
+        val oneArtist = HomeShelf("Javed Ali", listOf(artistItem("one")))
+        val twoArtists = HomeShelf(
+            "More artists",
+            listOf(artistItem("x"), artistItem("y")),
+        )
+        val threeArtists = HomeShelf(
+            "Artists to explore",
+            listOf(artistItem("x"), artistItem("y"), artistItem("z")),
+        )
+        assertFalse(oneArtist.isRenderableHomeShelf)
+        assertFalse(twoArtists.isRenderableHomeShelf)
+        assertTrue(threeArtists.isRenderableHomeShelf)
+        // History keeps any size; sparse song feed shelves are untouched.
+        assertTrue(shelf("Recents", count = 1).isRenderableHomeShelf)
+        assertTrue(shelf("Listen again", count = 2).isRenderableHomeShelf)
+        assertTrue(shelf("Charts", count = 2).isRenderableHomeShelf)
+
+        val deduped = RecommendationEngine.deduplicateAndFilterHomeShelves(
+            listOf(oneArtist, shelf("Listen again", count = 2), twoArtists),
+        )
+        assertEquals(listOf("Listen again"), deduped.map { it.title })
     }
 }

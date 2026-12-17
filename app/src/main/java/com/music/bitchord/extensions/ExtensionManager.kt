@@ -324,6 +324,20 @@ object ExtensionManager {
     fun activeDownloadExtensions(): List<InstalledExtension> =
         _installed.value.filter { it.hasDownloadSource && it.downloadEnabled }
 
+    /**
+     * Extensions the listener enabled for streaming (Group 1), whichever
+     * hooks they declare. Playback queries both hooks of these: an
+     * extension whose `audio.source` answer is lossy or empty while its
+     * `download.source` answer is the FLAC the download picker lists is
+     * one enabled source, and playback must not be blind to half of it.
+     * An extension enabled only for downloads is not in this list and
+     * is never queried for playback.
+     */
+    fun streamingEnabledExtensions(): List<InstalledExtension> =
+        _installed.value.filter {
+            it.audioEnabled && (it.hasAudioSource || it.hasDownloadSource)
+        }
+
     private fun getOrStartRuntime(ext: InstalledExtension): ExtensionRuntime? {
         if (!ext.isAnyEnabled) return null
         runtimes[ext.id]?.let { existing ->
@@ -367,6 +381,60 @@ object ExtensionManager {
     }
 
     /**
+     * Queries one extension's `audio.source` hook. Split out from the
+     * bulk query so the unified lossless resolver can race extensions
+     * individually and take a fast answer without waiting on the
+     * slowest enabled extension (or losing every answer to one hang).
+     */
+    suspend fun queryAudioSource(
+        ext: InstalledExtension,
+        track: TrackInfo,
+        timeoutMs: Long,
+        ahead: Boolean = false,
+    ): AudioStream? = withContext(Dispatchers.IO) {
+        if (!ext.hasAudioSource || !ext.audioEnabled) return@withContext null
+        val queryJson = AudioQuery.toJson(track, ahead = ahead)
+        val perExtTimeout = timeoutMs.coerceIn(1_500L, HookBudgets.AUDIO)
+        withTimeoutOrNull(perExtTimeout + 250L) {
+            val rt = getOrStartRuntime(ext) ?: return@withTimeoutOrNull null
+            val out = runCatching {
+                rt.call(Hook.AUDIO_SOURCE, queryJson, perExtTimeout)
+            }.getOrNull() ?: return@withTimeoutOrNull null
+            if (Outcome.parse(Hook.AUDIO_SOURCE, out) != null) return@withTimeoutOrNull null
+            runCatching { AudioStream.parse(out) }.getOrNull()
+                ?.copy(providerId = ext.id)
+        }
+    }
+
+    /**
+     * Queries one extension's `download.source` hook — see
+     * [queryAudioSource] for why this is per-extension. [forStreaming]
+     * queries the download hook of a streaming-enabled extension on
+     * behalf of playback; the default requires the download toggle.
+     */
+    suspend fun queryDownloadSource(
+        ext: InstalledExtension,
+        track: TrackInfo,
+        quality: String = "hi-res",
+        timeoutMs: Long = HookBudgets.DOWNLOAD,
+        forStreaming: Boolean = false,
+    ): List<DownloadFile> = withContext(Dispatchers.IO) {
+        val enabled = if (forStreaming) ext.audioEnabled else ext.downloadEnabled
+        if (!ext.hasDownloadSource || !enabled) return@withContext emptyList()
+        val queryJson = DownloadQuery.toJson(track, quality = quality)
+        val perExtTimeout = timeoutMs.coerceIn(2_000L, HookBudgets.DOWNLOAD)
+        withTimeoutOrNull(perExtTimeout + 250L) {
+            val rt = getOrStartRuntime(ext) ?: return@withTimeoutOrNull null
+            val out = runCatching {
+                rt.call(Hook.DOWNLOAD_SOURCE, queryJson, perExtTimeout)
+            }.getOrNull() ?: return@withTimeoutOrNull null
+            if (Outcome.parse(Hook.DOWNLOAD_SOURCE, out) != null) return@withTimeoutOrNull null
+            runCatching { DownloadFile.parseList(out) }.getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+        }.orEmpty()
+    }
+
+    /**
      * Queries all enabled `audio.source` extensions in parallel within [timeoutMs].
      * Disabled extensions are never called.
      */
@@ -377,20 +445,10 @@ object ExtensionManager {
     ): List<Pair<InstalledExtension, AudioStream>> = withContext(Dispatchers.IO) {
         val enabled = activeAudioExtensions()
         if (enabled.isEmpty()) return@withContext emptyList()
-        val queryJson = AudioQuery.toJson(track, ahead = ahead)
-        val perExtTimeout = timeoutMs.coerceIn(1_500L, HookBudgets.AUDIO)
         withTimeoutOrNull(timeoutMs + 250L) {
             coroutineScope {
                 enabled.map { ext ->
-                    async {
-                        val rt = getOrStartRuntime(ext) ?: return@async null
-                        val out = runCatching {
-                            rt.call(Hook.AUDIO_SOURCE, queryJson, perExtTimeout)
-                        }.getOrNull() ?: return@async null
-                        if (Outcome.parse(Hook.AUDIO_SOURCE, out) != null) return@async null
-                        val stream = runCatching { AudioStream.parse(out) }.getOrNull() ?: return@async null
-                        ext to stream.copy(providerId = ext.id)
-                    }
+                    async { queryAudioSource(ext, track, timeoutMs, ahead)?.let { ext to it } }
                 }.awaitAll().filterNotNull()
             }
         }.orEmpty()
@@ -407,20 +465,12 @@ object ExtensionManager {
     ): List<Pair<InstalledExtension, List<DownloadFile>>> = withContext(Dispatchers.IO) {
         val enabled = activeDownloadExtensions()
         if (enabled.isEmpty()) return@withContext emptyList()
-        val queryJson = DownloadQuery.toJson(track, quality = quality)
-        val perExtTimeout = timeoutMs.coerceIn(2_000L, HookBudgets.DOWNLOAD)
         withTimeoutOrNull(timeoutMs + 250L) {
             coroutineScope {
                 enabled.map { ext ->
                     async {
-                        val rt = getOrStartRuntime(ext) ?: return@async null
-                        val out = runCatching {
-                            rt.call(Hook.DOWNLOAD_SOURCE, queryJson, perExtTimeout)
-                        }.getOrNull() ?: return@async null
-                        if (Outcome.parse(Hook.DOWNLOAD_SOURCE, out) != null) return@async null
-                        val files = runCatching { DownloadFile.parseList(out) }.getOrNull()
-                            ?.takeIf { it.isNotEmpty() } ?: return@async null
-                        ext to files
+                        queryDownloadSource(ext, track, quality, timeoutMs)
+                            .takeIf { it.isNotEmpty() }?.let { ext to it }
                     }
                 }.awaitAll().filterNotNull()
             }

@@ -428,7 +428,21 @@ object SourceRegistry {
      */
     fun activeForPlayback(): List<MusicSource> {
         val ceiling = AppSettings.effectiveAudioQuality
-        return active().filter { ceiling.permits(it.kind) }
+        val losslessAllowed = com.music.bitchord.data.sources.LosslessPolicy.losslessAllowed(
+            ceiling,
+            AppSettings.enableLosslessStreaming.value,
+        )
+        return active().filter { source ->
+            when {
+                losslessAllowed -> true
+                // Capped connection (e.g. mobile data = High): strictly
+                // the lossy sources, no lossless extension/addon/builtin.
+                ceiling != AudioQuality.LOSSLESS -> ceiling.permits(source.kind)
+                // Lossless ceiling but the streaming switch is off:
+                // lossy sources only, lossless kinds are not searched.
+                else -> !source.kind.canServeLossless
+            }
+        }
     }
 
     fun instance(configId: String): MusicSource? = instances[configId]
