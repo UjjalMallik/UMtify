@@ -61,7 +61,7 @@ class ThemeAndDefaultsTest {
         assertTrue("Stats for nerds defaults on", AppSettings.showNerdStats.value)
     }
 
-    // ---- Token separation: Dynamic lifted, AMOLED pure black ----
+    // ---- Token separation: Dynamic graded slate, AMOLED pure black ----
 
     @Test
     fun amoledIsTrueBlackAndDarkIsLiftedSlate() {
@@ -80,10 +80,15 @@ class ThemeAndDefaultsTest {
     }
 
     @Test
-    fun dynamicSchemeIsRichlyTintedSlateAboveBlack() {
-        // Emerald Glass preset seed.
+    fun dynamicSchemeIsGradedSlateAboveBlack() {
+        // Emerald Glass preset seed. Colour-graded: calm slate luminance
+        // band (not the old richly tinted lift, not AMOLED black). Full
+        // saturation/contrast bounds live in DynamicColorGradingTest.
         val scheme = dynamicDarkScheme(Color(0xFF10B981), Color(0xFF10B981))
-        assertTrue("background lifted", scheme.background.luminance() > 0.015f)
+        assertTrue(
+            "background in graded slate band",
+            scheme.background.luminance() in 0.005f..0.020f,
+        )
         assertTrue(scheme.surface.luminance() > scheme.background.luminance())
         assertTrue(
             scheme.surfaceContainerHigh.luminance() > scheme.surface.luminance(),
@@ -99,9 +104,9 @@ class ThemeAndDefaultsTest {
         // White text stays comfortably readable on the lifted background.
         val contrast = 1.05f / (scheme.background.luminance() + 0.05f)
         assertTrue("white-on-background contrast $contrast", contrast > 7f)
-        // Neutral artwork: still lifted slate, no invented hue.
+        // Neutral artwork: still graded slate above black, no invented hue.
         val neutral = dynamicDarkScheme(Color(0xFF4A4550), Color(0xFF8B8196))
-        assertTrue(neutral.background.luminance() > 0.010f)
+        assertTrue(neutral.background.luminance() > 0.004f)
         val spread = maxOf(neutral.background.red, neutral.background.green, neutral.background.blue) -
             minOf(neutral.background.red, neutral.background.green, neutral.background.blue)
         assertTrue("neutral seed stays near-grey, spread=$spread", spread < 0.08f)
@@ -123,7 +128,7 @@ class ThemeAndDefaultsTest {
     @Test
     fun ambientBackdropIsGradientInDynamicAndBlackInAmoled() {
         val scheme = dynamicDarkScheme(Color(0xFF10B981), Color(0xFF10B981))
-        val colors = ambientBackdropColors(scheme, amoled = false)
+        val colors = ambientBackdropColors(scheme, amoled = false, dynamic = true)
         assertTrue(colors.distinct().size > 1)
         assertTrue(colors.all { it != Color.Black })
         assertTrue(

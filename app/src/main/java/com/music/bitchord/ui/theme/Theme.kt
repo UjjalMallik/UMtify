@@ -85,25 +85,51 @@ internal val AmoledDarkColors = darkColorScheme(
 val LocalAmoledBlack = compositionLocalOf { true }
 
 /**
- * Ambient backdrop colours behind Home/Library/Settings: a soft diagonal
- * dynamic gradient (elevated tint -> background -> tertiary-washed
- * background) so Liquid Glass refracts colour/depth instead of black.
- * Dark AMOLED stays true #000000 with no gradient. Static brush, no
- * animation; blur remains static-chrome-only.
+ * Ambient backdrop colours behind Home/Library/Settings.
+ *
+ * Dynamic gets the colour-graded top-down falloff from
+ * [dynamicAmbientColors]: a subtle muted-seed wash (19% blend) behind the
+ * top header/hero, through the scheme background, down to a nearly neutral
+ * slate (7% blend) across the lower shelves — replacing the old diagonal
+ * gradient whose bottom stop lerped 35% toward the bright tertiary and
+ * flooded the whole screen with chroma. Fixed Dark keeps its exact
+ * previous diagonal slate gradient, and Dark AMOLED stays true #000000
+ * with no gradient. Static brush, no animation; blur remains
+ * static-chrome-only.
  */
-internal fun ambientBackdropColors(scheme: ColorScheme, amoled: Boolean): List<Color> =
-    if (amoled) {
-        listOf(Color.Black, Color.Black, Color.Black)
-    } else {
-        listOf(
+internal fun ambientBackdropColors(
+    scheme: ColorScheme,
+    amoled: Boolean,
+    dynamic: Boolean = false,
+): List<Color> =
+    when {
+        amoled -> listOf(Color.Black, Color.Black, Color.Black)
+        dynamic -> dynamicAmbientColors(scheme)
+        else -> listOf(
             scheme.surfaceContainerHighest,
             scheme.background,
             lerp(scheme.background, scheme.tertiary, 0.35f),
         )
     }
 
-internal fun ambientBackdropBrush(scheme: ColorScheme, amoled: Boolean): Brush =
-    Brush.linearGradient(ambientBackdropColors(scheme, amoled))
+internal fun ambientBackdropBrush(
+    scheme: ColorScheme,
+    amoled: Boolean,
+    dynamic: Boolean = false,
+): Brush =
+    if (dynamic && !amoled) {
+        // Top-down falloff: wash at the header, settled by the lower third.
+        val stops = ambientBackdropColors(scheme, amoled, dynamic)
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to stops[0],
+                0.38f to stops[1],
+                1f to stops[2],
+            ),
+        )
+    } else {
+        Brush.linearGradient(ambientBackdropColors(scheme, amoled, dynamic))
+    }
 
 /**
  * Plus Jakarta Sans, a clean geometric sans in the same spirit as the

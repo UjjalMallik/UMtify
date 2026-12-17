@@ -151,6 +151,7 @@ import com.music.bitchord.ui.components.smartShelfSkeletons
 import com.music.bitchord.ui.components.heroCardWidth
 import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.components.liquidGlassCard
+import com.music.bitchord.ui.components.LocalDynamicTheme
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
 
@@ -1760,7 +1761,13 @@ private fun SlimTimeOfDayPill(
                     }
                     .clip(RoundedCornerShape(50))
                     .background(primary.copy(alpha = if (isLight) 0.14f else 0.22f))
-                    .border(0.6.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .border(
+                        0.6.dp,
+                        primary.copy(
+                            alpha = if (LocalDynamicTheme.current) 0.22f else 0.45f,
+                        ),
+                        RoundedCornerShape(50),
+                    )
                     .clickable(enabled = onAutoMixClick != null) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         autoMixTaps++
@@ -1955,6 +1962,7 @@ private fun RankedTrendingShelf(
     isPlaying: Boolean = false,
 ) {
     val primary = MaterialTheme.colorScheme.primary
+    val dynamic = LocalDynamicTheme.current
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     Column(Modifier.padding(bottom = 18.dp)) {
         SectionHeader(shelf.title, shelf.subtitle)
@@ -1999,7 +2007,14 @@ private fun RankedTrendingShelf(
                         Text(
                             text = "#${index + 1}",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                            color = Color.White,
+                            // On the graded Dynamic accent the readable
+                            // pairing is onPrimary (>=4.5:1); white on the
+                            // pale accent was ~1.7:1. Dark unchanged.
+                            color = if (dynamic && index < 3) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                Color.White
+                            },
                         )
                     }
                 }
@@ -2161,7 +2176,13 @@ private fun SpotlightDiscoverShelf(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(primary.copy(alpha = if (isLight) 0.14f else 0.24f))
-                            .border(0.6.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(50))
+                            .border(
+                        0.6.dp,
+                        primary.copy(
+                            alpha = if (LocalDynamicTheme.current) 0.22f else 0.45f,
+                        ),
+                        RoundedCornerShape(50),
+                    )
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Text(
@@ -2785,14 +2806,18 @@ internal fun ShelfCard(
     val secondary = MaterialTheme.colorScheme.secondary
     val cardShape = RoundedCornerShape(18.dp)
     val coverBorder = if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.14f)
+    // Dynamic grading: the selected/mix hero rim drops from a loud
+    // mint/lavender outline to a restrained accent hairline; Dark keeps
+    // its exact previous alphas.
+    val dynamic = LocalDynamicTheme.current
     val mixBorderModifier = if (cardStyle == ShelfCardStyle.MIX_RECAP) {
         Modifier.border(
             width = 1.dp,
             brush = Brush.linearGradient(
                 listOf(
-                    primary.copy(alpha = 0.58f),
+                    primary.copy(alpha = if (dynamic) 0.28f else 0.58f),
                     Color.White.copy(alpha = if (isLight) 0.45f else 0.32f),
-                    secondary.copy(alpha = 0.42f),
+                    secondary.copy(alpha = if (dynamic) 0.18f else 0.42f),
                 ),
             ),
             shape = cardShape,
@@ -2865,7 +2890,11 @@ internal fun ShelfCard(
                             Icon(
                                 imageVector = Icons.Rounded.Favorite,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = if (dynamic) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    Color.White
+                                },
                                 modifier = Modifier.size(14.dp),
                             )
                         }
@@ -3076,7 +3105,11 @@ internal fun ShelfCard(
                                 Text(
                                     text = mixBadge,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White,
+                                    color = if (dynamic) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        Color.White
+                                    },
                                 )
                             }
                         }

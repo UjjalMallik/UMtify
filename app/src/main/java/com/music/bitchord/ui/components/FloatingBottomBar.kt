@@ -293,6 +293,9 @@ fun FloatingBottomBar(
             if (tabWidthPx > 0f && selectedIndex in pillTabs.indices) {
                 val primary = MaterialTheme.colorScheme.primary
                 val tertiary = MaterialTheme.colorScheme.tertiary
+                // Dynamic grading: accent washes in the selection pill drop
+                // to a whisper over neutral glass; Dark keeps its alphas.
+                val dynamic = LocalDynamicTheme.current
                 Box(
                     modifier = Modifier
                         .width(with(density) { tabWidthPx.toDp() })
@@ -306,8 +309,8 @@ fun FloatingBottomBar(
                             elevation = 6.dp,
                             shape = pillShape,
                             clip = false,
-                            ambientColor = primary.copy(alpha = 0.45f),
-                            spotColor = primary.copy(alpha = 0.45f),
+                            ambientColor = primary.copy(alpha = if (dynamic) 0.22f else 0.45f),
+                            spotColor = primary.copy(alpha = if (dynamic) 0.22f else 0.45f),
                         )
                         .clip(pillShape)
                         .background(
@@ -318,8 +321,8 @@ fun FloatingBottomBar(
                                     tertiary.copy(alpha = 0.14f),
                                 ) else listOf(
                                     Color.White.copy(alpha = 0.18f),
-                                    primary.copy(alpha = 0.28f),
-                                    tertiary.copy(alpha = 0.16f),
+                                    primary.copy(alpha = if (dynamic) 0.14f else 0.28f),
+                                    tertiary.copy(alpha = if (dynamic) 0.07f else 0.16f),
                                 ),
                                 start = Offset.Zero,
                                 end = Offset.Infinite,
@@ -330,7 +333,7 @@ fun FloatingBottomBar(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
                                     Color.White.copy(alpha = 0.55f),
-                                    primary.copy(alpha = 0.40f),
+                                    primary.copy(alpha = if (dynamic) 0.16f else 0.40f),
                                 )
                             ),
                             shape = pillShape,

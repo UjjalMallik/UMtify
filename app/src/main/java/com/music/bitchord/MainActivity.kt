@@ -272,6 +272,7 @@ import com.music.bitchord.ui.components.GlassNavBar
 import com.music.bitchord.ui.components.floatingtabbar.rememberFloatingTabBarScrollConnection
 import com.music.bitchord.ui.components.FrostedTopBar
 import com.music.bitchord.ui.components.LocalAppBackdrop
+import com.music.bitchord.ui.components.LocalDynamicTheme
 import com.music.bitchord.ui.components.LocalLiquidGlassEnabled
 import com.music.bitchord.ui.components.LocalLowRamDevice
 import com.music.bitchord.ui.components.backdrop.backdrops.LayerBackdrop
@@ -537,8 +538,9 @@ class MainActivity : AppCompatActivity() {
                 // pages sit on, so it refracts colour rather than black.
                 val scheme = MaterialTheme.colorScheme
                 val amoledActive = LocalAmoledBlack.current
-                val ambientBrush = remember(scheme, amoledActive) {
-                    ambientBackdropBrush(scheme, amoledActive)
+                val dynamicActive = theme == ThemeMode.DYNAMIC
+                val ambientBrush = remember(scheme, amoledActive, dynamicActive) {
+                    ambientBackdropBrush(scheme, amoledActive, dynamicActive)
                 }
                 val paintBackdrop: ContentDrawScope.() -> Unit = remember(ambientBrush) {
                     {
@@ -574,6 +576,7 @@ class MainActivity : AppCompatActivity() {
                 CompositionLocalProvider(
                     LocalOverscrollFactory provides iosOverscrollFactory,
                     LocalLiquidGlassEnabled provides liquidGlassEnabled,
+                    LocalDynamicTheme provides (theme == ThemeMode.DYNAMIC),
                     LocalLowRamDevice provides lowRamDevice,
                     LocalAppBackdrop provides appBackdrop,
                     LocalDensity provides scaledDensity,
@@ -3234,6 +3237,7 @@ private fun BitChordApp(
                 ambientBackdropBrush(
                     MaterialTheme.colorScheme,
                     LocalAmoledBlack.current,
+                    LocalDynamicTheme.current,
                 ),
             ),
     ) {

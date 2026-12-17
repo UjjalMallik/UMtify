@@ -195,7 +195,11 @@ fun GlassNavBar(
         colors = FloatingTabBarDefaults.colors(
             backgroundColor = Color.Transparent,
             accessoryBackgroundColor = Color.Transparent,
-            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+            // Dynamic grading: whisper-strength indicator wash there;
+            // Dark keeps its exact previous alpha.
+            indicatorColor = MaterialTheme.colorScheme.primary.copy(
+                alpha = if (LocalDynamicTheme.current) 0.14f else 0.28f,
+            ),
         ),
         // Flat, because the glass is not. Every surface here already draws its
         // own [Shadow.Default] as part of the backdrop pass, and the library's

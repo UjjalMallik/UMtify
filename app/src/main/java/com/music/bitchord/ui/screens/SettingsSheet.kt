@@ -175,6 +175,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import com.music.bitchord.ui.components.LocalDynamicTheme
 import com.music.bitchord.ui.components.LocalLiquidGlassEnabled
 import com.music.bitchord.ui.components.isGlassSupported
 import com.music.bitchord.ui.components.languageDisplayNameRes
@@ -3434,11 +3435,28 @@ internal fun Modifier.liquidGlassCard(
     // shows through, with a bright specular edge. OFF: soft tinted slate,
     // near-opaque and flat. Cards previously ignored the toggle entirely.
     val glassOn = LocalLiquidGlassEnabled.current
+    // Dynamic colour grading: the accent stop drops from a 22% pastel wash
+    // (the milky green/purple slab) to a 7% whisper over neutral smoked
+    // glass, and the border's accent stop likewise. Fixed Dark/AMOLED keep
+    // their exact previous alphas.
+    val dynamic = LocalDynamicTheme.current
+    val accentStopAlpha = when {
+        dynamic && glassOn -> 0.07f
+        dynamic -> 0.04f
+        glassOn -> 0.22f
+        else -> 0.10f
+    }
+    val accentBorderAlpha = when {
+        dynamic && glassOn -> 0.10f
+        dynamic -> 0.05f
+        glassOn -> 0.32f
+        else -> 0.12f
+    }
 
     val darkSurface = Brush.linearGradient(
         colors = listOf(
             surfaceHigh.copy(alpha = if (glassOn) 0.55f else 0.88f),
-            primary.copy(alpha = if (glassOn) 0.22f else 0.10f),
+            primary.copy(alpha = accentStopAlpha),
             surfaceNormal.copy(alpha = if (glassOn) 0.38f else 0.82f),
         ),
         start = Offset.Zero,
@@ -3457,7 +3475,7 @@ internal fun Modifier.liquidGlassCard(
     val darkBorder = Brush.linearGradient(
         colors = listOf(
             Color.White.copy(alpha = if (glassOn) 0.38f else 0.14f),
-            primary.copy(alpha = if (glassOn) 0.32f else 0.12f),
+            primary.copy(alpha = accentBorderAlpha),
             Color.White.copy(alpha = if (glassOn) 0.10f else 0.06f),
         ),
         start = Offset.Zero,
@@ -3645,8 +3663,20 @@ private fun SettingsCategoryCard(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.20f))
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f), CircleShape),
+                    // Dynamic grading: category icon chip is a whisper of
+                    // accent over neutral glass; Dark keeps its alphas.
+                    .background(
+                        MaterialTheme.colorScheme.primary.copy(
+                            alpha = if (LocalDynamicTheme.current) 0.10f else 0.20f,
+                        ),
+                    )
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.primary.copy(
+                            alpha = if (LocalDynamicTheme.current) 0.18f else 0.40f,
+                        ),
+                        CircleShape,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -4128,12 +4158,19 @@ private fun DynamicThemeVariantSelector(
             modifier = Modifier
                 .clip(pillShape)
                 .background(
-                    if (isCoverSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                    // Graded selected fill: a whisper of accent over the
+                    // neutral card, not a pastel slab. (This selector only
+                    // composes in Dynamic, so Dark is unaffected.)
+                    if (isCoverSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
                     else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                 )
                 .border(
                     width = if (isCoverSelected) 1.5.dp else 1.dp,
-                    color = if (isCoverSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                    color = if (isCoverSelected) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                    },
                     shape = pillShape,
                 )
                 .clickable { onSelectVariant("COVER_ART") }

@@ -77,9 +77,24 @@ internal const val GLASS_ON_ALPHA = 0.30f
 internal const val GLASS_OFF_ALPHA = 0.86f
 internal const val GLASS_FALLBACK_ALPHA = 0.94f
 
-/** Scheme-derived glass tint: elevated surface warmed toward the accent. */
-internal fun glassTintColor(scheme: androidx.compose.material3.ColorScheme): Color =
-    androidx.compose.ui.graphics.lerp(scheme.surfaceContainerHigh, scheme.primary, 0.20f)
+/**
+ * Scheme-derived glass tint: elevated surface warmed toward the accent.
+ * In Dynamic the warm-up is graded down to an 8% muted-accent blend so the
+ * floating chrome stays neutral smoked glass instead of a solid
+ * green/purple pill; fixed Dark keeps its exact previous 20% blend.
+ */
+internal fun glassTintColor(
+    scheme: androidx.compose.material3.ColorScheme,
+    dynamic: Boolean = false,
+): Color =
+    androidx.compose.ui.graphics.lerp(
+        scheme.surfaceContainerHigh,
+        scheme.primary,
+        if (dynamic) GLASS_DYNAMIC_TINT_BLEND else 0.20f,
+    )
+
+/** Muted-accent fraction in the Dynamic floating-chrome glass tint. */
+internal const val GLASS_DYNAMIC_TINT_BLEND = 0.08f
 
 /** Liquid Glass OFF fill: soft tinted translucent slate. */
 internal fun glassOffColor(scheme: androidx.compose.material3.ColorScheme): Color =
@@ -134,6 +149,9 @@ fun glassIndicatorColor(): Color {
     val primary = MaterialTheme.colorScheme.primary
     return if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
         primary.copy(alpha = 0.20f)
+    } else if (LocalDynamicTheme.current) {
+        // Graded: a whisper of accent in Dynamic, not a luminous wash.
+        primary.copy(alpha = 0.16f)
     } else {
         primary.copy(alpha = 0.28f)
     }
@@ -153,7 +171,7 @@ fun Modifier.lightweightLiquidGlass(
     fallbackColor: Color,
 ): Modifier {
     val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
-    val glassTint = glassTintColor(MaterialTheme.colorScheme)
+    val glassTint = glassTintColor(MaterialTheme.colorScheme, LocalDynamicTheme.current)
     val shapeProvider = ShapeProvider { shape }
 
     return clip(shape)
@@ -225,13 +243,20 @@ fun Modifier.liquidGlass(shape: CornerBasedShape): Modifier {
     val blurPx = with(density) { BLUR_RADIUS_DP.dp.toPx() } * GLASS_RESOLUTION_SCALE
     val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP).dp.toPx() } * GLASS_RESOLUTION_SCALE
     val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * GLASS_RESOLUTION_SCALE
-    val surfaceTintColor = glassTintColor(MaterialTheme.colorScheme)
+    val dynamicTheme = LocalDynamicTheme.current
+    val surfaceTintColor = glassTintColor(MaterialTheme.colorScheme, dynamicTheme)
 
     return drawBackdrop(
         backdrop = backdrop,
         shape = { shape },
         effects = {
-            colorControls(saturation = 1f + 0.5f * VIBRANCY)
+            // Dynamic grading: the backdrop is already tinted, so the 1.5x
+            // vibrancy boost that flatters Dark slate would re-saturate the
+            // graded palette straight back into a colour flood. Neutral 1x
+            // in Dynamic; Dark keeps its exact previous boost.
+            colorControls(
+                saturation = if (dynamicTheme) 1f else 1f + 0.5f * VIBRANCY,
+            )
             blur(blurPx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 lens(
