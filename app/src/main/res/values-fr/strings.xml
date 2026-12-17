@@ -1426,9 +1426,8 @@
     <string name="app_icon_custom_crop_title">Crop your logo</string>
     <string name="app_icon_custom_crop_hint">Drag to position, pinch to zoom.</string>
     <string name="app_icon_custom_use">Use logo</string>
-    <string name="app_icon_custom_pin">Pin to Home Screen</string>
     <string name="app_icon_custom_helper">Android can’t use a picked image as the launcher icon itself. Your custom logo is used for UMtify’s in-app branding and Recents; pinning adds a home-screen shortcut with this icon. Pinning again may add another shortcut, depending on your launcher.</string>
-    <string name="app_icon_custom_pin_unsupported">Your launcher doesn’t support pinning shortcuts.</string>
-    <string name="app_icon_custom_pin_requested">Confirm in your launcher to add the shortcut.</string>
     <string name="app_icon_custom_load_failed">That image could not be loaded.</string>
+    <string name="app_icon_custom_crop_zoom">Zoom</string>
+    <string name="app_icon_custom_crop_reset">Réinitialiser</string>
 </resources>

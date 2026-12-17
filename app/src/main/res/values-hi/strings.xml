@@ -1425,9 +1425,8 @@
     <string name="app_icon_custom_crop_title">अपना लोगो क्रॉप करें</string>
     <string name="app_icon_custom_crop_hint">स्थिति तय करने के लिए खींचें, ज़ूम करने के लिए पिंच करें।</string>
     <string name="app_icon_custom_use">लोगो इस्तेमाल करें</string>
-    <string name="app_icon_custom_pin">होम स्क्रीन पर पिन करें</string>
     <string name="app_icon_custom_helper">Android चुनी गई छवि को सीधे लॉन्चर आइकन के रूप में इस्तेमाल नहीं कर सकता। आपका कस्टम लोगो UMtify की इन-ऐप ब्रांडिंग और Recents में इस्तेमाल होगा; पिन करने से इस आइकन के साथ होम स्क्रीन पर एक शॉर्टकट जुड़ जाएगा। फिर से पिन करने पर लॉन्चर के अनुसार एक और शॉर्टकट जुड़ सकता है।</string>
-    <string name="app_icon_custom_pin_unsupported">आपका लॉन्चर शॉर्टकट पिन करना समर्थित नहीं करता।</string>
-    <string name="app_icon_custom_pin_requested">शॉर्टकट जोड़ने के लिए अपने लॉन्चर में पुष्टि करें।</string>
     <string name="app_icon_custom_load_failed">वह छवि लोड नहीं हो सकी।</string>
+    <string name="app_icon_custom_crop_zoom">ज़ूम</string>
+    <string name="app_icon_custom_crop_reset">रीसेट</string>
 </resources>
