@@ -196,6 +196,7 @@ import com.music.bitchord.ui.TAB_EXPLORE
 import com.music.bitchord.ui.TAB_HOME
 import com.music.bitchord.ui.TAB_LIBRARY
 import com.music.bitchord.ui.TAB_SEARCH
+import com.music.bitchord.ui.resolveOfflineToggleTransition
 import com.music.bitchord.ui.resolveTabTap
 import com.music.bitchord.ui.screens.SourceEditorAlert
 import com.music.bitchord.ui.screens.SourcesScreen
@@ -432,7 +433,10 @@ class MainActivity : AppCompatActivity() {
             // so the chosen variant has to be handed over here — and handed over
             // again the moment a pick in Settings changes it.
             val selectedIcon by AppIcon.selected.collectAsStateWithLifecycle()
-            LaunchedEffect(selectedIcon) { AppIcon.refreshTaskDescription(this@MainActivity) }
+            val customLogo by CustomAppLogo.state.collectAsStateWithLifecycle()
+            LaunchedEffect(selectedIcon, customLogo) {
+                AppIcon.refreshTaskDescription(this@MainActivity)
+            }
             val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
             val highPerformance by AppSettings.highPerformanceMode.collectAsStateWithLifecycle()
             val liquidGlassEnabled by AppSettings.liquidGlass.collectAsStateWithLifecycle()
@@ -999,6 +1003,9 @@ private fun BitChordApp(
     val offlineModeEnabled by AppSettings.offlineModeEnabled.collectAsStateWithLifecycle()
     val showOfflineHome = !internetAvailable || offlineModeEnabled
     val offlineHome by viewModel.offlineHome.collectAsStateWithLifecycle()
+    // Hoisted in the view model, so the hub keeps its segment across detail
+    // pages, tab switches, playback, deletions, and refreshes.
+    val offlineSegment by viewModel.offlineSegment.collectAsStateWithLifecycle()
     // Read on the way in rather than once: a download that finished while the
     // listener was on another tab is on this page the moment they come back.
     LaunchedEffect(showOfflineHome, selectedTab) {
@@ -1018,8 +1025,65 @@ private fun BitChordApp(
             com.music.bitchord.ui.components.FailedArtworkCache.clear()
         }
     }
+    // Switching Offline Mode on by hand — in Settings or the profile
+    // selector — lands on Offline Home (Listen Now) from wherever the
+    // listener was, closing detail/Settings/overlays and bringing the Now
+    // Playing sheet down if it was up for a track that needs the network
+    // (the service is stopping or advancing past that track at the same
+    // moment; see PlaybackService.pruneQueueToOffline). Losing the
+    // connection is not this effect: it keys on the manual switch only, so
+    // a dropped network never yanks the listener off their page, and
+    // switching back off keeps the current tab. The previous value starts
+    // at the current one, so a cold start already in Offline Mode is not
+    // treated as a fresh toggle.
+    var previousOfflineModeEnabled by rememberSaveable {
+        mutableStateOf(offlineModeEnabled)
+    }
     LaunchedEffect(offlineModeEnabled) {
-        if (!offlineModeEnabled && !AppSettings.isOffline) {
+        val transition = resolveOfflineToggleTransition(
+            manualToggle = true,
+            enabled = offlineModeEnabled,
+            wasEnabled = previousOfflineModeEnabled,
+            selectedTab = selectedTab,
+            detailOpen = viewModel.detailStack.value.isNotEmpty(),
+            settingsOpen = showSettings || settingsSubScreen != null ||
+                showAccountScrobbling || showSources || showListenTogether ||
+                showWearOs || showEqualizer || showAccountSelector,
+            playerOpen = showNowPlaying,
+            currentTrackOnline = player.song?.let { song ->
+                song.localUri.isNullOrBlank() && song.localPath.isNullOrBlank() &&
+                    !song.videoId.startsWith("local:") &&
+                    !song.videoId.startsWith("file://") &&
+                    !song.videoId.startsWith("content://")
+            },
+        )
+        previousOfflineModeEnabled = offlineModeEnabled
+        if (transition.navigateToOfflineHome) {
+            if (transition.dismissPlayer) dismissPlayer()
+            if (transition.clearDetail) {
+                viewModel.clearDetail()
+                viewModel.closeMoodGenre()
+            }
+            if (transition.closeSettingsAndOverlays) {
+                showSettings = false
+                settingsSubScreen = null
+                showAccountScrobbling = false
+                showSources = false
+                showListenTogether = false
+                showWearOs = false
+                showEqualizer = false
+                showAccountSelector = false
+            }
+            showReplay = false
+            replayStory = null
+            showReplayShare = false
+            showHistory = false
+            libraryShowAll = null
+            songActions = null
+            browseActions = null
+            selectedTab = transition.targetTab
+            if (transition.refreshOfflineHome) viewModel.loadOfflineHome()
+        } else if (!offlineModeEnabled && !AppSettings.isOffline) {
             if (viewModel.home.value !is UiState.Success) {
                 viewModel.loadHome()
             }
@@ -3475,7 +3539,6 @@ private fun BitChordApp(
                                 showSettings = false
                                 webSession = WebSessionMode.SIGN_IN
                             },
-                            onSignOut = { viewModel.signOut() },
                             onAccountScrobbling = {
                                 settingsSubScreen = "account_scrobbling"
                                 showAccountScrobbling = true
@@ -3835,6 +3898,8 @@ private fun BitChordApp(
                                     },
                                     currentSong = player.song,
                                     isPlaying = player.isPlaying,
+                                    segment = offlineSegment,
+                                    onSegmentChange = viewModel::selectOfflineSegment,
                                     onSongMenu = openSongMenu,
                                 )
                             } else {
@@ -3846,14 +3911,9 @@ private fun BitChordApp(
                                     title = stringResource(R.string.listen_now),
                                     wordmark = {
                                         val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-                                        Image(
-                                            painter = painterResource(R.drawable.ic_umtify_wordmark),
-                                            contentDescription = null,
-                                            colorFilter = ColorFilter.tint(
-                                                if (isLight) Color(0xFF121212) else Color.White,
-                                            ),
-                                            contentScale = ContentScale.FillHeight,
-                                            modifier = Modifier.fillMaxSize(),
+                                        com.music.bitchord.ui.components.UmifyBrand(
+                                            height = 36.dp,
+                                            color = if (isLight) Color(0xFF121212) else Color.White,
                                         )
                                     },
                                     signedIn = signedIn,

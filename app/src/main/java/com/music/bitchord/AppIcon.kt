@@ -138,7 +138,24 @@ enum class AppIcon(val alias: String, val iconRes: Int, val labelRes: Int, val p
         fun refreshTaskDescription(activity: Activity) {
             val icon = current(activity)
             val label = activity.getString(R.string.app_name)
+            // A selected custom logo is the one branding surface Recents can
+            // show exactly: the bitmap form takes it on every API level,
+            // where the resource-id forms below can only name an alias.
+            val customBitmap = if (CustomAppLogo.state.value.selected) {
+                CustomAppLogo.bitmap(activity)
+            } else {
+                null
+            }
             val description = when {
+                customBitmap != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                    ActivityManager.TaskDescription.Builder()
+                        .setLabel(label)
+                        .setIcon(
+                            android.graphics.drawable.Icon.createWithBitmap(customBitmap),
+                        )
+                        .build()
+                customBitmap != null ->
+                    ActivityManager.TaskDescription(label, customBitmap)
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
                     ActivityManager.TaskDescription.Builder()
                         .setLabel(label)

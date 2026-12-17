@@ -30,11 +30,23 @@ data class StreamFormat(
      * so callers that care have to say what they want done about it.
      */
     val isLossless: Boolean?
-        get() = codec?.let { it in LOSSLESS_CODECS }
+        get() = normalizedCodec?.let { it in LOSSLESS_CODECS }
 
     /** Dolby Atmos carried in E-AC-3 JOC. This is immersive, but not lossless. */
     val isDolbyAtmos: Boolean
-        get() = codec in DOLBY_ATMOS_CODECS
+        get() = normalizedCodec in DOLBY_ATMOS_CODECS
+
+    /**
+     * The codec as comparisons see it: providers spell it `FLAC`,
+     * `audio/flac` and ` flac ` as readily as `flac`, and a
+     * case-sensitive membership test read every one of those as
+     * lossy — a working FLAC candidate discarded for its spelling.
+     */
+    val normalizedCodec: String?
+        get() = codec?.trim()?.lowercase(Locale.ROOT)
+            ?.substringAfterLast('/')
+            ?.removePrefix("x-")
+            ?.ifBlank { null }
 
     /** "24-bit · 192 kHz", "FLAC", "320 kbps" — whichever parts are known. */
     val summary: String

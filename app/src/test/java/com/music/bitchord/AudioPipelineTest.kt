@@ -291,6 +291,47 @@ class AudioPipelineTest {
         assertEquals("Passthrough", quality)
     }
 
+    // ── Lossless upgrade status line ─────────────────────────────────
+
+    @Test
+    fun `lossless upgrade status transitions and never leaks across tracks`() {
+        NerdStats.setLosslessUpgradeStatus("track-a", "Searching lossless...")
+        assertEquals("Searching lossless...", NerdStats.losslessUpgradeStatus.value)
+        assertEquals(
+            "Searching lossless...",
+            NerdStats.losslessUpgradeStatusFor("track-a"),
+        )
+        // Another track must not inherit this track's status.
+        assertNull(NerdStats.losslessUpgradeStatusFor("track-b"))
+
+        NerdStats.setLosslessUpgradeStatus("track-a", "Upgraded: Qobuz FLAC")
+        assertEquals("Upgraded: Qobuz FLAC", NerdStats.losslessUpgradeStatusFor("track-a"))
+
+        NerdStats.setLosslessUpgradeStatus(
+            "track-a",
+            "Fallback reason: Qobuz probe HTTP 403 (inconclusive; audition decides)",
+        )
+        assertTrue(
+            NerdStats.losslessUpgradeStatusFor("track-a")
+                ?.startsWith("Fallback reason:") == true,
+        )
+
+        // Track transition resets it for the next track.
+        NerdStats.onTrackTransition()
+        assertNull(NerdStats.losslessUpgradeStatus.value)
+        assertNull(NerdStats.losslessUpgradeStatusFor("track-a"))
+
+        // Clearing another track's status leaves the owner's intact.
+        NerdStats.setLosslessUpgradeStatus("track-b", "Searching lossless...")
+        NerdStats.clearLosslessUpgradeStatus("track-a")
+        assertEquals(
+            "Searching lossless...",
+            NerdStats.losslessUpgradeStatusFor("track-b"),
+        )
+        NerdStats.clearLosslessUpgradeStatus("track-b")
+        assertNull(NerdStats.losslessUpgradeStatus.value)
+    }
+
     @Test
     fun `resampler active when input rate differs from output rate`() {
         val inRate = 44100

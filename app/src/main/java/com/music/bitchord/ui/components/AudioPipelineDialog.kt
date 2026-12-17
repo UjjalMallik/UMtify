@@ -113,6 +113,7 @@ fun AudioPipelineDialog(
     isPlaying: Boolean = false,
 ) {
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
+    val losslessUpgradeStatus by NerdStats.losslessUpgradeStatus.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
     val usbDac by com.music.bitchord.playback.audio.usb.UsbDacManager.state.collectAsStateWithLifecycle()
 
@@ -304,6 +305,12 @@ fun AudioPipelineDialog(
                 onStageIconPositioned = onStageIconPositioned,
             ) {
                 PipelineRow(stringResource(R.string.pipeline_source), sourceName)
+                // One-line lossless upgrade status: searching, the
+                // provider/codec that won, or the exact fallback
+                // reason — a track stuck on AAC says why, here.
+                losslessUpgradeStatus?.let { status ->
+                    PipelineRow("Lossless upgrade", status)
+                }
                 PipelineRow(stringResource(R.string.pipeline_format), format)
                 PipelineRow(stringResource(R.string.pipeline_bit_depth), bitDepth)
                 PipelineRow(stringResource(R.string.pipeline_sample_rate), sampleRate)

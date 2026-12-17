@@ -1418,4 +1418,16 @@
     <string name="custom_lossless_endpoint_subtitle">आपका अपना लॉसलेस API सर्वर। खाली होने पर बिल्ट-इन पूल उपयोग होता है</string>
     <string name="jamendo_client_id">Jamendo क्लाइंट आईडी</string>
     <string name="jamendo_client_id_subtitle">वैकल्पिक। खाली होने पर बिल्ट-इन सार्वजनिक आईडी उपयोग होती है</string>
+    <string name="app_icon_custom">कस्टम</string>
+    <string name="app_icon_custom_add">कस्टम लोगो जोड़ें</string>
+    <string name="app_icon_custom_replace">बदलें</string>
+    <string name="app_icon_custom_remove">कस्टम लोगो हटाएँ</string>
+    <string name="app_icon_custom_crop_title">अपना लोगो क्रॉप करें</string>
+    <string name="app_icon_custom_crop_hint">स्थिति तय करने के लिए खींचें, ज़ूम करने के लिए पिंच करें।</string>
+    <string name="app_icon_custom_use">लोगो इस्तेमाल करें</string>
+    <string name="app_icon_custom_pin">होम स्क्रीन पर पिन करें</string>
+    <string name="app_icon_custom_helper">Android चुनी गई छवि को सीधे लॉन्चर आइकन के रूप में इस्तेमाल नहीं कर सकता। आपका कस्टम लोगो UMtify की इन-ऐप ब्रांडिंग और Recents में इस्तेमाल होगा; पिन करने से इस आइकन के साथ होम स्क्रीन पर एक शॉर्टकट जुड़ जाएगा। फिर से पिन करने पर लॉन्चर के अनुसार एक और शॉर्टकट जुड़ सकता है।</string>
+    <string name="app_icon_custom_pin_unsupported">आपका लॉन्चर शॉर्टकट पिन करना समर्थित नहीं करता।</string>
+    <string name="app_icon_custom_pin_requested">शॉर्टकट जोड़ने के लिए अपने लॉन्चर में पुष्टि करें।</string>
+    <string name="app_icon_custom_load_failed">वह छवि लोड नहीं हो सकी।</string>
 </resources>

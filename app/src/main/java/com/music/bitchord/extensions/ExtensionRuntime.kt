@@ -100,7 +100,13 @@ class ExtensionRuntime(
         faulted?.let { throw ExtensionFault("turned off: $it") }
         if (!provides(hook)) return null
         if (hook.drawn && guard.suspended) return null
-        val out = run(timeoutMs) { cx -> dispatch(cx, "hook", hook.key, inputJson) }
+        // A hook call still queued when its own budget expires is
+        // dropped before dispatch, not run late: a cancelled/stale
+        // search (next-track prefetch, a skipped track's audio hook)
+        // used to sit in this single thread's queue for timeout+30s
+        // and then execute anyway, holding the thread the current
+        // track's download hook was waiting for.
+        val out = run(timeoutMs, maxQueueMs = timeoutMs) { cx -> dispatch(cx, "hook", hook.key, inputJson) }
         if (out != null) checkMedia(hook, out)
         return out
     }
@@ -160,7 +166,12 @@ class ExtensionRuntime(
         return if (out == null || out is Undefined) null else Context.toString(out)
     }
 
-    private fun <T> run(timeoutMs: Long, quietWhileQueued: Boolean = false, block: (Context) -> T): T {
+    private fun <T> run(
+        timeoutMs: Long,
+        quietWhileQueued: Boolean = false,
+        maxQueueMs: Long = timeoutMs + QUEUE_MS,
+        block: (Context) -> T,
+    ): T {
         val pause = Pause()
         val began = AtomicLong(0)
         val task = thread.submit<T> {
@@ -194,7 +205,7 @@ class ExtensionRuntime(
                     if (began.get() == 0L) throw ExtensionException("dropped: the extension was busy")
                     break
                 }
-                if (waited > TimeUnit.MILLISECONDS.toNanos(timeoutMs + QUEUE_MS)) {
+                if (waited > TimeUnit.MILLISECONDS.toNanos(maxQueueMs)) {
                     task.cancel(false)
                     if (began.get() == 0L) throw ExtensionBusy("busy with earlier calls: not run")
                     break

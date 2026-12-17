@@ -89,6 +89,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         // A removed icon alias leaves every known alias disabled; repair that
         // before anything reads the current icon, so the launcher entry survives.
         AppIcon.ensureValid(this)
+        CustomAppLogo.init(this)
         PlayerPlatform.install(AndroidPlayerHost(this))
         com.music.bitchord.ui.AppUi.install(com.music.bitchord.ui.AndroidAppUiHost)
         // The shared data layer (lyrics, the YouTube Music client) logs to

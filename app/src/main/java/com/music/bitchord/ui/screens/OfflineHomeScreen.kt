@@ -49,10 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,6 +79,7 @@ import com.music.bitchord.data.model.playingRowMatcher
 import com.music.bitchord.ui.OfflineFolder
 import com.music.bitchord.ui.OfflineHome
 import com.music.bitchord.ui.OfflineHomeDerivation
+import com.music.bitchord.ui.OfflineSegment
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.LocalArtworkImage
@@ -93,11 +91,6 @@ import com.music.bitchord.ui.components.liquidGlassCard
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
 
-/** ic_umtify_wordmark's viewport, 800 x 275 — the same wordmark the online feed leads with. */
-private const val WORDMARK_ASPECT = 800f / 275f
-
-/** The hub's four ways into the device, one segmented control, no repeats. */
-private enum class OfflineSegment { ALL_SONGS, ALBUMS, DOWNLOADS, LOCAL_FOLDERS }
 
 /**
  * Home when there is nothing to stream: one offline hub.
@@ -130,6 +123,13 @@ fun OfflineHomeScreen(
     onShuffleAll: (songs: List<Song>, source: String) -> Unit,
     currentSong: Song?,
     isPlaying: Boolean,
+    /**
+     * The selected segment, hoisted to the view model so playing, deleting,
+     * refreshing, or returning from a detail page never resets it to
+     * All Songs — see [com.music.bitchord.ui.OfflineSegmentState].
+     */
+    segment: OfflineSegment,
+    onSegmentChange: (OfflineSegment) -> Unit,
     /** Row ⋮ / long-press menu. Null hides the affordance until wired. */
     onSongMenu: ((Song) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -142,10 +142,6 @@ fun OfflineHomeScreen(
     val albumsLabel = stringResource(R.string.albums)
     val foldersLabel = stringResource(R.string.offline_local_folders)
     val nothingLabel = stringResource(R.string.offline_nothing_yet)
-
-    var segmentName by rememberSaveable { mutableStateOf(OfflineSegment.ALL_SONGS.name) }
-    val segment = OfflineSegment.entries.firstOrNull { it.name == segmentName }
-        ?: OfflineSegment.ALL_SONGS
 
     val offlineHomeBg = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)
     LazyColumn(
@@ -188,7 +184,7 @@ fun OfflineHomeScreen(
                         count = snapshot.downloads.size,
                         icon = Icons.Rounded.Download,
                         songs = snapshot.downloads,
-                        onClick = { segmentName = OfflineSegment.DOWNLOADS.name },
+                        onClick = { onSegmentChange(OfflineSegment.DOWNLOADS) },
                     )
                 }
                 item(key = "quick-local") {
@@ -197,7 +193,7 @@ fun OfflineHomeScreen(
                         count = snapshot.local.size,
                         icon = Icons.Rounded.Folder,
                         songs = snapshot.local,
-                        onClick = { segmentName = OfflineSegment.LOCAL_FOLDERS.name },
+                        onClick = { onSegmentChange(OfflineSegment.LOCAL_FOLDERS) },
                     )
                 }
                 item(key = "quick-cached") {
@@ -221,7 +217,7 @@ fun OfflineHomeScreen(
                     OfflineSegment.DOWNLOADS to downloadsLabel,
                     OfflineSegment.LOCAL_FOLDERS to foldersLabel,
                 ),
-                onSelect = { segmentName = it.name },
+                onSelect = onSegmentChange,
                 modifier = Modifier
                     .padding(horizontal = PAGE_GUTTER)
                     .padding(bottom = 12.dp),
@@ -854,15 +850,10 @@ private fun OfflineTitle(title: String) {
         // behind the bottom navigation's Search button, which opens the
         // search input directly.
         val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-        Image(
-            painter = painterResource(R.drawable.ic_umtify_wordmark),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(if (isLight) Color(0xFF121212) else Color.White),
-            contentScale = ContentScale.FillHeight,
-            modifier = Modifier
-                .padding(bottom = 14.dp)
-                .height(36.dp)
-                .aspectRatio(WORDMARK_ASPECT),
+        com.music.bitchord.ui.components.UmifyBrand(
+            height = 36.dp,
+            color = if (isLight) Color(0xFF121212) else Color.White,
+            modifier = Modifier.padding(bottom = 14.dp),
         )
         Text(text = title, style = style, color = MaterialTheme.colorScheme.onBackground)
     }

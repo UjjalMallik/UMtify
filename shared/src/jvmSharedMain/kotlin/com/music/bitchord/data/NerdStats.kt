@@ -285,6 +285,43 @@ object NerdStats {
         racingLossless.update { it - videoId }
     }
 
+    /**
+     * One-line lossless upgrade status for the Audio Pipeline dialog:
+     * "Searching lossless...", "Upgraded: Qobuz FLAC", or
+     * "Fallback reason: <exact probe/audition/gate/timeout reason>".
+     *
+     * Failures on this path used to be silent — a track stayed on
+     * JioSaavn AAC with nothing anywhere saying why. Keyed to the
+     * track that produced it ([losslessUpgradeStatusFor]) so a status
+     * can never leak onto the next track: writing for a new track
+     * replaces it, and a track transition clears it.
+     */
+    val losslessUpgradeStatus = MutableStateFlow<String?>(null)
+
+    @Volatile
+    private var losslessUpgradeStatusOwner: String? = null
+
+    fun setLosslessUpgradeStatus(mediaId: String, status: String) {
+        losslessUpgradeStatusOwner = mediaId
+        losslessUpgradeStatus.value = status
+    }
+
+    /** The status, but only while it still describes [mediaId]. */
+    fun losslessUpgradeStatusFor(mediaId: String?): String? =
+        if (mediaId != null && mediaId == losslessUpgradeStatusOwner) {
+            losslessUpgradeStatus.value
+        } else {
+            null
+        }
+
+    /** Clears the status if it belongs to [mediaId] (or unconditionally). */
+    fun clearLosslessUpgradeStatus(mediaId: String? = null) {
+        if (mediaId == null || mediaId == losslessUpgradeStatusOwner) {
+            losslessUpgradeStatusOwner = null
+            losslessUpgradeStatus.value = null
+        }
+    }
+
     /** How long [videoId] has been showing "Upgrading quality", or null if it isn't. */
     fun losslessRaceAgeMs(videoId: String): Long? =
         racingSince[videoId]?.let { System.currentTimeMillis() - it }
@@ -412,6 +449,9 @@ object NerdStats {
 
     fun onTrackTransition() {
         current.value = null
+        // The next track has not been searched yet; the previous
+        // track's upgrade verdict must not describe it.
+        clearLosslessUpgradeStatus()
     }
 
     /**
@@ -447,6 +487,7 @@ object NerdStats {
      */
     fun forgetLastSession() {
         current.value = null
+        clearLosslessUpgradeStatus()
         racingLossless.value = emptySet()
         racingSince.clear()
         picked.clear()

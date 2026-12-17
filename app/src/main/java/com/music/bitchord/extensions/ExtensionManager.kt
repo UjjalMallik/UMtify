@@ -394,7 +394,10 @@ object ExtensionManager {
     ): AudioStream? = withContext(Dispatchers.IO) {
         if (!ext.hasAudioSource || !ext.audioEnabled) return@withContext null
         val queryJson = AudioQuery.toJson(track, ahead = ahead)
-        val perExtTimeout = timeoutMs.coerceIn(1_500L, HookBudgets.AUDIO)
+        // Floor low enough to honour a caller's sub-budget (the
+        // audio hook's cap beside the download hook) instead of
+        // silently inflating it past the search deadline.
+        val perExtTimeout = timeoutMs.coerceIn(500L, HookBudgets.AUDIO)
         withTimeoutOrNull(perExtTimeout + 250L) {
             val rt = getOrStartRuntime(ext) ?: return@withTimeoutOrNull null
             val out = runCatching {
@@ -422,7 +425,7 @@ object ExtensionManager {
         val enabled = if (forStreaming) ext.audioEnabled else ext.downloadEnabled
         if (!ext.hasDownloadSource || !enabled) return@withContext emptyList()
         val queryJson = DownloadQuery.toJson(track, quality = quality)
-        val perExtTimeout = timeoutMs.coerceIn(2_000L, HookBudgets.DOWNLOAD)
+        val perExtTimeout = timeoutMs.coerceIn(500L, HookBudgets.DOWNLOAD)
         withTimeoutOrNull(perExtTimeout + 250L) {
             val rt = getOrStartRuntime(ext) ?: return@withTimeoutOrNull null
             val out = runCatching {

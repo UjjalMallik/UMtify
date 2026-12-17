@@ -4,6 +4,7 @@ import android.net.Uri
 import android.util.Log
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.NerdStats
+import com.music.bitchord.data.sources.LosslessPolicy
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
@@ -103,6 +104,84 @@ object QualityUpgrade {
      */
     private val followUps = ConcurrentHashMap<String, Pending>()
     private val forced = ConcurrentHashMap<String, SourceStream>()
+
+    /**
+     * How many searches this playback of a track has already spent,
+     * and when the next may run. The second look used to be
+     * one-shot: an in-flight lookup that returned nothing (or a
+     * candidate the audition rejected) marked the track answered
+     * for the rest of the song, even though the identical FLAC was
+     * sitting in the download sheet seconds later — providers warm
+     * up, signed URLs rotate, a queued extension hook frees. A
+     * failed search now re-offers itself on later progress samples
+     * with backoff, up to [MAX_SEARCH_ATTEMPTS]; only a genuine
+     * multi-candidate failure with attempts exhausted settles the
+     * question. Manual "Upgrade quality" resets the count.
+     */
+    private val searchAttempts = ConcurrentHashMap<String, Int>()
+    private val retryAtMs = ConcurrentHashMap<String, Long>()
+
+    /** The pending snapshot a found candidate is being auditioned against. */
+    private val awaitingAudition = ConcurrentHashMap<String, Pending>()
+
+    const val MAX_SEARCH_ATTEMPTS = 3
+
+    /** Backoff before search attempt [attempt] (1-based retry number). */
+    internal fun retryBackoffMs(attempt: Int): Long = when (attempt) {
+        1 -> 6_000L
+        else -> 15_000L
+    }
+
+    /** Whether a scheduled retry for [mediaId] is due (or none is scheduled). */
+    fun retryDue(mediaId: String, nowMs: Long = System.currentTimeMillis()): Boolean =
+        (retryAtMs[mediaId] ?: 0L) <= nowMs
+
+    internal fun searchAttemptsFor(mediaId: String): Int = searchAttempts[mediaId] ?: 0
+
+    /** Test seam: makes a scheduled retry due immediately. */
+    internal fun makeRetryDueForTest(mediaId: String) {
+        retryAtMs[mediaId] = 0L
+    }
+
+    private fun clearRetryState(mediaId: String) {
+        searchAttempts.remove(mediaId)
+        retryAtMs.remove(mediaId)
+        awaitingAudition.remove(mediaId)
+    }
+
+    /**
+     * Schedules the next search for [mediaId] if attempts remain,
+     * keeping [waiting] pending so the progress sampler re-offers
+     * it when the backoff elapses. Returns true when a retry was
+     * scheduled; false means the question is settled ([asked]).
+     */
+    private fun scheduleRetryOrSettle(
+        mediaId: String,
+        waiting: Pending?,
+        reason: String,
+    ): Boolean {
+        val attempts = searchAttempts[mediaId] ?: 0
+        if (waiting != null && attempts < MAX_SEARCH_ATTEMPTS) {
+            pending[mediaId] = waiting.copy(inFlight = null)
+            retryAtMs[mediaId] = System.currentTimeMillis() + retryBackoffMs(attempts)
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId,
+                "Fallback reason: $reason (retrying lossless…)",
+            )
+            TrackLog.d(
+                TAG,
+                "upgrade search for '${waiting.target.title}' found nothing usable " +
+                    "($reason); retry ${attempts + 1}/$MAX_SEARCH_ATTEMPTS after backoff",
+                about = mediaId,
+            )
+            return true
+        }
+        pending.remove(mediaId)
+        asked += mediaId
+        retryAtMs.remove(mediaId)
+        NerdStats.setLosslessUpgradeStatus(mediaId, "Fallback reason: $reason")
+        return false
+    }
 
     internal fun needsLosslessFollowUp(format: StreamFormat): Boolean =
         SourceResolver.losslessAllowedNow() &&
@@ -219,6 +298,9 @@ object QualityUpgrade {
         }
         pending[mediaId] = Pending(target, inFlight, playing, servedBy)
         NerdStats.onLosslessRaceStart(mediaId)
+        if (SourceResolver.losslessAllowedNow()) {
+            NerdStats.setLosslessUpgradeStatus(mediaId, "Searching lossless...")
+        }
         TrackLog.d(
             TAG,
             if (inFlight != null) {
@@ -254,6 +336,10 @@ object QualityUpgrade {
      */
     fun refuseUpgrades(mediaId: String) {
         refused += mediaId
+        NerdStats.setLosslessUpgradeStatus(
+            mediaId,
+            "Fallback reason: upgraded stream broke playback; no more swaps this session",
+        )
         TrackLog.d(TAG, "$mediaId broke on its upgrade; no more swaps for it", about = mediaId)
     }
 
@@ -290,6 +376,9 @@ object QualityUpgrade {
         // overruled — see [askByHand].
         if (mediaId !in handAsked && uri.getQueryParameter(MARKER) != null) return false
         if (mediaId in asked || mediaId in refused || pending.containsKey(mediaId)) return false
+        // A failed search re-offers itself only after its backoff;
+        // without this the sampler would re-run it every sample.
+        if (!retryDue(mediaId)) return false
         // Same widening as [settledForLess]: a track playing off the cache is
         // worth a second look whenever anything outranks YouTube, not only
         // when lossless was asked for.
@@ -381,6 +470,9 @@ object QualityUpgrade {
         }
         pending[mediaId] = Pending(target, inFlight = null, playing = playing)
         NerdStats.onLosslessRaceStart(mediaId)
+        if (SourceResolver.losslessAllowedNow()) {
+            NerdStats.setLosslessUpgradeStatus(mediaId, "Searching lossless...")
+        }
         TrackLog.d(
             TAG,
             "'${target.title}' is playing ${playing?.summary ?: "an unmeasured stream"} from cache " +
@@ -428,15 +520,43 @@ object QualityUpgrade {
         }
     }
 
-    suspend fun lookAgain(mediaId: String, playingDurationSec: Int?): SourceStream? {
-        val waiting = pending[mediaId] ?: return null
-        var found: SourceStream? = null
-        /**
-         * Whether the search got as far as an answer, as opposed to being
-         * cancelled on its way to one. The difference is the whole of what
-         * [asked] is allowed to mean.
-         */
+    suspend fun lookAgain(mediaId: String, playingDurationSec: Int?): SourceStream? =
+        lookAgainCandidates(mediaId, playingDurationSec).firstOrNull()
+
+    /**
+     * Test seam: replaces the resolver search so the retry logic can
+     * be exercised without standing up sources or extensions.
+     */
+    internal var candidateSearchForTest:
+        (suspend (TrackMatcher.Target, StreamFormat?, String?) -> List<SourceStream>)? = null
+
+    /**
+     * [lookAgain]'s ranked candidates, best first, for audition
+     * fall-through: if the first candidate fails its audition the
+     * caller tries the next instead of abandoning the upgrade.
+     *
+     * An in-flight lookup that returns nothing — or a stream that
+     * fails [SourceResolver.worthSwapping]/same-recording — no
+     * longer settles the question. It falls through to a fresh,
+     * warm search in the same pass (providers have answered once by
+     * then; the download sheet finds FLAC in exactly this state),
+     * and a search that still finds nothing schedules a backed-off
+     * retry rather than marking the track answered. Only attempts
+     * exhausted settles it. Cancellation (skip) learns nothing and
+     * leaves the track pending, as before.
+     */
+    suspend fun lookAgainCandidates(
+        mediaId: String,
+        playingDurationSec: Int?,
+    ): List<SourceStream> {
+        val waiting = pending[mediaId] ?: return emptyList()
+        if (!retryDue(mediaId)) return emptyList()
+        val attempt = (searchAttempts[mediaId] ?: 0) + 1
+        searchAttempts[mediaId] = attempt
+        retryAtMs.remove(mediaId)
+        var found: List<SourceStream> = emptyList()
         var answered = false
+        var diagnostic: String? = null
         val expectedSec = waiting.target.durationSec
         val effectiveDurationSec = effectiveTargetDuration(expectedSec, playingDurationSec)
         if (expectedSec != null && playingDurationSec != null &&
@@ -448,109 +568,182 @@ object QualityUpgrade {
                 about = mediaId,
             )
         }
+        val target = waiting.target.copy(durationSec = effectiveDurationSec)
+        if (SourceResolver.losslessAllowedNow()) {
+            NerdStats.setLosslessUpgradeStatus(mediaId, "Searching lossless...")
+            NerdStats.onLosslessRaceStart(mediaId)
+        } else if (waiting.playing?.isLossless != true) {
+            // Lossy improvement may still run; lossless may not.
+            diagnostic =
+                "lossless gate: active network is not Lossless (or Lossless streaming is off)"
+        }
         val stageTimeoutMs = SourceResolver.losslessUpgradeBudgetMs()
         return try {
-            withTimeoutOrNull(stageTimeoutMs) {
-                // The lookup that was still running when the fallback won the race
-                // gets first refusal: what it returns is the stream that would
-                // have played with no seam at all had it been a few seconds
-                // quicker.
-                //
-                // It is not taken on trust, though, and the reason is the whole
-                // difference between where it was going to be used and where it is
-                // used now. The live path's match is made against a runtime
-                // *claimed* by whoever queued the track, and where nothing in the
-                // results agrees with that runtime, [SourceResolver.preferred]
-                // lets the title and artist decide alone — correctly, for picking
-                // what to play from the start. Cutting into a track already
-                // playing is a stricter question, and it gets the stricter test
-                // that [SourceResolver.upgradeFor] applies to its own candidates,
-                // against the length the decoder is reporting. Measured here, the
-                // difference was a 189-second cut swapped into a 163-second song,
-                // which played for five seconds of silence and was then put back.
+            val result = withTimeoutOrNull(stageTimeoutMs) {
+                // The lookup still running when the fallback won the
+                // race gets first refusal — checked against the
+                // stricter same-recording bar, as before.
                 waiting.inFlight?.let { lookup ->
-                    val late = runCatching { lookup.await() }.getOrNull()
+                    // Not runCatching: it would swallow the search
+                    // deadline's cancellation and run the fresh
+                    // search past the budget it just exhausted.
+                    val late = try {
+                        lookup.await()
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
                     if (late != null &&
                         SourceResolver.worthSwapping(late.format, waiting.playing) &&
                         SourceResolver.sameRecordingAs(late.durationSec, effectiveDurationSec)
                     ) {
-                        found = late
-                        if (needsLosslessFollowUp(late.format)) {
-                            followUps[mediaId] = waiting.copy(
-                                target = waiting.target.copy(durationSec = effectiveDurationSec),
-                                inFlight = null,
-                                playing = late.format,
-                                servedBy = late.sourceConfigId,
-                            )
-                        }
-                        answered = true
-                        return@withTimeoutOrNull late
+                        return@withTimeoutOrNull listOf(late)
                     }
+                    if (late != null) {
+                        diagnostic =
+                            "in-flight candidate rejected (not worth swapping / different recording)"
+                    }
+                    // Null or rejected is not an answer any more:
+                    // fall through to the fresh search below instead
+                    // of settling the track on AAC for its whole length.
+                    TrackLog.d(
+                        TAG,
+                        "in-flight lookup for '${waiting.target.title}' gave nothing usable; " +
+                            "searching afresh",
+                        about = mediaId,
+                    )
                 }
-                // An in-flight lookup that finished with nothing was the
-                // unified resolver itself: every enabled source was
-                // already asked inside the full budget, so asking again
-                // from scratch only repeats the same search past the
-                // upgrade window. Only a track with no in-flight lookup
-                // (adopted from cache, manual retry) searches here.
-                if (waiting.inFlight != null) {
-                    answered = true
-                    return@withTimeoutOrNull null
-                }
-                SourceResolver.upgradeFor(
-                    waiting.target.copy(durationSec = effectiveDurationSec),
+                val searched = candidateSearchForTest?.invoke(
+                    target, waiting.playing, waiting.servedBy,
+                ) ?: SourceResolver.upgradeCandidates(
+                    target,
                     playing = waiting.playing,
                     servedBy = waiting.servedBy,
-                ).also {
-                    found = it
-                    if (it != null && needsLosslessFollowUp(it.format)) {
+                    trackIdHint = mediaId,
+                    onDiagnostic = { reason -> diagnostic = reason },
+                )
+                searched.filter {
+                    SourceResolver.worthSwapping(it.format, waiting.playing) &&
+                        SourceResolver.sameRecordingAs(it.durationSec, effectiveDurationSec)
+                }
+            }
+            if (result == null) {
+                // Search budget elapsed with no answer: a verdict
+                // about this attempt, not about the track. Retry
+                // with backoff (fresh search, in-flight dropped)
+                // until attempts are exhausted.
+                waiting.inFlight?.cancel()
+                answered = true
+                val reason = diagnostic
+                    ?: "lossless search timed out after ${stageTimeoutMs}ms"
+                scheduleRetryOrSettle(mediaId, waiting, reason)
+                emptyList()
+            } else {
+                answered = true
+                found = result
+                if (found.isEmpty()) {
+                    scheduleRetryOrSettle(
+                        mediaId,
+                        waiting,
+                        diagnostic ?: "no lossless candidate from any enabled source",
+                    )
+                } else {
+                    val best = found.first()
+                    if (needsLosslessFollowUp(best.format)) {
                         followUps[mediaId] = waiting.copy(
-                            target = waiting.target.copy(durationSec = effectiveDurationSec),
+                            target = target,
                             inFlight = null,
-                            playing = it.format,
-                            servedBy = it.sourceConfigId,
+                            playing = best.format,
+                            servedBy = best.sourceConfigId,
                         )
                     }
-                    answered = true
+                    // Not settled until a swap lands: if every
+                    // audition fails, [auditionFailed] re-offers the
+                    // search from this snapshot.
+                    awaitingAudition[mediaId] = waiting.copy(target = target, inFlight = null)
+                    pending.remove(mediaId)
+                    NerdStats.setLosslessUpgradeStatus(
+                        mediaId,
+                        "Searching lossless... found ${best.sourceName ?: "source"} " +
+                            best.format.summary,
+                    )
                 }
-            }.also { timedResult ->
-                if (timedResult == null && !answered) {
-                    waiting.inFlight?.cancel()
-                    answered = true
-                }
+                found
             }
         } finally {
-            if (answered) {
-                // The question has now been asked, whatever the answer. Leaving
-                // it pending would re-run the whole search on every pause and
-                // resume, and leaving it out of [asked] would let
-                // [adoptUnresolved] offer the same track again at the next
-                // progress sample.
-                pending.remove(mediaId)
-                asked += mediaId
+            if (!answered) {
+                // Cancelled — the queue moved on. Nothing was
+                // learned; leave the track pending (minus the spent
+                // attempt, so a return visit is not charged for a
+                // search that never ran) and do not mark it answered.
+                searchAttempts[mediaId] = (attempt - 1).coerceAtLeast(0)
+                if (searchAttempts[mediaId] == 0) searchAttempts.remove(mediaId)
             }
-            // Otherwise the search was cancelled — the queue moved on while it
-            // was still running — and *nothing was learned*. The track is left
-            // exactly as it was found: still pending, still worth asking about
-            // if the listener comes back to it.
-            //
-            // It was not, and that was the single biggest hole in this feature.
-            // Two seconds on another track was enough to record a search that
-            // never finished as a settled "nothing better exists", and the
-            // track then played on at its original bitrate for the rest of the
-            // session with no badge, no search and no way back:
-            //
-            // ```
-            //   21:36:44  'double take' … looking for a better copy
-            //   21:36:46  TIMING track selected: e-9zmBhCfmk
-            //   21:36:48  TIMING track selected: IYOfGK5Zos4   ← and nothing
-            // ```
-            //
-            // Only a *no* ends the race here. A yes leaves the badge up for
-            // the caller to close out when the swap it describes has actually
-            // happened — see this function's own documentation.
-            if (found == null) NerdStats.onLosslessRaceEnd(mediaId)
+            if (found.isEmpty()) NerdStats.onLosslessRaceEnd(mediaId)
         }
+    }
+
+    /** Outcome of auditioning one candidate — see [tryUpgradeCandidates]. */
+    enum class CandidateOutcome { SWAPPED, AUDITION_FAILED, STOPPED }
+
+    /**
+     * Auditions [candidates] in ranked order until one swaps in.
+     * An audition failure tries the next candidate (top
+     * [LosslessPolicy.MAX_AUDITION_CANDIDATES]); [CandidateOutcome.STOPPED]
+     * (queue moved on, gate closed, crossfade) stops at once so a
+     * stale search can never hijack the new track.
+     *
+     * @return the stream that swapped in, or null with the last
+     *   audition failure reason in [lastFailureReason].
+     */
+    suspend fun tryUpgradeCandidates(
+        candidates: List<SourceStream>,
+        lastFailureReason: (String) -> Unit = {},
+        attemptSwap: suspend (SourceStream) -> Pair<CandidateOutcome, String?>,
+    ): SourceStream? {
+        for (candidate in LosslessPolicy.auditionOrder(candidates)) {
+            val (outcome, reason) = attemptSwap(candidate)
+            when (outcome) {
+                CandidateOutcome.SWAPPED -> return candidate
+                CandidateOutcome.STOPPED -> return null
+                CandidateOutcome.AUDITION_FAILED ->
+                    lastFailureReason(reason ?: "audition failed")
+            }
+        }
+        return null
+    }
+
+    /**
+     * Every auditioned candidate failed. The search that found them
+     * is not the last word — providers rotate signed URLs and a
+     * fresh search routinely returns a working copy — so this
+     * schedules the same backed-off retry a fruitless search gets,
+     * and only settles the track when attempts are exhausted.
+     */
+    fun auditionFailed(mediaId: String, reason: String) {
+        val waiting = awaitingAudition.remove(mediaId)
+        forced.remove(mediaId)
+        shelved.remove(mediaId)
+        scheduleRetryOrSettle(mediaId, waiting, "audition: $reason")
+        NerdStats.onLosslessRaceEnd(mediaId)
+    }
+
+    /** A swap landed: status names the provider and codec that won. */
+    fun onSwapSuccess(mediaId: String, stream: SourceStream) {
+        awaitingAudition.remove(mediaId)
+        retryAtMs.remove(mediaId)
+        if (!needsLosslessFollowUp(stream.format)) {
+            searchAttempts.remove(mediaId)
+        }
+        val provider = stream.sourceName?.takeIf { it.isNotBlank() } ?: "Source"
+        val codec = (stream.format.normalizedCodec ?: "audio").uppercase()
+        NerdStats.setLosslessUpgradeStatus(mediaId, "Upgraded: $provider $codec")
+    }
+
+    /** Drops the parked forced stream without touching retry state. */
+    fun dropForced(mediaId: String) {
+        forced.remove(mediaId)
     }
 
     /**
@@ -566,14 +759,22 @@ object QualityUpgrade {
      * still reopen through [askByHand].
      */
     fun giveUpAfterTimeout(mediaId: String) {
-        val waiting = pending.remove(mediaId) ?: return
+        val waiting = pending[mediaId] ?: awaitingAudition[mediaId] ?: return
         waiting.inFlight?.cancel()
         followUps.remove(mediaId)?.inFlight?.cancel()
-        asked += mediaId
+        // A timeout settles this attempt, not the track: retry
+        // with backoff while attempts remain (the sampler re-offers
+        // it), settle only when they are exhausted.
+        scheduleRetryOrSettle(
+            mediaId,
+            waiting,
+            "lossless search timed out after ${SourceResolver.losslessUpgradeBudgetMs()}ms",
+        )
         NerdStats.onLosslessRaceEnd(mediaId)
         TrackLog.d(
             TAG,
-            "gave up looking for a better copy of '${waiting.target.title}' at the stream search timeout",
+            "upgrade search for '${waiting.target.title}' timed out; " +
+                "attempt ${searchAttempts[mediaId] ?: 0}/$MAX_SEARCH_ATTEMPTS",
             about = mediaId,
         )
     }
@@ -619,6 +820,9 @@ object QualityUpgrade {
     fun onPlaybackStarted(mediaId: String, rendition: String?) {
         if (rendition != null) return
         asked -= mediaId
+        // A fresh play gets a fresh search budget and no stale status.
+        clearRetryState(mediaId)
+        NerdStats.clearLosslessUpgradeStatus(mediaId)
     }
 
     /**
@@ -678,6 +882,7 @@ object QualityUpgrade {
     fun cancelPending(mediaId: String) {
         pending.remove(mediaId)?.inFlight?.cancel()
         followUps.remove(mediaId)?.inFlight?.cancel()
+        clearRetryState(mediaId)
         NerdStats.onLosslessRaceEnd(mediaId)
     }
 
@@ -691,12 +896,16 @@ object QualityUpgrade {
     /** Test seam: registers a pending search with a live deferred. */
     internal fun registerPendingForTest(
         mediaId: String,
-        inFlight: Deferred<SourceStream?>,
+        inFlight: Deferred<SourceStream?>?,
+        playing: StreamFormat? = null,
     ) {
         pending[mediaId] = Pending(
-            target = TrackMatcher.Target(title = "Test", artist = "Artist"),
+            target = TrackMatcher.Target(title = "Test", artist = "Artist", durationSec = 200),
             inFlight = inFlight,
+            playing = playing,
         )
+        clearRetryState(mediaId)
+        asked -= mediaId
     }
 
     /** Abandons the second look for [mediaId] — the queue has moved on. */
@@ -711,6 +920,7 @@ object QualityUpgrade {
         // and an exemption that outlived its moment would let the next visit to
         // the track re-run a search that has already been answered.
         handAsked -= mediaId
+        clearRetryState(mediaId)
         NerdStats.onLosslessRaceEnd(mediaId)
     }
 
@@ -751,6 +961,9 @@ object QualityUpgrade {
         handAsked += mediaId
         asked -= mediaId
         refused -= mediaId
+        // The listener asking overrides every automatic verdict,
+        // including an exhausted retry budget.
+        clearRetryState(mediaId)
         // A completed-but-empty in-flight lookup must not answer the
         // manual retry: drop it so the second look searches afresh.
         pending[mediaId]?.let { waiting ->
@@ -806,6 +1019,10 @@ object QualityUpgrade {
         (pending.keys + followUps.keys + forced.keys + shelved.keys + auditioning).forEach(::forget)
         asked.clear()
         refused.clear()
+        searchAttempts.clear()
+        retryAtMs.clear()
+        awaitingAudition.clear()
+        NerdStats.clearLosslessUpgradeStatus()
     }
 
     // ── Handing the stream to the player ────────────────────────────────────
@@ -824,6 +1041,9 @@ object QualityUpgrade {
         val next = followUps.remove(mediaId) ?: return false
         pending[mediaId] = next
         asked -= mediaId
+        // The lossless pass after a lossy improvement is a new
+        // question with its own retry budget.
+        clearRetryState(mediaId)
         NerdStats.onLosslessRaceStart(mediaId)
         return true
     }

@@ -12,7 +12,8 @@ import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.SystemUpdate
 import com.music.bitchord.updater.AppUpdater
 import androidx.compose.ui.platform.LocalUriHandler
-import com.music.bitchord.ui.components.UmifyWordmark
+import com.music.bitchord.ui.components.CustomLogoCropDialog
+import com.music.bitchord.ui.components.UmifyBrand
 
 import com.music.bitchord.wear.WatchInstaller
 import android.Manifest
@@ -118,6 +119,7 @@ import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatDelegate
 import com.music.bitchord.data.lyrics.translationLanguageName
@@ -166,6 +168,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import com.music.bitchord.AppIcon
+import com.music.bitchord.CustomAppLogo
+import com.music.bitchord.data.sources.LosslessPolicy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -225,7 +229,6 @@ fun SettingsScreen(
     signedIn: Boolean,
     account: Account?,
     onSignIn: () -> Unit,
-    onSignOut: () -> Unit,
     onAccountScrobbling: () -> Unit,
     onEqualizer: () -> Unit,
     onOpenReplay: () -> Unit,
@@ -585,14 +588,9 @@ fun SettingsScreen(
                     onClick = onListenTogether,
                 )
             }
-            if (signedIn) {
-                row(stringResource(R.string.sign_out), "account", "logout") {
-                    DestructiveRow(
-                        label = stringResource(R.string.sign_out),
-                        onClick = onSignOut,
-                    )
-                }
-            }
+            // No standalone Sign out row here: it duplicated the one inside
+            // the account detail screen this card opens, so signing out
+            // lives there only.
         }
 
         // The row that used to sit at the top of this group was called
@@ -686,6 +684,12 @@ fun SettingsScreen(
             // Jamendo stays OFF by default in Sources.
             val enableLosslessStreaming by AppSettings.enableLosslessStreaming.collectAsStateWithLifecycle()
             val losslessQualityTier by AppSettings.losslessQualityTier.collectAsStateWithLifecycle()
+            // Shown only while a network ceiling is Lossless. When both are
+            // High the rows are not composed at all — which also keeps them
+            // out of Settings search — and the stored switch/tier are left
+            // untouched so they return as they were. Runtime gating is
+            // stricter still: the active connection alone decides.
+            if (LosslessPolicy.losslessControlsVisible(wifiQuality, cellularQuality)) {
             val losslessStreamingTitle = stringResource(R.string.lossless_streaming)
             row(losslessStreamingTitle, "flac", "lossless", "hi-res") {
                 SettingsRow(
@@ -722,6 +726,7 @@ fun SettingsScreen(
                     },
                     modifier = Modifier.padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
                 )
+            }
             }
         }
 
@@ -2284,54 +2289,9 @@ fun SettingsScreen(
                 )
             }
             val appIconTitle = stringResource(R.string.app_icon)
-            row(appIconTitle, "icon", "launcher", "logo") {
-                var selectedIcon by remember { mutableStateOf(AppIcon.current(context)) }
+            row(appIconTitle, "icon", "launcher", "logo", "custom") {
                 SettingsRow(icon = Icons.Rounded.Apps, title = appIconTitle)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    AppIcon.entries.forEach { option ->
-                        val selected = option == selectedIcon
-                        Column(
-                            modifier = Modifier
-                                .width(84.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable {
-                                    selectedIcon = option
-                                    AppIcon.apply(context, option)
-                                }
-                                .padding(vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            // One 1:1 preview per variant, generated from the same
-                            // full-bleed crop the launcher icon uses: every card shows
-                            // identical scale and centring, and the rounded clip cuts
-                            // only the icon's own dark corner wedges.
-                            Image(
-                                painter = painterResource(option.previewRes),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(68.dp)
-                                    .clip(RoundedCornerShape(22.dp)),
-                            )
-                            Text(
-                                text = stringResource(option.labelRes),
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                modifier = Modifier.padding(top = 6.dp),
-                            )
-                        }
-                    }
-                }
+                AppIconPicker()
             }
         }
 
@@ -2368,7 +2328,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
-                        UmifyWordmark(
+                        UmifyBrand(
                             height = 20.dp,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -4509,3 +4469,274 @@ private fun CustomColorPickerDialog(
     )
 }
 
+
+/**
+ * The App icon choices: the built-in launcher aliases, then the one custom
+ * logo slot. Both selections are flows, so a delete/replace here, the
+ * branding lockup and the Recents repaint all move together.
+ *
+ * The custom tile is honest about the platform limit (see the helper text
+ * under it): Android has no runtime-bitmap launcher icon, so selecting the
+ * custom logo drives in-app branding and Recents and leaves the alias —
+ * whichever built-in was last applied — as the launcher entry, while
+ * "Pin to Home Screen" places a shortcut that does carry the bitmap.
+ * Picking a built-in deselects the custom logo without deleting its file;
+ * deleting it reverts to Default immediately.
+ */
+@Composable
+private fun AppIconPicker() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val selectedIcon by AppIcon.selected.collectAsStateWithLifecycle()
+    val custom by CustomAppLogo.state.collectAsStateWithLifecycle()
+    var cropSource by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val loadFailed = stringResource(R.string.app_icon_custom_load_failed)
+    val pinRequested = stringResource(R.string.app_icon_custom_pin_requested)
+
+    // PickVisualMedia, not GetContent: the system photo picker, granting
+    // access to just the one image chosen — same route as the cover picker.
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                CustomAppLogo.decodePicked(context, uri)
+            }
+            // A bad pick leaves the previous logo exactly as it was.
+            if (bitmap == null) {
+                Toast.makeText(context, loadFailed, Toast.LENGTH_SHORT).show()
+            } else {
+                cropSource = bitmap
+            }
+        }
+    }
+    val launchPicker = {
+        picker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+        )
+    }
+    val removeCustom = {
+        val wasSelected = custom.selected
+        CustomAppLogo.remove(context)
+        // Deleting the active custom logo reverts to Default immediately;
+        // deleting a deselected one leaves the chosen built-in alone.
+        if (wasSelected) AppIcon.apply(context, AppIcon.Default)
+    }
+
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AppIcon.entries.forEach { option ->
+                val selected = !custom.selected && option == selectedIcon
+                Column(
+                    modifier = Modifier
+                        .width(84.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            CustomAppLogo.deselectForBuiltIn(context)
+                            AppIcon.apply(context, option)
+                        }
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // One 1:1 preview per variant, generated from the same
+                    // full-bleed crop the launcher icon uses: every card shows
+                    // identical scale and centring, and the rounded clip cuts
+                    // only the icon's own dark corner wedges.
+                    Image(
+                        painter = painterResource(option.previewRes),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(RoundedCornerShape(22.dp)),
+                    )
+                    Text(
+                        text = stringResource(option.labelRes),
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+
+            // The single custom slot, same 84dp column as the built-ins:
+            // empty it is a + tile that opens the picker, filled it shows
+            // the cropped logo and tapping it selects it.
+            Column(
+                modifier = Modifier
+                    .width(84.dp)
+                    .clickable {
+                        if (custom.exists) {
+                            CustomAppLogo.selectCustom(context)
+                        } else {
+                            launchPicker()
+                        }
+                    }
+                    .padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(Modifier.size(68.dp)) {
+                    val file = CustomAppLogo.currentFile()
+                    if (custom.exists && file != null) {
+                        AsyncImage(
+                            // Revision in the cache keys: a replace rewrites
+                            // the same fixed path Coil would otherwise cache.
+                            model = coil3.request.ImageRequest.Builder(context)
+                                .data(file)
+                                .memoryCacheKey("custom_logo_${custom.revision}")
+                                .diskCacheKey("custom_logo_${custom.revision}")
+                                .build(),
+                            contentDescription = stringResource(R.string.app_icon_custom),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(RoundedCornerShape(22.dp)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 4.dp, y = (-4).dp)
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    CircleShape,
+                                )
+                                .clickable { removeCustom() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = stringResource(
+                                    R.string.app_icon_custom_remove,
+                                ),
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                )
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(22.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = stringResource(
+                                    R.string.app_icon_custom_add,
+                                ),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.app_icon_custom),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (custom.selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (custom.selected) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+
+        if (custom.exists) {
+            val pinSupported = remember(custom.revision) {
+                CustomAppLogo.pinSupported(context)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = ROW_INSET, end = ROW_INSET),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = launchPicker) {
+                    Text(stringResource(R.string.app_icon_custom_replace))
+                }
+                TextButton(
+                    enabled = pinSupported,
+                    onClick = {
+                        if (CustomAppLogo.requestPin(context)) {
+                            Toast.makeText(context, pinRequested, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.app_icon_custom_pin))
+                }
+                TextButton(onClick = removeCustom) {
+                    Text(
+                        text = stringResource(R.string.app_icon_custom_remove),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.app_icon_custom_helper),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(
+                    start = ROW_INSET, end = ROW_INSET, bottom = 14.dp,
+                ),
+            )
+            if (!pinSupported) {
+                Text(
+                    text = stringResource(R.string.app_icon_custom_pin_unsupported),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(
+                        start = ROW_INSET, end = ROW_INSET, bottom = 14.dp,
+                    ),
+                )
+            }
+        }
+    }
+
+    cropSource?.let { source ->
+        CustomLogoCropDialog(
+            source = source,
+            onDismiss = { cropSource = null },
+            onConfirm = { rect ->
+                cropSource = null
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) {
+                        CustomAppLogo.save(
+                            context,
+                            CustomAppLogo.renderCropped(source, rect),
+                        )
+                    }
+                    if (!saved) {
+                        Toast.makeText(context, loadFailed, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+        )
+    }
+}

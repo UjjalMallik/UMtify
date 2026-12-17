@@ -49,3 +49,64 @@ fun resolveTabTap(
 } else {
     tapped
 }
+
+/**
+ * What the UI does when Offline Mode is switched on by hand.
+ *
+ * Toggling Offline Mode on — from Settings or the profile selector — is a
+ * deliberate "take me to what's on this device", so it lands on Offline
+ * Home (Listen Now) whatever was open: detail pages, Settings and its
+ * sub-screens, and overlays close, and the Now Playing sheet comes down if
+ * it was raised for a track that needs the network (that track is being
+ * stopped or advanced past by the playback service at the same moment).
+ * A track already on the device keeps its sheet.
+ *
+ * Two non-events deliberately do nothing: losing the connection (not a
+ * manual toggle — the listener did not ask to move) and switching Offline
+ * Mode back off (stay on the current tab; the online feed returns under
+ * Home by itself).
+ */
+data class OfflineToggleTransition(
+    /** Tab to select; the current one when nothing moves. */
+    val targetTab: Int,
+    val navigateToOfflineHome: Boolean,
+    val clearDetail: Boolean,
+    val closeSettingsAndOverlays: Boolean,
+    val dismissPlayer: Boolean,
+    val refreshOfflineHome: Boolean,
+)
+
+fun resolveOfflineToggleTransition(
+    /** True only for the listener flipping the Offline Mode switch. */
+    manualToggle: Boolean,
+    /** The switch's new value. */
+    enabled: Boolean,
+    /** The switch's previous value, so a cold start already offline is no event. */
+    wasEnabled: Boolean,
+    selectedTab: Int,
+    detailOpen: Boolean,
+    settingsOpen: Boolean,
+    playerOpen: Boolean,
+    /** Null when nothing is loaded; unknown counts as online for dismissal. */
+    currentTrackOnline: Boolean?,
+): OfflineToggleTransition {
+    val switchingOn = manualToggle && enabled && !wasEnabled
+    if (!switchingOn) {
+        return OfflineToggleTransition(
+            targetTab = selectedTab,
+            navigateToOfflineHome = false,
+            clearDetail = false,
+            closeSettingsAndOverlays = false,
+            dismissPlayer = false,
+            refreshOfflineHome = false,
+        )
+    }
+    return OfflineToggleTransition(
+        targetTab = TAB_HOME,
+        navigateToOfflineHome = true,
+        clearDetail = detailOpen,
+        closeSettingsAndOverlays = settingsOpen,
+        dismissPlayer = playerOpen && currentTrackOnline != false,
+        refreshOfflineHome = true,
+    )
+}

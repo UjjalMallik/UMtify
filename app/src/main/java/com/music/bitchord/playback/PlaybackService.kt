@@ -148,6 +148,7 @@ import com.music.bitchord.data.scrobbling.ListenBrainzManager
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.EqualizerMode
+import com.music.bitchord.data.sources.LosslessPolicy
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
@@ -2068,6 +2069,9 @@ class PlaybackService : MediaLibraryService() {
                                     wantsLossless = wantsLossless,
                                     timeoutMs = stage2TimeoutMs,
                                     idealOnly = true,
+                                    // Same hint the download sheet passes;
+                                    // extension hooks key off it.
+                                    trackIdHint = videoId,
                                 )
                             }.getOrNull()
                         }
@@ -4676,7 +4680,9 @@ class PlaybackService : MediaLibraryService() {
             NerdStats.racingLossless.collect { racing ->
                 if (racing.isEmpty()) return@collect
                 while (true) {
-                    NerdStats.pruneExpiredLosslessRaces(SourceResolver.losslessUpgradeBudgetMs() + 8_000L)
+                    NerdStats.pruneExpiredLosslessRaces(
+                        SourceResolver.losslessUpgradeBudgetMs() + UPGRADE_AUDITION_MS + 8_000L,
+                    )
                     if (NerdStats.racingLossless.value.isEmpty()) break
                     delay(UPGRADE_BADGE_POLL_MS)
                 }
@@ -5441,7 +5447,17 @@ class PlaybackService : MediaLibraryService() {
         if (shelved != null && !alreadyPending &&
             (shelved.format.isLossless == true || shelved.format.isDolbyAtmos) &&
             !SourceResolver.losslessAllowedNow()
-        ) return
+        ) {
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId,
+                "Fallback reason: lossless gate: active network is not Lossless " +
+                    "(or Lossless streaming is off)",
+            )
+            return
+        }
+        // A failed search re-offers itself after its backoff, not on
+        // every progress sample in between.
+        if (alreadyPending && shelved == null && !QualityUpgrade.retryDue(mediaId)) return
         if (shelved == null && !alreadyPending && !QualityUpgrade.couldStillUpgrade(mediaId, uri)) return
         if (upgradeJob?.isActive == true) {
             // Already hunting for this track. One left over from a track the
@@ -5474,7 +5490,15 @@ class PlaybackService : MediaLibraryService() {
             // Search budget (~10-12s) plus audition/swap allowance, so
             // a FLAC found at the end of the search still gets proved
             // and swapped instead of dying with the search deadline.
-            val budgetMs = SourceResolver.losslessUpgradeBudgetMs() + 8_000L
+            // One coherent deadline per phase: search budget, then a
+            // full audition allowance from when a candidate is found
+            // (with fall-through to the next candidate), instead of
+            // budget+8s stacked over everything — which killed a
+            // candidate found late in the search mid-audition.
+            val budgetMs = LosslessPolicy.upgradeJobBudgetMs(
+                SourceResolver.losslessUpgradeBudgetMs(),
+                UPGRADE_AUDITION_MS,
+            )
             var timedOut = false
             try {
                 timedOut = withTimeoutOrNull(budgetMs) {
@@ -5519,7 +5543,13 @@ class PlaybackService : MediaLibraryService() {
         if (shelved != null) {
             TrackLog.d("BitChord", "re-offering the upgrade already proved for $mediaId")
             NerdStats.onLosslessRaceStart(mediaId)
-            swapIn(mediaId, shelved)
+            val (outcome, reason) = swapIn(mediaId, shelved)
+            if (outcome == QualityUpgrade.CandidateOutcome.AUDITION_FAILED) {
+                // A shelved URL that no longer proves itself (signed
+                // URLs expire) schedules a fresh search instead of
+                // being re-offered forever or settling the track.
+                QualityUpgrade.auditionFailed(mediaId, reason ?: "audition failed")
+            }
             return
         }
         // The runtime the decoder reports is the only measured evidence
@@ -5562,10 +5592,26 @@ class PlaybackService : MediaLibraryService() {
         ) {
             return
         }
-        val better = withContext(Dispatchers.IO) {
-            QualityUpgrade.lookAgain(mediaId, playingSeconds)
-        } ?: return
-        swapIn(mediaId, better)
+        val candidates = withContext(Dispatchers.IO) {
+            QualityUpgrade.lookAgainCandidates(mediaId, playingSeconds)
+        }
+        if (candidates.isEmpty()) return
+        // Audition fall-through: one provider's dead URL tries the
+        // next ranked candidate instead of abandoning the upgrade.
+        // The gate is rechecked inside swapIn before every swap, so
+        // a switch to capped mobile data mid-audition never swaps
+        // lossless in, and STOPPED (skip/crossfade) ends the loop so
+        // a stale search cannot hijack the new track. The swap
+        // itself lands at the exact current position (swapPointFor
+        // is re-read at swap time), never a restart to 0:00.
+        var lastFailure: String? = null
+        val swapped = QualityUpgrade.tryUpgradeCandidates(
+            candidates,
+            lastFailureReason = { lastFailure = it },
+        ) { candidate -> swapIn(mediaId, candidate) }
+        if (swapped == null && lastFailure != null) {
+            QualityUpgrade.auditionFailed(mediaId, lastFailure!!)
+        }
     }
 
     /**
@@ -5751,7 +5797,16 @@ class PlaybackService : MediaLibraryService() {
      * playback URI differs, so an item rebuilt identically would be accepted
      * and quietly keep playing the old stream.
      */
-    private suspend fun swapIn(mediaId: String, stream: SourceStream) {
+    /**
+     * @return the outcome for audition fall-through: SWAPPED,
+     *   AUDITION_FAILED with the exact reason (try the next ranked
+     *   candidate), or STOPPED (gate closed, queue moved on,
+     *   crossfade, too little track left — never try another).
+     */
+    private suspend fun swapIn(
+        mediaId: String,
+        stream: SourceStream,
+    ): Pair<QualityUpgrade.CandidateOutcome, String?> {
         // Network switch mid-search: a lossless copy found on Wi-Fi is
         // not swapped in over capped mobile data. Shelved, so it is
         // re-offered when a lossless connection returns.
@@ -5759,13 +5814,19 @@ class PlaybackService : MediaLibraryService() {
             !SourceResolver.losslessAllowedNow()
         ) {
             QualityUpgrade.shelve(mediaId, stream)
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId,
+                "Fallback reason: lossless gate: active network is not Lossless " +
+                    "(or Lossless streaming is off)",
+            )
             TrackLog.d("BitChord", "upgrade shelved: lossless not allowed on active network", about = mediaId)
-            return
+            return QualityUpgrade.CandidateOutcome.STOPPED to "lossless gate closed"
         }
-        val at = withContext(Dispatchers.Main) { swapPointFor(mediaId) } ?: return
+        val at = withContext(Dispatchers.Main) { swapPointFor(mediaId) }
+            ?: return QualityUpgrade.CandidateOutcome.STOPPED to "queue moved on"
         if (at.duration > 0 && at.duration - at.position < UPGRADE_MIN_REMAINING_MS) {
             TrackLog.d("BitChord", "upgrade abandoned: only ${at.duration - at.position}ms of the track left")
-            return
+            return QualityUpgrade.CandidateOutcome.STOPPED to "too little track left"
         }
 
         val upgradedUri = QualityUpgrade.upgradedUri(at.uri)
@@ -5780,7 +5841,8 @@ class PlaybackService : MediaLibraryService() {
         // reaches its bytes through the same resolving data source the real one
         // does, and that is where a marked URI is turned back into a stream.
         QualityUpgrade.force(mediaId, stream)
-        val warmedThrough = auditionUpgrade(mediaId, at, upgradedUri, stream, alreadyFilled)
+        val audition = auditionUpgrade(mediaId, at, upgradedUri, stream, alreadyFilled)
+        val warmedThrough = audition.warmedThrough
         if (warmedThrough == null) {
             // Nothing was cut, so there is nothing to put back: the listener
             // keeps the stream they already had and never learns this
@@ -5788,10 +5850,14 @@ class PlaybackService : MediaLibraryService() {
             // arrive as a break in the audio followed by the same lossy stream
             // returning a few seconds later. Dropping the parked stream stops
             // [QualityUpgrade.forcedStream] serving a URL that has just failed
-            // to prove itself.
-            QualityUpgrade.forget(mediaId)
+            // to prove itself. Only the parked stream is dropped —
+            // the caller falls through to the next ranked candidate,
+            // and forget() would erase the retry state with it.
+            QualityUpgrade.dropForced(mediaId)
             withContext(Dispatchers.IO) { AudioCache.discardRendition(Uri.parse(upgradedUri)) }
-            return
+            val reason = audition.failureReason ?: "audition failed"
+            NerdStats.setLosslessUpgradeStatus(mediaId, "Fallback reason: audition: $reason")
+            return QualityUpgrade.CandidateOutcome.AUDITION_FAILED to reason
         }
 
         // There used to be an unconditional five-second hold here, keyed off the
@@ -5860,6 +5926,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        var swapped = false
         withContext(Dispatchers.Main) {
             val now = swapPointFor(mediaId)
             if (crossfade?.isTransitioning() == true) {
@@ -5980,6 +6047,8 @@ class PlaybackService : MediaLibraryService() {
             player.seekTo(player.currentMediaItemIndex, swapTargetNow.position)
             player.prepare()
             QualityUpgrade.unshelve(mediaId)
+            swapped = true
+            QualityUpgrade.onSwapSuccess(mediaId, recordedStream)
             TrackLog.d("BitChord", "upgraded to ${stream.format.summary} at ${swapTargetNow.position}ms ($upgradedSourceName)")
             watchUpgrade(mediaId, swapTargetNow.uri, swapTargetNow.position, swapTargetNow.duration, previousFormat)
             if (shouldRampSwap) {
@@ -6037,6 +6106,11 @@ class PlaybackService : MediaLibraryService() {
                     AudioCache.warmRange(Uri.parse(upgradedUri), 0, ANALYSIS_HEAD_BYTES)
                 }
             }
+        }
+        return if (swapped) {
+            QualityUpgrade.CandidateOutcome.SWAPPED to null
+        } else {
+            QualityUpgrade.CandidateOutcome.STOPPED to "swap did not land"
         }
     }
 
@@ -6106,13 +6180,16 @@ class PlaybackService : MediaLibraryService() {
      * @return how far into the track the upgrade is buffered and ready, or null
      *   if it never got there.
      */
+    /** Audition outcome: buffered-through position, or the exact failure. */
+    private class AuditionResult(val warmedThrough: Long?, val failureReason: String? = null)
+
     private suspend fun auditionUpgrade(
         mediaId: String,
         at: SwapPoint,
         upgradedUri: String,
         stream: SourceStream,
         renditionAlreadyFilled: Boolean,
-    ): Long? {
+    ): AuditionResult {
         QualityUpgrade.beginAudition(mediaId)
         val startedAt = SystemClock.elapsedRealtime()
         // Bytes actually read, since bufferedPosition can run far ahead of them on DASH.
@@ -6159,8 +6236,13 @@ class PlaybackService : MediaLibraryService() {
                 prepare()
             }
         }
+        var failureReason: String? = null
         val warmedThrough: Long?
         try {
+            // The audition allowance runs from when the candidate was
+            // found, not from when the search started: a FLAC found
+            // at the end of the search budget gets the same fair
+            // audition as one found instantly.
             warmedThrough = withTimeoutOrNull(UPGRADE_AUDITION_MS) {
                 while (true) {
                     val verdict = withContext(Dispatchers.Main) {
@@ -6170,12 +6252,17 @@ class PlaybackService : MediaLibraryService() {
                         is Audition.Ready -> return@withTimeoutOrNull verdict.bufferedTo
                         is Audition.Rejected -> {
                             TrackLog.w("BitChord", "upgrade dropped before it was heard: ${verdict.why}")
+                            failureReason = verdict.why
                             return@withTimeoutOrNull null
                         }
                         Audition.Waiting -> delay(UPGRADE_PROVE_STEP_MS)
                     }
                 }
                 @Suppress("UNREACHABLE_CODE") null
+            }
+            if (warmedThrough == null && failureReason == null) {
+                failureReason =
+                    "audition timed out after ${UPGRADE_AUDITION_MS}ms (${stream.format.summary})"
             }
         } finally {
             // Not optional and not cancellable: a queue that moves on cancels
@@ -6186,8 +6273,8 @@ class PlaybackService : MediaLibraryService() {
         }
         val took = SystemClock.elapsedRealtime() - startedAt
         if (warmedThrough == null) {
-            TrackLog.d("BitChord", "upgrade for $mediaId never proved itself in ${took}ms")
-            return null
+            TrackLog.d("BitChord", "upgrade for $mediaId never proved itself in ${took}ms: $failureReason")
+            return AuditionResult(null, failureReason)
         }
         TrackLog.d(
             "BitChord",
@@ -6201,7 +6288,7 @@ class PlaybackService : MediaLibraryService() {
         // old stream is still playing.
         delay(AUDITION_RELEASE_MS)
         TrackLog.d("BitChord", AudioCache.cachedSummary(Uri.parse(upgradedUri)))
-        return warmedThrough
+        return AuditionResult(warmedThrough)
     }
 
     /**
@@ -6503,7 +6590,9 @@ class PlaybackService : MediaLibraryService() {
         // log from a scope that knows nothing, which is most of what a resolve
         // has to say about itself.
         val lookup = scope.async(Dispatchers.IO + TrackLog.about(videoId)) {
-            withTimeoutOrNull(SUBSTITUTE_TIMEOUT_MS) { SourceResolver.substituteForYouTube(target) }
+            withTimeoutOrNull(SUBSTITUTE_TIMEOUT_MS) {
+                SourceResolver.substituteForYouTube(target, trackIdHint = videoId)
+            }
         }
         // Started now rather than after the modules have had their say, and
         // wrapped rather than thrown from: it is awaited only on the paths
@@ -7763,6 +7852,13 @@ class PlaybackService : MediaLibraryService() {
         toPrefetch.forEach { prefetchedNextTracksAtMs[it.videoId] = now }
 
         scope.launch(Dispatchers.IO) {
+            // Next-track prefetch must not contend with the current
+            // track's lossless upgrade for the single extension JS
+            // threads: a collect-all prefetch queued ahead of the
+            // playing track's download hook starved the very upgrade
+            // the listener was waiting on. The next track searches
+            // for itself when it starts.
+            if (upgradeJob?.isActive == true) return@launch
             // Strict gating applies to prefetch too: on mobile data =
             // High no lossless source is searched for the next track.
             val wantsLossless = SourceResolver.losslessAllowedNow()
@@ -7782,7 +7878,11 @@ class PlaybackService : MediaLibraryService() {
                         prefetched = true
                     } else {
                         val addonPair = runCatching {
-                            SourceResolver.resolveAddonStreamsFor(target, wantsAtmos, wantsLossless, timeoutMs = 6_000L)
+                            SourceResolver.resolveAddonStreamsFor(
+                                target, wantsAtmos, wantsLossless,
+                                timeoutMs = 6_000L,
+                                trackIdHint = nextItem.videoId,
+                            )
                         }.getOrNull()
                         val atmosStream = addonPair?.first
                         val addonFlac = addonPair?.second
@@ -8546,6 +8646,13 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
+     * Bumped on every Offline Mode switch-on, so a prune still judging files
+     * on IO when the listener toggles back off (or on again) can tell its
+     * answer is stale and leave the queue alone.
+     */
+    private var offlinePruneGeneration = 0
+
+    /**
      * Leaves the live queue holding only what this device can play with the
      * network put away: a file or content URI, a download still where its record
      * says it is, or a track the read-ahead cache kept the bytes of.
@@ -8558,38 +8665,132 @@ class PlaybackService : MediaLibraryService() {
      *
      * The active player only: [CrossfadeController] rebuilds the standby from
      * this one at every handoff, so what is pruned here is what gets copied
-     * there. A blend already in flight keeps its own copy of its incoming
-     * track, and if that track is a refused one, [recoverFrom]'s offline branch
-     * retires it in place rather than starting the cascade again.
+     * there. A blend in flight is dropped ([CrossfadeController.onSkipRequested])
+     * when the current track is one of the refused ones, rather than left to
+     * hand off into it.
      *
-     * A queue with nothing offline in it is left as it is. Emptying it would
-     * look like Offline Mode deleted the listener's playlist; the gate's
-     * message is the honest version of the same outcome.
+     * What happens to the current track is [planOfflinePrune]'s decision:
+     * advance to the next offline row when one follows, pause onto the first
+     * offline row when they are all behind, and stop-and-clear in one step
+     * when nothing queued can play offline. The old version removed every
+     * unavailable row by index from a snapshot taken before an IO hop —
+     * including the buffering current track and, for an all-online queue,
+     * the whole timeline — while listeners mutated the queue re-entrantly
+     * underneath the removal loop. That is the crash this replaces: the
+     * plan is computed from, and revalidated against, the live timeline,
+     * rows are judged per entry (not per media id, so duplicates with
+     * different copies behind them are decided alone), and every removal
+     * re-checks bounds and identity against the live count first.
+     *
+     * Everything in flight for the online queue is cancelled up front, on
+     * this (the player's) thread: the lossless upgrade hunt, read-ahead,
+     * autoplay and bounded-continuation loads, a version swap, and the
+     * lyrics fetch. Left running, each would keep spending the network the
+     * listener just put away, or put a refused row back into the cut queue.
      */
-    private fun pruneQueueToOffline() {
+    private fun pruneQueueToOffline(retriesLeft: Int = 2) {
         val exoPlayer = player ?: return
         // Both surfaces own their running order; neither asks this device to
         // decide what is playable.
         if (ListenTogether.state.value.inParty || castPlayback.active) return
-        // Stop the walk for the same reason the queue is being cut: what it
-        // loads next is what would come back in.
+        val generation = ++offlinePruneGeneration
         boundedContinuationJob?.cancel()
         boundedContinuationJob = null
+        boundedTopUpJob?.cancel()
+        boundedTopUpJob = null
+        cancelStaleUpgradeJob()
+        cancelPrefetch()
+        autoplayLoadJob?.cancel()
+        autoplayLoadJob = null
+        autoplaySeed = null
+        versionSwapJob?.cancel()
+        versionSwapJob = null
+        serviceLyricsJob?.cancel()
+        serviceLyricsJob = null
+        serviceLyrics = null
+        stopLyricsTicker()
         val items = (0 until exoPlayer.mediaItemCount).map(exoPlayer::getMediaItemAt)
         if (items.isEmpty()) return
+        fun entryKey(index: Int, item: MediaItem): String =
+            item.queueEntryId ?: "pos:$index:${item.mediaId}"
+        val snapshotKeys = items.mapIndexed { index, item -> entryKey(index, item) }
         scope.launch {
             // Read on the player's own thread, judged off it: what survives is a
-            // question about files on disk.
-            val keepIds = withContext(Dispatchers.IO) {
-                items.mapNotNull { item ->
-                    item.mediaId.takeIf { isMediaItemAvailableOffline(item) }
-                }.toSet()
+            // question about files on disk. Per row, not per media id.
+            val available = withContext(Dispatchers.IO) {
+                items.map { item -> isMediaItemAvailableOffline(item) }
             }
-            // Back to front, so removing one never moves the index of the next.
-            (exoPlayer.mediaItemCount - 1 downTo 0).forEach { index ->
-                if (exoPlayer.getMediaItemAt(index).mediaId !in keepIds) {
-                    exoPlayer.removeMediaItem(index)
+            // Back on the player's thread (scope is Main). The world may have
+            // moved during the IO hop: Offline Mode toggled back off, a new
+            // queue started, rows removed by an error retiring itself. Any of
+            // those makes this snapshot somebody else's queue — leave it.
+            if (generation != offlinePruneGeneration) return@launch
+            if (!AppSettings.offlineModeEnabled.value) return@launch
+            if (player !== exoPlayer) return@launch
+            val liveItems = (0 until exoPlayer.mediaItemCount).map(exoPlayer::getMediaItemAt)
+            val liveKeys = liveItems.mapIndexed { index, item -> entryKey(index, item) }
+            if (liveKeys != snapshotKeys) {
+                // The likeliest mover is the offline gate retiring the
+                // buffering row itself mid-judgement; abandoning the prune
+                // then would leave the rest of the online queue to be
+                // error-skipped one by one. Re-plan against the new
+                // timeline, bounded so a queue being actively rebuilt
+                // cannot keep this looping.
+                if (retriesLeft > 0) pruneQueueToOffline(retriesLeft - 1)
+                return@launch
+            }
+            val plan = planOfflinePrune(
+                items = liveItems.mapIndexed { index, item ->
+                    OfflineQueueItem(
+                        entryKey = liveKeys[index],
+                        mediaId = item.mediaId,
+                        availableOffline = available[index],
+                    )
+                },
+                currentIndex = exoPlayer.currentMediaItemIndex,
+            )
+            if (plan.action == OfflinePruneAction.NONE) return@launch
+            TrackLog.i(
+                "BitChord",
+                "Offline Mode on: ${plan.action}, removing ${plan.removeIndices.size} " +
+                    "of ${liveItems.size} queued rows",
+            )
+            if (plan.action == OfflinePruneAction.STOP_AND_CLEAR) {
+                // One guarded step, not a row-by-row emptying under a
+                // buffering player: pause, stop, clear — and the standby
+                // copy with it, so no blend can hand the online queue back.
+                crossfade?.onSkipRequested()
+                exoPlayer.playWhenReady = false
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+                spare?.let { standby ->
+                    standby.playWhenReady = false
+                    standby.stop()
+                    standby.clearMediaItems()
                 }
+                return@launch
+            }
+            if (plan.pauseFirst) exoPlayer.playWhenReady = false
+            // Land on the offline row before taking anything out, so the
+            // player never sits on a refused row waiting for the gate to
+            // error it into the next one. A seek also drops any blend.
+            plan.seekToIndex?.let { seekIndex ->
+                if (seekIndex in 0 until exoPlayer.mediaItemCount &&
+                    entryKey(seekIndex, exoPlayer.getMediaItemAt(seekIndex)) == liveKeys[seekIndex]
+                ) {
+                    exoPlayer.seekTo(seekIndex, 0L)
+                    // Resume exactly as far as the listener had asked for:
+                    // prepare() after an error/seek does not un-pause.
+                    exoPlayer.prepare()
+                }
+            }
+            // Back to front, so removing one never moves the index of the
+            // next — and each removal re-checks the live timeline, because
+            // listeners can mutate the queue re-entrantly while it shrinks.
+            for (index in plan.removeIndices) {
+                if (index !in 0 until exoPlayer.mediaItemCount) continue
+                if (entryKey(index, exoPlayer.getMediaItemAt(index)) != liveKeys[index]) continue
+                exoPlayer.removeMediaItem(index)
             }
         }
     }

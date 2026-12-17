@@ -4,6 +4,41 @@ import com.music.bitchord.data.LocalGroup
 import com.music.bitchord.data.matchesSearch
 import com.music.bitchord.data.model.Song
 import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** The offline hub's four ways into the device, one segmented control. */
+enum class OfflineSegment { ALL_SONGS, ALBUMS, DOWNLOADS, LOCAL_FOLDERS }
+
+/** A stored segment name back to its segment; anything unknown is All Songs. */
+fun parseOfflineSegment(name: String?): OfflineSegment =
+    OfflineSegment.entries.firstOrNull { it.name == name } ?: OfflineSegment.ALL_SONGS
+
+/**
+ * The offline hub's selected segment, held outside the screen.
+ *
+ * The hub is composed inside two nested AnimatedContents, so the exited
+ * branch is disposed whenever a detail page, another tab, Settings, or the
+ * online feed replaces it — a segment remembered in the screen reset to
+ * All Songs on every return, including after playing or deleting a track
+ * from Albums/Downloads/Local Folders. Held here (owned by the view model)
+ * it survives all of that; only an explicit selection changes it, so list
+ * refreshes, playback, and deletions leave the listener on their tab.
+ */
+class OfflineSegmentState(initial: OfflineSegment = OfflineSegment.ALL_SONGS) {
+    private val _segment = MutableStateFlow(initial)
+    val segment: StateFlow<OfflineSegment> = _segment.asStateFlow()
+
+    fun select(segment: OfflineSegment) {
+        _segment.value = segment
+    }
+
+    /** Restores a persisted name; an unknown one falls back to All Songs. */
+    fun restore(name: String?) {
+        _segment.value = parseOfflineSegment(name)
+    }
+}
 
 /** One on-device folder the offline hub can open, derived from its songs. */
 data class OfflineFolder(

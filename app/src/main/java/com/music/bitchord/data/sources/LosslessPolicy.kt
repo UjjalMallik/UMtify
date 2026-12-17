@@ -19,10 +19,14 @@ import java.util.Locale
  *  - **Bounded waiting** — a ready 16-bit FLAC is not held hostage by a
  *    slow Hi-Res answer forever: it gets a short grace window inside
  *    the overall ~10–12s upgrade budget, then it plays.
- *  - **Playability probes** — a definitive 403/404 or a lossy
+ *  - **Playability probes** — only a definitive 404/410 or a lossy
  *    content-type rejects a candidate so the next enabled source is
- *    tried; an inconclusive probe (timeout, 5xx) does not, because the
- *    audition before the swap is the authoritative proof.
+ *    tried. A 401/403 on the probe is inconclusive, not a rejection:
+ *    several FLAC CDNs (Deezer/Qobuz style signed URLs) refuse a
+ *    bare range probe yet serve the real player, which sends the
+ *    provider's headers — the audition before the swap is the
+ *    authoritative proof, and rejecting on the probe is how a track
+ *    with working FLAC in the download sheet stayed on AAC.
  */
 object LosslessPolicy {
 
@@ -33,7 +37,7 @@ object LosslessPolicy {
      * How long a ready lower-tier lossless candidate waits for a
      * preferred-tier (Hi-Res) answer before it is taken anyway.
      */
-    const val PREFERRED_TIER_GRACE_MS = 2_500L
+    const val PREFERRED_TIER_GRACE_MS = 1_250L
 
     /**
      * How long a ready preferred-tier candidate waits for a
@@ -52,6 +56,19 @@ object LosslessPolicy {
      */
     fun losslessAllowed(effectiveQuality: AudioQuality, losslessStreamingEnabled: Boolean): Boolean =
         effectiveQuality == AudioQuality.LOSSLESS && losslessStreamingEnabled
+
+    /**
+     * Whether the Lossless streaming toggle and Lossless quality selector
+     * belong on the Audio quality screen at all: only while at least one
+     * network ceiling is Lossless. With both Wi-Fi and mobile data at High
+     * (or any non-lossless tier) the controls are hidden outright rather
+     * than shown inert — and hiding never resets the stored switch/tier,
+     * so they reappear exactly as left if Lossless is picked again. This
+     * is visibility only; whether lossless may run on the connection in
+     * use right now stays [losslessAllowed]'s call.
+     */
+    fun losslessControlsVisible(wifi: AudioQuality, cellular: AudioQuality): Boolean =
+        wifi == AudioQuality.LOSSLESS || cellular == AudioQuality.LOSSLESS
 
     /** The background search budget: the user's setting, floored at ~10s. */
     fun upgradeBudgetMs(streamSearchTimeoutMs: Long): Long =
@@ -153,12 +170,18 @@ object LosslessPolicy {
         prefersHiRes: Boolean,
         bestTierHeldMs: Long,
         higherRankedStillRunning: Boolean,
+        preferredTierStillPossible: Boolean = true,
     ): Boolean {
         val best = bestSoFar ?: return false
         val rank = tierRank(best.stream.format, wantsAtmos, prefersHiRes)
         return when {
             rank >= 3 -> !higherRankedStillRunning || bestTierHeldMs >= SOURCE_ORDER_GRACE_MS
-            rank == 2 -> bestTierHeldMs >= PREFERRED_TIER_GRACE_MS
+            // A ready 16-bit FLAC under a Hi-Res preference: settle at
+            // once when every provider that could still answer with
+            // Hi-Res has already answered (empty or lower), otherwise
+            // after the short grace — never the whole budget.
+            rank == 2 -> !preferredTierStillPossible ||
+                bestTierHeldMs >= PREFERRED_TIER_GRACE_MS
             else -> false
         }
     }
@@ -167,28 +190,129 @@ object LosslessPolicy {
     enum class ProbeVerdict { PLAYABLE, REJECTED, INCONCLUSIVE }
 
     /**
-     * Classifies a range-probe response. 403/404/410 mean the URL will
-     * not play with these headers, so the next enabled source gets its
-     * turn; a lossy content-type means the "FLAC" claim was false.
-     * Everything else — timeouts (null status), 5xx, odd redirects —
-     * is inconclusive and keeps the candidate, leaving the final word
-     * to the pre-swap audition.
+     * Classifies a range-probe response.
+     *
+     * 404/410 mean the URL is gone, so the next enabled source gets
+     * its turn; a lossy content-type means the "FLAC" claim was false
+     * — except `audio/ogg`, which is also how Ogg-FLAC is served, so
+     * it only rejects a candidate that never claimed to be lossless.
+     * 401/403 are *inconclusive*: signed FLAC CDNs routinely refuse a
+     * probe (no cookies, a range they dislike, a User-Agent they
+     * gate) while serving the player itself, and treating that as a
+     * rejection silently discarded exactly the Deezer/Qobuz/Lossless
+     * FLAC streams the download sheet listed as working. Timeouts
+     * (null status), 405, 5xx and odd redirects are likewise
+     * inconclusive and keep the candidate, leaving the final word to
+     * the pre-swap audition.
      */
-    fun probeVerdict(statusCode: Int?, contentType: String?): ProbeVerdict {
+    fun probeVerdict(
+        statusCode: Int?,
+        contentType: String?,
+        claimsLossless: Boolean = false,
+    ): ProbeVerdict {
         if (statusCode == null) return ProbeVerdict.INCONCLUSIVE
-        if (statusCode in setOf(401, 403, 404, 410)) return ProbeVerdict.REJECTED
+        if (statusCode in setOf(404, 410)) return ProbeVerdict.REJECTED
+        if (statusCode in setOf(401, 403)) return ProbeVerdict.INCONCLUSIVE
         if (statusCode !in 200..299 && statusCode != 416) return ProbeVerdict.INCONCLUSIVE
         val ct = contentType?.lowercase(Locale.ROOT).orEmpty()
         val lossyType = ct.startsWith("audio/mpeg") ||
             ct.startsWith("audio/mp3") ||
             ct.startsWith("audio/aac") ||
             ct.startsWith("audio/opus") ||
-            ct.startsWith("audio/ogg") ||
+            (ct.startsWith("audio/ogg") && !claimsLossless) ||
             ct.startsWith("audio/webm") ||
             ct.startsWith("text/html") ||
             ct.startsWith("application/json")
         return if (lossyType) ProbeVerdict.REJECTED else ProbeVerdict.PLAYABLE
     }
+
+    /** One-line, user-surfaced reason for a probe outcome. */
+    fun probeReason(
+        statusCode: Int?,
+        contentType: String?,
+        claimsLossless: Boolean = false,
+        sourceName: String? = null,
+    ): String {
+        val who = sourceName?.takeIf { it.isNotBlank() }?.let { "$it " }.orEmpty()
+        val verdict = probeVerdict(statusCode, contentType, claimsLossless)
+        val detail = when {
+            statusCode == null -> "probe timed out"
+            statusCode in setOf(401, 403) ->
+                "probe HTTP $statusCode (inconclusive; audition decides)"
+            verdict == ProbeVerdict.REJECTED && statusCode in 200..299 ->
+                "probe HTTP $statusCode but content-type ${contentType ?: "unknown"} is lossy"
+            else -> "probe HTTP $statusCode"
+        }
+        return "$who$detail"
+    }
+
+    /**
+     * The `quality` value a `download.source` hook is asked with.
+     * The hook contract accepts only `hi-res` / `cd` / `small`
+     * ([com.music.bitchord.extensions.DownloadQuery.QUALITIES]);
+     * asking for "lossless" at the plain Lossless tier threw inside
+     * the extension job and killed every download-hook candidate.
+     */
+    fun downloadHookQuality(prefersHiRes: Boolean): String =
+        if (prefersHiRes) "hi-res" else "cd"
+
+    /**
+     * Per-hook budgets for one extension, download hook first.
+     *
+     * An extension has a single JS thread, so its two hooks cannot
+     * actually run at once: asking both with the full budget meant
+     * whichever was submitted first held the thread for the whole
+     * window and the other's answer — routinely the FLAC from
+     * `download.source` — arrived after selection had given up, or
+     * never. The download hook is the lossless one, so it goes first
+     * with the larger share; the audio hook gets a short cap with
+     * whatever is left, enough for a fast answer, never enough to
+     * starve the download hook. A lone hook gets the full budget.
+     *
+     * @return download-hook budget to audio-hook budget; 0 = not asked.
+     */
+    fun hookBudgets(timeoutMs: Long, hasAudio: Boolean, hasDownload: Boolean): Pair<Long, Long> =
+        when {
+            hasAudio && hasDownload -> {
+                val audio = (timeoutMs / 3).coerceIn(1_500L, 4_000L)
+                (timeoutMs - audio).coerceAtLeast(2_000L) to audio
+            }
+            hasDownload -> timeoutMs to 0L
+            hasAudio -> 0L to timeoutMs
+            else -> 0L to 0L
+        }
+
+    /** How many ranked candidates an audition failure may fall through. */
+    const val MAX_AUDITION_CANDIDATES = 3
+
+    /** Ranked candidates worth auditioning, duplicates by URL removed. */
+    fun auditionOrder(candidates: List<SourceStream>): List<SourceStream> =
+        candidates.distinctBy { it.url }.take(MAX_AUDITION_CANDIDATES)
+
+    /**
+     * One coherent deadline per phase, instead of stacked timeouts
+     * eating each other: the search gets [searchBudgetMs] from when
+     * it starts (probe included), and a candidate found at the very
+     * end of that search still gets its full [auditionMs] from when
+     * it was found. The outer job ceiling is the sum, with room for
+     * audition fall-through to the next candidate.
+     */
+    fun upgradeJobBudgetMs(searchBudgetMs: Long, auditionMs: Long): Long =
+        searchBudgetMs + auditionMs * MAX_AUDITION_CANDIDATES + 15_000L
+
+    /** Milliseconds left until [deadlineMs], floored at zero. */
+    fun remainingMs(deadlineMs: Long, nowMs: Long): Long =
+        (deadlineMs - nowMs).coerceAtLeast(0L)
+
+    /**
+     * Probe timeout inside the search deadline: a probe may use at
+     * most [capMs], and never more than the search has left. Zero
+     * means "skip the probe" — a late-found candidate is kept
+     * unprobed for the audition rather than dropped for arriving
+     * after its own probe window.
+     */
+    fun probeTimeoutMs(deadlineMs: Long, nowMs: Long, capMs: Long = 2_000L): Long =
+        minOf(capMs, remainingMs(deadlineMs, nowMs))
 
     /**
      * Whether a candidate's stated duration is so far from the playing

@@ -180,6 +180,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _offlineHome = MutableStateFlow<OfflineHome?>(null)
     val offlineHome: StateFlow<OfflineHome?> = _offlineHome.asStateFlow()
+
+    /**
+     * Which offline-hub segment (All Songs / Albums / Downloads / Local
+     * Folders) is selected. Lives here, not in the screen: the hub is
+     * disposed whenever a detail page, tab, or Settings replaces it, and a
+     * screen-local segment reset to All Songs on return — after playing or
+     * deleting from another segment included. See [OfflineSegmentState].
+     */
+    private val offlineSegmentState = OfflineSegmentState()
+    val offlineSegment: StateFlow<OfflineSegment> = offlineSegmentState.segment
+
+    fun selectOfflineSegment(segment: OfflineSegment) = offlineSegmentState.select(segment)
     val isOfflineMode: StateFlow<Boolean> get() = AppSettings.offlineModeEnabled
 
     /**

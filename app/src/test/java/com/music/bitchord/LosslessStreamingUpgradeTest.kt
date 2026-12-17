@@ -15,11 +15,16 @@ import com.music.bitchord.download.DownloadFormatOption
 import com.music.bitchord.download.DownloadFormatResolver
 import com.music.bitchord.extensions.AudioStream
 import com.music.bitchord.extensions.DownloadFile
+import com.music.bitchord.data.NerdStats
+import com.music.bitchord.extensions.DownloadQuery
 import com.music.bitchord.extensions.InstalledExtension
 import com.music.bitchord.extensions.Manifest
 import com.music.bitchord.playback.QualityUpgrade
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -151,6 +156,13 @@ class LosslessStreamingUpgradeTest {
             ),
         )
         assertTrue(LosslessPolicy.maySettle(hiRes, false, true, 0L, false))
+        // 16-bit settles immediately once no Hi-Res provider is left.
+        assertTrue(
+            LosslessPolicy.maySettle(
+                cd, false, true, 0L, true, preferredTierStillPossible = false,
+            ),
+        )
+        assertTrue(LosslessPolicy.PREFERRED_TIER_GRACE_MS <= 1_500L)
         // Lossy only never settles the lossless search early.
         val aac = candidate(
             SourceStream("https://x/a.m4a", StreamFormat(codec = "aac", kbps = 320)),
@@ -227,10 +239,20 @@ class LosslessStreamingUpgradeTest {
     }
 
     @Test
-    fun `unplayable answers are rejected so the next source is tried`() {
+    fun `probe 403 is inconclusive, only definitive answers reject`() {
+        // Signed FLAC CDNs refuse bare probes they serve to the
+        // player; 401/403 must not discard a working candidate.
         assertEquals(
-            LosslessPolicy.ProbeVerdict.REJECTED,
-            LosslessPolicy.probeVerdict(403, "audio/flac"),
+            LosslessPolicy.ProbeVerdict.INCONCLUSIVE,
+            LosslessPolicy.probeVerdict(403, "audio/flac", claimsLossless = true),
+        )
+        assertEquals(
+            LosslessPolicy.ProbeVerdict.INCONCLUSIVE,
+            LosslessPolicy.probeVerdict(401, null, claimsLossless = true),
+        )
+        assertEquals(
+            LosslessPolicy.ProbeVerdict.INCONCLUSIVE,
+            LosslessPolicy.probeVerdict(405, null, claimsLossless = true),
         )
         assertEquals(
             LosslessPolicy.ProbeVerdict.REJECTED,
@@ -238,11 +260,29 @@ class LosslessStreamingUpgradeTest {
         )
         assertEquals(
             LosslessPolicy.ProbeVerdict.REJECTED,
-            LosslessPolicy.probeVerdict(200, "audio/mpeg"),
+            LosslessPolicy.probeVerdict(410, null),
+        )
+        assertEquals(
+            LosslessPolicy.ProbeVerdict.REJECTED,
+            LosslessPolicy.probeVerdict(200, "audio/mpeg", claimsLossless = true),
         )
         assertEquals(
             LosslessPolicy.ProbeVerdict.REJECTED,
             LosslessPolicy.probeVerdict(200, "text/html; charset=utf-8"),
+        )
+        // Ogg-FLAC: audio/ogg only rejects a non-lossless claim.
+        assertEquals(
+            LosslessPolicy.ProbeVerdict.PLAYABLE,
+            LosslessPolicy.probeVerdict(206, "audio/ogg", claimsLossless = true),
+        )
+        assertEquals(
+            LosslessPolicy.ProbeVerdict.REJECTED,
+            LosslessPolicy.probeVerdict(206, "audio/ogg", claimsLossless = false),
+        )
+        // 200 (range ignored) and octet-stream are playable.
+        assertEquals(
+            LosslessPolicy.ProbeVerdict.PLAYABLE,
+            LosslessPolicy.probeVerdict(200, "application/octet-stream", claimsLossless = true),
         )
         assertEquals(
             LosslessPolicy.ProbeVerdict.PLAYABLE,
@@ -257,19 +297,274 @@ class LosslessStreamingUpgradeTest {
             LosslessPolicy.ProbeVerdict.INCONCLUSIVE,
             LosslessPolicy.probeVerdict(503, null),
         )
-        // Fallback: rejecting the 403 candidate leaves the healthy one.
+        // The reason is exact and surfaced, never silent.
+        assertTrue(
+            LosslessPolicy.probeReason(403, "audio/flac", true, "Qobuz")
+                .contains("Qobuz probe HTTP 403"),
+        )
+        // Fallback: rejecting the 404 candidate leaves the healthy one.
         val rejected = candidate(flac("https://x/dead.flac", 24, 96_000), rank = 0)
         val healthy = candidate(flac("https://x/live.flac", 16), rank = 1)
         val survivors = listOf(rejected, healthy).filter {
             LosslessPolicy.probeVerdict(
-                if (it.stream.url.contains("dead")) 403 else 206,
+                if (it.stream.url.contains("dead")) 404 else 206,
                 "audio/flac",
+                claimsLossless = true,
             ) != LosslessPolicy.ProbeVerdict.REJECTED
         }
         assertEquals(
             "https://x/live.flac",
             LosslessPolicy.best(survivors, false, prefersHiRes = true)?.stream?.url,
         )
+    }
+
+    @Test
+    fun `probe uses the original url first, https only as retry`() {
+        val http = flac("http://cdn.example/track.flac?sig=1")
+        assertEquals(
+            listOf(
+                "http://cdn.example/track.flac?sig=1",
+                "https://cdn.example/track.flac?sig=1",
+            ),
+            SourceResolver.probeUrls(http),
+        )
+        val https = flac("https://cdn.example/track.flac?sig=1")
+        assertEquals(listOf(https.url), SourceResolver.probeUrls(https))
+    }
+
+    @Test
+    fun `download hook quality is a contract value at both tiers`() {
+        assertEquals("hi-res", LosslessPolicy.downloadHookQuality(prefersHiRes = true))
+        assertEquals("cd", LosslessPolicy.downloadHookQuality(prefersHiRes = false))
+        assertTrue(LosslessPolicy.downloadHookQuality(true) in DownloadQuery.QUALITIES)
+        assertTrue(LosslessPolicy.downloadHookQuality(false) in DownloadQuery.QUALITIES)
+    }
+
+    @Test
+    fun `extension hooks are sub-budgeted download first`() {
+        val (downloadMs, audioMs) = LosslessPolicy.hookBudgets(10_000L, true, true)
+        assertTrue("download hook gets the larger share", downloadMs > audioMs)
+        assertTrue("audio hook is capped", audioMs <= 4_000L)
+        assertTrue(downloadMs + audioMs <= 10_000L)
+        // A lone hook gets the full budget.
+        assertEquals(10_000L to 0L, LosslessPolicy.hookBudgets(10_000L, false, true))
+        assertEquals(0L to 10_000L, LosslessPolicy.hookBudgets(10_000L, true, false))
+    }
+
+    @Test
+    fun `download hook candidates deliver without waiting for the audio hook`() = runBlocking {
+        val delivered = mutableListOf<String>()
+        val job = async {
+            SourceResolver.deliverHooksInOrder(
+                downloadHook = { listOf(flac("https://x/dl.flac", sourceName = "Qobuz")) },
+                audioHook = {
+                    delay(10_000L)
+                    listOf(flac("https://x/audio.flac"))
+                },
+                emit = { streams -> delivered += streams.map { it.url } },
+            )
+        }
+        // The FLAC is delivered while the audio hook is still running.
+        withTimeout(2_000L) {
+            while (delivered.isEmpty()) delay(10L)
+        }
+        assertEquals(listOf("https://x/dl.flac"), delivered)
+        assertTrue(job.isActive)
+        job.cancel()
+    }
+
+    @Test
+    fun `deadline accounting gives a late candidate its full audition`() {
+        // Search 10s + audition fall-through, not search+8s stacked.
+        assertEquals(
+            10_000L + 25_000L * LosslessPolicy.MAX_AUDITION_CANDIDATES + 15_000L,
+            LosslessPolicy.upgradeJobBudgetMs(10_000L, 25_000L),
+        )
+        // Probe never runs past the search deadline; at/past it, skipped.
+        assertEquals(2_000L, LosslessPolicy.probeTimeoutMs(10_000L, 0L))
+        assertEquals(500L, LosslessPolicy.probeTimeoutMs(10_000L, 9_500L))
+        assertEquals(0L, LosslessPolicy.probeTimeoutMs(10_000L, 10_500L))
+        assertEquals(0L, LosslessPolicy.remainingMs(10_000L, 11_000L))
+    }
+
+    @Test
+    fun `codec spelling and inference never read flac as lossy`() {
+        assertEquals(true, StreamFormat(codec = "FLAC").isLossless)
+        assertEquals(true, StreamFormat(codec = "audio/flac").isLossless)
+        assertEquals(true, StreamFormat(codec = " flac ").isLossless)
+        assertEquals(false, StreamFormat(codec = "AAC").isLossless)
+
+        val target = TrackMatcher.Target(title = "T", artist = "A", durationSec = 200)
+        val ext = extension("Lossless FLAC")
+        fun audioCodec(stream: AudioStream) =
+            SourceResolver.extensionAudioCandidate(ext, stream, target)?.format?.codec
+        // Missing codec, FLAC URL (the sheet inferred this; playback defaulted aac).
+        assertEquals(
+            "flac",
+            audioCodec(AudioStream("https://x/t.flac?sig=1", emptyMap(), null, null)),
+        )
+        assertEquals(
+            "flac",
+            audioCodec(AudioStream("https://x/stream?id=1", emptyMap(), "audio/flac", null)),
+        )
+        assertEquals(
+            "flac",
+            audioCodec(
+                AudioStream("https://x/stream?id=1", emptyMap(), null, null, codec = "FLAC"),
+            ),
+        )
+        assertEquals(
+            "flac",
+            audioCodec(
+                AudioStream(
+                    "https://x/stream?id=1", emptyMap(), null, null, bitDepth = 16,
+                ),
+            ),
+        )
+        assertEquals(
+            "aac",
+            audioCodec(AudioStream("https://x/stream?id=1", emptyMap(), "audio/mp4", null)),
+        )
+    }
+
+    @Test
+    fun `in-flight null falls through to a fresh search instead of settling`() = runBlocking {
+        val mediaId = "retry-inflight-null"
+        val playing = StreamFormat(codec = "aac", kbps = 320)
+        var searches = 0
+        QualityUpgrade.candidateSearchForTest = { _, _, _ ->
+            searches++
+            listOf(flac("https://x/fresh.flac", sourceName = "Qobuz"))
+        }
+        try {
+            QualityUpgrade.registerPendingForTest(
+                mediaId,
+                CompletableDeferred<SourceStream?>().apply { complete(null) },
+                playing = playing,
+            )
+            val found = QualityUpgrade.lookAgainCandidates(mediaId, 200)
+            assertEquals(1, searches)
+            assertEquals("https://x/fresh.flac", found.firstOrNull()?.url)
+            assertFalse(QualityUpgrade.hasAnsweredFor(mediaId))
+        } finally {
+            QualityUpgrade.candidateSearchForTest = null
+            QualityUpgrade.forget(mediaId)
+            NerdStats.clearLosslessUpgradeStatus(mediaId)
+        }
+    }
+
+    @Test
+    fun `empty searches retry with backoff and settle only when attempts exhaust`() = runBlocking {
+        val mediaId = "retry-exhaust"
+        var searches = 0
+        QualityUpgrade.candidateSearchForTest = { _, _, _ -> searches++; emptyList() }
+        try {
+            QualityUpgrade.registerPendingForTest(
+                mediaId,
+                CompletableDeferred<SourceStream?>().apply { complete(null) },
+                playing = StreamFormat(codec = "aac", kbps = 320),
+            )
+            // Attempt 1: fresh search, empty -> retry scheduled, not answered.
+            assertTrue(QualityUpgrade.lookAgainCandidates(mediaId, 200).isEmpty())
+            assertEquals(1, searches)
+            assertFalse(QualityUpgrade.hasAnsweredFor(mediaId))
+            assertTrue(QualityUpgrade.isPending(mediaId))
+            assertFalse("backoff gates the sampler", QualityUpgrade.retryDue(mediaId))
+            assertTrue(
+                NerdStats.losslessUpgradeStatusFor(mediaId)
+                    ?.startsWith("Fallback reason:") == true,
+            )
+            // Not due: no search runs.
+            assertTrue(QualityUpgrade.lookAgainCandidates(mediaId, 200).isEmpty())
+            assertEquals(1, searches)
+            // Attempts 2 and 3, then settled.
+            QualityUpgrade.makeRetryDueForTest(mediaId)
+            assertTrue(QualityUpgrade.lookAgainCandidates(mediaId, 200).isEmpty())
+            assertFalse(QualityUpgrade.hasAnsweredFor(mediaId))
+            QualityUpgrade.makeRetryDueForTest(mediaId)
+            assertTrue(QualityUpgrade.lookAgainCandidates(mediaId, 200).isEmpty())
+            assertEquals(3, searches)
+            assertTrue(QualityUpgrade.hasAnsweredFor(mediaId))
+            assertFalse(QualityUpgrade.isPending(mediaId))
+        } finally {
+            QualityUpgrade.candidateSearchForTest = null
+            QualityUpgrade.forget(mediaId)
+            NerdStats.clearLosslessUpgradeStatus(mediaId)
+        }
+    }
+
+    @Test
+    fun `audition failure tries the next candidate, then schedules a retry`() = runBlocking {
+        val first = flac("https://x/dead.flac", sourceName = "Deezer")
+        val second = flac("https://x/live.flac", sourceName = "Qobuz")
+        val tried = mutableListOf<String>()
+        var failure: String? = null
+        val swapped = QualityUpgrade.tryUpgradeCandidates(
+            listOf(first, second),
+            lastFailureReason = { failure = it },
+        ) { candidate ->
+            tried += candidate.url
+            if (candidate == first) {
+                QualityUpgrade.CandidateOutcome.AUDITION_FAILED to "HTTP 403 opening FLAC"
+            } else {
+                QualityUpgrade.CandidateOutcome.SWAPPED to null
+            }
+        }
+        assertEquals(listOf(first.url, second.url), tried)
+        assertEquals(second, swapped)
+        assertEquals("HTTP 403 opening FLAC", failure)
+
+        // STOPPED (skip/gate) never tries another candidate.
+        tried.clear()
+        val stopped = QualityUpgrade.tryUpgradeCandidates(listOf(first, second)) { candidate ->
+            tried += candidate.url
+            QualityUpgrade.CandidateOutcome.STOPPED to "queue moved on"
+        }
+        assertNull(stopped)
+        assertEquals(listOf(first.url), tried)
+    }
+
+    @Test
+    fun `both networks high never allows lossless`() {
+        val wifi = AppSettings.audioQualityWifi.value
+        val cellular = AppSettings.audioQualityCellular.value
+        val metered = AppSettings.meteredConnection.value
+        val streaming = AppSettings.enableLosslessStreaming.value
+        val ceiling = AppSettings.streamCeilingOverride.value
+        try {
+            AppSettings.streamCeilingOverride.value = null
+            AppSettings.audioQualityWifi.value = AudioQuality.HIGH
+            AppSettings.audioQualityCellular.value = AudioQuality.HIGH
+            AppSettings.enableLosslessStreaming.value = true
+            for (onMetered in listOf(false, true)) {
+                AppSettings.meteredConnection.value = onMetered
+                assertFalse(SourceResolver.losslessAllowedNow())
+                assertFalse(SourceResolver.requestForNow() is StreamRequest.Lossless)
+                // Even a FLAC a module volunteers on "best" is refused.
+                assertFalse(
+                    SourceResolver.gateAllows(StreamFormat(codec = "flac"), false),
+                )
+                assertTrue(
+                    SourceResolver.gateAllows(
+                        StreamFormat(codec = "aac", kbps = 320), false,
+                    ),
+                )
+            }
+            runBlocking {
+                assertTrue(
+                    SourceResolver.resolveLosslessCandidates(
+                        TrackMatcher.Target(title = "T", artist = "A"),
+                        timeoutMs = 100,
+                    ).isEmpty(),
+                )
+            }
+        } finally {
+            AppSettings.audioQualityWifi.value = wifi
+            AppSettings.audioQualityCellular.value = cellular
+            AppSettings.meteredConnection.value = metered
+            AppSettings.enableLosslessStreaming.value = streaming
+            AppSettings.streamCeilingOverride.value = ceiling
+        }
     }
 
     // ---- 1. Unified resolver conversion + download dedupe ------------
@@ -368,15 +663,19 @@ class LosslessStreamingUpgradeTest {
         source: String,
         bitDepth: Int = 24,
         url: String = "https://x/$id.flac",
+        bitrateKbps: Int = 4608,
+        sampleRateHz: Int = 96_000,
+        sizeBytes: Long = 80_000_000,
+        isEstimatedSize: Boolean = false,
     ) = DownloadFormatOption(
         id = id,
         label = id,
         codec = "flac",
-        bitrateKbps = 4608,
-        sampleRateHz = 96_000,
+        bitrateKbps = bitrateKbps,
+        sampleRateHz = sampleRateHz,
         bitDepth = bitDepth,
-        sizeBytes = 80_000_000,
-        isEstimatedSize = false,
+        sizeBytes = sizeBytes,
+        isEstimatedSize = isEstimatedSize,
         formattedSize = "76.3 MB",
         streamUrl = url,
         fileExtension = "flac",
@@ -396,6 +695,39 @@ class LosslessStreamingUpgradeTest {
             ),
         )
         assertEquals(listOf("a1", "q1", "a16"), deduped.map { it.id })
+    }
+
+    @Test
+    fun `identical lossless flac rows collapse across truncated labels and rounding`() {
+        // The reported duplicate: 44.1 kHz, ~1009 kbps, 38.0 MB twice,
+        // one row estimated with a truncated provider label, one probed.
+        val estimated = option(
+            "est", "Lossless FLA…",
+            bitDepth = 16, bitrateKbps = 1009, sampleRateHz = 44_100,
+            sizeBytes = 39_800_000, isEstimatedSize = true,
+            url = "https://x/a.flac?sig=1",
+        )
+        val probed = option(
+            "probed", "Lossless FLAC (Qobuz)",
+            bitDepth = 16, bitrateKbps = 1012, sampleRateHz = 44_100,
+            sizeBytes = 39_850_000, isEstimatedSize = false,
+            url = "https://x/a.flac?sig=2",
+        )
+        val other = option(
+            "qobuz", "Qobuz",
+            bitDepth = 16, bitrateKbps = 1009, sampleRateHz = 44_100,
+            sizeBytes = 39_800_000,
+            url = "https://x/q.flac",
+        )
+        val deduped = DownloadFormatResolver.dedupeDownloadOptions(
+            listOf(estimated, probed, other),
+        )
+        // One Lossless FLAC row (the probed/exact one), Qobuz stays.
+        assertEquals(listOf("probed", "qobuz"), deduped.map { it.id })
+        assertEquals(
+            "lossless flac",
+            DownloadFormatResolver.canonicalProviderName("Lossless FLAC (Qobuz)…"),
+        )
     }
 
     // ---- 5. Audio quality screen rows removed, Jamendo off -----------

@@ -108,15 +108,52 @@ object DownloadFormatResolver {
     }
 
     private fun providerSlug(raw: String): String =
-        raw.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9]+"""), "_").trim('_').ifBlank { "src" }
+        canonicalProviderName(raw).replace(Regex("""[^a-z0-9]+"""), "_").trim('_').ifBlank { "src" }
+
+    /**
+     * A provider label as identity, not as display: parentheticals,
+     * truncation ellipses and trailing punctuation stripped, case
+     * and whitespace normalised. The two hooks of one extension
+     * label the identical FLAC "Lossless FLAC", "Lossless FLAC
+     * (Qobuz)" and — past the 40-char provider cap — "Lossless FLA…"
+     * in turn, and each spelling used to mint its own row.
+     */
+    internal fun canonicalProviderName(raw: String): String = raw
+        .lowercase(Locale.ROOT)
+        .replace(Regex("""\([^)]*\)"""), " ")
+        .replace("…", " ")
+        .replace(Regex("""\.{3,}"""), " ")
+        .replace(Regex("""[^a-z0-9]+"""), " ")
+        .trim()
+        .replace(Regex("""\s+"""), " ")
+
+    /** Same provider, allowing one label to be a truncation of the other. */
+    private fun sameProvider(a: String?, b: String?): Boolean {
+        val ca = canonicalProviderName(a ?: "source")
+        val cb = canonicalProviderName(b ?: "source")
+        if (ca == cb) return true
+        val (short, long) = if (ca.length <= cb.length) ca to cb else cb to ca
+        // A truncated label is a prefix of the full one; require
+        // enough of it to be unambiguous ("lossless fla" yes, "lo" no).
+        return short.length >= 6 && long.startsWith(short)
+    }
+
+    /** Bitrate identity bucket: estimates and probed figures of one file land together. */
+    private fun bitrateBucket(kbps: Int?): Long =
+        if (kbps == null || kbps <= 0) 0L else Math.round(kbps / 25.0)
+
+    /** Size identity bucket, rounded to 0.1 MB as the sheet displays it. */
+    private fun sizeBucket(bytes: Long?): Long =
+        if (bytes == null || bytes <= 0L) 0L else Math.round(bytes / 104_857.6)
 
     /**
      * Identity of a row as the listener sees it: same source, codec,
-     * bit depth, sample rate, bitrate and size is the same row twice,
-     * however different the signed URLs behind them are. The audio and
-     * download hooks of one extension (Lossless FLAC, Qobuz) routinely
-     * return the identical FLAC through both, which used to list each
-     * of them twice with identical bitrate/size.
+     * bit depth, sample rate, rounded bitrate and rounded size is
+     * the same row twice, however different the signed URLs behind
+     * them are. Exact size/bitrate in the key let identical-looking
+     * "Lossless FLAC · 44.1 kHz · 1009 kbps · 38.0 MB" rows list
+     * twice when one hook's estimate differed by a few bytes/kbps
+     * from the other's probed figure.
      */
     internal fun downloadOptionKey(option: DownloadFormatOption): String =
         listOf(
@@ -124,15 +161,64 @@ object DownloadFormatResolver {
             option.codec.lowercase(Locale.ROOT),
             (option.bitDepth ?: 0).toString(),
             (option.sampleRateHz ?: 0).toString(),
-            (option.bitrateKbps ?: 0).toString(),
-            option.sizeBytes.toString(),
+            bitrateBucket(option.bitrateKbps).toString(),
+            sizeBucket(option.sizeBytes).toString(),
             option.isDolbyAtmos.toString(),
         ).joinToString("|")
 
-    /** [options] with identical rows collapsed, first occurrence kept. */
+    /**
+     * Whether two rows are the same rendition listed twice, with
+     * tolerances a bucket key cannot express: provider labels that
+     * truncate each other, bitrates within a couple of percent,
+     * sizes within 0.1 MB or a percent — the spread between an
+     * estimated row and its probed twin.
+     */
+    internal fun isDuplicateDownloadOption(
+        a: DownloadFormatOption,
+        b: DownloadFormatOption,
+    ): Boolean {
+        if (!sameProvider(a.sourceName, b.sourceName)) return false
+        if (!a.codec.equals(b.codec, ignoreCase = true)) return false
+        if ((a.bitDepth ?: 0) != (b.bitDepth ?: 0)) return false
+        if ((a.sampleRateHz ?: 0) != (b.sampleRateHz ?: 0)) return false
+        if (a.isDolbyAtmos != b.isDolbyAtmos) return false
+        val kbpsA = a.bitrateKbps ?: 0
+        val kbpsB = b.bitrateKbps ?: 0
+        if (kbpsA > 0 && kbpsB > 0 &&
+            kotlin.math.abs(kbpsA - kbpsB) > maxOf(16, maxOf(kbpsA, kbpsB) / 50)
+        ) {
+            return false
+        }
+        val sizeA = a.sizeBytes ?: 0L
+        val sizeB = b.sizeBytes ?: 0L
+        if (sizeA > 0L && sizeB > 0L &&
+            kotlin.math.abs(sizeA - sizeB) > maxOf(104_858L, maxOf(sizeA, sizeB) / 100)
+        ) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * [options] with identical rows collapsed. Re-run after every
+     * size probe patches a row, so an estimated twin and its probed
+     * original collapse once their figures converge; the probed
+     * (exact) row is the one kept.
+     */
     internal fun dedupeDownloadOptions(
         options: List<DownloadFormatOption>,
-    ): List<DownloadFormatOption> = options.distinctBy(::downloadOptionKey)
+    ): List<DownloadFormatOption> {
+        val kept = mutableListOf<DownloadFormatOption>()
+        for (option in options) {
+            val index = kept.indexOfFirst { isDuplicateDownloadOption(it, option) }
+            when {
+                index < 0 -> kept += option
+                kept[index].isEstimatedSize && !option.isEstimatedSize ->
+                    kept[index] = option
+            }
+        }
+        return kept
+    }
 
     suspend fun resolveFormats(song: Song): List<DownloadFormatOption> = withContext(Dispatchers.IO) {
         resolveFormatsFlow(song).last().formats

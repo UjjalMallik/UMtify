@@ -1471,10 +1471,11 @@ private fun HomeTitle(
                 .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Height fixed, width wraps the lockup: a selected custom logo
+            // sits beside the wordmark and widens it beyond the wordmark's
+            // own 800x275 ratio.
             Box(
-                modifier = Modifier
-                    .height(36.dp)
-                    .aspectRatio(WORDMARK_ASPECT),
+                modifier = Modifier.height(36.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 wordmark()
@@ -1559,8 +1560,6 @@ private fun HomeTitle(
 /** The wordmark's height against the heading's font size. */
 private const val LOGO_TO_FONT = 1.1f
 
-/** ic_umtify_wordmark's viewport, 800 x 275. */
-private const val WORDMARK_ASPECT = 800f / 275f
 
 /**
  * Shared by the home feed, Explore and Library so headings line up across tabs.

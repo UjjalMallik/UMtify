@@ -182,6 +182,17 @@ object SourceResolver {
         AppSettings.enableLosslessStreaming.value,
     )
 
+    /**
+     * Whether [format] may serve playback under the gate as it stands.
+     * On a High/non-lossless connection a lossless or Atmos stream is
+     * refused however it was found — a module asked for its "best"
+     * rendition answers FLAC on a High ceiling too (`HIGH` has no
+     * kbps cap), so the request alone never enforced the gate.
+     * Downloads are exempt: they read [requestForDownload], not this.
+     */
+    internal fun gateAllows(format: StreamFormat, losslessAllowed: Boolean): Boolean =
+        losslessAllowed || (format.isLossless != true && !format.isDolbyAtmos)
+
     /** Background lossless search budget: the user's setting, floored at ~10s. */
     fun losslessUpgradeBudgetMs(): Long =
         LosslessPolicy.upgradeBudgetMs(streamSearchTimeoutMs())
@@ -345,6 +356,10 @@ object SourceResolver {
                     pinned.stream(trackId, request)
                 }
             }
+                // A pinned lossless source asked for "best" on a High
+                // connection still answers FLAC; the gate refuses it
+                // and the lossy fallbacks below serve instead.
+                ?.takeIf { gateAllows(it.format, losslessAllowedNow()) }
                 ?.let { return it.copy(sourceConfigId = pinned.configId) }
         }
 
@@ -359,7 +374,10 @@ object SourceResolver {
         val fallbacks = active.filterNot {
             it.configId == configId || (pickedMix != null && it.kind == SourceKind.YOUTUBE)
         }
-        val (fallbackSource, stream) = bestAcross(fallbacks, target, request) ?: return null
+        val (fallbackSource, stream) = bestAcross(
+            fallbacks, target, request,
+            accept = { _, candidate -> gateAllows(candidate.format, losslessAllowedNow()) },
+        ) ?: return null
         TrackLog.d(TAG, "fallback: '${target.title}' served by ${fallbackSource.displayName}")
         return stream
     }
@@ -387,7 +405,10 @@ object SourceResolver {
      * runs with sound already playing and is where a slow source's better answer
      * gets its hearing.
      */
-    suspend fun substituteForYouTube(target: TrackMatcher.Target): SourceStream? {
+    suspend fun substituteForYouTube(
+        target: TrackMatcher.Target,
+        trackIdHint: String? = null,
+    ): SourceStream? {
         if (target.title.isBlank() || target.isVideo) return null
         // The unified resolver: every enabled source in parallel, the
         // same pipeline the download picker lists candidates from.
@@ -397,6 +418,7 @@ object SourceResolver {
         val best = resolveBestLossless(
             target = target,
             timeoutMs = timeoutMs,
+            trackIdHint = trackIdHint,
             allowLossy = true,
         )
         if (best != null) {
@@ -465,7 +487,10 @@ object SourceResolver {
         val active = SourceRegistry.activeForPlayback()
         val quick = sourcesAheadOfYouTube(active).filter { it.kind.worthPrefetching }
         if (quick.isEmpty()) return null
-        val (source, stream) = bestAcross(quick, target, requestForNow()) ?: return null
+        val (source, stream) = bestAcross(
+            quick, target, requestForNow(),
+            accept = { _, candidate -> gateAllows(candidate.format, losslessAllowedNow()) },
+        ) ?: return null
         TrackLog.d(
             TAG,
             "warmed: '${target.title}' from ${source.displayName} at ${stream.format.summary}",
@@ -528,8 +553,41 @@ object SourceResolver {
         target: TrackMatcher.Target,
         playing: StreamFormat? = null,
         servedBy: String? = null,
-    ): SourceStream? {
-        if (target.title.isBlank() || target.isVideo) return null
+        trackIdHint: String? = null,
+    ): SourceStream? = upgradeCandidates(target, playing, servedBy, trackIdHint).firstOrNull()
+
+    /**
+     * [upgradeFor]'s ranked candidate list, best first.
+     *
+     * The audition used to get exactly one candidate: when it failed
+     * (dead signed URL, wrong cut, decoder handed Opus) the whole
+     * upgrade was abandoned even though the resolver had already
+     * ranked working FLAC from the next provider behind it. The
+     * caller auditions these in order — see
+     * [LosslessPolicy.auditionOrder] — so one provider's dead URL
+     * falls through to the next instead of ending the upgrade.
+     *
+     * [trackIdHint] is the playing track's video id, the same hint
+     * the download sheet passes: extension hooks key catalogue
+     * lookups off it, and playback asking without it got emptier
+     * answers than the sheet for the same track.
+     *
+     * [onDiagnostic] receives the exact probe/gate reason when
+     * candidates are refused, for the Audio Pipeline status line.
+     */
+    suspend fun upgradeCandidates(
+        target: TrackMatcher.Target,
+        playing: StreamFormat? = null,
+        servedBy: String? = null,
+        trackIdHint: String? = null,
+        onDiagnostic: ((String) -> Unit)? = null,
+    ): List<SourceStream> {
+        if (target.title.isBlank() || target.isVideo) return emptyList()
+        if (!losslessAllowedNow()) {
+            onDiagnostic?.invoke(
+                "lossless gate: active network is not Lossless (or Lossless streaming is off)",
+            )
+        }
         // The unified resolver, with the full background budget. A
         // candidate is worth swapping to when it clears
         // [worthSwapping]; candidates are already probe-verified and
@@ -542,10 +600,16 @@ object SourceResolver {
             target = target,
             timeoutMs = losslessUpgradeBudgetMs(),
             purpose = LosslessPurpose.PLAYBACK,
+            trackIdHint = trackIdHint,
             servedBy = servedBy,
             allowLossy = true,
+            onDiagnostic = onDiagnostic,
         )
-        val best = candidates.firstOrNull { worthSwapping(it.stream.format, playing) }?.stream
+        val ranked = candidates
+            .map { it.stream }
+            .filter { worthSwapping(it.format, playing) }
+            .distinctBy { it.url }
+        val best = ranked.firstOrNull()
         if (best != null && (best.format.isLossless == true || best.format.isDolbyAtmos)) {
             rememberUMtifyStream(target.title, target.artist, best)
         }
@@ -553,10 +617,12 @@ object SourceResolver {
             TrackLog.d(
                 TAG,
                 "upgrade found: '${target.title}' at ${best.format.summary} " +
-                    "from ${best.sourceName ?: "Source"}",
+                    "from ${best.sourceName ?: "Source"} (${ranked.size} candidate(s))",
             )
+        } else if (candidates.isEmpty()) {
+            onDiagnostic?.invoke("no lossless candidate from any enabled source in budget")
         }
-        return best
+        return ranked
     }
 
     // ── Unified lossless candidate resolution ─────────────────────────────
@@ -605,6 +671,44 @@ object SourceResolver {
             headers + ("User-Agent" to LosslessAudioProvider.BROWSER_USER_AGENT)
         }
 
+    /**
+     * The codec an `audio.source` answer is carrying, inferred the
+     * same way the download sheet's `draftFromStream` infers it.
+     * Playback used to default a missing codec to "aac", so a FLAC
+     * stream whose extension omitted the codec field was classified
+     * lossy and filtered out of the upgrade — while the sheet, which
+     * infers from the URL, listed the identical stream as FLAC.
+     * A stated codec wins, normalised (`FLAC`, `audio/flac`,
+     * `flac-16` all mean flac); otherwise the mime type, the URL and
+     * a manifest decide, and only a stream with no lossless signal
+     * at all defaults to aac.
+     */
+    internal fun inferExtensionCodec(
+        stream: com.music.bitchord.extensions.AudioStream,
+        url: String,
+    ): String {
+        val stated = stream.codec?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+        val mime = stream.mimeType?.lowercase(java.util.Locale.ROOT).orEmpty()
+        val path = url.substringBefore('?').lowercase(java.util.Locale.ROOT)
+        return when {
+            stated.contains("flac") || stated == "lossless" -> "flac"
+            stated.contains("alac") -> "alac"
+            stated.contains("wav") -> "wav"
+            stated.isNotBlank() -> stated.substringAfterLast('/')
+            mime.contains("flac") -> "flac"
+            mime.contains("alac") -> "alac"
+            mime.contains("wav") -> "wav"
+            stream.manifest != null -> "flac"
+            path.endsWith(".flac") || path.contains("/flac") || path.contains("flac/") -> "flac"
+            path.endsWith(".alac") -> "alac"
+            path.endsWith(".wav") -> "wav"
+            // Bit depth is only ever stated for a lossless rendition;
+            // a lossy stream describes itself by bitrate instead.
+            stream.bitDepth != null && (stream.bitDepth ?: 0) >= 16 -> "flac"
+            else -> "aac"
+        }
+    }
+
     /** An `audio.source` answer as a candidate stream — shared conversion. */
     internal fun extensionAudioCandidate(
         ext: com.music.bitchord.extensions.InstalledExtension,
@@ -615,12 +719,7 @@ object SourceResolver {
             stream.manifest?.let { "data:application/dash+xml;base64,$it" }.orEmpty()
         }
         if (url.isBlank()) return null
-        val codec = stream.codec
-            ?: if (stream.manifest != null || url.contains(".flac", ignoreCase = true)) {
-                "flac"
-            } else {
-                "aac"
-            }
+        val codec = inferExtensionCodec(stream, url)
         return SourceStream(
             url = url,
             format = StreamFormat(
@@ -692,8 +791,33 @@ object SourceResolver {
     private class ProviderJob(
         val rank: Int,
         val label: String,
-        val run: suspend () -> List<SourceStream>,
+        val run: suspend () -> List<SourceStream> = { emptyList() },
+        /**
+         * Per-hook delivery: a job that can hand over candidates as
+         * each part of it finishes (an extension's download hook,
+         * then its audio hook) instead of one list at the very end.
+         * Selection sees the first hook's FLAC the moment it lands,
+         * rather than after the slower hook also finishes — the
+         * barrier that kept ready FLAC invisible until the budget
+         * had already been spent waiting for the other hook.
+         */
+        val streamingRun: (suspend (emit: suspend (List<SourceStream>) -> Unit) -> Unit)? = null,
     )
+
+    /**
+     * Runs an extension's hooks download-first, emitting each
+     * hook's candidates the moment that hook finishes — never
+     * awaiting both. The download hook carries the FLAC; a slow
+     * audio hook must not hold its answer hostage.
+     */
+    internal suspend fun deliverHooksInOrder(
+        downloadHook: suspend () -> List<SourceStream>,
+        audioHook: suspend () -> List<SourceStream>,
+        emit: suspend (List<SourceStream>) -> Unit,
+    ) {
+        downloadHook().takeIf { it.isNotEmpty() }?.let { emit(it) }
+        audioHook().takeIf { it.isNotEmpty() }?.let { emit(it) }
+    }
 
     /**
      * Builds the provider jobs for [purpose]. Only *enabled* sources are
@@ -720,11 +844,12 @@ object SourceResolver {
         fun rankOf(key: String, fallback: Int) = order[key] ?: fallback
         val jobs = mutableListOf<ProviderJob>()
         val trackInfo = trackInfoFor(target, trackIdHint)
-        val downloadQuality = if (LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value)) {
-            "hi-res"
-        } else {
-            "lossless"
-        }
+        // "cd", not "lossless": the download hook contract accepts
+        // only hi-res/cd/small, and the invalid value threw inside
+        // every extension job at the plain Lossless tier.
+        val downloadQuality = LosslessPolicy.downloadHookQuality(
+            LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value),
+        )
 
         if (losslessAllowed) {
             // Addons (Lossless FLAC / Qobuz / Deezer style catalogues).
@@ -834,41 +959,89 @@ object SourceResolver {
                     .distinctBy { it.id }
             }
             extensions.forEach { ext ->
-                jobs += ProviderJob(rankOf("ext:${ext.id}", 300), ext.manifest.name) {
-                    coroutineScope {
-                        val audioDeferred = if (ext.hasAudioSource &&
-                            (if (playback) ext.audioEnabled else ext.audioEnabled)
-                        ) {
-                            async {
-                                ExtensionManager.queryAudioSource(ext, trackInfo, timeoutMs)
-                                    ?.let { extensionAudioCandidate(ext, it, target) }
-                            }
-                        } else {
-                            null
-                        }
-                        val downloadDeferred = if (ext.hasDownloadSource &&
-                            (if (playback) ext.audioEnabled else ext.downloadEnabled)
-                        ) {
-                            async {
-                                extensionDownloadCandidates(
-                                    ext,
-                                    ExtensionManager.queryDownloadSource(
-                                        ext,
-                                        trackInfo,
-                                        quality = downloadQuality,
-                                        timeoutMs = timeoutMs,
-                                        forStreaming = playback,
-                                    ),
-                                    target,
-                                )
-                            }
-                        } else {
-                            null
-                        }
-                        listOfNotNull(audioDeferred?.await()) +
-                            downloadDeferred?.await().orEmpty()
-                    }
-                }
+                val hasAudio = ext.hasAudioSource && ext.audioEnabled
+                val hasDownload = ext.hasDownloadSource &&
+                    (if (playback) ext.audioEnabled else ext.downloadEnabled)
+                if (!hasAudio && !hasDownload) return@forEach
+                jobs += ProviderJob(
+                    rankOf("ext:${ext.id}", 300),
+                    ext.manifest.name,
+                    streamingRun = { emit ->
+                        // Download hook first, audio hook second, each
+                        // emitted as soon as it finishes. One JS thread
+                        // per extension serialises the hooks anyway;
+                        // submitting both with the full budget let the
+                        // first hold the thread for the whole window
+                        // while the FLAC-bearing hook queued behind it,
+                        // and awaiting both before delivering anything
+                        // hid a ready answer until the slower hook also
+                        // returned. Sequential with sub-budgets (see
+                        // LosslessPolicy.hookBudgets) bounds both.
+                        val startedMs = System.currentTimeMillis()
+                        val (downloadBudgetMs, audioBudgetMs) =
+                            LosslessPolicy.hookBudgets(timeoutMs, hasAudio, hasDownload)
+                        deliverHooksInOrder(
+                            downloadHook = {
+                                if (!hasDownload) {
+                                    emptyList()
+                                } else {
+                                    val files = runCatching {
+                                        ExtensionManager.queryDownloadSource(
+                                            ext,
+                                            trackInfo,
+                                            quality = downloadQuality,
+                                            timeoutMs = downloadBudgetMs,
+                                            forStreaming = playback,
+                                        )
+                                    }.getOrElse { failure ->
+                                        if (failure is CancellationException) throw failure
+                                        TrackLog.w(
+                                            TAG,
+                                            "${ext.manifest.name} download hook failed: ${failure.message}",
+                                        )
+                                        emptyList()
+                                    }
+                                    extensionDownloadCandidates(ext, files, target)
+                                }
+                            },
+                            audioHook = {
+                                if (!hasAudio) {
+                                    emptyList()
+                                } else {
+                                    // Whatever of the job's budget is
+                                    // genuinely left, capped by the
+                                    // audio sub-budget: a fast download
+                                    // answer leaves the audio hook its
+                                    // full cap, a slow one cannot push
+                                    // the job past the search deadline.
+                                    val elapsedMs = System.currentTimeMillis() - startedMs
+                                    val remainingMs = (timeoutMs - elapsedMs).coerceAtLeast(0L)
+                                    val budgetMs = minOf(audioBudgetMs, remainingMs)
+                                    if (budgetMs < 1_000L) {
+                                        emptyList()
+                                    } else {
+                                        val stream = runCatching {
+                                            ExtensionManager.queryAudioSource(
+                                                ext, trackInfo, budgetMs,
+                                            )
+                                        }.getOrElse { failure ->
+                                            if (failure is CancellationException) throw failure
+                                            TrackLog.w(
+                                                TAG,
+                                                "${ext.manifest.name} audio hook failed: ${failure.message}",
+                                            )
+                                            null
+                                        }
+                                        listOfNotNull(
+                                            stream?.let { extensionAudioCandidate(ext, it, target) },
+                                        )
+                                    }
+                                }
+                            },
+                            emit = emit,
+                        )
+                    },
+                )
             }
 
             // Backup mirrors, playback only, under the same gate as before.
@@ -953,6 +1126,7 @@ object SourceResolver {
         allowLossy: Boolean = false,
         collectAll: Boolean = false,
         onProgress: ((List<LosslessPolicy.Candidate>) -> Unit)? = null,
+        onDiagnostic: ((String) -> Unit)? = null,
     ): List<LosslessPolicy.Candidate> {
         if (target.title.isBlank() || target.isVideo) return emptyList()
         if (purpose == LosslessPurpose.PLAYBACK && !losslessAllowedNow() && !allowLossy) {
@@ -973,21 +1147,54 @@ object SourceResolver {
             if (LosslessPolicy.durationSeverelyMismatched(stream.durationSec, target.durationSec)) {
                 return false
             }
+            // Strict gate, belt to the provider-job braces: on a
+            // High/non-lossless connection no lossless/Atmos stream
+            // is acceptable however it was found. Downloads exempt.
+            if (purpose == LosslessPurpose.PLAYBACK &&
+                !gateAllows(stream.format, losslessAllowedNow())
+            ) {
+                return false
+            }
             if (collectAll) return true
+            // An unstated codec with no lossy bitrate has said
+            // nothing that rules lossless out (the sheet lists such
+            // streams; the audition measures the real codec). Only a
+            // stated lossy codec, or a bitrate under the lossless
+            // floor, rules a candidate out here.
+            val unstatedButPlausible = stream.format.isLossless == null &&
+                (stream.format.kbps == null || (stream.format.kbps ?: 0) >= 450)
             return stream.format.isLossless == true || stream.format.isDolbyAtmos ||
+                unstatedButPlausible ||
                 (allowLossy && stream.format.isLossless == false)
         }
 
         return coroutineScope {
-            val channel = Channel<Pair<ProviderJob, List<SourceStream>>>(Channel.UNLIMITED)
+            // Answers and completion are separate messages: a
+            // streaming (per-hook) job delivers candidates long
+            // before it is done, and selection must see them then —
+            // while still knowing the job may yet deliver more.
+            val channel = Channel<Pair<ProviderJob, List<SourceStream>?>>(Channel.UNLIMITED)
             val running = jobs.map { job ->
                 async(Dispatchers.IO) {
-                    val answers = runCatching { job.run() }.getOrElse { failure ->
-                        if (failure is CancellationException) throw failure
+                    try {
+                        val streaming = job.streamingRun
+                        if (streaming != null) {
+                            streaming { answers -> channel.trySend(job to answers) }
+                        } else {
+                            val answers = runCatching { job.run() }.getOrElse { failure ->
+                                if (failure is CancellationException) throw failure
+                                TrackLog.w(TAG, "${job.label} lossless lookup failed: ${failure.message}")
+                                emptyList()
+                            }
+                            channel.trySend(job to answers)
+                        }
+                    } catch (failure: CancellationException) {
+                        throw failure
+                    } catch (failure: Exception) {
                         TrackLog.w(TAG, "${job.label} lossless lookup failed: ${failure.message}")
-                        emptyList()
+                    } finally {
+                        channel.trySend(job to null)
                     }
-                    channel.trySend(job to answers)
                     job
                 }
             }.toMutableList()
@@ -1015,16 +1222,33 @@ object SourceResolver {
                     val arrived = withTimeoutOrNull(wakeMs) { channel.receive() }
                     if (arrived != null) {
                         val (job, answers) = arrived
-                        pendingJobs.remove(job)
-                        answers.filter(::acceptable).forEach { stream ->
+                        if (answers == null) {
+                            pendingJobs.remove(job)
+                        } else answers.filter(::acceptable).forEach { stream ->
                             candidates += LosslessPolicy.Candidate(
                                 stream = stream.copy(
                                     durationSec = stream.durationSec ?: target.durationSec,
+                                    // An unstated codec with no lossy
+                                    // bitrate is the sheet's FLAC row;
+                                    // name it so tier selection can
+                                    // settle on it instead of waiting
+                                    // out the budget. The audition
+                                    // still measures the real codec.
+                                    format = if (stream.format.codec == null &&
+                                        stream.format.kbps == null &&
+                                        !stream.format.isDolbyAtmos
+                                    ) {
+                                        stream.format.copy(codec = "flac")
+                                    } else {
+                                        stream.format
+                                    },
                                 ),
                                 sourceRank = job.rank,
                             )
                         }
-                        if (candidates.isNotEmpty()) onProgress?.invoke(candidates.toList())
+                        if (answers != null && candidates.isNotEmpty()) {
+                            onProgress?.invoke(candidates.toList())
+                        }
                         val newBestRank = LosslessPolicy.best(candidates, atmosWanted, prefersHiRes)
                             ?.let { LosslessPolicy.tierRank(it.stream.format, atmosWanted, prefersHiRes) }
                             ?: -1
@@ -1040,13 +1264,20 @@ object SourceResolver {
                         val heldMs = System.currentTimeMillis() - bestTierSinceMs
                         if (best != null && LosslessPolicy.maySettle(
                                 best, atmosWanted, prefersHiRes, heldMs, higherRankedRunning,
+                                // 16-bit in hand settles immediately once
+                                // no provider is left that could still
+                                // answer with Hi-Res.
+                                preferredTierStillPossible = pendingJobs.isNotEmpty(),
                             )
                         ) {
                             // Probe-verify the shortlist; on definitive
                             // rejection fall back to the next enabled
                             // source, and keep collecting if every
                             // candidate so far was rejected.
-                            val verified = probeCandidates(candidates, atmosWanted, prefersHiRes)
+                            val verified = probeCandidates(
+                                candidates, atmosWanted, prefersHiRes,
+                                deadlineMs = deadlineMs, onDiagnostic = onDiagnostic,
+                            )
                             if (verified.isNotEmpty()) {
                                 return@coroutineScope verified
                             }
@@ -1064,7 +1295,14 @@ object SourceResolver {
             val settled = if (collectAll) {
                 candidates
             } else {
-                probeCandidates(candidates, atmosWanted, prefersHiRes)
+                // Probe inside the same deadline: a candidate found
+                // at the end of the budget is kept unprobed for the
+                // audition instead of being probed past the deadline
+                // and then dropped by an outer timeout.
+                probeCandidates(
+                    candidates, atmosWanted, prefersHiRes,
+                    deadlineMs = deadlineMs, onDiagnostic = onDiagnostic,
+                )
             }
             settled.sortedWith { a, b ->
                 LosslessPolicy.compare(b, a, atmosWanted, prefersHiRes)
@@ -1074,65 +1312,131 @@ object SourceResolver {
 
     /**
      * Probe-verifies the best few candidates in parallel, dropping
-     * definitive rejections (403/404/lossy content-type) so selection
-     * falls back to the next enabled source. Inconclusive probes keep
-     * their candidate — the pre-swap audition has the final word.
+     * only definitive rejections (404/410/lossy content-type) so
+     * selection falls back to the next enabled source. A 401/403
+     * probe is inconclusive and keeps its candidate — signed FLAC
+     * CDNs refuse probes they would serve to the player — and the
+     * pre-swap audition has the final word either way. Every
+     * non-playable verdict is reported through [onDiagnostic] with
+     * its exact reason, so a fallback is never silent.
+     *
+     * The probe runs inside the search deadline ([deadlineMs]): a
+     * candidate found at the end of the budget is kept unprobed
+     * rather than probed past the deadline and dropped by whatever
+     * timeout was stacked outside it.
      */
     private suspend fun probeCandidates(
         candidates: List<LosslessPolicy.Candidate>,
         wantsAtmos: Boolean,
         prefersHiRes: Boolean,
+        deadlineMs: Long = Long.MAX_VALUE,
+        onDiagnostic: ((String) -> Unit)? = null,
     ): List<LosslessPolicy.Candidate> {
         if (candidates.isEmpty()) return emptyList()
         val sorted = candidates.sortedWith { a, b ->
             LosslessPolicy.compare(b, a, wantsAtmos, prefersHiRes)
         }
+        val timeoutMs = LosslessPolicy.probeTimeoutMs(deadlineMs, System.currentTimeMillis())
+        if (timeoutMs < 250L) return sorted
         val shortlist = sorted.take(6)
         val verdicts = coroutineScope {
             shortlist.map { candidate ->
-                async(Dispatchers.IO) { candidate to probePlayable(candidate.stream) }
+                async(Dispatchers.IO) { candidate to probePlayable(candidate.stream, timeoutMs) }
             }.awaitAll()
         }
+        verdicts
+            .filter { it.second.verdict != LosslessPolicy.ProbeVerdict.PLAYABLE }
+            .forEach { (candidate, outcome) ->
+                TrackLog.w(
+                    TAG,
+                    "lossless probe ${outcome.verdict} for " +
+                        "${candidate.stream.sourceName ?: "source"}: ${outcome.reason}",
+                )
+                onDiagnostic?.invoke(outcome.reason)
+            }
         val rejected = verdicts
-            .filter { it.second == LosslessPolicy.ProbeVerdict.REJECTED }
+            .filter { it.second.verdict == LosslessPolicy.ProbeVerdict.REJECTED }
             .map { it.first.stream.url }
             .toSet()
-        if (rejected.isNotEmpty()) {
-            TrackLog.w(
-                TAG,
-                "lossless candidate(s) rejected by probe, falling back: " +
-                    verdicts.filter { it.second == LosslessPolicy.ProbeVerdict.REJECTED }
-                        .joinToString { it.first.stream.sourceName ?: "source" },
-            )
-        }
         return sorted.filterNot { it.stream.url in rejected }
     }
 
-    private fun probePlayable(stream: SourceStream): LosslessPolicy.ProbeVerdict {
-        val url = LosslessAudioProvider.forceHttps(stream.url)
-        // Manifests and inline data cannot be range-probed as audio;
-        // the audition proves those.
-        if (!url.startsWith("https://") ||
-            url.substringBefore('?').endsWith(".mpd", ignoreCase = true) ||
-            url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
-        ) {
-            return LosslessPolicy.ProbeVerdict.INCONCLUSIVE
-        }
-        return runCatching {
-            val builder = okhttp3.Request.Builder()
-                .url(url)
-                .header("Range", "bytes=0-1023")
-            withPlaybackHeaders(stream.headers).forEach { (k, v) -> builder.header(k, v) }
-            val client = com.music.bitchord.data.Http.client.newBuilder()
-                .connectTimeout(1_500, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .readTimeout(1_500, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .callTimeout(2_000, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .build()
-            client.newCall(builder.build()).execute().use { response ->
-                // Drain nothing: headers alone classify the answer.
-                LosslessPolicy.probeVerdict(response.code, response.header("Content-Type"))
+    /** A probe verdict with the exact reason behind it, for status. */
+    internal data class ProbeOutcome(
+        val verdict: LosslessPolicy.ProbeVerdict,
+        val reason: String,
+    )
+
+    /**
+     * URLs worth probing for [stream], in order: the original URL
+     * exactly as playback will open it first, then its https form
+     * only if that differs. Probing a rewritten URL playback never
+     * uses proved nothing about the stream actually on offer — and
+     * on hosts whose signed URL is scheme-sensitive it manufactured
+     * the 403 that rejected a working FLAC.
+     */
+    internal fun probeUrls(stream: SourceStream): List<String> {
+        val original = stream.url.trim()
+        val https = LosslessAudioProvider.forceHttps(original)
+        return listOf(original, https).distinct()
+    }
+
+    private fun probePlayable(stream: SourceStream, timeoutMs: Long): ProbeOutcome {
+        val claimsLossless = stream.format.isLossless == true
+        var last: ProbeOutcome? = null
+        for (url in probeUrls(stream)) {
+            // Manifests and inline data cannot be range-probed as
+            // audio; the audition proves those.
+            if (!(url.startsWith("https://") || url.startsWith("http://")) ||
+                url.substringBefore('?').endsWith(".mpd", ignoreCase = true) ||
+                url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+            ) {
+                return ProbeOutcome(
+                    LosslessPolicy.ProbeVerdict.INCONCLUSIVE,
+                    "${stream.sourceName ?: "source"} probe skipped (manifest/inline)",
+                )
             }
-        }.getOrDefault(LosslessPolicy.ProbeVerdict.INCONCLUSIVE)
+            val outcome = runCatching {
+                val builder = okhttp3.Request.Builder().url(url)
+                // The same headers playback opens the stream with,
+                // provider headers included; Range last so a provider
+                // header cannot silently replace the probe range.
+                withPlaybackHeaders(stream.headers).forEach { (k, v) -> builder.header(k, v) }
+                builder.header("Range", "bytes=0-1023")
+                builder.header("Accept", "*/*")
+                val client = com.music.bitchord.data.Http.client.newBuilder()
+                    .connectTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .build()
+                client.newCall(builder.build()).execute().use { response ->
+                    // Drain nothing: headers alone classify the answer.
+                    // 200 (range ignored) and 206 are both playable,
+                    // as is application/octet-stream.
+                    val contentType = response.header("Content-Type")
+                    ProbeOutcome(
+                        LosslessPolicy.probeVerdict(response.code, contentType, claimsLossless),
+                        LosslessPolicy.probeReason(
+                            response.code, contentType, claimsLossless, stream.sourceName,
+                        ),
+                    )
+                }
+            }.getOrElse { failure ->
+                ProbeOutcome(
+                    LosslessPolicy.ProbeVerdict.INCONCLUSIVE,
+                    "${stream.sourceName ?: "source"} probe failed: " +
+                        (failure.message ?: failure.javaClass.simpleName),
+                )
+            }
+            last = outcome
+            // Only a definitive rejection earns the https retry; an
+            // inconclusive answer already keeps the candidate.
+            if (outcome.verdict != LosslessPolicy.ProbeVerdict.REJECTED) return outcome
+        }
+        return last ?: ProbeOutcome(
+            LosslessPolicy.ProbeVerdict.INCONCLUSIVE,
+            "${stream.sourceName ?: "source"} probe inconclusive",
+        )
     }
 
     /**
@@ -1815,7 +2119,13 @@ object SourceResolver {
         if (fallbackSources.isEmpty()) return null
         val request = requestForNow()
         return withTimeoutOrNull(timeoutMs) {
-            bestAcross(fallbackSources, target, request, waitForAll = false)?.let { (source, stream) ->
+            bestAcross(
+                fallbackSources, target, request, waitForAll = false,
+                // Fast fallback on a High connection is JioSaavn/
+                // YouTube only: an addon asked for "best" answering
+                // FLAC must not slip past the gate here.
+                accept = { _, candidate -> gateAllows(candidate.format, losslessAllowedNow()) },
+            )?.let { (source, stream) ->
                 stream.copy(
                     sourceConfigId = stream.sourceConfigId ?: source.configId,
                     sourceName = stream.sourceName ?: source.displayName,
@@ -1839,6 +2149,7 @@ object SourceResolver {
         wantsLossless: Boolean,
         timeoutMs: Long = 2_500L,
         idealOnly: Boolean = false,
+        trackIdHint: String? = null,
     ): SourceStream? {
         if (target.title.isBlank() || target.isVideo) return null
         if (!wantsDolbyAtmos && !wantsLossless) return null
@@ -1851,6 +2162,7 @@ object SourceResolver {
             target = target,
             timeoutMs = timeoutMs,
             wantsAtmos = wantsDolbyAtmos,
+            trackIdHint = trackIdHint,
             allowLossy = !idealOnly,
         )?.takeIf { stream ->
             !idealOnly ||
@@ -1870,6 +2182,7 @@ object SourceResolver {
         wantsDolbyAtmos: Boolean,
         wantsLossless: Boolean,
         timeoutMs: Long = losslessUpgradeBudgetMs(),
+        trackIdHint: String? = null,
     ): Pair<SourceStream?, SourceStream?> {
         if (target.title.isBlank() || target.isVideo) return Pair(null, null)
         if (!losslessAllowedNow()) return Pair(null, null)
@@ -1878,6 +2191,7 @@ object SourceResolver {
             timeoutMs = timeoutMs,
             wantsAtmos = wantsDolbyAtmos,
             purpose = LosslessPurpose.PLAYBACK,
+            trackIdHint = trackIdHint,
             collectAll = true,
         ).map { it.stream }
         val atmos = candidates.firstOrNull { it.format.isDolbyAtmos }
