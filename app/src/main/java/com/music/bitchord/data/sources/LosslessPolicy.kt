@@ -56,6 +56,178 @@ object LosslessPolicy {
     fun stage2RemainingMs(startedAtMs: Long, nowMs: Long): Long =
         (startedAtMs + STAGE2_TOTAL_BUDGET_MS - nowMs).coerceAtLeast(0L)
 
+    // ── Stage 3: 16-bit → 24-bit Hi-Res ─────────────────────────────
+    //
+    // Stage 2 deliberately settles on a ready 16-bit FLAC after a
+    // short grace rather than holding playback hostage to a slow
+    // Hi-Res answer — which is how a track can be playing
+    // `FLAC · 16-bit · Qobuz` while the format picker lists a
+    // 24-bit Hi-Res copy of the same recording. Stage 3 is the
+    // second, silent look that closes that gap: it starts only
+    // once 16-bit lossless is already audible, never lights the
+    // "Upgrading quality" badge (the badge stays "Lossless" until
+    // 24-bit actually swaps in), and spends from its own bounded
+    // window so a heavy Hi-Res file can neither delay the fast
+    // 16-bit start nor rebuffer the track it was meant to improve.
+
+    /**
+     * Hard cap on the whole Stage 3 check — candidate search,
+     * probe, audition and swap together — measured from when the
+     * 16-bit stream it would replace started playing (or, for a
+     * Stage 2 swap, from the swap landing). A candidate found late
+     * gets only what is left; past the cap the track simply stays
+     * 16-bit, with the reason in Audio Pipeline.
+     */
+    const val STAGE3_TOTAL_BUDGET_MS = 20_000L
+
+    /** Per-candidate probe/audition cap inside Stage 3. */
+    const val STAGE3_AUDITION_TIMEOUT_MS = 8_000L
+
+    /** Milliseconds of the Stage 3 cap left, floored at zero. */
+    fun stage3RemainingMs(startedAtMs: Long, nowMs: Long): Long =
+        (startedAtMs + STAGE3_TOTAL_BUDGET_MS - nowMs).coerceAtLeast(0L)
+
+    /**
+     * How much of the Stage 3 window the candidate search may
+     * spend: everything except a full audition allowance and a
+     * second of swap slack, so a 24-bit candidate found at the
+     * search deadline still gets proved rather than dying
+     * mid-audition. Zero (or less) means no search fits any more.
+     */
+    fun stage3SearchBudgetMs(remainingMs: Long): Long =
+        (remainingMs - STAGE3_AUDITION_TIMEOUT_MS - 1_000L).coerceAtLeast(0L)
+
+    /** Whether [format] is the 16-bit lossless tier Stage 3 upgrades from. */
+    fun is16BitLossless(format: StreamFormat?): Boolean =
+        format != null && format.isLossless == true && !format.isDolbyAtmos &&
+            !isHiRes(format)
+
+    /**
+     * Whether [format] is a genuine 24-bit Hi-Res candidate.
+     * Stricter than [isHiRes]: a stated bit depth past 16 is
+     * required, because Stage 3's whole promise is the
+     * `FLAC · 24-bit` pill and the Hi-Res Lossless badge — a
+     * 16-bit/96kHz stream, or one whose depth nobody stated, does
+     * not earn either by sample rate alone.
+     */
+    fun is24BitHiRes(format: StreamFormat?): Boolean =
+        format != null && format.isLossless == true && !format.isDolbyAtmos &&
+            (format.bitDepth ?: 0) > 16
+
+    /**
+     * Whether a Stage 3 check may run at all right now.
+     *
+     * Every Stage 2 gate, plus two of its own:
+     *  - **Unmetered only.** A 24-bit file is routinely 50–125 MB;
+     *    on metered/mobile data that spend is never made silently,
+     *    even when the mobile ceiling is Lossless and 16-bit is
+     *    already playing. [metered] must be a definite `false` —
+     *    `null` (no active network / unknown) is not permission.
+     *  - **Hi-Res must be what was asked for.** With the lossless
+     *    tier set to plain Lossless (16-bit), Stage 3 would be
+     *    upgrading past the listener's own setting.
+     *
+     * And [playing] must actually be the 16-bit tier: already
+     * 24-bit, Atmos, lossy and unknown formats have nothing to
+     * upgrade from.
+     */
+    fun stage3Allowed(
+        effectiveQuality: AudioQuality,
+        losslessStreamingEnabled: Boolean,
+        metered: Boolean?,
+        prefersHiRes: Boolean,
+        playing: StreamFormat?,
+    ): Boolean =
+        losslessAllowed(effectiveQuality, losslessStreamingEnabled) &&
+            metered == false &&
+            prefersHiRes &&
+            is16BitLossless(playing)
+
+    /**
+     * The bitrate a Hi-Res candidate needs sustained, in kbps:
+     * its stated rate when it has one, else an estimate from the
+     * PCM rate at a typical FLAC compression ratio (~0.7 — a
+     * 24-bit/48kHz stream's 2304 kbps PCM lands at ~1613 kbps,
+     * against the 1619 kbps the picker measures for exactly that
+     * shape). Null when neither can be stated, in which case the
+     * buffer-growth half of [stage3ThroughputOk] decides alone.
+     */
+    fun stage3RequiredKbps(format: StreamFormat): Int? =
+        format.kbps?.takeIf { it > 0 } ?: run {
+            val depth = format.bitDepth ?: return@run null
+            val rate = format.sampleRateHz ?: return@run null
+            (depth.toLong() * rate * 2L * 7L / 10_000L).toInt().takeIf { it > 0 }
+        }
+
+    /** Headroom over realtime a Stage 3 audition must sustain. */
+    const val STAGE3_THROUGHPUT_HEADROOM = 1.5
+
+    /**
+     * Whether an audition proved the connection can carry this
+     * 24-bit stream without rebuffering — the check that keeps a
+     * 124 MB / 2898 kbps file off a Wi-Fi link that can merely
+     * *start* it.
+     *
+     * Two measurements of the same fact, both required:
+     *  - **Buffer growth:** the audition buffered
+     *    [bufferedAdvanceMs] of media in [elapsedMs] of wall time;
+     *    that ratio is the connection's speed in units of the
+     *    stream's own realtime rate, whatever bitrate the
+     *    catalogue claimed, and it must clear
+     *    [STAGE3_THROUGHPUT_HEADROOM]x.
+     *  - **Delivered bytes:** [bytesLoaded] over [elapsedMs] must
+     *    clear the same headroom over [requiredKbps] when a
+     *    required rate is known, so a candidate whose stated rate
+     *    is far above what the audition actually pulled is refused
+     *    even if its buffer happened to grow from cache.
+     *
+     * The existing audition already buffers ~12s of media inside
+     * 6s, so a healthy candidate clears this comfortably; what it
+     * catches is the audition that "passed" on a shortcut
+     * (buffered-percentage, a partly-cached rendition) while the
+     * network underneath was trickling.
+     */
+    fun stage3ThroughputOk(
+        bytesLoaded: Long,
+        elapsedMs: Long,
+        bufferedAdvanceMs: Long,
+        requiredKbps: Int?,
+    ): Boolean {
+        if (elapsedMs <= 0L || bufferedAdvanceMs <= 0L) return false
+        if (bufferedAdvanceMs < elapsedMs * STAGE3_THROUGHPUT_HEADROOM) return false
+        if (requiredKbps != null && requiredKbps > 0) {
+            // kbps is bits per millisecond; bytes*8/elapsedMs is
+            // exactly that.
+            val deliveredKbps = bytesLoaded * 8.0 / elapsedMs
+            if (deliveredKbps < requiredKbps * STAGE3_THROUGHPUT_HEADROOM) return false
+        }
+        return true
+    }
+
+    /** One-line Audio Pipeline reason for a throughput verdict. */
+    fun stage3ThroughputReason(
+        bytesLoaded: Long,
+        elapsedMs: Long,
+        bufferedAdvanceMs: Long,
+        requiredKbps: Int?,
+    ): String {
+        val deliveredKbps = if (elapsedMs > 0L) {
+            (bytesLoaded * 8L / elapsedMs).toInt()
+        } else {
+            0
+        }
+        val ratio = if (elapsedMs > 0L) {
+            "%.1f".format(Locale.ROOT, bufferedAdvanceMs.toDouble() / elapsedMs)
+        } else {
+            "0.0"
+        }
+        val required = requiredKbps?.let { "needs ${it} kbps sustained" }
+            ?: "required rate unstated"
+        return "24-bit throughput too slow: delivered ~$deliveredKbps kbps, " +
+            "buffer grew ${ratio}x realtime ($required, " +
+            "${STAGE3_THROUGHPUT_HEADROOM}x headroom required)"
+    }
+
     /**
      * Whether a retry scheduled [backoffMs] from [nowMs] can still
      * do useful work inside the cap — it needs the backoff plus at

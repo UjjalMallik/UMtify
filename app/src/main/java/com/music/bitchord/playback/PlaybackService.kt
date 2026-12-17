@@ -4597,6 +4597,32 @@ class PlaybackService : MediaLibraryService() {
     private var upgradeFor: String? = null
 
     /**
+     * The silent Stage 3 (16-bit → 24-bit Hi-Res) check, kept apart
+     * from [upgradeJob] so it can neither delay the fast 16-bit
+     * start nor light the "Upgrading quality" badge: the badge
+     * stays "Lossless" until a proved 24-bit stream swaps in.
+     */
+    private var stage3Job: Job? = null
+
+    /** Which track [stage3Job] is checking — see [maybeStartStage3Upgrade]. */
+    private var stage3For: String? = null
+
+    /**
+     * Cancels the Stage 3 check, if any, with [reason] in Audio
+     * Pipeline. Cancellation is not a verdict: the check returns
+     * to idle (a resume/replay may re-arm it), the displaced
+     * 16-bit forced stream is restored, and no swap can land from
+     * the cancelled job.
+     */
+    private fun cancelStage3Job(reason: String) {
+        val mediaId = stage3For
+        stage3Job?.cancel()
+        stage3Job = null
+        stage3For = null
+        if (mediaId != null) QualityUpgrade.cancelStage3(mediaId, reason)
+    }
+
+    /**
      * Ends [upgradeJob] the moment the queue moves on, with no exception for a
      * search that has already found something.
      *
@@ -4626,6 +4652,18 @@ class PlaybackService : MediaLibraryService() {
         // until the badge prune. Cancel every pending except the
         // track now current, whose own look starts next.
         QualityUpgrade.cancelPendingExcept(player?.currentMediaItem?.mediaId)
+        // Stage 3 belongs to the track it started on: a skip ends
+        // it, and so does a repeat that reset its state under a
+        // still-running job. A check genuinely running for the
+        // track now current (this is the stale-Stage-2-job path)
+        // is left alone.
+        val stage3MediaId = stage3For
+        if (stage3MediaId != null &&
+            (stage3MediaId != player?.currentMediaItem?.mediaId ||
+                !QualityUpgrade.isStage3Running(stage3MediaId))
+        ) {
+            cancelStage3Job("cancelled (queue moved on)")
+        }
     }
 
     /**
@@ -4646,14 +4684,28 @@ class PlaybackService : MediaLibraryService() {
         // and the badge sits over silence until the prune.
         val job = upgradeJob
         val mediaId = upgradeFor ?: player?.currentMediaItem?.mediaId
+        // Stage 3 first: while its audition runs, the parked forced
+        // stream is the unproved 24-bit candidate, and shelving
+        // that (below) would re-offer it through Stage 2 with no
+        // throughput proof. Cancelling restores the playing 16-bit
+        // stream; a resume re-arms the check.
+        val stage3WasRunning = stage3For != null &&
+            QualityUpgrade.isStage3Running(stage3For)
+        if (stage3WasRunning) {
+            cancelStage3Job("cancelled (paused/stopped)")
+        }
         if (mediaId != null) {
-            QualityUpgrade.forcedForMediaId(mediaId)?.let { QualityUpgrade.shelve(mediaId, it) }
+            if (!stage3WasRunning) {
+                QualityUpgrade.forcedForMediaId(mediaId)?.let { QualityUpgrade.shelve(mediaId, it) }
+            }
             QualityUpgrade.cancelPending(mediaId)
             NerdStats.onLosslessRaceEnd(mediaId)
-            NerdStats.setLosslessUpgradeStatus(
-                mediaId,
-                "Fallback reason: upgrade cancelled (paused/stopped)",
-            )
+            if (!stage3WasRunning) {
+                NerdStats.setLosslessUpgradeStatus(
+                    mediaId,
+                    "Fallback reason: upgrade cancelled (paused/stopped)",
+                )
+            }
         }
         job?.cancel()
         upgradeJob = null
@@ -4674,6 +4726,10 @@ class PlaybackService : MediaLibraryService() {
         upgradeJob?.cancel()
         upgradeJob = null
         upgradeFor = null
+        // The listener overruled the upgrade; the silent Hi-Res
+        // check goes with it and stays settled for this playback.
+        if (stage3For == mediaId) cancelStage3Job("cancelled (reverted)")
+        QualityUpgrade.markStage3Settled(mediaId)
         QualityUpgrade.forget(mediaId)
         NerdStats.onLosslessRaceEnd(mediaId)
     }
@@ -5429,6 +5485,135 @@ class PlaybackService : MediaLibraryService() {
     private var audioFormatFor: String? = null
 
     /**
+     * Starts the silent Stage 3 check for the playing track, if it
+     * is already on 16-bit lossless and a 24-bit Hi-Res copy might
+     * exist — however the 16-bit got there (direct start, Stage 2
+     * swap, format-picker cache reuse).
+     *
+     * Cheap to call from every [lookForBetterCopy] trigger: the
+     * once-per-playback guard in [QualityUpgrade.beginStage3] and
+     * the eligibility checks below return immediately for anything
+     * that is not an online 16-bit lossless stream on unmetered
+     * Wi-Fi with the Hi-Res tier selected. Local/downloaded files
+     * are never replaced, a track nothing resolved this process
+     * (pure disk-cache playback) has no resolver evidence to
+     * upgrade from, and a Stage 2 hunt still running for the track
+     * means the 16-bit has not landed yet — Stage 3 is re-offered
+     * when that swap completes.
+     */
+    private fun maybeStartStage3Upgrade(player: ExoPlayer) {
+        if (AppSettings.isOffline || !player.isPlaying) return
+        if (stage3Job?.isActive == true) return
+        val item = player.currentMediaItem ?: return
+        val mediaId = item.mediaId
+        if (QualityUpgrade.isStage3Running(mediaId) ||
+            QualityUpgrade.isStage3Settled(mediaId)
+        ) {
+            return
+        }
+        if (upgradeJob?.isActive == true && upgradeFor == mediaId) return
+        val uri = item.localConfiguration?.uri ?: return
+        if (uri.scheme == "file" || uri.scheme == "content" ||
+            mediaId.startsWith("file://") || mediaId.startsWith("content://") ||
+            isLocalPlayback(mediaId, item)
+        ) {
+            return
+        }
+        if (player.duration > 0 &&
+            player.duration - player.currentPosition < UPGRADE_MIN_REMAINING_MS
+        ) {
+            return
+        }
+        // A shelved proved copy is Stage 2's to land first; Stage 3
+        // starting over it would block that swap and audition
+        // against a stream that is not playing yet.
+        if (QualityUpgrade.shelvedFor(mediaId) != null) return
+        // What is actually playing, from the strongest evidence:
+        // the parked upgrade stream, the resolver's chosen stream,
+        // then the declared/measured formats. Resolver evidence is
+        // required — a declared format alone could be a stale claim
+        // over a cache entry nothing resolved this process.
+        val forced = QualityUpgrade.forcedOnly(mediaId)
+        val serving = StreamChoice.of(mediaId)
+        if (forced == null && serving == null) return
+        val playing = forced?.format?.takeIf { it.isLossless == true }
+            ?: serving?.format?.takeIf { it.isLossless == true }
+            ?: NerdStats.measuredFormat(mediaId)
+            ?: NerdStats.declaredFormat(mediaId)
+        if (!SourceResolver.stage3AllowedNow(playing)) return
+        val target = SourceResolver.targetIn(uri)
+        if (target.title.isBlank() || target.isVideo) return
+        val playingFormat = playing ?: return
+        stage3For = mediaId
+        TrackLog.d(
+            "BitChord",
+            "stage 3 hi-res check for $mediaId playing ${playingFormat.summary}",
+            about = mediaId,
+        )
+        stage3Job = scope.launch(TrackLog.about(mediaId)) {
+            try {
+                runStage3Upgrade(mediaId, target, playingFormat)
+            } catch (cancelled: CancellationException) {
+                // Skip/pause/stop/offline: no verdict, no badge
+                // residue, displaced 16-bit stream restored.
+                QualityUpgrade.cancelStage3(mediaId, "cancelled")
+                throw cancelled
+            } finally {
+                if (stage3For == mediaId) {
+                    stage3Job = null
+                    stage3For = null
+                }
+            }
+        }
+    }
+
+    /**
+     * The Stage 3 check itself, inside one hard
+     * [LosslessPolicy.STAGE3_TOTAL_BUDGET_MS] window: search (picker
+     * cache first), audition with a throughput proof, swap at the
+     * exact position. Every exit either swaps to 24-bit or settles
+     * on 16-bit with the reason in Audio Pipeline; the badge reads
+     * "Lossless" throughout and "Hi-Res Lossless" only after the
+     * swap, because [NerdStats.racingLossless] is never touched.
+     */
+    private suspend fun runStage3Upgrade(
+        mediaId: String,
+        target: TrackMatcher.Target,
+        playing: StreamFormat,
+    ) {
+        val settled = withTimeoutOrNull(LosslessPolicy.STAGE3_TOTAL_BUDGET_MS) {
+            val searchBudgetMs = LosslessPolicy.stage3SearchBudgetMs(
+                LosslessPolicy.STAGE3_TOTAL_BUDGET_MS,
+            )
+            val candidates = withContext(Dispatchers.IO) {
+                QualityUpgrade.lookForHiResCandidates(
+                    mediaId = mediaId,
+                    target = target,
+                    playing = playing,
+                    searchBudgetMs = searchBudgetMs,
+                )
+            }
+            if (candidates.isEmpty()) return@withTimeoutOrNull true
+            QualityUpgrade.tryStage3Candidates(mediaId, candidates) { candidate ->
+                swapIn(
+                    mediaId,
+                    candidate,
+                    hiResStage3 = true,
+                    remainingMs = { QualityUpgrade.stage3RemainingMs(mediaId) },
+                )
+            }
+            true
+        }
+        if (settled == null) {
+            QualityUpgrade.settleStage3(
+                mediaId,
+                "24-bit check exceeded the " +
+                    "${LosslessPolicy.STAGE3_TOTAL_BUDGET_MS / 1000}s Hi-Res window",
+            )
+        }
+    }
+
+    /**
      * Starts the second look for the playing track, if it settled for less
      * than was asked for — see [QualityUpgrade].
      *
@@ -5457,6 +5642,12 @@ class PlaybackService : MediaLibraryService() {
         val uri = item.localConfiguration?.uri
         val scheme = uri?.scheme
         if (scheme == "file" || scheme == "content" || mediaId.startsWith("file://") || mediaId.startsWith("content://")) return
+        // Already on 16-bit lossless? The silent 24-bit check is
+        // the only upgrade left, and it must not race a Stage 2
+        // hunt for the same track — two swaps in flight is how a
+        // proved stream gets parked over another proved stream.
+        maybeStartStage3Upgrade(player)
+        if (QualityUpgrade.isStage3Running(mediaId)) return
         val alreadyPending = QualityUpgrade.isPending(mediaId)
         val shelved = QualityUpgrade.shelvedFor(mediaId)
         // A shelved lossless copy proved on Wi-Fi is not swapped in
@@ -5525,10 +5716,14 @@ class PlaybackService : MediaLibraryService() {
                     .coerceAtLeast(1_000L),
             )
             var timedOut = false
+            var swappedIn: SourceStream? = null
             try {
-                timedOut = withTimeoutOrNull(budgetMs) {
-                    runQualityUpgrade(mediaId, uri, shelved)
-                } == null
+                // Boxed: a null swap is an answer, not a timeout.
+                val result = withTimeoutOrNull(budgetMs) {
+                    listOf(runQualityUpgrade(mediaId, uri, shelved))
+                }
+                timedOut = result == null
+                swappedIn = result?.firstOrNull()
             } finally {
                 // A genuine timeout is a verdict, not a cancellation: the
                 // track is recorded as answered so the progress sampler does
@@ -5566,6 +5761,27 @@ class PlaybackService : MediaLibraryService() {
                         }
                     }
                 }
+                // Stage 2 just landed on 16-bit: hand over to the
+                // silent Stage 3 check once this job releases the
+                // slot, so the 24-bit look starts from the swap
+                // rather than the next progress sample. A lossy
+                // improvement is not Stage 3's starting point (the
+                // lossless follow-up owns that), and a 24-bit swap
+                // has nothing above it.
+                if (swappedIn != null &&
+                    LosslessPolicy.is16BitLossless(swappedIn.format)
+                ) {
+                    val firstPass = upgradeJob
+                    scope.launch {
+                        firstPass?.join()
+                        val current = player ?: return@launch
+                        if (current.currentMediaItem?.mediaId == mediaId &&
+                            current.isPlaying
+                        ) {
+                            maybeStartStage3Upgrade(current)
+                        }
+                    }
+                }
             }
         }
     }
@@ -5580,11 +5796,12 @@ class PlaybackService : MediaLibraryService() {
      * [UPGRADE_AUDITION_MS], which is longer than most listeners' timeout and
      * was enough on its own to keep the badge up past it.
      */
+    /** @return the stream that swapped in, or null when none did. */
     private suspend fun runQualityUpgrade(
         mediaId: String,
         uri: Uri?,
         shelved: SourceStream?,
-    ) {
+    ): SourceStream? {
         // A previous visit to this track already did all the expensive
         // parts and lost the swap to a skip. Nothing about the answer has
         // gone stale — the stream is still parked and its bytes are still
@@ -5600,7 +5817,9 @@ class PlaybackService : MediaLibraryService() {
                 // being re-offered forever or settling the track.
                 QualityUpgrade.auditionFailed(mediaId, reason ?: "audition failed")
             }
-            return
+            return shelved.takeIf {
+                outcome == QualityUpgrade.CandidateOutcome.SWAPPED
+            }
         }
         // The runtime the decoder reports is the only measured evidence
         // about what is playing, and everything downstream weighs
@@ -5640,12 +5859,12 @@ class PlaybackService : MediaLibraryService() {
         if (!QualityUpgrade.isPending(mediaId) &&
             (uri == null || !adoptCachedTrack(mediaId, uri, playingSeconds))
         ) {
-            return
+            return null
         }
         val candidates = withContext(Dispatchers.IO) {
             QualityUpgrade.lookAgainCandidates(mediaId, playingSeconds)
         }
-        if (candidates.isEmpty()) return
+        if (candidates.isEmpty()) return null
         // Audition fall-through: one provider's dead URL tries the
         // next ranked candidate instead of abandoning the upgrade.
         // The gate is rechecked inside swapIn before every swap, so
@@ -5668,6 +5887,7 @@ class PlaybackService : MediaLibraryService() {
             // re-search on every sampler tick; land it explicitly.
             QualityUpgrade.upgradeStopped(mediaId, stoppedReason!!)
         }
+        return swapped
     }
 
     /**
@@ -5706,7 +5926,8 @@ class PlaybackService : MediaLibraryService() {
         // The UI disables the row too, but the service is the authoritative
         // boundary for controllers which do not use that UI.
         if (mediaId in NerdStats.racingLossless.value ||
-            (upgradeJob?.isActive == true && upgradeFor == mediaId)
+            (upgradeJob?.isActive == true && upgradeFor == mediaId) ||
+            QualityUpgrade.isStage3Running(mediaId)
         ) {
             TrackLog.d("BitChord", "manual upgrade ignored for $mediaId: upgrade already running", about = mediaId)
             return
@@ -5862,11 +6083,31 @@ class PlaybackService : MediaLibraryService() {
     private suspend fun swapIn(
         mediaId: String,
         stream: SourceStream,
+        /**
+         * Stage 3 (16-bit → 24-bit Hi-Res): stricter gate (unmetered
+         * only), a throughput proof after the audition, no shelving
+         * (a shelved 24-bit copy would be re-offered through Stage 2
+         * without that proof), the displaced 16-bit forced stream
+         * restored on every non-swap exit, and one more marked
+         * generation allowed — the once-per-playback Stage 3 state
+         * is the loop guard the generation cap otherwise provides.
+         */
+        hiResStage3: Boolean = false,
+        /** Budget clock for crossfade waits: Stage 2's cap, or Stage 3's. */
+        remainingMs: () -> Long = { QualityUpgrade.stage2RemainingMs(mediaId) },
     ): Pair<QualityUpgrade.CandidateOutcome, String?> {
         // Network switch mid-search: a lossless copy found on Wi-Fi is
         // not swapped in over capped mobile data. Shelved, so it is
-        // re-offered when a lossless connection returns.
-        if ((stream.format.isLossless == true || stream.format.isDolbyAtmos) &&
+        // re-offered when a lossless connection returns. Stage 3 is
+        // never shelved and its gate is stricter: metered data at a
+        // Lossless ceiling still refuses the heavy 24-bit file.
+        if (hiResStage3 && !SourceResolver.stage3GateNow()) {
+            QualityUpgrade.restoreStage3Forced(mediaId)
+            return QualityUpgrade.CandidateOutcome.STOPPED to
+                "hi-res gate closed (metered or non-lossless connection)"
+        }
+        if (!hiResStage3 &&
+            (stream.format.isLossless == true || stream.format.isDolbyAtmos) &&
             !SourceResolver.losslessAllowedNow()
         ) {
             QualityUpgrade.shelve(mediaId, stream)
@@ -5878,7 +6119,9 @@ class PlaybackService : MediaLibraryService() {
             TrackLog.d("BitChord", "upgrade shelved: lossless not allowed on active network", about = mediaId)
             return QualityUpgrade.CandidateOutcome.STOPPED to "lossless gate closed"
         }
-        val at = withContext(Dispatchers.Main) { swapPointFor(mediaId) }
+        val at = withContext(Dispatchers.Main) {
+            swapPointFor(mediaId, allowHiResSecondSwap = hiResStage3)
+        }
             ?: return QualityUpgrade.CandidateOutcome.STOPPED to "queue moved on"
         if (at.duration > 0 && at.duration - at.position < UPGRADE_MIN_REMAINING_MS) {
             TrackLog.d("BitChord", "upgrade abandoned: only ${at.duration - at.position}ms of the track left")
@@ -5896,13 +6139,35 @@ class PlaybackService : MediaLibraryService() {
         // Parked before the audition rather than at the swap: the silent player
         // reaches its bytes through the same resolving data source the real one
         // does, and that is where a marked URI is turned back into a stream.
-        QualityUpgrade.force(mediaId, stream)
+        if (hiResStage3) {
+            QualityUpgrade.parkStage3Candidate(mediaId, stream)
+        } else {
+            QualityUpgrade.force(mediaId, stream)
+        }
         NerdStats.setLosslessUpgradeStatus(
             mediaId,
-            "Auditioning ${stream.format.summary} from " +
-                "${stream.sourceName ?: "source"}...",
+            if (hiResStage3) {
+                "Hi-Res check: auditioning ${stream.format.summary} from " +
+                    "${stream.sourceName ?: "source"}..."
+            } else {
+                "Auditioning ${stream.format.summary} from " +
+                    "${stream.sourceName ?: "source"}..."
+            },
         )
-        val audition = auditionUpgrade(mediaId, at, upgradedUri, stream, alreadyFilled)
+        val audition = auditionUpgrade(
+            mediaId, at, upgradedUri, stream, alreadyFilled,
+            // Stage 3 gets its full per-audition allowance (8s),
+            // bounded by whatever of its 20s window is left; a
+            // late candidate gets only the remainder.
+            timeoutMs = if (hiResStage3) {
+                minOf(
+                    LosslessPolicy.STAGE3_AUDITION_TIMEOUT_MS,
+                    remainingMs(),
+                ).coerceAtLeast(1L)
+            } else {
+                UPGRADE_AUDITION_MS
+            },
+        )
         val warmedThrough = audition.warmedThrough
         if (warmedThrough == null) {
             // Nothing was cut, so there is nothing to put back: the listener
@@ -5914,11 +6179,55 @@ class PlaybackService : MediaLibraryService() {
             // to prove itself. Only the parked stream is dropped —
             // the caller falls through to the next ranked candidate,
             // and forget() would erase the retry state with it.
-            QualityUpgrade.dropForced(mediaId)
+            if (hiResStage3) {
+                QualityUpgrade.restoreStage3Forced(mediaId)
+            } else {
+                QualityUpgrade.dropForced(mediaId)
+            }
             withContext(Dispatchers.IO) { AudioCache.discardRendition(Uri.parse(upgradedUri)) }
             val reason = audition.failureReason ?: "audition failed"
-            NerdStats.setLosslessUpgradeStatus(mediaId, "Fallback reason: audition: $reason")
+            if (!hiResStage3) {
+                NerdStats.setLosslessUpgradeStatus(mediaId, "Fallback reason: audition: $reason")
+            }
             return QualityUpgrade.CandidateOutcome.AUDITION_FAILED to reason
+        }
+
+        // Stage 3's extra proof: the audition opened the file, but a
+        // heavy 24-bit stream also has to be *carried* by this
+        // connection. Delivered bytes and buffer growth over the
+        // audition must both clear 1.5x realtime headroom, or the
+        // track stays on the 16-bit stream that is already playing
+        // smoothly — never a swap into rebuffering.
+        if (hiResStage3) {
+            val requiredKbps = LosslessPolicy.stage3RequiredKbps(stream.format)
+            val bufferedAdvanceMs = (warmedThrough - at.position).coerceAtLeast(0L)
+            if (!LosslessPolicy.stage3ThroughputOk(
+                    bytesLoaded = audition.bytesLoaded,
+                    elapsedMs = audition.elapsedMs,
+                    bufferedAdvanceMs = bufferedAdvanceMs,
+                    requiredKbps = requiredKbps,
+                )
+            ) {
+                QualityUpgrade.restoreStage3Forced(mediaId)
+                withContext(Dispatchers.IO) {
+                    AudioCache.discardRendition(Uri.parse(upgradedUri))
+                }
+                val reason = LosslessPolicy.stage3ThroughputReason(
+                    bytesLoaded = audition.bytesLoaded,
+                    elapsedMs = audition.elapsedMs,
+                    bufferedAdvanceMs = bufferedAdvanceMs,
+                    requiredKbps = requiredKbps,
+                )
+                TrackLog.d("BitChord", "stage 3 refused for $mediaId: $reason", about = mediaId)
+                return QualityUpgrade.CandidateOutcome.AUDITION_FAILED to reason
+            }
+            TrackLog.d(
+                "BitChord",
+                "stage 3 throughput proved for $mediaId: " +
+                    "${audition.bytesLoaded} bytes in ${audition.elapsedMs}ms, " +
+                    "buffered ${bufferedAdvanceMs}ms ahead",
+                about = mediaId,
+            )
         }
 
         // There used to be an unconditional five-second hold here, keyed off the
@@ -5963,7 +6272,7 @@ class PlaybackService : MediaLibraryService() {
         // and re-offered, instead of the job dying mid-wait.
         val crossfadeWaitCapMs = minOf(
             UPGRADE_CROSSFADE_WAIT_TIMEOUT_MS,
-            (QualityUpgrade.stage2RemainingMs(mediaId) - 1_000L).coerceAtLeast(0L),
+            (remainingMs() - 1_000L).coerceAtLeast(0L),
         )
         var waitedForCrossfade = 0L
         while (withContext(Dispatchers.Main) { crossfade?.isTransitioning() } == true &&
@@ -5993,7 +6302,7 @@ class PlaybackService : MediaLibraryService() {
             if (since < UPGRADE_AFTER_CROSSFADE_MS) {
                 val settle = minOf(
                     UPGRADE_AFTER_CROSSFADE_MS - since,
-                    (QualityUpgrade.stage2RemainingMs(mediaId) - 1_000L).coerceAtLeast(0L),
+                    (remainingMs() - 1_000L).coerceAtLeast(0L),
                 )
                 if (settle > 0L) {
                     TrackLog.d("BitChord", "upgrade for $mediaId holding ${settle}ms; a transition just ended")
@@ -6003,14 +6312,19 @@ class PlaybackService : MediaLibraryService() {
         }
 
         var swapped = false
+        var stage3GateClosedAtSwap = false
         withContext(Dispatchers.Main) {
-            val now = swapPointFor(mediaId)
+            val now = swapPointFor(mediaId, allowHiResSecondSwap = hiResStage3)
             if (crossfade?.isTransitioning() == true) {
                 // Caught right before the swap that would have broken it —
                 // everything spent proving this stream is still worth keeping
                 // for next time rather than throwing away, exactly like the
                 // "queue moved on" case just below.
-                QualityUpgrade.shelve(mediaId, stream)
+                if (hiResStage3) {
+                    QualityUpgrade.restoreStage3Forced(mediaId)
+                } else {
+                    QualityUpgrade.shelve(mediaId, stream)
+                }
                 TrackLog.d("BitChord", "upgrade for $mediaId shelved: a crossfade was still running")
                 return@withContext
             }
@@ -6022,14 +6336,22 @@ class PlaybackService : MediaLibraryService() {
                 // this used to be the one exit here that left no trace at all,
                 // and from the logs "found a FLAC, cached it, swapped nothing"
                 // was indistinguishable from never having looked.
-                QualityUpgrade.shelve(mediaId, stream)
+                if (hiResStage3) {
+                    QualityUpgrade.restoreStage3Forced(mediaId)
+                } else {
+                    QualityUpgrade.shelve(mediaId, stream)
+                }
                 TrackLog.d("BitChord", "upgrade for $mediaId proved but the queue moved on; shelved")
                 return@withContext
             }
             val player = player ?: return@withContext
             if (now.duration > 0 && now.duration - now.position < UPGRADE_MIN_REMAINING_MS) {
                 TrackLog.d("BitChord", "upgrade abandoned: only ${now.duration - now.position}ms of the track left")
-                QualityUpgrade.forget(mediaId)
+                if (hiResStage3) {
+                    QualityUpgrade.restoreStage3Forced(mediaId)
+                } else {
+                    QualityUpgrade.forget(mediaId)
+                }
                 return@withContext
             }
             // The parked stream can be taken away underneath a swap in flight:
@@ -6090,12 +6412,27 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
             }
-            val swapTargetNow = swapPointFor(mediaId)
+            val swapTargetNow = swapPointFor(mediaId, allowHiResSecondSwap = hiResStage3)
             if (swapTargetNow == null || crossfade?.isTransitioning() == true) {
                 if (shouldRampSwap && !isFadingOutToPause && player.playWhenReady) {
                     player.volume = swapTargetVolume
                 }
-                QualityUpgrade.shelve(mediaId, stream)
+                if (hiResStage3) {
+                    QualityUpgrade.restoreStage3Forced(mediaId)
+                } else {
+                    QualityUpgrade.shelve(mediaId, stream)
+                }
+                return@withContext
+            }
+            // Last gate recheck, no suspension between it and the
+            // swap: a handover to metered data during the audition
+            // must not land a 50-125 MB stream on the data plan.
+            if (hiResStage3 && !SourceResolver.stage3GateNow()) {
+                if (shouldRampSwap && !isFadingOutToPause && player.playWhenReady) {
+                    player.volume = swapTargetVolume
+                }
+                QualityUpgrade.restoreStage3Forced(mediaId)
+                stage3GateClosedAtSwap = true
                 return@withContext
             }
             swappingMediaId = mediaId
@@ -6129,7 +6466,11 @@ class PlaybackService : MediaLibraryService() {
             player.prepare()
             QualityUpgrade.unshelve(mediaId)
             swapped = true
-            QualityUpgrade.onSwapSuccess(mediaId, recordedStream)
+            if (hiResStage3) {
+                QualityUpgrade.onStage3SwapSuccess(mediaId, recordedStream)
+            } else {
+                QualityUpgrade.onSwapSuccess(mediaId, recordedStream)
+            }
             TrackLog.d("BitChord", "upgraded to ${stream.format.summary} at ${swapTargetNow.position}ms ($upgradedSourceName)")
             watchUpgrade(mediaId, swapTargetNow.uri, swapTargetNow.position, swapTargetNow.duration, previousFormat)
             if (shouldRampSwap) {
@@ -6147,7 +6488,7 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
             }
-            if (QualityUpgrade.continueAfterLossySwap(mediaId)) {
+            if (!hiResStage3 && QualityUpgrade.continueAfterLossySwap(mediaId)) {
                 // The immediate JioSaavn improvement stays audible while a
                 // slower lossless source is checked against its higher-quality
                 // floor. Wait for this pass to release `upgradeJob`; otherwise
@@ -6188,15 +6529,19 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
         }
-        return if (swapped) {
-            QualityUpgrade.CandidateOutcome.SWAPPED to null
-        } else {
-            QualityUpgrade.CandidateOutcome.STOPPED to "swap did not land"
+        return when {
+            swapped -> QualityUpgrade.CandidateOutcome.SWAPPED to null
+            stage3GateClosedAtSwap -> QualityUpgrade.CandidateOutcome.STOPPED to
+                "hi-res gate closed (metered or non-lossless connection)"
+            else -> QualityUpgrade.CandidateOutcome.STOPPED to "swap did not land"
         }
     }
 
     /** Main thread. Null unless [mediaId] is still current and has another upgrade slot. */
-    private fun swapPointFor(mediaId: String): SwapPoint? {
+    private fun swapPointFor(
+        mediaId: String,
+        allowHiResSecondSwap: Boolean = false,
+    ): SwapPoint? {
         val player = player ?: return null
         val item = player.currentMediaItem ?: return null
         if (item.mediaId != mediaId) return null
@@ -6204,7 +6549,15 @@ class PlaybackService : MediaLibraryService() {
         // One mid-track lossy improvement (typically Opus → JioSaavn) must not
         // prevent the requested lossless copy from replacing it. Two marked
         // URIs get distinct cache entries through [QualityUpgrade.upgradedUri].
-        if (uri.contains("${QualityUpgrade.MARKER}=hifi-")) return null
+        // Stage 3 is the one further generation allowed past that
+        // (lossy → 16-bit → 24-bit, or 16-bit → 24-bit): its
+        // once-per-playback state is the loop guard, and each
+        // generation still gets its own cache entry.
+        if (!allowHiResSecondSwap &&
+            uri.contains("${QualityUpgrade.MARKER}=hifi-")
+        ) {
+            return null
+        }
         // A track the listener is holding on YouTube's own upload is not a
         // candidate for anything, whatever was already in flight for it. The
         // revert can land in the middle of a hunt — that is when the "Upgrading
@@ -6261,8 +6614,18 @@ class PlaybackService : MediaLibraryService() {
      * @return how far into the track the upgrade is buffered and ready, or null
      *   if it never got there.
      */
-    /** Audition outcome: buffered-through position, or the exact failure. */
-    private class AuditionResult(val warmedThrough: Long?, val failureReason: String? = null)
+    /**
+     * Audition outcome: buffered-through position, or the exact
+     * failure. [bytesLoaded]/[elapsedMs] are the audition player's
+     * own delivery measurement (header warm excluded) — Stage 3's
+     * throughput proof reads them.
+     */
+    private class AuditionResult(
+        val warmedThrough: Long?,
+        val failureReason: String? = null,
+        val bytesLoaded: Long = 0L,
+        val elapsedMs: Long = 0L,
+    )
 
     private suspend fun auditionUpgrade(
         mediaId: String,
@@ -6270,6 +6633,7 @@ class PlaybackService : MediaLibraryService() {
         upgradedUri: String,
         stream: SourceStream,
         renditionAlreadyFilled: Boolean,
+        timeoutMs: Long = UPGRADE_AUDITION_MS,
     ): AuditionResult {
         QualityUpgrade.beginAudition(mediaId)
         val startedAt = SystemClock.elapsedRealtime()
@@ -6280,7 +6644,7 @@ class PlaybackService : MediaLibraryService() {
         // audition clock started, so a stalled warm (near-zero
         // network, socket accepted and silent) held "Upgrading
         // quality" indefinitely behind a timeout that never began.
-        val warmed = withTimeoutOrNull(UPGRADE_AUDITION_MS) {
+        val warmed = withTimeoutOrNull(timeoutMs) {
             withContext(Dispatchers.IO) {
                 // A clean entry first, because `#hifi` names a *slot* and not a
                 // file. Every audition is a fresh candidate — a different catalogue,
@@ -6317,10 +6681,16 @@ class PlaybackService : MediaLibraryService() {
             QualityUpgrade.endAudition(mediaId)
             return AuditionResult(
                 null,
-                "audition timed out after ${UPGRADE_AUDITION_MS}ms " +
+                "audition timed out after ${timeoutMs}ms " +
                     "warming ${stream.format.summary} header",
             )
         }
+        // Throughput clock starts here, not at the header warm:
+        // the warm fetches the opening megabyte the audition then
+        // seeks past, and charging it to the stream's delivery
+        // rate would refuse connections that carry the file itself
+        // comfortably. The warm still spends from the timeout.
+        val auditionStartedAt = SystemClock.elapsedRealtime()
         val audition = withContext(Dispatchers.Main) {
             buildAuditionPlayer(meter).apply {
                 setMediaItem(
@@ -6340,7 +6710,7 @@ class PlaybackService : MediaLibraryService() {
             // found, not from when the search started: a FLAC found
             // at the end of the search budget gets the same fair
             // audition as one found instantly.
-            val auditionLeftMs = (UPGRADE_AUDITION_MS -
+            val auditionLeftMs = (timeoutMs -
                 (SystemClock.elapsedRealtime() - startedAt)).coerceAtLeast(1L)
             var lastBytesSeen = meter.bytes.get()
             var lastBufferedSeen = -1L
@@ -6390,7 +6760,7 @@ class PlaybackService : MediaLibraryService() {
             }
             if (warmedThrough == null && failureReason == null) {
                 failureReason =
-                    "audition timed out after ${UPGRADE_AUDITION_MS}ms (${stream.format.summary})"
+                    "audition timed out after ${timeoutMs}ms (${stream.format.summary})"
             }
         } finally {
             // Not optional and not cancellable: a queue that moves on cancels
@@ -6400,9 +6770,15 @@ class PlaybackService : MediaLibraryService() {
             QualityUpgrade.endAudition(mediaId)
         }
         val took = SystemClock.elapsedRealtime() - startedAt
+        val auditionElapsedMs =
+            (SystemClock.elapsedRealtime() - auditionStartedAt).coerceAtLeast(1L)
         if (warmedThrough == null) {
             TrackLog.d("BitChord", "upgrade for $mediaId never proved itself in ${took}ms: $failureReason")
-            return AuditionResult(null, failureReason)
+            return AuditionResult(
+                null, failureReason,
+                bytesLoaded = meter.bytes.get(),
+                elapsedMs = auditionElapsedMs,
+            )
         }
         TrackLog.d(
             "BitChord",
@@ -6416,7 +6792,11 @@ class PlaybackService : MediaLibraryService() {
         // old stream is still playing.
         delay(AUDITION_RELEASE_MS)
         TrackLog.d("BitChord", AudioCache.cachedSummary(Uri.parse(upgradedUri)))
-        return AuditionResult(warmedThrough)
+        return AuditionResult(
+            warmedThrough,
+            bytesLoaded = meter.bytes.get(),
+            elapsedMs = auditionElapsedMs,
+        )
     }
 
     /**
@@ -8832,6 +9212,9 @@ class PlaybackService : MediaLibraryService() {
         boundedTopUpJob?.cancel()
         boundedTopUpJob = null
         cancelStaleUpgradeJob()
+        // Offline Mode puts the network away; the Hi-Res check is
+        // network work and ends with everything else in flight.
+        cancelStage3Job("cancelled (offline mode)")
         cancelPrefetch()
         autoplayLoadJob?.cancel()
         autoplayLoadJob = null

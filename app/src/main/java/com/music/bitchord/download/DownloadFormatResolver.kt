@@ -186,6 +186,64 @@ object DownloadFormatResolver {
             Regex("""^\d+ bit (flac|alac|wav)$""").matches(c)
     }
 
+    /**
+     * The uncompressed PCM rate a lossless row sometimes reports
+     * instead of its file's real compressed bitrate:
+     * `sampleRate × bitDepth × 2 channels / 1000` — 1411 kbps for
+     * 16-bit/44.1kHz, 1536 for 16-bit/48kHz. Qobuz's row carries
+     * it (it is the rate the samples decode to); the generic
+     * `FLAC · 16-bit` twin of the identical file carries the
+     * compressed 925/941 kbps the size probe measured. Null when
+     * depth/rate are unstated.
+     */
+    internal fun pcmRateKbps(option: DownloadFormatOption): Int? {
+        val depth = option.bitDepth ?: return null
+        val rate = option.sampleRateHz ?: return null
+        if (depth <= 0 || rate <= 0) return null
+        return (depth.toLong() * rate * 2L / 1000L).toInt().takeIf { it > 0 }
+    }
+
+    /** Whether [option]'s stated bitrate is the PCM rate, not a measured one. */
+    internal fun reportsPcmRate(option: DownloadFormatOption): Boolean {
+        val kbps = option.bitrateKbps ?: return false
+        val pcm = pcmRateKbps(option) ?: return false
+        return kotlin.math.abs(kbps - pcm) <= maxOf(2, pcm / 100)
+    }
+
+    /**
+     * Whether [a] and [b] are the PCM-rate/compressed-rate twins of
+     * one file: same codec/depth/rate (checked by the caller), one
+     * reporting the uncompressed PCM rate and the other a plausible
+     * compressed rate below it, at the same size. The identical
+     * size is load-bearing — it is what proves one file rather
+     * than two renditions that happen to share a tier, so both
+     * sizes must be known and agree within the usual tolerance.
+     * Without this, the bitrate-tolerance check below read
+     * 1411 vs 925 kbps as two different rows and the sheet listed
+     * the playing 16-bit FLAC twice at 28.9 MB.
+     */
+    internal fun isPcmRateTwin(
+        a: DownloadFormatOption,
+        b: DownloadFormatOption,
+    ): Boolean {
+        val (pcmRow, compressedRow) = when {
+            reportsPcmRate(a) && !reportsPcmRate(b) -> a to b
+            reportsPcmRate(b) && !reportsPcmRate(a) -> b to a
+            else -> return false
+        }
+        val compressedKbps = compressedRow.bitrateKbps ?: return false
+        val pcmKbps = pcmRateKbps(pcmRow) ?: return false
+        // A real FLAC compresses to roughly half to nine-tenths of
+        // PCM; a "twin" at a lossy-looking rate is a different file
+        // wearing the same size by coincidence.
+        if (compressedKbps < 450 || compressedKbps >= pcmKbps) return false
+        val sizeA = a.sizeBytes ?: return false
+        val sizeB = b.sizeBytes ?: return false
+        if (sizeA <= 0L || sizeB <= 0L) return false
+        return kotlin.math.abs(sizeA - sizeB) <=
+            maxOf(104_858L, maxOf(sizeA, sizeB) / 100)
+    }
+
     internal fun isDuplicateDownloadOption(
         a: DownloadFormatOption,
         b: DownloadFormatOption,
@@ -210,7 +268,11 @@ object DownloadFormatResolver {
         val kbpsA = a.bitrateKbps ?: 0
         val kbpsB = b.bitrateKbps ?: 0
         if (kbpsA > 0 && kbpsB > 0 &&
-            kotlin.math.abs(kbpsA - kbpsB) > maxOf(16, maxOf(kbpsA, kbpsB) / 50)
+            kotlin.math.abs(kbpsA - kbpsB) > maxOf(16, maxOf(kbpsA, kbpsB) / 50) &&
+            // …unless the gap is exactly PCM rate vs compressed
+            // rate for the identical file (1411 vs 925 kbps at the
+            // same 28.9 MB), which is one row described two ways.
+            !isPcmRateTwin(a, b)
         ) {
             return false
         }
@@ -225,10 +287,52 @@ object DownloadFormatResolver {
     }
 
     /**
+     * One clean row from two descriptions of the same file: the
+     * named provider's row is the survivor (its label, stream URL,
+     * headers and source id are the download that actually runs),
+     * but a PCM-rate bitrate on it is replaced by the twin's real
+     * compressed bitrate, and an estimated size by the twin's
+     * probed one. Keeping the Qobuz row verbatim listed
+     * `1411 kbps` for a file the sheet itself measured at
+     * 925 kbps; keeping the generic row lost the provider name.
+     */
+    internal fun mergeDuplicateOptions(
+        a: DownloadFormatOption,
+        b: DownloadFormatOption,
+    ): DownloadFormatOption {
+        val base = when {
+            isGenericFormatLabel(a.sourceName) &&
+                !isGenericFormatLabel(b.sourceName) -> b
+            isGenericFormatLabel(b.sourceName) &&
+                !isGenericFormatLabel(a.sourceName) -> a
+            a.isEstimatedSize && !b.isEstimatedSize -> b
+            else -> a
+        }
+        val twin = if (base === a) b else a
+        var merged = base
+        if (reportsPcmRate(merged) && !reportsPcmRate(twin) &&
+            (twin.bitrateKbps ?: 0) > 0
+        ) {
+            merged = merged.copy(bitrateKbps = twin.bitrateKbps)
+        }
+        if (merged.isEstimatedSize && !twin.isEstimatedSize &&
+            (twin.sizeBytes ?: 0L) > 0L
+        ) {
+            merged = merged.copy(
+                sizeBytes = twin.sizeBytes,
+                isEstimatedSize = false,
+                formattedSize = twin.formattedSize,
+            )
+        }
+        return merged
+    }
+
+    /**
      * [options] with identical rows collapsed. Re-run after every
      * size probe patches a row, so an estimated twin and its probed
-     * original collapse once their figures converge; the probed
-     * (exact) row is the one kept.
+     * original collapse once their figures converge; the merged
+     * row keeps the named provider and the probed figures — see
+     * [mergeDuplicateOptions].
      */
     internal fun dedupeDownloadOptions(
         options: List<DownloadFormatOption>,
@@ -236,16 +340,10 @@ object DownloadFormatResolver {
         val kept = mutableListOf<DownloadFormatOption>()
         for (option in options) {
             val index = kept.indexOfFirst { isDuplicateDownloadOption(it, option) }
-            when {
-                index < 0 -> kept += option
-                // The named provider's row is the one to keep over a
-                // generic "FLAC · 16-bit" twin; otherwise the probed
-                // (exact) row wins over an estimated one.
-                isGenericFormatLabel(kept[index].sourceName) &&
-                    !isGenericFormatLabel(option.sourceName) ->
-                    kept[index] = option
-                kept[index].isEstimatedSize && !option.isEstimatedSize ->
-                    kept[index] = option
+            if (index < 0) {
+                kept += option
+            } else {
+                kept[index] = mergeDuplicateOptions(kept[index], option)
             }
         }
         return kept

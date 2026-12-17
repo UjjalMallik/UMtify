@@ -148,6 +148,262 @@ object QualityUpgrade {
         stage2StartedAtMs[mediaId] = System.currentTimeMillis() - ageMs
     }
 
+    // ── Stage 3: silent 16-bit → 24-bit Hi-Res ──────────────────────
+    //
+    // Stage 2 settles on a ready 16-bit FLAC after a short grace;
+    // Stage 3 is the quiet second look for the 24-bit copy the
+    // format picker can already see. Its state is deliberately
+    // separate from everything above: it never touches
+    // [NerdStats.racingLossless], so the badge keeps reading
+    // "Lossless" for the whole check and only becomes
+    // "Hi-Res Lossless" when a proved 24-bit stream actually swaps
+    // in. One attempt per playback instance — settled is settled,
+    // whether the answer was a swap, no candidate, a slow
+    // connection or a failed audition — and every outcome names
+    // itself in Audio Pipeline, so staying on 16-bit is never
+    // silent. A pause/stop cancels back to idle rather than
+    // settled, matching Stage 2's re-offer on resume; a fresh play
+    // ([onPlaybackStarted]) or a manual upgrade request
+    // ([askByHand]) reopens the question.
+
+    private val stage3StartedAtMs = ConcurrentHashMap<String, Long>()
+    private val stage3Running =
+        java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val stage3Settled =
+        java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    /** Whether a Stage 3 check is running for [mediaId]. */
+    fun isStage3Running(mediaId: String?): Boolean =
+        mediaId != null && mediaId in stage3Running
+
+    /** Whether Stage 3 has already answered for this playback of [mediaId]. */
+    fun isStage3Settled(mediaId: String?): Boolean =
+        mediaId != null && mediaId in stage3Settled
+
+    /** Milliseconds of the Stage 3 cap left for [mediaId]. */
+    internal fun stage3RemainingMs(
+        mediaId: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long = stage3StartedAtMs[mediaId]?.let {
+        LosslessPolicy.stage3RemainingMs(it, nowMs)
+    } ?: LosslessPolicy.STAGE3_TOTAL_BUDGET_MS
+
+    /** Test seam: ages a track's Stage 3 clock. */
+    internal fun ageStage3ForTest(mediaId: String, ageMs: Long) {
+        stage3StartedAtMs[mediaId] = System.currentTimeMillis() - ageMs
+    }
+
+    /**
+     * Opens the Stage 3 check for [mediaId]. Returns false when it
+     * is already running or has already answered for this playback
+     * — the once-per-playback guard every trigger (direct 16-bit
+     * start, Stage 2 swap, progress sampler) funnels through.
+     * Lights no badge: the pipeline status is the only trace until
+     * a swap lands.
+     */
+    fun beginStage3(mediaId: String): Boolean {
+        if (mediaId in stage3Running || mediaId in stage3Settled) return false
+        stage3Running += mediaId
+        stage3StartedAtMs[mediaId] = System.currentTimeMillis()
+        NerdStats.setLosslessUpgradeStatus(
+            mediaId,
+            "Hi-Res check: looking for 24-bit while 16-bit Lossless plays...",
+        )
+        TrackLog.d(TAG, "stage 3 hi-res check started for $mediaId", about = mediaId)
+        return true
+    }
+
+    /**
+     * Stage 3 answered no for this playback: the track stays on
+     * 16-bit Lossless, smoothly, with [reason] in Audio Pipeline.
+     * The badge was never lit, so there is nothing to put out —
+     * that is the point of the separate state.
+     */
+    fun settleStage3(mediaId: String, reason: String) {
+        stage3Running -= mediaId
+        stage3Settled += mediaId
+        stage3StartedAtMs.remove(mediaId)
+        restoreStage3Forced(mediaId)
+        NerdStats.setLosslessUpgradeStatus(
+            mediaId,
+            "Hi-Res check: staying on 16-bit Lossless ($reason)",
+        )
+        TrackLog.d(TAG, "stage 3 settled for $mediaId: $reason", about = mediaId)
+    }
+
+    /** Marks Stage 3 answered for this playback without touching the status line. */
+    fun markStage3Settled(mediaId: String) {
+        stage3Running -= mediaId
+        stage3Settled += mediaId
+        stage3StartedAtMs.remove(mediaId)
+        restoreStage3Forced(mediaId)
+    }
+
+    /** A proved 24-bit stream swapped in: status names it, badge follows the decoder. */
+    fun onStage3SwapSuccess(mediaId: String, stream: SourceStream) {
+        stage3Running -= mediaId
+        stage3Settled += mediaId
+        stage3StartedAtMs.remove(mediaId)
+        // The candidate is the playing stream now; the displaced
+        // 16-bit forced entry must never be restored over it.
+        stage3DisplacedForced.remove(mediaId)
+        stage3DisplacedNone.remove(mediaId)
+        val provider = stream.sourceName?.takeIf { it.isNotBlank() } ?: "Source"
+        val codec = (stream.format.normalizedCodec ?: "audio").uppercase()
+        val rate = stream.format.sampleRateHz?.let {
+            " · ${"%.1f".format(java.util.Locale.ROOT, it / 1000f).removeSuffix(".0")} kHz"
+        }.orEmpty()
+        val depth = stream.format.bitDepth?.let { " · $it-bit" }.orEmpty()
+        val kbps = stream.format.kbps?.let { " · $it kbps" }.orEmpty()
+        NerdStats.setLosslessUpgradeStatus(
+            mediaId,
+            "Hi-Res Lossless: $codec$depth$rate$kbps · $provider",
+        )
+        TrackLog.d(
+            TAG,
+            "stage 3 upgraded $mediaId to ${stream.format.summary} ($provider)",
+            about = mediaId,
+        )
+    }
+
+    /**
+     * Cancels a running Stage 3 check without settling it — pause,
+     * stop or a skip. No swap can land after this: the job that
+     * would make it is cancelled by the caller, and a resume
+     * re-arms through [beginStage3] with a fresh window, the same
+     * re-offer Stage 2 makes. [reason] is surfaced only when a
+     * check was actually running, so a pause with no check in
+     * flight does not overwrite the pipeline status.
+     */
+    fun cancelStage3(mediaId: String, reason: String) {
+        if (mediaId !in stage3Running) {
+            // Even with no check running, a parked candidate must
+            // not outlive its cancellation.
+            restoreStage3Forced(mediaId)
+            return
+        }
+        stage3Running -= mediaId
+        stage3StartedAtMs.remove(mediaId)
+        restoreStage3Forced(mediaId)
+        NerdStats.setLosslessUpgradeStatus(
+            mediaId,
+            "Hi-Res check: staying on 16-bit Lossless ($reason)",
+        )
+        TrackLog.d(TAG, "stage 3 cancelled for $mediaId: $reason", about = mediaId)
+    }
+
+    /** Reopens Stage 3 for a fresh play / manual request. */
+    fun resetStage3(mediaId: String) {
+        stage3Running -= mediaId
+        stage3Settled -= mediaId
+        stage3StartedAtMs.remove(mediaId)
+        restoreStage3Forced(mediaId)
+    }
+
+    /**
+     * Test seam: replaces the Hi-Res candidate search so the Stage 3
+     * state machine can be exercised without sources or extensions.
+     */
+    internal var hiResSearchForTest:
+        (suspend (TrackMatcher.Target, StreamFormat?, Long) -> List<SourceStream>)? = null
+
+    /**
+     * The Stage 3 candidate search, state included: opens the
+     * check (once per playback), searches inside [searchBudgetMs]
+     * of the Stage 3 window, and settles with the exact reason
+     * when nothing 24-bit is on offer. A non-empty answer leaves
+     * the check running — the caller auditions and either swaps
+     * ([onStage3SwapSuccess]) or settles with the audition's
+     * reason. Cancellation learns nothing and returns the check to
+     * idle, as a pause/skip should.
+     */
+    suspend fun lookForHiResCandidates(
+        mediaId: String,
+        target: TrackMatcher.Target,
+        playing: StreamFormat?,
+        searchBudgetMs: Long,
+    ): List<SourceStream> {
+        if (!beginStage3(mediaId)) return emptyList()
+        var diagnostic: String? = null
+        return try {
+            val found = withTimeoutOrNull(searchBudgetMs.coerceAtLeast(1L)) {
+                hiResSearchForTest?.invoke(target, playing, searchBudgetMs)
+                    ?: SourceResolver.hiResUpgradeCandidates(
+                        target = target,
+                        playing = playing,
+                        trackIdHint = mediaId,
+                        timeoutMs = searchBudgetMs,
+                        onDiagnostic = { reason -> diagnostic = reason },
+                        onStage = { stage ->
+                            NerdStats.setLosslessUpgradeStatus(mediaId, stage)
+                        },
+                    )
+            }
+            when {
+                found == null -> {
+                    settleStage3(
+                        mediaId,
+                        diagnostic
+                            ?: "24-bit search did not answer inside the " +
+                            "${LosslessPolicy.STAGE3_TOTAL_BUDGET_MS / 1000}s Hi-Res window",
+                    )
+                    emptyList()
+                }
+                found.isEmpty() -> {
+                    settleStage3(
+                        mediaId,
+                        diagnostic ?: "no 24-bit Hi-Res candidate from any enabled source",
+                    )
+                    emptyList()
+                }
+                else -> {
+                    val best = found.first()
+                    NerdStats.setLosslessUpgradeStatus(
+                        mediaId,
+                        "Hi-Res check: found ${best.sourceName ?: "source"} " +
+                            "${best.format.summary}; proving throughput...",
+                    )
+                    found
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            cancelStage3(mediaId, "cancelled")
+            throw cancelled
+        }
+    }
+
+    /**
+     * Auditions Stage 3 [candidates] in ranked order via
+     * [attemptSwap] (the service's swap, throughput proof included)
+     * and lands the state machine: a swap settles through
+     * [onStage3SwapSuccess] inside the swap itself; every
+     * candidate failing, or a stop (gate closed, queue moved on,
+     * crossfade), settles here with the exact reason. Either way
+     * the check is answered once, the badge was never lit, and
+     * staying on 16-bit is never silent.
+     */
+    suspend fun tryStage3Candidates(
+        mediaId: String,
+        candidates: List<SourceStream>,
+        attemptSwap: suspend (SourceStream) -> Pair<CandidateOutcome, String?>,
+    ): SourceStream? {
+        var lastFailure: String? = null
+        var stoppedReason: String? = null
+        val swapped = tryUpgradeCandidates(
+            candidates,
+            lastFailureReason = { lastFailure = it },
+            lastStoppedReason = { stoppedReason = it },
+            attemptSwap = attemptSwap,
+        )
+        when {
+            swapped != null -> Unit
+            lastFailure != null -> settleStage3(mediaId, lastFailure!!)
+            stoppedReason != null -> settleStage3(mediaId, stoppedReason!!)
+            else -> settleStage3(mediaId, "no 24-bit candidate proved itself")
+        }
+        return swapped
+    }
+
     /** The pending snapshot a found candidate is being auditioned against. */
     private val awaitingAudition = ConcurrentHashMap<String, Pending>()
 
@@ -922,6 +1178,49 @@ object QualityUpgrade {
     }
 
     /**
+     * The 16-bit forced stream a Stage 3 audition displaced, by
+     * media id. Stage 3 parks its 24-bit candidate over the stream
+     * that is actually playing so the audition can reach it through
+     * the resolving data source; every exit that does not swap —
+     * audition failure, throughput refusal, gate closing, pause,
+     * skip, cancellation — must put the 16-bit stream back, or the
+     * next reopen of the playing item would be served the unproved
+     * 24-bit URL. A null value means there was no forced stream
+     * (direct 16-bit start), so restoring drops the candidate.
+     */
+    /** The parked forced stream only (never a shelved one), if any. */
+    internal fun forcedOnly(mediaId: String): SourceStream? = forced[mediaId]
+
+    private val stage3DisplacedForced = ConcurrentHashMap<String, SourceStream>()
+    private val stage3DisplacedNone =
+        java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    /** Parks a Stage 3 [candidate], remembering what it displaced. */
+    internal fun parkStage3Candidate(mediaId: String, candidate: SourceStream) {
+        if (!stage3DisplacedForced.containsKey(mediaId) &&
+            mediaId !in stage3DisplacedNone
+        ) {
+            val previous = forced[mediaId]
+            if (previous == null) {
+                stage3DisplacedNone += mediaId
+            } else {
+                stage3DisplacedForced[mediaId] = previous
+            }
+        }
+        forced[mediaId] = candidate
+    }
+
+    /** Restores the displaced 16-bit forced stream, if Stage 3 parked one. */
+    internal fun restoreStage3Forced(mediaId: String) {
+        val previous = stage3DisplacedForced.remove(mediaId)
+        val displacedNone = stage3DisplacedNone.remove(mediaId)
+        when {
+            previous != null -> forced[mediaId] = previous
+            displacedNone -> forced.remove(mediaId)
+        }
+    }
+
+    /**
      * The hard timeout behind the badge has elapsed with no answer.
      *
      * A cancelled search is normally left pending — "nothing was learned" —
@@ -993,6 +1292,14 @@ object QualityUpgrade {
      *   under unit test.
      */
     fun onPlaybackStarted(mediaId: String, rendition: String?) {
+        // Stage 3 reopens on every fresh play, marked rendition or
+        // not: a replay that starts on the 16-bit `q=hifi` copy is
+        // exactly the track the silent 24-bit check is for, and an
+        // already-24-bit replay is refused by eligibility, not by
+        // a stale verdict. A quality swap never reaches here (the
+        // transition is recognised as a swap first), so this cannot
+        // re-arm Stage 3 mid-play.
+        resetStage3(mediaId)
         if (rendition != null) return
         asked -= mediaId
         // A fresh play gets a fresh search budget and no stale status.
@@ -1141,6 +1448,9 @@ object QualityUpgrade {
         handAsked += mediaId
         asked -= mediaId
         refused -= mediaId
+        // Including a settled Stage 3: asking by hand on a 16-bit
+        // track is asking for the 24-bit check again.
+        resetStage3(mediaId)
         // The listener asking overrides every automatic verdict,
         // including an exhausted retry budget.
         clearRetryState(mediaId)
@@ -1205,6 +1515,11 @@ object QualityUpgrade {
         retryAtMs.clear()
         stage2StartedAtMs.clear()
         awaitingAudition.clear()
+        stage3StartedAtMs.clear()
+        stage3Running.clear()
+        stage3Settled.clear()
+        stage3DisplacedForced.clear()
+        stage3DisplacedNone.clear()
         NerdStats.clearLosslessUpgradeStatus()
     }
 

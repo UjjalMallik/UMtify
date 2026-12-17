@@ -191,6 +191,37 @@ object SourceResolver {
     )
 
     /**
+     * Whether the silent Stage 3 (16-bit → 24-bit Hi-Res) check may
+     * run for a track playing [playing] right now: the lossless
+     * gate, an unmetered connection, the Hi-Res tier selected, and
+     * a genuinely 16-bit stream to upgrade from. Metered/mobile
+     * data never gets the heavy 24-bit upgrade, even at a Lossless
+     * mobile ceiling — see [LosslessPolicy.stage3Allowed].
+     */
+    fun stage3AllowedNow(playing: StreamFormat?): Boolean =
+        LosslessPolicy.stage3Allowed(
+            effectiveQuality = AppSettings.effectiveAudioQuality,
+            losslessStreamingEnabled = AppSettings.enableLosslessStreaming.value,
+            metered = AppSettings.meteredConnection.value,
+            prefersHiRes = LosslessPolicy.prefersHiRes(
+                AppSettings.losslessQualityTier.value,
+            ),
+            playing = playing,
+        )
+
+    /**
+     * The Stage 3 gate without the playing-format half, rechecked
+     * at swap time: a switch to metered data (or a non-lossless
+     * tier, or the Hi-Res setting being turned down) mid-check
+     * must stop the swap even though the candidate was found and
+     * auditioned while the gate was open.
+     */
+    fun stage3GateNow(): Boolean =
+        losslessAllowedNow() &&
+            AppSettings.meteredConnection.value == false &&
+            LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value)
+
+    /**
      * Whether [format] may serve playback under the gate as it stands.
      * On a High/non-lossless connection a lossless or Atmos stream is
      * refused however it was found — a module asked for its "best"
@@ -684,6 +715,114 @@ object SourceResolver {
             )
         } else if (candidates.isEmpty()) {
             onDiagnostic?.invoke("no lossless candidate from any enabled source in budget")
+        }
+        return ranked
+    }
+
+    /**
+     * The format picker's cached candidates as Stage 3 may reuse
+     * them: genuine 24-bit Hi-Res, same recording, one per URL.
+     * Pure, so the picker-matching path is testable without sources.
+     */
+    internal fun cachedHiResCandidates(
+        cached: List<SourceStream>,
+        target: TrackMatcher.Target,
+    ): List<SourceStream> = cached
+        .filter {
+            LosslessPolicy.is24BitHiRes(it.format) &&
+                !LosslessPolicy.durationSeverelyMismatched(
+                    it.durationSec, target.durationSec,
+                )
+        }
+        .distinctBy { it.url }
+
+    /**
+     * Ranked 24-bit Hi-Res candidates for the silent Stage 3 check,
+     * best first, for audition fall-through.
+     *
+     * The shared picker cache answers first — the exact
+     * `Lossless FLAC · NetEase…` candidate Select Audio Format &
+     * Size just listed, with the same provider resolution, query,
+     * headers, cookies and User-Agent — and only a cache with no
+     * 24-bit candidate earns a fresh search. That search is the
+     * unified resolver in Hi-Res-only mode: 16-bit answers do not
+     * settle it (settling on the tier already playing is Stage 2's
+     * job, already done), so a slow Hi-Res provider gets the whole
+     * [timeoutMs] slice of the Stage 3 window instead of losing to
+     * the ready 16-bit grace. Nothing here delays the 16-bit
+     * stream, which is already audible before Stage 3 starts.
+     *
+     * Callers gate on [stage3AllowedNow] before asking; the gate
+     * is rechecked here so no path can search lossless sources on
+     * a metered or non-lossless connection by forgetting to.
+     */
+    suspend fun hiResUpgradeCandidates(
+        target: TrackMatcher.Target,
+        playing: StreamFormat?,
+        trackIdHint: String? = null,
+        timeoutMs: Long,
+        onDiagnostic: ((String) -> Unit)? = null,
+        onStage: ((String) -> Unit)? = null,
+    ): List<SourceStream> {
+        if (target.title.isBlank() || target.isVideo) return emptyList()
+        if (!stage3AllowedNow(playing)) {
+            onDiagnostic?.invoke(
+                "hi-res gate: Stage 3 needs unmetered Wi-Fi, a Lossless " +
+                    "ceiling and the Hi-Res tier",
+            )
+            return emptyList()
+        }
+        val cached = cachedHiResCandidates(getCachedUMtifyStreams(target), target)
+        if (cached.isNotEmpty()) {
+            onStage?.invoke(
+                "Hi-Res check: reusing format-picker " +
+                    "${cached.first().sourceName ?: "source"} " +
+                    cached.first().format.summary,
+            )
+            TrackLog.d(
+                TAG,
+                "stage 3 reusing ${cached.size} cached format-picker " +
+                    "24-bit candidate(s) for '${target.title}'",
+            )
+            return cached.map { it.copy(headers = withPlaybackHeaders(it.headers)) }
+        }
+        if (timeoutMs <= 0L) {
+            onDiagnostic?.invoke("no 24-bit candidate in format-picker cache")
+            return emptyList()
+        }
+        val candidates = resolveLosslessCandidates(
+            target = target,
+            timeoutMs = timeoutMs,
+            wantsAtmos = false,
+            purpose = LosslessPurpose.PLAYBACK,
+            trackIdHint = trackIdHint,
+            allowLossy = false,
+            onDiagnostic = onDiagnostic,
+            onStage = onStage,
+            // Same providers as the picker, cooldown included —
+            // Stage 3 excluding a source the sheet lists is how a
+            // track would stay 16-bit under a listed 24-bit row.
+            includeCooldownSources = true,
+            hiResOnly = true,
+        )
+        val ranked = candidates
+            .map { it.stream }
+            .filter {
+                LosslessPolicy.is24BitHiRes(it.format) &&
+                    sameRecordingAs(it.durationSec, target.durationSec)
+            }
+            .distinctBy { it.url }
+        val best = ranked.firstOrNull()
+        if (best != null) {
+            rememberUMtifyStream(target.title, target.artist, best)
+            TrackLog.d(
+                TAG,
+                "stage 3 found: '${target.title}' at ${best.format.summary} " +
+                    "from ${best.sourceName ?: "Source"} " +
+                    "(${ranked.size} candidate(s))",
+            )
+        } else if (candidates.isEmpty()) {
+            onDiagnostic?.invoke("no 24-bit Hi-Res candidate from any enabled source")
         }
         return ranked
     }
@@ -1198,6 +1337,14 @@ object SourceResolver {
         onDiagnostic: ((String) -> Unit)? = null,
         onStage: ((String) -> Unit)? = null,
         includeCooldownSources: Boolean = false,
+        /**
+         * Stage 3 mode: only genuine 24-bit Hi-Res candidates are
+         * acceptable, so a ready 16-bit answer cannot settle the
+         * search early and cancel the slow Hi-Res provider the
+         * check exists to wait for. The 16-bit tier is already
+         * playing; re-finding it proves nothing.
+         */
+        hiResOnly: Boolean = false,
     ): List<LosslessPolicy.Candidate> {
         if (target.title.isBlank() || target.isVideo) return emptyList()
         if (purpose == LosslessPurpose.PLAYBACK && !losslessAllowedNow() && !allowLossy) {
@@ -1225,6 +1372,9 @@ object SourceResolver {
             if (purpose == LosslessPurpose.PLAYBACK &&
                 !gateAllows(stream.format, losslessAllowedNow())
             ) {
+                return false
+            }
+            if (hiResOnly && !LosslessPolicy.is24BitHiRes(stream.format)) {
                 return false
             }
             if (collectAll) return true
