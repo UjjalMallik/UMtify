@@ -368,14 +368,15 @@ private val NEUTRAL_SEED = Seed(
  * 1. **Tonal surfaces.** Each surface keeps the fixed Dark slate ladder's
  *    OKLCH lightness (the same rungs, mirrored below because that palette
  *    lives in the app module) but takes the seed's hue, with chroma set by
- *    a blend fraction of a reference chroma: 9.5-13% for surfaces/cards/
- *    chrome, 16% for hairlines. Because the hue is the seed's own rather
- *    than an sRGB mix toward it, warm hues tint instead of cancelling,
- *    and green/orange/yellow/cyan/pink/red/purple all read equally alive
+ *    a blend fraction of a reference chroma: 8.5-11.5% for surfaces/
+ *    cards/chrome, 14% for hairlines, each rung a notch below Dark.
+ *    Because the hue is the seed's own rather than an sRGB mix toward
+ *    it, warm hues tint instead of cancelling, and every hue family
+ *    reads equally alive
  *    over smoked dark glass — never flat grey, never a saturation flood.
- * 2. **Ambient falloff.** A 30% blend radial wash behind the header/hero
+ * 2. **Ambient falloff.** A 24% blend radial wash behind the header/hero
  *    (lightness lifted above the background rung) falling to a visibly
- *    tinted 14% deep-slate lower stop; see [dynamicAmbientColors].
+ *    tinted 11.5% deep-slate lower stop; see [dynamicAmbientColors].
  * 3. **Jewel accents.** Primary/secondary/tertiary at OKLCH lightness
  *    ~0.76 with chroma 0.088-0.128 — unmistakably coloured, not chalky
  *    pastel — over deep jewel containers (lightness ~0.38, chroma
@@ -494,10 +495,10 @@ private fun Oklch.seedStrength(): Float = (chroma / 0.12f).coerceIn(0f, 1f)
 
 /**
  * The ambient backdrop stops for Dynamic: a controlled-chroma seed wash
- * behind the top header/hero (30% blend, lightness lifted above the
+ * behind the top header/hero (24% blend, lightness lifted above the
  * background rung so it glows rather than saturates) falling through the
  * scheme background to a visibly tinted deep slate across the lower
- * scrolling content (14% blend) — alive at the bottom of the screen,
+ * scrolling content (11.5% blend) — alive at the bottom of the screen,
  * never flat grey and never the old full-screen chroma flood. Derived
  * from the background's own OKLCH hue/chroma, so the wash always belongs
  * to the same grading as the surfaces under it. Public so app unit tests
@@ -618,7 +619,7 @@ fun dynamicDarkScheme(dominant: Color, accent: Color, secondary: Color? = null):
         onTertiary = hueTone(0.235f, 0.044f, tertiaryHue),
         tertiaryContainer = hueTone(0.35f, 0.075f, tertiaryHue),
         onTertiaryContainer = hueTone(0.91f, 0.040f, tertiaryHue),
-        // Layered tonal glass ladder: slate lightness, seed hue, 9.5-13%
+        // Layered tonal glass ladder: slate lightness, seed hue, 8.5-11.5%
         // blend chroma. Higher rungs (floating chrome, elevated cards)
         // take the top of the band; the page floor stays visibly tinted.
         // No rung is pure black.

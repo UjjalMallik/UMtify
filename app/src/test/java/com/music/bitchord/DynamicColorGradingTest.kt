@@ -30,10 +30,11 @@ import kotlin.math.sign
 import kotlin.math.sqrt
 
 /**
- * Dynamic colour grading, Material 3 sweet spot: saturated seeds produce
- * a richly tinted tonal palette (slate lightness, seed hue, OKLCH chroma
- * from a 9.5-13% blend for surfaces/cards/chrome, 30% ambient top falling
- * to 14% lower) with jewel accents — richer than the previous flat-grey
+ * Dynamic colour grading, Material 3 sweet spot, dimmed a notch:
+ * saturated seeds produce a richly tinted tonal palette (slate
+ * lightness, seed hue, OKLCH chroma from an 8.5-14% blend for
+ * surfaces/cards/chrome, 24% ambient top falling to 11.5% lower) with
+ * jewel accents — richer than the previous flat-grey
  * pass (6-9% sRGB lerp, warm hues cancelling to ~4% saturation), far
  * below the original flood (30-55% HSL saturation surfaces, 35% ambient,
  * primary up to 0.88). Fixed Dark slate and AMOLED black stay exact.
@@ -108,17 +109,21 @@ class DynamicColorGradingTest {
         for ((name, seed) in saturatedSeeds) {
             val scheme = dynamicDarkScheme(seed, seed)
             val seedHue = oklch(seed).third
-            // Computed OKLCH chroma per surface, from the blend bands:
-            // background/chrome 13%, cards 12%, surface 11.5%, hairline
-            // 16% of the 0.22 reference chroma. The floor of each band is
-            // what the flat-grey pass failed (warm hues near 0.01).
+            // Computed OKLCH chroma per surface, from the dimmer blend
+            // bands: background/chrome 11.5%, cards/surfaceVariant 11%,
+            // surface 10.5%, hairline 14% of the 0.22 reference chroma
+            // (targets 0.0253/0.0242/0.0231/0.0308; measured across all
+            // seeds after 8-bit colour packing, background/chrome land
+            // 0.0237-0.0264 and outline 0.0297-0.0320). The floor of
+            // each band is what the flat-grey pass failed (warm hues
+            // near 0.01).
             for ((role, color, band) in listOf(
-                Triple("background", scheme.background, 0.024f..0.034f),
+                Triple("background", scheme.background, 0.022f..0.029f),
                 Triple("surface", scheme.surface, 0.020f..0.030f),
                 Triple("card", scheme.surfaceContainer, 0.021f..0.031f),
-                Triple("chrome", scheme.surfaceContainerHigh, 0.024f..0.034f),
+                Triple("chrome", scheme.surfaceContainerHigh, 0.022f..0.029f),
                 Triple("surfaceVariant", scheme.surfaceVariant, 0.021f..0.031f),
-                Triple("outline", scheme.outline, 0.030f..0.040f),
+                Triple("outline", scheme.outline, 0.028f..0.035f),
                 Triple("containerLowest", scheme.surfaceContainerLowest, 0.016f..0.026f),
             )) {
                 assertTrue("$name $role chroma ${chroma(color)}", chroma(color) in band)
@@ -154,7 +159,7 @@ class DynamicColorGradingTest {
             val scheme = dynamicDarkScheme(preset.color, preset.color)
             assertTrue(
                 "${preset.id} background chroma ${chroma(scheme.background)}",
-                chroma(scheme.background) in 0.024f..0.034f,
+                chroma(scheme.background) in 0.022f..0.029f,
             )
             assertTrue(
                 "${preset.id} primary chroma ${chroma(scheme.primary)}",
@@ -256,10 +261,12 @@ class DynamicColorGradingTest {
                 hueDistance(oklch(secondaryStop).third, oklch(scheme.secondary).third) <= 12f,
             )
             assertTrue(contrast(Color.White, secondaryStop) >= 4.5f)
-            // 30% top blend glow, 14% lower tinted slate, as computed
-            // chroma. The previous pass measured top chroma ~0.01 for
-            // orange/amber (grey); the floor here is the regression guard.
-            assertTrue("$name top chroma ${chroma(top)}", chroma(top) in 0.045f..0.075f)
+            // 24% top blend glow, 11.5% lower tinted slate, as computed
+            // chroma (top measured 0.0419 teal to 0.0551 indigo across
+            // seeds — teal's gamut at the dimmer lift is the floor).
+            // The flat-grey pass measured top chroma ~0.01 for
+            // orange/amber; the floor here is the regression guard.
+            assertTrue("$name top chroma ${chroma(top)}", chroma(top) in 0.038f..0.060f)
             assertTrue("$name lower chroma ${chroma(lower)}", chroma(lower) in 0.020f..0.030f)
             assertTrue(
                 "$name top hue ${oklch(top).third} vs seed ${oklch(seed).third}",
@@ -278,7 +285,7 @@ class DynamicColorGradingTest {
         for ((name, seed) in saturatedSeeds) {
             val scheme = dynamicDarkScheme(seed, seed)
             val tint = glassTintColor(scheme, dynamic = true)
-            // 11% adaptive tint over the tonal chrome rung: richer than
+            // 9% adaptive tint over the tonal chrome rung: richer than
             // the container alone, far below the old 20% solid pill.
             assertEquals(0.09f, GLASS_DYNAMIC_TINT_BLEND, 0.001f)
             val expected = lerp(scheme.surfaceContainerHigh, scheme.primary, 0.09f)
@@ -290,7 +297,7 @@ class DynamicColorGradingTest {
             // Glass OFF and BlurTier fallback: tonal container, never black.
             for (fill in listOf(glassOffColor(scheme), glassFallbackColor(scheme))) {
                 assertTrue(fill.copy(alpha = 1f) != Color.Black)
-                assertTrue(chroma(fill) in 0.024f..0.034f)
+                assertTrue(chroma(fill) in 0.022f..0.029f)
             }
         }
         // Fixed Dark keeps its exact previous 20% glass warm-up.

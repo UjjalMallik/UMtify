@@ -79,7 +79,7 @@ internal const val GLASS_FALLBACK_ALPHA = 0.94f
 
 /**
  * Scheme-derived glass tint: elevated surface warmed toward the accent.
- * In Dynamic the warm-up is graded to an 11% adaptive-accent blend so the
+ * In Dynamic the warm-up is graded to a 9% adaptive-accent blend so the
  * floating chrome stays smoked frosted glass with a clean specular rim
  * instead of a solid
  * green/purple pill; fixed Dark keeps its exact previous 20% blend.

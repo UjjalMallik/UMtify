@@ -339,12 +339,13 @@ class AddonSource(
      *    the *only* one offered for a track, so there is no lower sibling to
      *    fall back to and refusing is what lets another source be heard.
      */
-    private fun openable(rawUrl: String, answer: AddonStream, trackId: String, tier: String): SourceStream? {
-        // A relative stream URL is relative to the addon's own base —
-        // resolving it there instead of refusing it as malformed is
-        // the difference between an enabled addon appearing in the
-        // lists and silently vanishing from both.
-        val url = resolveAgainstBase(rawUrl)
+    private fun openable(url: String, answer: AddonStream, trackId: String, tier: String): SourceStream? {
+        // Strict, as before: a relative or otherwise unparseable stream
+        // URL is refused here rather than resolved against the addon
+        // base — the addon contract is an absolute http(s) URL, and
+        // guessing a base for a malformed answer can send the player
+        // to an origin the addon never named. Refusing lets another
+        // enabled source be heard instead.
         if (ModuleSource.malformed(url)) {
             TrackLog.w(
                 TAG,
@@ -383,35 +384,6 @@ class AddonSource(
             headers = answer.headerMap,
             durationSec = rows[trackId]?.durationSec,
         )
-    }
-
-    /** [rawUrl] resolved against the addon base when it is relative. */
-    internal fun resolveAgainstBase(rawUrl: String): String {
-        val trimmed = rawUrl.trim()
-        if (trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true) ||
-            trimmed.startsWith("data:", ignoreCase = true)
-        ) {
-            return trimmed
-        }
-        val base = client.baseUrl.trimEnd('/')
-        return when {
-            trimmed.startsWith("//") -> "https:$trimmed"
-            trimmed.startsWith("/") -> {
-                val origin = base.substringBefore('/', missingDelimiterValue = base)
-                // base is scheme://host[/path]; origin needs scheme + host.
-                val schemeEnd = base.indexOf("://")
-                if (schemeEnd >= 0) {
-                    val hostEnd = base.indexOf('/', schemeEnd + 3)
-                    val schemeHost = if (hostEnd >= 0) base.substring(0, hostEnd) else base
-                    schemeHost + trimmed
-                } else {
-                    origin + trimmed
-                }
-            }
-            trimmed.isBlank() -> trimmed
-            else -> "$base/$trimmed"
-        }
     }
 
     /**
