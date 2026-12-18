@@ -527,8 +527,8 @@ internal fun FlatSelectionPill(
                 elevation = 6.dp,
                 shape = pillShape,
                 clip = false,
-                ambientColor = primary.copy(alpha = if (dynamic) 0.32f else 0.45f),
-                spotColor = primary.copy(alpha = if (dynamic) 0.32f else 0.45f),
+                ambientColor = primary.copy(alpha = if (dynamic) 0.24f else 0.45f),
+                spotColor = primary.copy(alpha = if (dynamic) 0.24f else 0.45f),
             )
             .clip(pillShape)
             .background(
@@ -538,9 +538,9 @@ internal fun FlatSelectionPill(
                         primary.copy(alpha = 0.22f),
                         tertiary.copy(alpha = 0.14f),
                     ) else listOf(
-                        Color.White.copy(alpha = 0.18f),
-                        primary.copy(alpha = if (dynamic) 0.22f else 0.28f),
-                        tertiary.copy(alpha = if (dynamic) 0.12f else 0.16f),
+                        Color.White.copy(alpha = if (dynamic) 0.12f else 0.18f),
+                        primary.copy(alpha = if (dynamic) 0.18f else 0.28f),
+                        tertiary.copy(alpha = if (dynamic) 0.10f else 0.16f),
                     ),
                     start = Offset.Zero,
                     end = Offset.Infinite,
@@ -550,8 +550,8 @@ internal fun FlatSelectionPill(
                 width = 1.2.dp,
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.55f),
-                        primary.copy(alpha = if (dynamic) 0.26f else 0.40f),
+                        Color.White.copy(alpha = if (dynamic) 0.38f else 0.55f),
+                        primary.copy(alpha = if (dynamic) 0.20f else 0.40f),
                     )
                 ),
                 shape = pillShape,
@@ -560,7 +560,7 @@ internal fun FlatSelectionPill(
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.28f),
+                            Color.White.copy(alpha = if (dynamic) 0.18f else 0.28f),
                             Color.Transparent,
                         ),
                         startY = 0f,
@@ -612,8 +612,8 @@ internal fun GlassSelectionPill(
                 elevation = 8.dp,
                 shape = pillShape,
                 clip = false,
-                ambientColor = primary.copy(alpha = if (dynamic) 0.36f else 0.55f),
-                spotColor = primary.copy(alpha = if (dynamic) 0.36f else 0.55f),
+                ambientColor = primary.copy(alpha = if (dynamic) 0.27f else 0.55f),
+                spotColor = primary.copy(alpha = if (dynamic) 0.27f else 0.55f),
             )
             .clip(pillShape)
             .background(
@@ -623,9 +623,9 @@ internal fun GlassSelectionPill(
                         primary.copy(alpha = 0.25f),
                         tertiary.copy(alpha = 0.16f),
                     ) else listOf(
-                        Color.White.copy(alpha = 0.22f),
-                        primary.copy(alpha = if (dynamic) 0.24f else 0.32f),
-                        tertiary.copy(alpha = if (dynamic) 0.13f else 0.18f),
+                        Color.White.copy(alpha = if (dynamic) 0.15f else 0.22f),
+                        primary.copy(alpha = if (dynamic) 0.19f else 0.32f),
+                        tertiary.copy(alpha = if (dynamic) 0.10f else 0.18f),
                     ),
                     start = Offset.Zero,
                     end = Offset.Infinite,
@@ -635,8 +635,8 @@ internal fun GlassSelectionPill(
                 width = 1.2.dp,
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.60f),
-                        primary.copy(alpha = if (dynamic) 0.28f else 0.45f),
+                        Color.White.copy(alpha = if (dynamic) 0.42f else 0.60f),
+                        primary.copy(alpha = if (dynamic) 0.22f else 0.45f),
                     )
                 ),
                 shape = pillShape,
@@ -645,7 +645,7 @@ internal fun GlassSelectionPill(
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.32f),
+                            Color.White.copy(alpha = if (dynamic) 0.22f else 0.32f),
                             Color.Transparent,
                         ),
                         startY = 0f,

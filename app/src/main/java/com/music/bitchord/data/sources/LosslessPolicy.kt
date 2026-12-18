@@ -77,8 +77,16 @@ object LosslessPolicy {
      * Stage 2 swap, from the swap landing). A candidate found late
      * gets only what is left; past the cap the track simply stays
      * 16-bit, with the reason in Audio Pipeline.
+     *
+     * 30s, of which the search may spend 21s: the hunt runs across
+     * every enabled addon/extension/module while 16-bit plays, and
+     * the old 11s search slice abandoned slower 24-bit providers
+     * (a second extension hook behind a busy JS thread, a custom
+     * addon walking its catalogue) before they could answer. The
+     * badge never lights for this check, so the longer window costs
+     * the listener nothing.
      */
-    const val STAGE3_TOTAL_BUDGET_MS = 20_000L
+    const val STAGE3_TOTAL_BUDGET_MS = 30_000L
 
     /** Per-candidate probe/audition cap inside Stage 3. */
     const val STAGE3_AUDITION_TIMEOUT_MS = 8_000L
@@ -464,7 +472,7 @@ object LosslessPolicy {
 
     /** Whether the listener asked for 24-bit Hi-Res over plain 16-bit Lossless. */
     fun prefersHiRes(losslessQualityTier: String): Boolean =
-        !losslessQualityTier.equals("LOSSLESS", ignoreCase = true)
+        losslessQualityTier.equals("HI_RES_LOSSLESS", ignoreCase = true)
 
     /**
      * Rank of a candidate's tier, higher is better. Atmos (when wanted)
@@ -716,7 +724,7 @@ object LosslessPolicy {
                 // settled on 16-bit for the whole playback. The
                 // audio hook keeps a short tail for a fast answer;
                 // the download hook gets the realistic window.
-                val audio = 2_000L
+                val audio = if (timeoutMs >= 15_000L) 3_000L else 2_000L
                 (timeoutMs - audio).coerceAtLeast(2_000L) to audio
             }
             hasAudio && hasDownload -> {

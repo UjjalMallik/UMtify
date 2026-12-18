@@ -30,8 +30,9 @@ import kotlin.math.abs
 data class LosslessStreamResult(
     val streamUrl: String,
     val mimeType: String = "audio/flac",
-    val bitDepth: Int = 16,
-    val sampleRate: Int = 44100,
+    /** Stated/measured only; null when the mirror did not say. */
+    val bitDepth: Int? = null,
+    val sampleRate: Int? = null,
     val fileExtension: String = "flac",
     val sourceName: String = "Hi-Res FLAC",
     val durationSec: Int = 0,
@@ -392,7 +393,13 @@ object LosslessAudioProvider {
             clearMemoryCache()
             return@withContext null
         }
-        val qualityTier = preferredQuality ?: if (AppSettings.losslessQualityTier.value == "LOSSLESS") "LOSSLESS" else "HI_RES_LOSSLESS"
+        val qualityTier = preferredQuality ?: if (
+            AppSettings.losslessQualityTier.value.equals("HI_RES_LOSSLESS", ignoreCase = true)
+        ) {
+            "HI_RES_LOSSLESS"
+        } else {
+            "LOSSLESS"
+        }
         val scopeTag = sourceLabel ?: endpointsOverride?.firstOrNull() ?: "auto"
         val effectiveIsrc = isrc?.takeIf { it.isNotBlank() } ?: cachedIsrcFor(title, artist)
         val cacheKey = "${title.trim().lowercase(Locale.ROOT)}|${artist.trim().lowercase(Locale.ROOT)}|$qualityTier|$scopeTag"
@@ -778,7 +785,8 @@ object LosslessAudioProvider {
                     // >48kHz answer to a plain request is refused and
                     // the next tier/candidate gets its turn.
                     if (qualityTier.uppercase(Locale.ROOT) in setOf("LOSSLESS", "FLAC") &&
-                        (streamResult.bitDepth > 16 || streamResult.sampleRate > 48000)
+                        ((streamResult.bitDepth ?: 0) > 16 ||
+                            (streamResult.sampleRate ?: 0) > 48000)
                     ) {
                         continue
                     }
@@ -1067,12 +1075,12 @@ object LosslessAudioProvider {
                             val sampleRate = (v ushr 12) and 0xFFFFF
                             val bitDepth = ((v ushr 4) and 0x1F) + 1
                             val label = sourceLabel?.takeIf { it.isNotBlank() }
-                                ?: if (bitDepth > 16 || sampleRate > 48000) "Hi-Res FLAC" else "FLAC Lossless"
+                                ?: if ((bitDepth ?: 0) > 16 || (sampleRate ?: 0) > 48000) "Hi-Res FLAC" else "FLAC Lossless"
                             return@use LosslessStreamResult(
                                 streamUrl = directUrl,
                                 mimeType = "audio/flac",
-                                bitDepth = if (bitDepth in 8..32) bitDepth else 16,
-                                sampleRate = if (sampleRate in 8000..384000) sampleRate else 44100,
+                                bitDepth = bitDepth.takeIf { it in 8..32 },
+                                sampleRate = sampleRate.takeIf { it in 8000..384000 },
                                 fileExtension = "flac",
                                 sourceName = label,
                             )
@@ -1145,24 +1153,27 @@ object LosslessAudioProvider {
                 ?: root.optString("manifest").takeIf { it.isNotBlank() }
                 ?: dataObj.optJSONObject("track")?.optString("manifest")?.takeIf { it.isNotBlank() }
 
-            // Unstated depth/rate stay conservative 16-bit/44.1kHz: the
-            // requested tier is not evidence the file is 24-bit, and
-            // claiming Hi-Res from the request alone badged actual
-            // 16-bit files as Hi-Res and stopped Stage 3 hunting.
-            var bitDepth = 16
-            var sampleRate = 44100
+            // Unstated depth/rate stay unknown: the requested tier is
+            // not evidence of the file's tier, maximum_* describes the
+            // catalogue ceiling rather than this file, and fabricating
+            // 16/44.1 badged actual 24-bit files as plain Lossless
+            // (and let them direct-start under the plain tier).
+            var bitDepth: Int? = null
+            var sampleRate: Int? = null
 
-            if (dataObj.has("bitDepth")) bitDepth = dataObj.optInt("bitDepth", bitDepth)
-            else if (dataObj.has("bit_depth")) bitDepth = dataObj.optInt("bit_depth", bitDepth)
-            else if (dataObj.has("maximum_bit_depth")) bitDepth = dataObj.optInt("maximum_bit_depth", bitDepth)
+            if (dataObj.has("bitDepth")) {
+                bitDepth = dataObj.optInt("bitDepth", 0).takeIf { it in 8..32 }
+            } else if (dataObj.has("bit_depth")) {
+                bitDepth = dataObj.optInt("bit_depth", 0).takeIf { it in 8..32 }
+            }
 
-            if (dataObj.has("sampleRate")) sampleRate = dataObj.optInt("sampleRate", sampleRate)
-            else if (dataObj.has("sample_rate")) {
-                val sr = dataObj.optDouble("sample_rate", sampleRate.toDouble())
-                sampleRate = if (sr <= 192.0) (sr * 1000).toInt() else sr.toInt()
-            } else if (dataObj.has("maximum_sampling_rate")) {
-                val sr = dataObj.optDouble("maximum_sampling_rate", sampleRate.toDouble())
-                sampleRate = if (sr <= 192.0) (sr * 1000).toInt() else sr.toInt()
+            if (dataObj.has("sampleRate")) {
+                sampleRate = dataObj.optInt("sampleRate", 0)
+                    .takeIf { it in 8_000..768_000 }
+            } else if (dataObj.has("sample_rate")) {
+                val sr = dataObj.optDouble("sample_rate", 0.0)
+                sampleRate = (if (sr in 8.0..768.0) (sr * 1000).toInt() else sr.toInt())
+                    .takeIf { it in 8_000..768_000 }
             }
 
             // Tidal Base64 manifest decoding
@@ -1182,8 +1193,14 @@ object LosslessAudioProvider {
                                 ?: manifestJson.optString("flacUrl").takeIf { it.isNotBlank() }
                                 ?: manifestJson.optString("streamUrl").takeIf { it.isNotBlank() }
                         }
-                        if (manifestJson.has("bitDepth")) bitDepth = manifestJson.optInt("bitDepth", bitDepth)
-                        if (manifestJson.has("sampleRate")) sampleRate = manifestJson.optInt("sampleRate", sampleRate)
+                        if (manifestJson.has("bitDepth")) {
+                            bitDepth = manifestJson.optInt("bitDepth", 0)
+                                .takeIf { it in 8..32 } ?: bitDepth
+                        }
+                        if (manifestJson.has("sampleRate")) {
+                            sampleRate = manifestJson.optInt("sampleRate", 0)
+                                .takeIf { it in 8_000..768_000 } ?: sampleRate
+                        }
                     } else if (decoded.contains("<BaseURL>")) {
                         val base = decoded.substringAfter("<BaseURL>").substringBefore("</BaseURL>").trim()
                         if (base.startsWith("http")) {
@@ -1227,7 +1244,7 @@ object LosslessAudioProvider {
                 }
 
                 val sourceName = sourceLabel?.takeIf { it.isNotBlank() }
-                    ?: if (bitDepth > 16 || sampleRate > 48000) "Hi-Res FLAC" else "FLAC Lossless"
+                    ?: if ((bitDepth ?: 0) > 16 || (sampleRate ?: 0) > 48000) "Hi-Res FLAC" else "FLAC Lossless"
                 LosslessStreamResult(
                     streamUrl = streamUrl,
                     mimeType = "audio/flac",

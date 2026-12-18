@@ -118,7 +118,7 @@ class AddonClient(rawBaseUrl: String) {
      */
     suspend fun probeSearch(): Result<Int> =
         fetch<AddonSearchResponse>(endpoint(listOf("search"), mapOf("q" to PROBE_QUERY)))
-            .map { it.tracks.size }
+            .map { it.allTracks.size }
 
     // ── Search ────────────────────────────────────────────────────────────
 
@@ -145,7 +145,7 @@ class AddonClient(rawBaseUrl: String) {
             describe = { "▶ addon search(${redact(baseUrl)}) q=\"$trimmed\" tier=$tier" },
         ) {
             fetch<AddonSearchResponse>(endpoint(listOf("search"), requestParams + ("q" to trimmed)))
-        }.map { it.tracks }
+        }.map { it.allTracks }
     }
 
     // ── Stream ────────────────────────────────────────────────────────────

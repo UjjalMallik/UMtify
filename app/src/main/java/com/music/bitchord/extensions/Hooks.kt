@@ -40,6 +40,10 @@ data class AudioStream(
     val sampleRate: Int? = null,
     val codec: String? = null,
     val source: String? = null,
+    /** Stated encoded bitrate, when the extension reports one. */
+    val bitrateKbps: Int? = null,
+    /** Stated file size, when the extension reports one. */
+    val sizeBytes: Long? = null,
 ) {
     fun keepMs(maxMs: Long): Long = expiresInMs?.coerceIn(0, maxMs) ?: maxMs
 
@@ -56,17 +60,45 @@ data class AudioStream(
         fun parse(json: String): AudioStream? {
             val o = runCatching { ExtJson.parseToJsonElement(json).jsonObject }.getOrNull() ?: throw ExtensionException("audio-source: not an object")
             refuseTransform(o)
-            fun long(k: String) = (o[k] as? JsonPrimitive)?.let { p -> p.longOrNull ?: p.contentOrNull?.toDoubleOrNull()?.toLong() }
-            val mime = (o["mimeType"] as? JsonPrimitive)?.contentOrNull
-            val duration = (o["durationMs"] as? JsonPrimitive)?.longOrNull
-            val source = (o["source"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.replace(Regex("\\s+"), " ")?.trim()
+            // Field-name variants are the commonest silent drop: an
+            // extension answering sampleRateHz / bit_depth / kbps /
+            // provider was parsed as if it had said nothing, and its
+            // FLAC then failed tier/dedupe checks downstream.
+            fun long(vararg keys: String): Long? = keys.firstNotNullOfOrNull { k ->
+                (o[k] as? JsonPrimitive)?.let { p ->
+                    p.longOrNull ?: p.contentOrNull?.toDoubleOrNull()?.toLong()
+                }
+            }
+            fun str(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
+                (o[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            }
+            fun flag(vararg keys: String): Boolean = keys.any { k ->
+                (o[k] as? JsonPrimitive)?.booleanOrNull == true
+            }
+            val mime = str("mimeType", "mime", "contentType", "mediaType")
+            val duration = long("durationMs", "duration_ms")
+                ?: long("durationSec", "duration")?.takeIf { it in 1..7_200 }?.times(1_000L)
+            val source = str("source", "provider", "providerName", "sourceName")
+                ?.replace(Regex("\\s+"), " ")?.trim()
                 ?.take(MAX_SOURCE)?.ifBlank { null }
+            val hiRes = flag("hiRes", "hi_res", "isHiRes", "hires")
             val base = AudioStream(
                 "", headersOf(o["headers"]), mime, duration, source = source,
                 expiresInMs = long("expiresInMs")?.coerceAtLeast(0),
-                bitDepth = long("bitDepth")?.toInt()?.takeIf { it in 8..32 },
-                sampleRate = long("sampleRate")?.toInt()?.takeIf { it in 8_000..768_000 },
-                codec = (o["codec"] as? JsonPrimitive)?.contentOrNull?.lowercase()?.takeIf { it.matches(Regex("[a-z0-9.+-]{1,16}")) },
+                bitDepth = long("bitDepth", "bit_depth", "bitsPerSample", "bits")
+                    ?.toInt()?.takeIf { it in 8..32 }
+                    ?: if (hiRes) 24 else null,
+                sampleRate = long("sampleRate", "sampleRateHz", "sample_rate", "samplingRate")
+                    ?.toInt()?.let { if (it in 8..768) it * 1_000 else it }
+                    ?.takeIf { it in 8_000..768_000 },
+                codec = str("codec", "format", "container")?.lowercase()
+                    ?.substringAfterLast('/')
+                    ?.takeIf { it.matches(Regex("[a-z0-9.+-]{1,16}")) },
+                bitrateKbps = long("bitrateKbps", "kbps", "bitrate")
+                    ?.let { if (it > 10_000L) it / 1_000L else it }
+                    ?.toInt()?.takeIf { it in 16..20_000 },
+                sizeBytes = long("sizeBytes", "size", "fileSize", "contentLength")
+                    ?.takeIf { it > 0L },
             )
             val manifest = (o["manifest"] as? JsonPrimitive)?.contentOrNull
             if (manifest != null) {
@@ -76,7 +108,10 @@ data class AudioStream(
                 Regex("(?:initialization|media)=\"([^\"]+)\"").findAll(mpd).forEach { checkUrl("audio-source", it.groupValues[1].replace("&amp;", "&")) }
                 return base.copy(manifest = manifest)
             }
-            val url = (o["url"] as? JsonPrimitive)?.contentOrNull ?: return null
+            val url = listOf("url", "streamUrl", "stream_url", "streamURL", "audioUrl")
+                .firstNotNullOfOrNull { k ->
+                    (o[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                } ?: return null
             checkUrl("audio-source", url)
             return base.copy(url = url)
         }
@@ -128,11 +163,41 @@ data class DownloadFile(
     val sizeHint: Long?,
     val provider: String?,
     val isrcMatched: Boolean,
+    /** Stated encoded bitrate, when the extension reports one. */
+    val bitrateKbps: Int? = null,
 ) {
-    val lossless get() = format == "flac" || format == "dash-flac"
+    val lossless get() = format in setOf("flac", "dash-flac", "alac", "wav")
 
     companion object {
-        val FORMATS = setOf("flac", "dash-flac", "m4a", "mp3")
+        val FORMATS = setOf(
+            "flac", "dash-flac", "alac", "wav", "m4a", "mp3", "opus", "aac",
+        )
+
+        /**
+         * A download file's format as extensions actually spell it —
+         * `FLAC`, `audio/flac`, `flac-24`, `lossless`, `dash` — folded
+         * to the canonical set. The exact-match check this replaces
+         * threw on the first variant spelling, discarding the whole
+         * list: one `FLAC` row made an enabled extension vanish from
+         * the picker entirely.
+         */
+        fun normalizeFormat(raw: String?): String? {
+            val value = raw?.trim()?.lowercase()?.substringAfterLast('/')
+                ?.replace('_', '-')?.takeIf { it.isNotBlank() } ?: return null
+            return when {
+                value in FORMATS -> value
+                value.startsWith("dash") -> "dash-flac"
+                value.startsWith("flac") || value == "lossless" ||
+                    value.startsWith("hi-res") || value.startsWith("hires") -> "flac"
+                value.startsWith("alac") -> "alac"
+                value.startsWith("wav") || value == "wave" -> "wav"
+                value.startsWith("mp4a") || value.startsWith("aac") -> "aac"
+                value.startsWith("m4a") -> "m4a"
+                value.startsWith("mp3") || value.startsWith("mpeg") -> "mp3"
+                value.startsWith("opus") || value.startsWith("ogg") -> "opus"
+                else -> null
+            }
+        }
         const val MAX_FILES = 10
         private const val MAX_MANIFEST = 1024 * 1024
 
@@ -143,21 +208,32 @@ data class DownloadFile(
                 is JsonObject -> (root["files"] as? JsonArray) ?: JsonArray(listOf(root))
                 else -> throw ExtensionException("download-source: a list of files")
             }
-            if (items.size > MAX_FILES) throw ExtensionException("download-source: more than $MAX_FILES files")
-            return items.mapNotNull { e ->
-                val o = e as? JsonObject ?: throw ExtensionException("download-source: each file is an object { url, format }")
-                parse(o)
+            // One malformed file must not discard its siblings: each
+            // entry parses on its own, and an over-long list is
+            // trimmed rather than refused wholesale.
+            return items.take(MAX_FILES).mapNotNull { e ->
+                val o = e as? JsonObject ?: return@mapNotNull null
+                runCatching { parse(o) }.getOrNull()
             }
         }
 
         private fun parse(o: JsonObject): DownloadFile? {
             refuseTransform(o)
-            fun str(k: String) = (o[k] as? JsonPrimitive)?.contentOrNull
-            fun int(k: String) = (o[k] as? JsonPrimitive)?.longOrNull
-            val format = str("format")?.lowercase() ?: throw ExtensionException("download-source: \"format\" (${FORMATS.joinToString()})")
-            if (format !in FORMATS) throw ExtensionException("download-source: format \"$format\" unknown (${FORMATS.joinToString()})")
-            val url = str("url")?.takeIf { it.isNotBlank() }
-            val manifest = str("manifest")?.takeIf { it.isNotBlank() }
+            fun str(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
+                (o[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            }
+            fun int(vararg keys: String): Long? = keys.firstNotNullOfOrNull { k ->
+                (o[k] as? JsonPrimitive)?.let { p ->
+                    p.longOrNull ?: p.contentOrNull?.toDoubleOrNull()?.toLong()
+                }
+            }
+            fun flag(vararg keys: String): Boolean = keys.any { k ->
+                (o[k] as? JsonPrimitive)?.booleanOrNull == true
+            }
+            val format = normalizeFormat(str("format", "codec", "container", "mimeType"))
+                ?: return null
+            val url = str("url", "streamUrl", "stream_url", "streamURL", "downloadUrl")
+            val manifest = str("manifest")
             if (format == "dash-flac") {
                 if (manifest == null) throw ExtensionException("download-source: dash-flac needs \"manifest\" (base64)")
                 if (manifest.length > MAX_MANIFEST) throw ExtensionException("download-source: manifest over 1 MB")
@@ -165,16 +241,26 @@ data class DownloadFile(
                 url ?: return null
                 checkUrl("download-source", url)
             }
+            val hiRes = flag("hiRes", "hi_res", "isHiRes", "hires")
             return DownloadFile(
                 url = if (format == "dash-flac") null else url,
                 manifest = if (format == "dash-flac") manifest else null,
                 headers = headersOf(o["headers"]),
                 format = format,
-                bitDepth = int("bitDepth")?.toInt()?.takeIf { it in 8..32 },
-                sampleRate = int("sampleRate")?.toInt()?.takeIf { it in 8_000..768_000 },
-                sizeHint = int("sizeHint")?.takeIf { it > 0 },
-                provider = str("provider")?.take(40)?.ifBlank { null },
+                bitDepth = int("bitDepth", "bit_depth", "bitsPerSample", "bits")
+                    ?.toInt()?.takeIf { it in 8..32 }
+                    ?: if (hiRes) 24 else null,
+                sampleRate = int("sampleRate", "sampleRateHz", "sample_rate", "samplingRate")
+                    ?.toInt()?.let { if (it in 8..768) it * 1_000 else it }
+                    ?.takeIf { it in 8_000..768_000 },
+                sizeHint = int("sizeHint", "sizeBytes", "size", "fileSize", "contentLength")
+                    ?.takeIf { it > 0 },
+                provider = str("provider", "source", "providerName", "sourceName")
+                    ?.replace(Regex("\\s+"), " ")?.trim()?.take(80)?.ifBlank { null },
                 isrcMatched = (o["isrcMatched"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                bitrateKbps = int("bitrateKbps", "kbps", "bitrate")
+                    ?.let { if (it > 10_000L) it / 1_000L else it }
+                    ?.toInt()?.takeIf { it in 16..20_000 },
             )
         }
     }

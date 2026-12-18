@@ -319,10 +319,18 @@ fun rememberArtworkColorScheme(
     val spec: AnimationSpec<Color> = if (reduceAnimation) snap() else tween(THEME_FADE_MS)
     val base = animateColorAsState(shown.dominant, spec, label = "themeBase").value
     val accent = animateColorAsState(shown.vibrant, spec, label = "themeAccent").value
+    // The cover's second hue, when it has one: secondary/tertiary and the
+    // ambient gradient's lower stops take it instead of a synthetic shift
+    // of the accent, so a teal-and-orange sleeve grades two-tone rather
+    // than flooding one monotone hue. Falls back to the vibrant note when
+    // the artwork is effectively single-hue.
+    val secondary = animateColorAsState(
+        shown.secondary ?: shown.vibrant, spec, label = "themeSecondary",
+    ).value
     // Rebuilt from the animated seeds rather than animating 36 roles, so the
     // whole scheme moves together and keeps every tonal relationship.
-    return remember(base, accent) {
-        dynamicDarkScheme(base, accent)
+    return remember(base, accent, secondary, shown.secondary != null) {
+        dynamicDarkScheme(base, accent, secondary.takeIf { shown.secondary != null })
     }
 }
 
@@ -339,6 +347,7 @@ private val NEUTRAL_SEED = Seed(
     vibrant = Color(0xFF8B8196),
     edge = Color(0xFF4A4550),
     topBandLuminance = 0f,
+    secondary = null,
 )
 
 /**
@@ -501,35 +510,45 @@ fun dynamicAmbientColors(scheme: ColorScheme): List<Color> {
     // saturated and muted seeds alike.
     val topChroma = background.chroma * (AMBIENT_TOP_BLEND / BACKGROUND_BLEND)
     val lowerChroma = background.chroma * (AMBIENT_LOWER_BLEND / BACKGROUND_BLEND)
+    // The lower stops take the scheme's secondary hue — the cover's real
+    // second note when it has one, a gentle accent shift when it does not —
+    // so the falloff is a two-tone gradient instead of one monotone wash
+    // flooding the whole screen in the dominant hue.
+    val secondaryHue = scheme.secondary.toOklch().hue
     return listOf(
         oklchColor(
-            lightness = (background.lightness + AMBIENT_TOP_LIGHTNESS_LIFT).coerceAtMost(0.34f),
+            lightness = (background.lightness + AMBIENT_TOP_LIGHTNESS_LIFT).coerceAtMost(0.32f),
             chroma = topChroma,
             hue = background.hue,
         ),
         scheme.background,
         oklchColor(
-            lightness = (background.lightness - 0.012f).coerceAtLeast(0.16f),
+            lightness = (background.lightness - 0.008f).coerceAtLeast(0.155f),
+            chroma = background.chroma * 0.92f,
+            hue = secondaryHue,
+        ),
+        oklchColor(
+            lightness = (background.lightness - 0.018f).coerceAtLeast(0.15f),
             chroma = lowerChroma,
-            hue = background.hue,
+            hue = secondaryHue,
         ),
     )
 }
 
 /** Seed fraction in the upper ambient wash. */
-const val AMBIENT_TOP_BLEND = 0.30f
+const val AMBIENT_TOP_BLEND = 0.24f
 
 /** Seed fraction in the lower ambient falloff. */
-const val AMBIENT_LOWER_BLEND = 0.14f
+const val AMBIENT_LOWER_BLEND = 0.115f
 
 /** Seed fraction in the scheme background (the ambient mid stop). */
-const val BACKGROUND_BLEND = 0.13f
+const val BACKGROUND_BLEND = 0.115f
 
 /** How far the ambient wash lifts above the background lightness. */
-private const val AMBIENT_TOP_LIGHTNESS_LIFT = 0.07f
+private const val AMBIENT_TOP_LIGHTNESS_LIFT = 0.045f
 
 /** Public so app unit tests can assert Dynamic-vs-AMOLED token separation. */
-fun dynamicDarkScheme(dominant: Color, accent: Color): ColorScheme {
+fun dynamicDarkScheme(dominant: Color, accent: Color, secondary: Color? = null): ColorScheme {
     fun Color.hasChroma() = chroma() >= TINT_MIN_CHROMA
     val base = when {
         dominant.hasChroma() -> dominant
@@ -545,51 +564,75 @@ fun dynamicDarkScheme(dominant: Color, accent: Color): ColorScheme {
     // full jewel chroma below.
     val accentStrength = 0.45f + 0.55f * accentOklch.seedStrength()
 
-    /** A slate rung re-hued to the seed at a [fraction] chroma blend. */
-    fun tonal(slate: Color, fraction: Float): Color = oklchColor(
-        lightness = slate.toOklch().lightness,
-        chroma = fraction * BLEND_REFERENCE_CHROMA * surfaceStrength,
-        hue = baseOklch.hue,
-    )
+    // The cover's second hue when extraction found one with real chroma;
+    // otherwise the established synthetic shifts of the accent hue, so
+    // single-hue covers and preset swatches keep their character.
+    val secondaryOklch = secondary?.takeIf { it.hasChroma() }?.toOklch()
+    val secondaryHue = secondaryOklch?.hue ?: (accentOklch.hue + SECONDARY_HUE_SHIFT)
+    val tertiaryHue = if (secondaryOklch != null) {
+        secondaryOklch.hue + 20f
+    } else {
+        accentOklch.hue + TERTIARY_HUE_SHIFT
+    }
+    val secondaryStrength = secondaryOklch?.let { 0.45f + 0.55f * it.seedStrength() }
+        ?: accentStrength
+
+    /**
+     * A slate rung re-hued to the seed at a [fraction] chroma blend, taken
+     * [lightnessDrop] below the Dark ladder rung: Dynamic sits a subtle
+     * notch deeper than the slate it mirrors — cinema-dark, not grey —
+     * with higher rungs dropping slightly more so the elevation hierarchy
+     * is preserved and no rung reaches black.
+     */
+    fun tonal(slate: Color, fraction: Float, lightnessDrop: Float = 0.012f): Color =
+        oklchColor(
+            lightness = slate.toOklch().lightness - lightnessDrop,
+            chroma = fraction * BLEND_REFERENCE_CHROMA * surfaceStrength,
+            hue = baseOklch.hue,
+        )
 
     /** A jewel accent tone at the accent hue (plus [hueShift]). */
     fun accentTone(lightness: Float, chroma: Float, hueShift: Float = 0f): Color =
         oklchColor(lightness, chroma * accentStrength, accentOklch.hue + hueShift)
 
+    /** A jewel tone at an explicit [hue] (the real secondary/tertiary). */
+    fun hueTone(lightness: Float, chroma: Float, hue: Float): Color =
+        oklchColor(lightness, chroma * secondaryStrength, hue)
+
     return darkColorScheme(
         // Jewel accents: perceptual lightness ~0.76 at chroma 0.088-0.128,
         // so emerald, orange and purple primaries feel equally rich and
         // their dark on-colours clear 4.5:1 on every hue.
-        primary = accentTone(lightness = 0.755f, chroma = 0.128f),
-        onPrimary = accentTone(lightness = 0.235f, chroma = 0.055f),
+        primary = accentTone(lightness = 0.72f, chroma = 0.112f),
+        onPrimary = accentTone(lightness = 0.22f, chroma = 0.05f),
         // Deep jewel containers: active Dynamic/All pills and toggles sit
         // on a clearly coloured dark tone, not a pale cream/sage slab.
-        primaryContainer = accentTone(lightness = 0.385f, chroma = 0.092f),
+        primaryContainer = accentTone(lightness = 0.355f, chroma = 0.082f),
         onPrimaryContainer = accentTone(lightness = 0.91f, chroma = 0.045f),
-        inversePrimary = accentTone(lightness = 0.52f, chroma = 0.11f),
-        secondary = accentTone(0.76f, 0.088f, SECONDARY_HUE_SHIFT),
-        onSecondary = accentTone(0.25f, 0.042f, SECONDARY_HUE_SHIFT),
-        secondaryContainer = accentTone(0.365f, 0.076f, SECONDARY_HUE_SHIFT),
-        onSecondaryContainer = accentTone(0.91f, 0.038f, SECONDARY_HUE_SHIFT),
-        tertiary = accentTone(0.76f, 0.102f, TERTIARY_HUE_SHIFT),
-        onTertiary = accentTone(0.25f, 0.048f, TERTIARY_HUE_SHIFT),
-        tertiaryContainer = accentTone(0.375f, 0.084f, TERTIARY_HUE_SHIFT),
-        onTertiaryContainer = accentTone(0.91f, 0.042f, TERTIARY_HUE_SHIFT),
+        inversePrimary = accentTone(lightness = 0.50f, chroma = 0.098f),
+        secondary = hueTone(0.725f, 0.080f, secondaryHue),
+        onSecondary = hueTone(0.235f, 0.040f, secondaryHue),
+        secondaryContainer = hueTone(0.34f, 0.068f, secondaryHue),
+        onSecondaryContainer = hueTone(0.91f, 0.036f, secondaryHue),
+        tertiary = hueTone(0.725f, 0.090f, tertiaryHue),
+        onTertiary = hueTone(0.235f, 0.044f, tertiaryHue),
+        tertiaryContainer = hueTone(0.35f, 0.075f, tertiaryHue),
+        onTertiaryContainer = hueTone(0.91f, 0.040f, tertiaryHue),
         // Layered tonal glass ladder: slate lightness, seed hue, 9.5-13%
         // blend chroma. Higher rungs (floating chrome, elevated cards)
         // take the top of the band; the page floor stays visibly tinted.
         // No rung is pure black.
         background = tonal(SlateBackground, BACKGROUND_BLEND),
         onBackground = oklchColor(0.95f, 0.012f * surfaceStrength, baseOklch.hue),
-        surface = tonal(SlateSurface, 0.115f),
+        surface = tonal(SlateSurface, 0.105f, 0.014f),
         onSurface = oklchColor(0.93f, 0.014f * surfaceStrength, baseOklch.hue),
-        surfaceVariant = tonal(SlateSurfaceVariant, 0.12f),
+        surfaceVariant = tonal(SlateSurfaceVariant, 0.11f, 0.016f),
         onSurfaceVariant = oklchColor(0.74f, 0.032f * surfaceStrength, baseOklch.hue),
         // Elevation tint carries the seed hue at mid lightness so raised
         // sheets warm toward the theme instead of flooding or greying.
-        surfaceTint = oklchColor(0.55f, 0.065f * surfaceStrength, baseOklch.hue),
+        surfaceTint = oklchColor(0.50f, 0.055f * surfaceStrength, baseOklch.hue),
         inverseSurface = oklchColor(0.90f, 0.02f * surfaceStrength, baseOklch.hue),
-        inverseOnSurface = tonal(SlateBackground, 0.12f),
+        inverseOnSurface = tonal(SlateBackground, 0.11f),
         error = Color(0xFFFFB4AB),
         onError = Color(0xFF690005),
         errorContainer = Color(0xFF93000A),
@@ -597,16 +640,16 @@ fun dynamicDarkScheme(dominant: Color, accent: Color): ColorScheme {
         // Crisp tonal hairlines: the strongest surface blend, so card and
         // Settings panel edges read as a delicate coloured rim over the
         // smoked glass rather than a neutral grey line.
-        outline = tonal(SlateOutline, 0.16f),
-        outlineVariant = tonal(SlateOutlineVariant, 0.12f),
-        scrim = tonal(Color(0xFF05070A), 0.10f),
-        surfaceBright = tonal(SlateSurfaceBright, 0.13f),
-        surfaceDim = tonal(SlateSurfaceDim, 0.11f),
-        surfaceContainer = tonal(SlateContainer, 0.12f),
-        surfaceContainerHigh = tonal(SlateContainerHigh, 0.13f),
-        surfaceContainerHighest = tonal(SlateContainerHighest, 0.13f),
-        surfaceContainerLow = tonal(SlateContainerLow, 0.105f),
-        surfaceContainerLowest = tonal(SlateContainerLowest, 0.095f),
+        outline = tonal(SlateOutline, 0.14f, 0.014f),
+        outlineVariant = tonal(SlateOutlineVariant, 0.105f, 0.014f),
+        scrim = tonal(Color(0xFF05070A), 0.09f, 0.006f),
+        surfaceBright = tonal(SlateSurfaceBright, 0.115f, 0.020f),
+        surfaceDim = tonal(SlateSurfaceDim, 0.10f, 0.010f),
+        surfaceContainer = tonal(SlateContainer, 0.11f, 0.014f),
+        surfaceContainerHigh = tonal(SlateContainerHigh, 0.115f, 0.016f),
+        surfaceContainerHighest = tonal(SlateContainerHighest, 0.115f, 0.018f),
+        surfaceContainerLow = tonal(SlateContainerLow, 0.095f),
+        surfaceContainerLowest = tonal(SlateContainerLowest, 0.085f, 0.008f),
     )
 }
 
@@ -733,6 +776,8 @@ private data class Seed(
     val vibrant: Color,
     val edge: Color,
     val topBandLuminance: Float,
+    /** The cover's second hue, when a real one exists — see [seedOf]. */
+    val secondary: Color? = null,
 )
 
 private fun seedOf(bitmap: ImageBitmap): Seed? {
@@ -758,11 +803,48 @@ private fun seedOf(bitmap: ImageBitmap): Seed? {
         val hsl = FloatArray(3).also { ColorUtils.colorToHSL(swatch.rgb, it) }
         hsl[1] * sqrt(swatch.population.toFloat())
     }
+    // The second hue: a chromatic swatch with real population whose hue
+    // stands clear of both the dominant and the vibrant note. Scored on
+    // population and chroma, weighted by separation — a forced 180-degree
+    // complement would clash on covers that never contained one, so the
+    // weight ramps in from 28 degrees and stays flat; no qualifier means
+    // the artwork is single-hue and the scheme keeps its synthetic shift.
+    val totalPopulation = accentCandidates.sumOf { it.population }.coerceAtLeast(1)
+    val dominantHue = Color(dominant.rgb).toOklch().hue
+    val vibrantHue = Color(vibrant.rgb).toOklch().hue
+    fun hueSeparation(a: Float, b: Float): Float {
+        val diff = kotlin.math.abs(a - b) % 360f
+        return minOf(diff, 360f - diff)
+    }
+    val secondary = accentCandidates
+        .filter { swatch ->
+            Color(swatch.rgb).chroma() >= TINT_MIN_CHROMA &&
+                swatch.population >= totalPopulation * 0.03f
+        }
+        .mapNotNull { swatch ->
+            val oklch = Color(swatch.rgb).toOklch()
+            val separation = minOf(
+                hueSeparation(oklch.hue, dominantHue),
+                hueSeparation(oklch.hue, vibrantHue),
+            )
+            if (separation < 28f) {
+                null
+            } else {
+                val separationWeight = ((separation - 28f) / 32f).coerceIn(0f, 1f)
+                val score = sqrt(swatch.population.toFloat() / totalPopulation) *
+                    (oklch.chroma / 0.12f).coerceIn(0f, 1f) *
+                    (0.35f + 0.65f * separationWeight)
+                swatch to score
+            }
+        }
+        .maxByOrNull { it.second }
+        ?.first
     return Seed(
         dominant = Color(dominant.rgb),
         vibrant = Color(vibrant.rgb),
         edge = bitmap.bottomEdgeColor(),
         topBandLuminance = bitmap.topBandRelativeLuminance(),
+        secondary = secondary?.let { Color(it.rgb) },
     )
 }
 

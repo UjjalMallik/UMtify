@@ -309,8 +309,8 @@ fun FloatingBottomBar(
                             elevation = 6.dp,
                             shape = pillShape,
                             clip = false,
-                            ambientColor = primary.copy(alpha = if (dynamic) 0.32f else 0.45f),
-                            spotColor = primary.copy(alpha = if (dynamic) 0.32f else 0.45f),
+                            ambientColor = primary.copy(alpha = if (dynamic) 0.24f else 0.45f),
+                            spotColor = primary.copy(alpha = if (dynamic) 0.24f else 0.45f),
                         )
                         .clip(pillShape)
                         .background(
@@ -320,9 +320,9 @@ fun FloatingBottomBar(
                                     primary.copy(alpha = 0.22f),
                                     tertiary.copy(alpha = 0.14f),
                                 ) else listOf(
-                                    Color.White.copy(alpha = 0.18f),
-                                    primary.copy(alpha = if (dynamic) 0.22f else 0.28f),
-                                    tertiary.copy(alpha = if (dynamic) 0.12f else 0.16f),
+                                    Color.White.copy(alpha = if (dynamic) 0.12f else 0.18f),
+                                    primary.copy(alpha = if (dynamic) 0.18f else 0.28f),
+                                    tertiary.copy(alpha = if (dynamic) 0.10f else 0.16f),
                                 ),
                                 start = Offset.Zero,
                                 end = Offset.Infinite,
@@ -332,8 +332,8 @@ fun FloatingBottomBar(
                             width = 1.2.dp,
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.55f),
-                                    primary.copy(alpha = if (dynamic) 0.26f else 0.40f),
+                                    Color.White.copy(alpha = if (dynamic) 0.38f else 0.55f),
+                                    primary.copy(alpha = if (dynamic) 0.20f else 0.40f),
                                 )
                             ),
                             shape = pillShape,
@@ -342,7 +342,7 @@ fun FloatingBottomBar(
                             drawRect(
                                 brush = Brush.verticalGradient(
                                     colors = listOf(
-                                        Color.White.copy(alpha = 0.28f),
+                                        Color.White.copy(alpha = if (dynamic) 0.18f else 0.28f),
                                         Color.Transparent,
                                     ),
                                     startY = 0f,

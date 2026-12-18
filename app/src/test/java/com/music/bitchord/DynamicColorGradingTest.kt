@@ -97,10 +97,10 @@ class DynamicColorGradingTest {
 
     @Test
     fun blendFractionsSitInSweetSpotBands() {
-        assertTrue("ambient top $AMBIENT_TOP_BLEND", AMBIENT_TOP_BLEND in 0.26f..0.34f)
-        assertTrue("ambient lower $AMBIENT_LOWER_BLEND", AMBIENT_LOWER_BLEND in 0.12f..0.16f)
+        assertTrue("ambient top $AMBIENT_TOP_BLEND", AMBIENT_TOP_BLEND in 0.22f..0.27f)
+        assertTrue("ambient lower $AMBIENT_LOWER_BLEND", AMBIENT_LOWER_BLEND in 0.10f..0.13f)
         assertTrue("background $BACKGROUND_BLEND", BACKGROUND_BLEND in 0.09f..0.14f)
-        assertTrue("chrome $GLASS_DYNAMIC_TINT_BLEND", GLASS_DYNAMIC_TINT_BLEND in 0.09f..0.13f)
+        assertTrue("chrome $GLASS_DYNAMIC_TINT_BLEND", GLASS_DYNAMIC_TINT_BLEND in 0.07f..0.11f)
     }
 
     @Test
@@ -158,7 +158,7 @@ class DynamicColorGradingTest {
             )
             assertTrue(
                 "${preset.id} primary chroma ${chroma(scheme.primary)}",
-                chroma(scheme.primary) in 0.11f..0.14f,
+                chroma(scheme.primary) in 0.10f..0.125f,
             )
             assertTrue(
                 "${preset.id} onPrimary contrast ${contrast(scheme.primary, scheme.onPrimary)}",
@@ -175,7 +175,7 @@ class DynamicColorGradingTest {
             accent = Color(0xFF22FF88),
         )
         assertTrue("cover background chroma ${chroma(scheme.background)}", chroma(scheme.background) > 0.010f)
-        assertTrue("cover primary chroma ${chroma(scheme.primary)}", chroma(scheme.primary) >= 0.11f)
+        assertTrue("cover primary chroma ${chroma(scheme.primary)}", chroma(scheme.primary) >= 0.10f)
         assertTrue(contrast(scheme.primary, scheme.onPrimary) >= 4.5f)
         assertTrue(scheme.background != Color.Black)
     }
@@ -186,12 +186,12 @@ class DynamicColorGradingTest {
             val scheme = dynamicDarkScheme(seed, seed)
             // Unmistakably coloured, not chalky pastel: primary chroma
             // >= 0.11 (previous pass: ~0.05-0.08), deep jewel containers.
-            assertTrue("$name primary chroma ${chroma(scheme.primary)}", chroma(scheme.primary) >= 0.11f)
-            assertTrue("$name secondary chroma ${chroma(scheme.secondary)}", chroma(scheme.secondary) >= 0.075f)
-            assertTrue("$name tertiary chroma ${chroma(scheme.tertiary)}", chroma(scheme.tertiary) >= 0.088f)
+            assertTrue("$name primary chroma ${chroma(scheme.primary)}", chroma(scheme.primary) >= 0.10f)
+            assertTrue("$name secondary chroma ${chroma(scheme.secondary)}", chroma(scheme.secondary) >= 0.070f)
+            assertTrue("$name tertiary chroma ${chroma(scheme.tertiary)}", chroma(scheme.tertiary) >= 0.080f)
             assertTrue(
                 "$name primaryContainer chroma ${chroma(scheme.primaryContainer)}",
-                chroma(scheme.primaryContainer) >= 0.065f,
+                chroma(scheme.primaryContainer) >= 0.060f,
             )
             assertTrue(
                 "$name primaryContainer lightness ${oklch(scheme.primaryContainer).first}",
@@ -245,14 +245,22 @@ class DynamicColorGradingTest {
         for ((name, seed) in saturatedSeeds) {
             val scheme = dynamicDarkScheme(seed, seed)
             val stops = dynamicAmbientColors(scheme)
-            assertEquals(3, stops.size)
-            val (top, mid, lower) = stops
+            assertEquals(4, stops.size)
+            val (top, mid, secondaryStop, lower) = stops
             assertEquals(scheme.background, mid)
+            // The lower stops carry the secondary hue, not a monotone
+            // repeat of the dominant wash.
+            assertTrue(
+                "$name secondary stop hue ${oklch(secondaryStop).third} " +
+                    "vs secondary ${oklch(scheme.secondary).third}",
+                hueDistance(oklch(secondaryStop).third, oklch(scheme.secondary).third) <= 12f,
+            )
+            assertTrue(contrast(Color.White, secondaryStop) >= 4.5f)
             // 30% top blend glow, 14% lower tinted slate, as computed
             // chroma. The previous pass measured top chroma ~0.01 for
             // orange/amber (grey); the floor here is the regression guard.
             assertTrue("$name top chroma ${chroma(top)}", chroma(top) in 0.045f..0.075f)
-            assertTrue("$name lower chroma ${chroma(lower)}", chroma(lower) in 0.026f..0.036f)
+            assertTrue("$name lower chroma ${chroma(lower)}", chroma(lower) in 0.020f..0.030f)
             assertTrue(
                 "$name top hue ${oklch(top).third} vs seed ${oklch(seed).third}",
                 hueDistance(oklch(top).third, oklch(seed).third) <= 12f,
@@ -272,8 +280,8 @@ class DynamicColorGradingTest {
             val tint = glassTintColor(scheme, dynamic = true)
             // 11% adaptive tint over the tonal chrome rung: richer than
             // the container alone, far below the old 20% solid pill.
-            assertEquals(0.11f, GLASS_DYNAMIC_TINT_BLEND, 0.001f)
-            val expected = lerp(scheme.surfaceContainerHigh, scheme.primary, 0.11f)
+            assertEquals(0.09f, GLASS_DYNAMIC_TINT_BLEND, 0.001f)
+            val expected = lerp(scheme.surfaceContainerHigh, scheme.primary, 0.09f)
             assertTrue(abs(tint.red - expected.red) < 0.01f)
             assertTrue(
                 "$name glass tint chroma ${chroma(tint)}",
@@ -289,6 +297,36 @@ class DynamicColorGradingTest {
         val darkTint = glassTintColor(DarkColors, dynamic = false)
         val expectedDark = lerp(DarkColors.surfaceContainerHigh, DarkColors.primary, 0.20f)
         assertEquals(expectedDark, darkTint)
+    }
+
+    @Test
+    fun realSecondaryHueDrivesSecondaryAndAmbientLowerStops() {
+        // Amber/brown dominant with a teal second note: secondary and
+        // tertiary follow the teal, surfaces stay amber, and the ambient
+        // falloff is two-tone instead of a monotone amber flood.
+        val amber = Color(0xFFB45309)
+        val teal = Color(0xFF0F766E)
+        val scheme = dynamicDarkScheme(dominant = amber, accent = amber, secondary = teal)
+        assertTrue(
+            "secondary hue ${oklch(scheme.secondary).third} vs teal ${oklch(teal).third}",
+            hueDistance(oklch(scheme.secondary).third, oklch(teal).third) <= 12f,
+        )
+        assertTrue(
+            "background hue ${oklch(scheme.background).third} vs amber ${oklch(amber).third}",
+            hueDistance(oklch(scheme.background).third, oklch(amber).third) <= 12f,
+        )
+        assertTrue(contrast(scheme.secondary, scheme.onSecondary) >= 4.5f)
+        assertTrue(contrast(scheme.tertiary, scheme.onTertiary) >= 4.5f)
+        val stops = dynamicAmbientColors(scheme)
+        assertTrue(
+            "ambient lower hue ${oklch(stops[3]).third} vs teal ${oklch(teal).third}",
+            hueDistance(oklch(stops[3]).third, oklch(teal).third) <= 12f,
+        )
+        // Without a real secondary the synthetic accent shift remains.
+        val single = dynamicDarkScheme(amber, amber)
+        assertTrue(
+            hueDistance(oklch(single.secondary).third, oklch(amber).third) in 5f..30f,
+        )
     }
 
     @Test

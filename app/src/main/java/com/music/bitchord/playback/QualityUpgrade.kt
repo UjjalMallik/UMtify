@@ -395,6 +395,9 @@ object QualityUpgrade {
                         onStage = { stage ->
                             NerdStats.setLosslessUpgradeStatus(mediaId, stage)
                         },
+                        onProviderDiagnostics = { lines ->
+                            NerdStats.setLosslessProviderDiagnostics(mediaId, lines)
+                        },
                     )
             }
             when {
@@ -1047,6 +1050,9 @@ object QualityUpgrade {
                     onDiagnostic = { reason -> diagnostic = reason },
                     onStage = { stage ->
                         NerdStats.setLosslessUpgradeStatus(mediaId, stage)
+                    },
+                    onProviderDiagnostics = { lines ->
+                        NerdStats.setLosslessProviderDiagnostics(mediaId, lines)
                     },
                 )
                 searched.filter {

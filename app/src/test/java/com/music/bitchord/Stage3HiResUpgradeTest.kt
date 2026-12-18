@@ -141,18 +141,18 @@ class Stage3HiResUpgradeTest {
     // ---- bounded window + throughput ---------------------------------
 
     @Test
-    fun `stage 3 window is twenty seconds with audition reserve`() {
-        assertEquals(20_000L, LosslessPolicy.STAGE3_TOTAL_BUDGET_MS)
+    fun `stage 3 window is thirty seconds with audition reserve`() {
+        assertEquals(30_000L, LosslessPolicy.STAGE3_TOTAL_BUDGET_MS)
         assertTrue(LosslessPolicy.STAGE3_AUDITION_TIMEOUT_MS <= 8_000L)
         assertEquals(
-            11_000L,
+            21_000L,
             LosslessPolicy.stage3SearchBudgetMs(LosslessPolicy.STAGE3_TOTAL_BUDGET_MS),
         )
         // A late candidate gets only what is left; past the reserve
         // no search fits at all.
         assertEquals(0L, LosslessPolicy.stage3SearchBudgetMs(9_000L))
         assertEquals(
-            5_000L,
+            15_000L,
             LosslessPolicy.stage3RemainingMs(startedAtMs = 1_000L, nowMs = 16_000L),
         )
         assertEquals(
@@ -581,10 +581,10 @@ class Stage3HiResUpgradeTest {
         assertTrue(genericDownloadMs < downloadMs)
         // Search window stays inside the bounded total.
         assertEquals(
-            11_000L,
+            21_000L,
             LosslessPolicy.stage3SearchBudgetMs(LosslessPolicy.STAGE3_TOTAL_BUDGET_MS),
         )
-        assertTrue(LosslessPolicy.STAGE3_TOTAL_BUDGET_MS <= 20_000L)
+        assertTrue(LosslessPolicy.STAGE3_TOTAL_BUDGET_MS <= 30_000L)
     }
 
     @Test

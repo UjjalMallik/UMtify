@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Request
 
 /**
@@ -265,10 +266,15 @@ class ModuleManager {
             val result = QuickJsExecutor.callExport(
                 moduleId = loaded.module.id,
                 functionName = "searchTracks",
-                args = listOf("\"$query\"", limit.toString(), contextArg),
+                args = listOf(JsonPrimitive(query).toString(), limit.toString(), contextArg),
             ).getOrThrow()
             json.decodeFromString<ModuleSearchResponse>(result).also {
-                TrackLog.d(TAG, "  ✓ Parsed ${it.tracks.size} tracks (total=${it.total})")
+                // A JS throw arrives as {error:…}; treating it as a
+                // successful empty answer cached the failure for the
+                // whole search TTL. Throwing keeps it uncached.
+                it.error?.takeIf { e -> e.isNotBlank() && it.allTracks.isEmpty() }
+                    ?.let { e -> throw IllegalStateException(e) }
+                TrackLog.d(TAG, "  ✓ Parsed ${it.allTracks.size} tracks (total=${it.total})")
             }
         }.onCancellation().onFailure {
             TrackLog.e(TAG, "  ✗ searchTracks FAILED for ${loaded.module.id} query='$query': ${it.message}", it)
@@ -311,10 +317,12 @@ class ModuleManager {
             val result = QuickJsExecutor.callExport(
                 moduleId = loaded.module.id,
                 functionName = "getTrackStreamUrl",
-                args = listOf("\"$trackId\"", "\"$quality\"", contextArg),
+                args = listOf(JsonPrimitive(trackId).toString(), JsonPrimitive(quality).toString(), contextArg),
             ).getOrThrow()
             json.decodeFromString<ModuleStreamResponse>(result).also {
-                TrackLog.d(TAG, "  ✓ streamUrl=${it.streamUrl?.take(100) ?: "<none>"} quality=${it.track?.audioQuality}")
+                it.error?.takeIf { e -> e.isNotBlank() && it.effectiveUrl == null }
+                    ?.let { e -> throw IllegalStateException(e) }
+                TrackLog.d(TAG, "  ✓ streamUrl=${it.effectiveUrl?.take(100) ?: "<none>"} quality=${it.track?.audioQuality}")
             }
         }.onCancellation().onFailure {
             TrackLog.e(TAG, "  ✗ getStreamUrl FAILED for ${loaded.module.id} trackId=$trackId: ${it.message}", it)
@@ -358,7 +366,9 @@ class ModuleManager {
             separator = ",",
             prefix = "{settings:{",
             postfix = "}}",
-        ) { (key, value) -> "\"$key\":{\"value\":\"$value\"}" }
+        ) { (key, value) ->
+            "${JsonPrimitive(key)}:{\"value\":${JsonPrimitive(value)}}"
+        }
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
 

@@ -31,6 +31,12 @@ import java.util.Locale
  */
 class AddonSource(
     override val config: SourceConfig,
+    /**
+     * Explicit download-picker use: `checkValidLossless` gates
+     * playback output, not whether a file may be listed/downloaded,
+     * so download instances bypass [shutOut].
+     */
+    private val forDownload: Boolean = false,
 ) : MusicSource, SourceRegistry.ConfigBacked {
 
     override val configId: String get() = config.id
@@ -72,6 +78,7 @@ class AddonSource(
      * queued track names its source directly and arrives here regardless.
      */
     private fun shutOut(what: String): Boolean {
+        if (forDownload) return false
         if (!live.awaitsLosslessOutput) return false
         TrackLog.d(TAG, "${config.displayName}: no lossless output connected; not asking it for $what")
         return true
@@ -274,7 +281,7 @@ class AddonSource(
                 return@withContext fromRow(trackId, tier)
             }
 
-            val url = answer.url.ifBlank { null } ?: run {
+            val url = answer.effectiveUrl.ifBlank { null } ?: run {
                 // The addon answered, and said it has nothing for this one. Its
                 // own words when it gave any: some report a backend that came
                 // up empty, others a credential the user has to go and set on
@@ -332,7 +339,12 @@ class AddonSource(
      *    the *only* one offered for a track, so there is no lower sibling to
      *    fall back to and refusing is what lets another source be heard.
      */
-    private fun openable(url: String, answer: AddonStream, trackId: String, tier: String): SourceStream? {
+    private fun openable(rawUrl: String, answer: AddonStream, trackId: String, tier: String): SourceStream? {
+        // A relative stream URL is relative to the addon's own base —
+        // resolving it there instead of refusing it as malformed is
+        // the difference between an enabled addon appearing in the
+        // lists and silently vanishing from both.
+        val url = resolveAgainstBase(rawUrl)
         if (ModuleSource.malformed(url)) {
             TrackLog.w(
                 TAG,
@@ -368,8 +380,38 @@ class AddonSource(
         return SourceStream(
             url = url,
             format = format,
+            headers = answer.headerMap,
             durationSec = rows[trackId]?.durationSec,
         )
+    }
+
+    /** [rawUrl] resolved against the addon base when it is relative. */
+    internal fun resolveAgainstBase(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("data:", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        val base = client.baseUrl.trimEnd('/')
+        return when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("/") -> {
+                val origin = base.substringBefore('/', missingDelimiterValue = base)
+                // base is scheme://host[/path]; origin needs scheme + host.
+                val schemeEnd = base.indexOf("://")
+                if (schemeEnd >= 0) {
+                    val hostEnd = base.indexOf('/', schemeEnd + 3)
+                    val schemeHost = if (hostEnd >= 0) base.substring(0, hostEnd) else base
+                    schemeHost + trimmed
+                } else {
+                    origin + trimmed
+                }
+            }
+            trimmed.isBlank() -> trimmed
+            else -> "$base/$trimmed"
+        }
     }
 
     /**

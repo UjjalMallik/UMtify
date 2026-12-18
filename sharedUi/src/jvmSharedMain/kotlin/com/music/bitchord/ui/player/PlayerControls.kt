@@ -2986,17 +2986,16 @@ private fun ShimmerText(
 }
 
 /**
- * "FLAC · 24-bit · 96.0 kHz · 4608 kbps · Stereo" — whichever of those the
- * player has actually reported. A figure it hasn't is dropped rather than
- * filled in, so a short line means little was known, never that something was
- * invented.
+ * "FLAC · 24-bit · 96.0 kHz · 2898 kbps · Qobuz" — whichever of those the
+ * player has actually reported, all from the exact active candidate.
  *
- * Bitrate is stated for a lossless stream too, and is the rate its samples
- * decode to — 1411 for 16-bit/44.1kHz, 4608 for 24-bit/96kHz. It is the same
- * figure Tidal, Qobuz and Apple Music print next to a lossless track, and the
- * one a listener can carry from track to track; a FLAC's compressed rate
- * cannot, because it says more about how compressible that recording was than
- * about the copy being played.
+ * Bitrate is the encoded stream's real compressed rate (container /
+ * Content-Length over duration — ~1007 kbps for a 16-bit FLAC), never
+ * the uncompressed PCM rate its samples decode to (1411 kbps), which
+ * belongs only in Audio Pipeline's labelled PCM Data Rate row. When the
+ * compressed rate was not measured the pill says so instead of
+ * substituting the PCM figure. Bit depth is a lossless source property;
+ * a lossy stream never shows the decoder's internal PCM depth here.
  */
 @Composable
 internal fun NerdStats.Snapshot.describe(): String? {
@@ -3008,9 +3007,16 @@ internal fun NerdStats.Snapshot.describe(): String? {
                 ?: claimed?.codec?.uppercase(Locale.ROOT)?.takeIf { !it.equals("FLAC", ignoreCase = true) }
         }
         codec?.let(::add)
-        bitDepth?.let { add(stringResource(Res.string.bit_depth, it)) }
+        if (isLossless) {
+            bitDepth?.let { add(stringResource(Res.string.bit_depth, it)) }
+        }
         sampleRateHz?.let { add(NerdStats.megahertzLabel(it) ?: "%.1f kHz".format(Locale.ROOT, it / 1000f)) }
-        bitrateKbps?.let { add("$it kbps") }
+        val encodedKbps = encodedBitrateKbps
+        if (encodedKbps != null) {
+            add("$encodedKbps kbps")
+        } else if (isLossless) {
+            add("Bitrate unknown")
+        }
         sourceName?.trim()
             ?.removePrefix("via ")
             ?.removePrefix("Via ")

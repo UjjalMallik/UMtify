@@ -46,6 +46,8 @@ sealed class Outcome {
             fun long(k: String) = (o[k] as? JsonPrimitive)?.let { p -> p.longOrNull ?: p.contentOrNull?.toDoubleOrNull()?.toLong() }?.takeIf { it >= 0 }
             val detail = (o["detail"] as? JsonPrimitive)?.contentOrNull?.replace(Regex("\\s+"), " ")?.trim()?.take(MAX_DETAIL)?.ifBlank { null }
             return when (name) {
+                "found", "ok", "success" -> Found
+                "skipped" -> Skipped(detail)
                 "not-found", "notfound", "none" -> NotFound
                 "sign-in", "signin" -> SignIn(detail)
                 "rate-limited", "ratelimited" -> RateLimited(long("retryAfterMs"), detail)

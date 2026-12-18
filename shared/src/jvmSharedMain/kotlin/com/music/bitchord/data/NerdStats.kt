@@ -169,6 +169,90 @@ object NerdStats {
          */
         val isLowQuality: Boolean
             get() = !isLossless && (bitrateKbps ?: 0) in 1..LOW_QUALITY_MAX_KBPS
+
+        /**
+         * The encoded bitrate as the main Bitrate field / stats pill may
+         * state it, or null when it is genuinely unknown. A lossless
+         * stream's PCM data rate (1411 kbps for 16-bit/44.1 kHz) is
+         * never the encoded bitrate: a FLAC's real compressed rate
+         * (~1007 kbps) is, and when nobody measured it the honest
+         * answer is Unknown, not the PCM figure dressed as bitrate.
+         * Raw PCM/WAV is the one exception — there the encoded rate
+         * really is the PCM throughput.
+         */
+        val encodedBitrateKbps: Int?
+            get() {
+                val kbps = bitrateKbps?.takeIf { it > 0 } ?: return null
+                if (isLossless && !isRawPcm(mimeType) &&
+                    isPcmRateKbps(kbps, bitDepth, sampleRateHz, channels ?: 2)
+                ) {
+                    return null
+                }
+                return kbps
+            }
+
+        /** Main-field Bit Depth: source depth only, never decoded PCM. */
+        fun mainBitDepthText(): String = when {
+            isLossless -> bitDepth?.let { "$it-bit" } ?: "Unknown"
+            mimeType == null -> "Unknown"
+            else -> "\u2014 (lossy)"
+        }
+
+        /**
+         * Main-field PCM Data Rate: the uncompressed PCM throughput,
+         * labelled as such, for lossless only. A lossy stream's decoded
+         * PCM rate (e.g. 2822 kbps of 32-bit float) is internal
+         * processing, not source quality, and shows as a dash here; it
+         * belongs in the DECODER/DSP section only.
+         */
+        fun mainPcmDataRateText(): String {
+            if (!isLossless) return "\u2014"
+            val rate = pcmDataRateKbps?.takeIf { it > 0 }
+                ?: pcmRateKbps(bitDepth, sampleRateHz, channels ?: 2)
+            return rate?.let { "$it kbps (uncompressed PCM)" } ?: "Unknown"
+        }
+
+        /** Main-field Bitrate with provenance: measured, or Unknown. */
+        fun mainBitrateText(): String {
+            val kbps = encodedBitrateKbps ?: return "Unknown"
+            return if (bitrateProvenance == TelemetryProvenance.UNKNOWN) {
+                "$kbps kbps (unverified)"
+            } else {
+                "$kbps kbps"
+            }
+        }
+    }
+
+    /** Uncompressed PCM throughput in kbps, or null when unstated. */
+    fun pcmRateKbps(bitDepth: Int?, sampleRateHz: Int?, channels: Int = 2): Int? {
+        val depth = bitDepth?.takeIf { it > 0 } ?: return null
+        val rate = sampleRateHz?.takeIf { it > 0 } ?: return null
+        val chans = channels.takeIf { it > 0 } ?: return null
+        return (depth.toLong() * rate * chans / 1_000L).toInt().takeIf { it > 0 }
+    }
+
+    /** Whether [kbps] is the PCM rate for this depth/rate, not a measured compressed rate. */
+    fun isPcmRateKbps(
+        kbps: Int?,
+        bitDepth: Int?,
+        sampleRateHz: Int?,
+        channels: Int = 2,
+    ): Boolean {
+        val value = kbps?.takeIf { it > 0 } ?: return false
+        val pcm = pcmRateKbps(bitDepth, sampleRateHz, channels) ?: return false
+        return kotlin.math.abs(value - pcm) <= maxOf(2, pcm / 100)
+    }
+
+    /**
+     * Real compressed bitrate from a known file size and duration
+     * (Content-Length / container size), or null when either is
+     * unknown. This is a measurement of the actual file, unlike the
+     * PCM rate it must never be confused with.
+     */
+    fun compressedKbpsFromSize(fileSizeBytes: Long?, durationMs: Long?): Int? {
+        val bytes = fileSizeBytes?.takeIf { it > 0L } ?: return null
+        val duration = durationMs?.takeIf { it > 0L } ?: return null
+        return (bytes * 8_000L / duration / 1_000L).toInt().takeIf { it > 0 }
     }
 
     /**
@@ -337,8 +421,36 @@ object NerdStats {
         if (mediaId == null || mediaId == losslessUpgradeStatusOwner) {
             losslessUpgradeStatusOwner = null
             losslessUpgradeStatus.value = null
+            losslessProviderDiagnostics.value = emptyList()
+            losslessProviderDiagnosticsOwner = null
         }
     }
+
+    /**
+     * Per-addon/extension/module outcome of the latest lossless search
+     * for one track — "Qobuz: returned 16-bit", "Deezer: timeout",
+     * "Lossless FLAC: error (...)" — so Audio Pipeline can show exactly
+     * which enabled sources answered, which did not, and why a 24-bit
+     * swap did or did not happen. Keyed to its track like the status
+     * line above; a search for another track replaces it wholesale.
+     */
+    val losslessProviderDiagnostics = MutableStateFlow<List<String>>(emptyList())
+
+    @Volatile
+    private var losslessProviderDiagnosticsOwner: String? = null
+
+    fun setLosslessProviderDiagnostics(mediaId: String, lines: List<String>) {
+        losslessProviderDiagnosticsOwner = mediaId
+        losslessProviderDiagnostics.value = lines
+    }
+
+    /** The diagnostics, but only while they still describe [mediaId]. */
+    fun losslessProviderDiagnosticsFor(mediaId: String?): List<String> =
+        if (mediaId != null && mediaId == losslessProviderDiagnosticsOwner) {
+            losslessProviderDiagnostics.value
+        } else {
+            emptyList()
+        }
 
     /** How long [videoId] has been showing "Upgrading quality", or null if it isn't. */
     fun losslessRaceAgeMs(videoId: String): Long? =
@@ -481,6 +593,7 @@ object NerdStats {
 
     fun onTrackTransition() {
         current.value = null
+        measured.clear()
         // The next track has not been searched yet; the previous
         // track's upgrade verdict must not describe it.
         clearLosslessUpgradeStatus()
@@ -525,6 +638,7 @@ object NerdStats {
         picked.clear()
         declared.clear()
         sources.clear()
+        measured.clear()
     }
 
     private const val MAX_REMEMBERED = 64

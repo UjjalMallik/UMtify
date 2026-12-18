@@ -168,7 +168,7 @@ class ModuleSource(
             TrackLog.w(TAG, "${config.displayName}: search failed for ${module.id} — ${e.message}")
             return emptyList()
         }
-        return searchResponse.tracks.map { track ->
+        return searchResponse.allTracks.map { track ->
             Song(
                 // Encode module id + upstream id so stream() can route back.
                 videoId = SourceRegistry.trackKey(config.id, "${module.id}$MOD_SEPARATOR${track.id}"),
@@ -250,10 +250,19 @@ class ModuleSource(
                 TrackLog.w(TAG, "${config.displayName}: getStreamUrl failed for $upstreamId — ${e.message}")
                 return@withContext null
             }
-            val url = streamResponse.streamUrl?.ifBlank { null } ?: run {
-                TrackLog.w(TAG, "${config.displayName}: empty stream URL for $upstreamId")
+            val rawUrl = streamResponse.effectiveUrl ?: run {
+                TrackLog.w(
+                    TAG,
+                    "${config.displayName}: empty stream URL for $upstreamId" +
+                        (streamResponse.error?.ifBlank { null }
+                            ?.let { " — $it" } ?: ""),
+                )
                 return@withContext null
             }
+            // A relative stream URL is relative to the module index —
+            // resolving it instead of refusing it as malformed keeps
+            // an enabled JS module visible in stream and download.
+            val url = resolveAgainstIndex(rawUrl, config.baseUrl)
             if (malformed(url)) {
                 TrackLog.w(
                     TAG,
@@ -265,12 +274,14 @@ class ModuleSource(
 
             val trackMeta = streamResponse.track
             val format = StreamFormat(
-                codec = codecOf(trackMeta?.mimeType, trackMeta?.audioQuality, url),
-                kbps = trackMeta?.bitrate ?: kbpsFor(trackMeta?.audioQuality, url),
-                sampleRateHz = trackMeta?.sampleRate?.let {
+                codec = trackMeta?.statedCodec
+                    ?: codecOf(trackMeta?.mimeType, trackMeta?.audioQuality, url),
+                kbps = trackMeta?.effectiveBitrate
+                    ?: kbpsFor(trackMeta?.audioQuality, url),
+                sampleRateHz = trackMeta?.effectiveSampleRate?.let {
                     if (it < 1000) (it * 1000).toInt() else it.toInt()
                 }?.takeIf { it > 0 },
-                bitDepth = trackMeta?.bitDepth?.takeIf { it > 0 },
+                bitDepth = trackMeta?.effectiveBitDepth,
             )
             if (unplayable(format, atmosAllowed = DeviceCodecs.offersDolbyAtmos)) {
                 TrackLog.w(
@@ -280,7 +291,7 @@ class ModuleSource(
                 )
                 return@withContext null
             }
-            SourceStream(url = url, format = format)
+            SourceStream(url = url, format = format, headers = streamResponse.headerMap)
         }
 
     /**
@@ -297,9 +308,36 @@ class ModuleSource(
      * Null when none of the three knows, which is left as null rather than
      * guessed at — [kbpsFor] carries what is known about those instead.
      */
+    /** [rawUrl] resolved against the module index URL when relative. */
+    internal fun resolveAgainstIndex(rawUrl: String, indexUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("data:", ignoreCase = true) ||
+            trimmed.isBlank()
+        ) {
+            return trimmed
+        }
+        if (trimmed.startsWith("//")) return "https:$trimmed"
+        val base = indexUrl.trimEnd('/')
+        val schemeEnd = base.indexOf("://")
+        if (trimmed.startsWith("/") && schemeEnd >= 0) {
+            val hostEnd = base.indexOf('/', schemeEnd + 3)
+            val schemeHost = if (hostEnd >= 0) base.substring(0, hostEnd) else base
+            return schemeHost + trimmed
+        }
+        val directory = base.substringBeforeLast('/', missingDelimiterValue = base)
+        return "$directory/$trimmed"
+    }
+
     private fun codecOf(mimeType: String?, quality: String?, url: String): String? {
         mimeType?.substringAfterLast('/')?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
-            ?.takeIf { it.isNotEmpty() }
+            ?.takeIf {
+                it in setOf(
+                    "flac", "alac", "wav", "aac", "mp4a", "m4a", "mp3",
+                    "opus", "ogg", "vorbis", "eac3", "eac3-joc", "ec-3",
+                )
+            }
             ?.let { return it }
         val qualityText = quality.orEmpty().uppercase(Locale.ROOT)
         // Tidal's MAX endpoint identifies its Dolby Atmos HLS rendition as

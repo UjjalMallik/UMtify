@@ -128,8 +128,9 @@ class StrictLosslessTierTest {
             SourceResolver.preferred(rows, target, true, prefersHiRes = true)
                 .map { it.videoId },
         )
+        // Plain Lossless never opens a Hi-Res-advertising row.
         assertEquals(
-            listOf("cd", "hi"),
+            listOf("cd"),
             SourceResolver.preferred(rows, target, true, prefersHiRes = false)
                 .map { it.videoId },
         )

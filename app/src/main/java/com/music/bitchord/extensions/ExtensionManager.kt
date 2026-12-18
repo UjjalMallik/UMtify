@@ -391,22 +391,62 @@ object ExtensionManager {
         track: TrackInfo,
         timeoutMs: Long,
         ahead: Boolean = false,
-    ): AudioStream? = withContext(Dispatchers.IO) {
-        if (!ext.hasAudioSource || !ext.audioEnabled) return@withContext null
+    ): AudioStream? = queryAudioSourceOutcome(ext, track, timeoutMs, ahead).first
+
+    /**
+     * [queryAudioSource] with the failure reason kept: a hook that
+     * throws, times out, answers an Outcome (rate-limited, sign-in…)
+     * or returns unparseable JSON used to collapse into the same
+     * silent null as a genuine no-match, so an enabled extension
+     * could vanish from every list with nothing anywhere saying why.
+     * The reason feeds the per-addon diagnostics; null reason with a
+     * null stream is a clean no-match.
+     */
+    suspend fun queryAudioSourceOutcome(
+        ext: InstalledExtension,
+        track: TrackInfo,
+        timeoutMs: Long,
+        ahead: Boolean = false,
+    ): Pair<AudioStream?, String?> = withContext(Dispatchers.IO) {
+        if (!ext.hasAudioSource || !ext.audioEnabled) {
+            return@withContext null to "audio hook not enabled"
+        }
         val queryJson = AudioQuery.toJson(track, ahead = ahead)
         // Floor low enough to honour a caller's sub-budget (the
         // audio hook's cap beside the download hook) instead of
         // silently inflating it past the search deadline.
         val perExtTimeout = timeoutMs.coerceIn(500L, HookBudgets.AUDIO)
-        withTimeoutOrNull(perExtTimeout + 250L) {
-            val rt = getOrStartRuntime(ext) ?: return@withTimeoutOrNull null
+        var failure: String? = null
+        val startedMs = System.currentTimeMillis()
+        val stream = withTimeoutOrNull(perExtTimeout + 250L) {
+            val rt = getOrStartRuntime(ext) ?: run {
+                failure = "extension runtime failed to start"
+                return@withTimeoutOrNull null
+            }
             val out = runCatching {
                 rt.call(Hook.AUDIO_SOURCE, queryJson, perExtTimeout)
-            }.getOrNull() ?: return@withTimeoutOrNull null
-            if (Outcome.parse(Hook.AUDIO_SOURCE, out) != null) return@withTimeoutOrNull null
-            runCatching { AudioStream.parse(out) }.getOrNull()
-                ?.copy(providerId = ext.id)
+            }.getOrElse { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                failure = error.message ?: "audio hook failed"
+                null
+            } ?: return@withTimeoutOrNull null
+            Outcome.parse(Hook.AUDIO_SOURCE, out)
+                ?.takeIf { it !is Outcome.Found }?.let { outcome ->
+                    failure = outcome.detail?.takeIf { it.isNotBlank() }
+                        ?.let { "${outcome.key}: $it" } ?: outcome.key
+                    return@withTimeoutOrNull null
+                }
+            runCatching { AudioStream.parse(out) }.getOrElse { error ->
+                failure = error.message ?: "audio hook answer unparseable"
+                null
+            }?.copy(providerId = ext.id)
         }
+        if (stream == null && failure == null &&
+            System.currentTimeMillis() - startedMs >= perExtTimeout
+        ) {
+            failure = "timeout after ${perExtTimeout}ms"
+        }
+        stream to failure
     }
 
     /**
@@ -421,20 +461,54 @@ object ExtensionManager {
         quality: String = "hi-res",
         timeoutMs: Long = HookBudgets.DOWNLOAD,
         forStreaming: Boolean = false,
-    ): List<DownloadFile> = withContext(Dispatchers.IO) {
+    ): List<DownloadFile> =
+        queryDownloadSourceOutcome(ext, track, quality, timeoutMs, forStreaming).first
+
+    /** [queryDownloadSource] with the failure reason kept — see [queryAudioSourceOutcome]. */
+    suspend fun queryDownloadSourceOutcome(
+        ext: InstalledExtension,
+        track: TrackInfo,
+        quality: String = "hi-res",
+        timeoutMs: Long = HookBudgets.DOWNLOAD,
+        forStreaming: Boolean = false,
+    ): Pair<List<DownloadFile>, String?> = withContext(Dispatchers.IO) {
         val enabled = if (forStreaming) ext.audioEnabled else ext.downloadEnabled
-        if (!ext.hasDownloadSource || !enabled) return@withContext emptyList()
+        if (!ext.hasDownloadSource || !enabled) {
+            return@withContext emptyList<DownloadFile>() to "download hook not enabled"
+        }
         val queryJson = DownloadQuery.toJson(track, quality = quality)
         val perExtTimeout = timeoutMs.coerceIn(500L, HookBudgets.DOWNLOAD)
-        withTimeoutOrNull(perExtTimeout + 250L) {
-            val rt = getOrStartRuntime(ext) ?: return@withTimeoutOrNull null
+        var failure: String? = null
+        val startedMs = System.currentTimeMillis()
+        val files = withTimeoutOrNull(perExtTimeout + 250L) {
+            val rt = getOrStartRuntime(ext) ?: run {
+                failure = "extension runtime failed to start"
+                return@withTimeoutOrNull null
+            }
             val out = runCatching {
                 rt.call(Hook.DOWNLOAD_SOURCE, queryJson, perExtTimeout)
-            }.getOrNull() ?: return@withTimeoutOrNull null
-            if (Outcome.parse(Hook.DOWNLOAD_SOURCE, out) != null) return@withTimeoutOrNull null
-            runCatching { DownloadFile.parseList(out) }.getOrNull()
-                ?.takeIf { it.isNotEmpty() }
-        }.orEmpty()
+            }.getOrElse { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                failure = error.message ?: "download hook failed"
+                null
+            } ?: return@withTimeoutOrNull null
+            Outcome.parse(Hook.DOWNLOAD_SOURCE, out)
+                ?.takeIf { it !is Outcome.Found }?.let { outcome ->
+                    failure = outcome.detail?.takeIf { it.isNotBlank() }
+                        ?.let { "${outcome.key}: $it" } ?: outcome.key
+                    return@withTimeoutOrNull null
+                }
+            runCatching { DownloadFile.parseList(out) }.getOrElse { error ->
+                failure = error.message ?: "download hook answer unparseable"
+                null
+            }?.takeIf { it.isNotEmpty() }
+        }
+        if (files.isNullOrEmpty() && failure == null &&
+            System.currentTimeMillis() - startedMs >= perExtTimeout
+        ) {
+            failure = "timeout after ${perExtTimeout}ms"
+        }
+        files.orEmpty() to failure
     }
 
     /**

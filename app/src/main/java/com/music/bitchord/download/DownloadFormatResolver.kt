@@ -42,6 +42,13 @@ data class DownloadFormatProgress(
     val formats: List<DownloadFormatOption>,
     val pendingProviders: List<String>,
     val isComplete: Boolean,
+    /**
+     * Per-addon/extension/module outcome lines for this resolve —
+     * returned 24-bit / 16-bit / none / timeout / error — so a source
+     * that did not contribute a row says why instead of silently
+     * being absent from the sheet.
+     */
+    val providerDiagnostics: List<String> = emptyList(),
 )
 
 object DownloadFormatResolver {
@@ -315,6 +322,15 @@ object DownloadFormatResolver {
             a.streamUrl == b.streamUrl
         val genericVsNamed = isGenericFormatLabel(a.sourceName) !=
             isGenericFormatLabel(b.sourceName)
+        // Distinct enabled sources are never twins, however similar
+        // their rows look: Lossless FLAC, Deezer, Qobuz and a JS
+        // module each keep their own row. Collapse is only for exact
+        // twin representations from the same source/provider (the
+        // Qobuz PCM-rate vs compressed-rate pair, duplicate JioSaavn
+        // 320 kbps rows) — or the identical stream URL.
+        val distinctSourceIds = a.sourceConfigId != null &&
+            b.sourceConfigId != null && a.sourceConfigId != b.sourceConfigId
+        if (distinctSourceIds && !sameStreamUrl) return false
         if (!sameSourceId && !sameStreamUrl &&
             !sameProvider(a.sourceName, b.sourceName) &&
             !genericVsNamed
@@ -447,7 +463,11 @@ object DownloadFormatResolver {
 
         val addonSourcesEnabled = SourceRegistry.downloadableAddonSources().isNotEmpty()
         val jioSaavnEnabled = SourceRegistry.isDownloadProviderEnabled { it.kind == SourceKind.JIOSAAVN }
-        val youtubeEnabled = song.videoId.isNotBlank()
+        // Only a genuine YouTube id: addon/local rows carry wrapped
+        // or foreign ids that resolve to nothing and only delay the
+        // sheet's completion.
+        val youtubeEnabled = SourceRegistry.parseTrackKey(song.videoId) == null &&
+            song.videoId.matches(Regex("[A-Za-z0-9_-]{11}"))
         val extensionDownloadEnabled = ExtensionManager.activeDownloadExtensions().isNotEmpty()
         val extensionAudioEnabled = ExtensionManager.activeAudioExtensions().isNotEmpty()
 
@@ -458,7 +478,18 @@ object DownloadFormatResolver {
         if (extensionDownloadEnabled || extensionAudioEnabled) pendingNames.add("Extensions")
 
         val stateMutex = Mutex()
+        val providerDiagnostics = java.util.concurrent.atomic.AtomicReference<List<String>>(
+            emptyList(),
+        )
         val collected = mutableListOf<DownloadFormatOption>()
+        // A partial manifest (a provider timed out / errored / never
+        // answered) must not be cached as complete: reopening the
+        // sheet would replay Qobuz-only for the whole TTL and never
+        // re-ask Lossless FLAC / Deezer.
+        fun diagnosticsComplete(): Boolean =
+            providerDiagnostics.get().none { line ->
+                ": timeout" in line || ": error" in line || ": waiting" in line
+            }
         val seenProviderFormatKeys = HashSet<String>()
 
         fun sortOptions(list: List<DownloadFormatOption>): List<DownloadFormatOption> =
@@ -505,7 +536,9 @@ object DownloadFormatResolver {
                             formattedSize = FormatSizeEstimator.formatSize(probedBytes, false),
                         )
                     }
-                    if (pendingNames.isEmpty() && collected.isNotEmpty()) {
+                    if (pendingNames.isEmpty() && collected.isNotEmpty() &&
+                        diagnosticsComplete()
+                    ) {
                         manifestCache.put(cacheKey, sortOptions(collected))
                     }
                     send(
@@ -513,6 +546,7 @@ object DownloadFormatResolver {
                             formats = sortOptions(collected),
                             pendingProviders = pendingNames.toList(),
                             isComplete = pendingNames.isEmpty(),
+                            providerDiagnostics = providerDiagnostics.get(),
                         ),
                     )
                 }
@@ -551,7 +585,7 @@ object DownloadFormatResolver {
                         id = draft.id,
                         label = draft.label,
                         codec = draft.codec,
-                        bitrateKbps = initial.kbps,
+                        bitrateKbps = draft.bitrateKbps.takeIf { it > 0 },
                         sampleRateHz = draft.sampleRateHz,
                         bitDepth = draft.bitDepth,
                         sizeBytes = bytes,
@@ -573,7 +607,8 @@ object DownloadFormatResolver {
                     val urlKey = "url:${slug}:${opt.streamUrl}"
                     // Identical row through another hook/URL of the same
                     // source: same display identity, one row.
-                    val displayKey = "row:${downloadOptionKey(opt)}"
+                    val displayKey =
+                        "row:${opt.sourceConfigId ?: slug}:${downloadOptionKey(opt)}"
                     val isNewTier = seenProviderFormatKeys.add(tierKey)
                     val isNewUrl = seenProviderFormatKeys.add(urlKey)
                     val isNewRow = seenProviderFormatKeys.add(displayKey)
@@ -597,6 +632,7 @@ object DownloadFormatResolver {
                         formats = sortOptions(collected),
                         pendingProviders = pendingNames.toList(),
                         isComplete = pendingNames.isEmpty(),
+                        providerDiagnostics = providerDiagnostics.get(),
                     ),
                 )
             }
@@ -627,13 +663,17 @@ object DownloadFormatResolver {
             if (addonSourcesEnabled || extensionDownloadEnabled || extensionAudioEnabled) {
                 launch(Dispatchers.IO) {
                     val streams = runCatching {
-                        withTimeoutOrNull(8_000L) {
+                        // Every enabled addon/extension/module gets the
+                        // full window: rows emit progressively as each
+                        // answers, and a slower 24-bit provider is not
+                        // cut off at 7.5s just because Qobuz was fast.
+                        withTimeoutOrNull(16_000L) {
                             SourceResolver.resolveAllAddonDownloadStreams(
                                 target = target,
                                 wantsDolbyAtmos = allowAtmos,
                                 wantsLossless = true,
                                 trackIdHint = song.videoId,
-                                timeoutMs = 7_500L,
+                                timeoutMs = 15_000L,
                                 onProgress = { partial ->
                                     val drafts = partial.mapIndexedNotNull { idx, stream ->
                                         draftFromStream(
@@ -644,6 +684,12 @@ object DownloadFormatResolver {
                                     }
                                     producerScope.launch(Dispatchers.IO) {
                                         finalizeDraftsAndEmit(null, drafts, markDone = false)
+                                    }
+                                },
+                                onProviderDiagnostics = { lines ->
+                                    providerDiagnostics.set(lines)
+                                    producerScope.launch(Dispatchers.IO) {
+                                        finalizeDraftsAndEmit(null, emptyList(), markDone = false)
                                     }
                                 },
                             )
@@ -663,31 +709,34 @@ object DownloadFormatResolver {
             if (jioSaavnEnabled) {
                 launch(Dispatchers.IO) {
                     val stream = runCatching {
-                        withTimeoutOrNull(3500L) {
+                        withTimeoutOrNull(8_000L) {
                             val jioSaavnConfig = SourceRegistry.configs.value.firstOrNull { it.kind == SourceKind.JIOSAAVN }
                                 ?: SourceConfig(kind = SourceKind.JIOSAAVN, enabled = true)
                             val source = JioSaavnSource(jioSaavnConfig)
                             val queries = TrackMatcher.queries(target)
-                            var bestMatch: Song? = null
+                            var found: SourceStream? = null
                             for (q in queries) {
+                                if (found != null) break
                                 val candidates = source.search(q, limit = 10)
                                 if (candidates.isEmpty()) continue
                                 val ranked = TrackMatcher.ranked(candidates, target)
                                 val tol = AppSettings.upgradeLengthSlackSeconds.value
-                                val close = ranked.firstOrNull { TrackMatcher.withinSeconds(it, target, tol) }
-                                    ?: ranked.firstOrNull()
-                                if (close != null) {
-                                    bestMatch = close
-                                    break
+                                val close = ranked.filter {
+                                    TrackMatcher.withinSeconds(it, target, tol)
+                                }.ifEmpty { ranked }
+                                for (match in close.take(3)) {
+                                    val trackId = SourceRegistry.parseTrackKey(match.videoId)?.second
+                                        ?: match.videoId
+                                    val st = source.stream(trackId, StreamRequest.Best)
+                                    if (st != null && st.url.isNotBlank() &&
+                                        (st.format.kbps ?: 0) >= 96
+                                    ) {
+                                        found = st.copy(sourceName = "JioSaavn")
+                                        break
+                                    }
                                 }
                             }
-                            if (bestMatch != null) {
-                                val trackId = SourceRegistry.parseTrackKey(bestMatch.videoId)?.second ?: bestMatch.videoId
-                                val st = source.stream(trackId, StreamRequest.Best)
-                                if (st != null && st.url.isNotBlank() && (st.format.kbps ?: 0) >= 160) {
-                                    st.copy(sourceName = "JioSaavn")
-                                } else null
-                            } else null
+                            found
                         }
                     }.getOrNull()
 
@@ -794,12 +843,15 @@ object DownloadFormatResolver {
         stateMutex.withLock {
             pendingNames.clear()
             val sorted = sortOptions(collected)
-            manifestCache.put(cacheKey, sorted)
+            if (diagnosticsComplete()) {
+                manifestCache.put(cacheKey, sorted)
+            }
             send(
                 DownloadFormatProgress(
                     formats = sorted,
                     pendingProviders = emptyList(),
                     isComplete = true,
+                    providerDiagnostics = providerDiagnostics.get(),
                 ),
             )
         }
@@ -811,8 +863,17 @@ object DownloadFormatResolver {
         fallbackSourceName: String,
     ): OptionDraft? {
         val isLocalFile = stream.url.startsWith("file://") || stream.url.startsWith("/")
-        val safeUrl = if (isLocalFile) stream.url else LosslessAudioProvider.forceHttps(stream.url)
-        if (!isLocalFile && !safeUrl.startsWith("https://")) return null
+        // Keep the URL exactly as the source signed it: rewriting
+        // http→https breaks http-only / scheme-signed links, and a
+        // data: DASH manifest is a real downloadable row.
+        val safeUrl = stream.url.trim()
+        if (!isLocalFile &&
+            !safeUrl.startsWith("https://", ignoreCase = true) &&
+            !safeUrl.startsWith("http://", ignoreCase = true) &&
+            !safeUrl.startsWith("data:application/dash+xml", ignoreCase = true)
+        ) {
+            return null
+        }
         val srcName = stream.sourceName?.takeIf { it.isNotBlank() }
             ?: stream.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
             ?: fallbackSourceName
@@ -854,22 +915,38 @@ object DownloadFormatResolver {
                 )
             }
             !isKnownLossyCodec &&
-                (stream.format.isLossless == true || looksLikeFlacUrl) &&
-                (stream.format.kbps == null || stream.format.kbps!! >= 450) -> {
+                (stream.format.isLossless == true || looksLikeFlacUrl ||
+                    safeUrl.startsWith("data:application/dash+xml", ignoreCase = true)) -> {
                 val bd = stream.format.bitDepth ?: 16
                 val sr = stream.format.sampleRateHz ?: if (bd > 16) 96000 else 44100
                 val khz = String.format(Locale.US, "%.1f", sr / 1000.0)
-                val isHiRes = bd > 16 || sr > 48000
-                val estKbps = stream.format.kbps ?: if (isHiRes) 2304 else 1411
+                val statedKbps = stream.format.kbps ?: 0
                 val isAlac = codecLower.contains("alac")
-                val fmtBadge = if (isAlac) "ALAC" else "FLAC"
-                val fmtCodec = if (isAlac) "alac" else "flac"
-                val fmtExt = if (isAlac) "m4a" else "flac"
+                val isWav = codecLower.contains("wav")
+                val fmtBadge = when {
+                    isAlac -> "ALAC"
+                    isWav -> "WAV"
+                    else -> "FLAC"
+                }
+                val fmtCodec = when {
+                    isAlac -> "alac"
+                    isWav -> "wav"
+                    else -> "flac"
+                }
+                val fmtExt = when {
+                    isAlac -> "m4a"
+                    isWav -> "wav"
+                    else -> "flac"
+                }
                 OptionDraft(
                     id = "${pSlug}_${fmtCodec}_${bd}_$idSuffix",
-                    label = "$fmtBadge • $bd-bit • $khz kHz • $estKbps kbps ($srcName)",
+                    label = if (statedKbps > 0) {
+                        "$fmtBadge • $bd-bit • $khz kHz • $statedKbps kbps ($srcName)"
+                    } else {
+                        "$fmtBadge • $bd-bit • $khz kHz ($srcName)"
+                    },
                     codec = fmtCodec,
-                    bitrateKbps = estKbps,
+                    bitrateKbps = statedKbps,
                     sampleRateHz = sr,
                     bitDepth = bd,
                     streamUrl = safeUrl,
@@ -881,11 +958,15 @@ object DownloadFormatResolver {
                     sourceConfigId = stream.sourceConfigId,
                 )
             }
-            codecLower.contains("opus") && (stream.format.kbps ?: 0) >= 128 -> {
-                val kbps = stream.format.kbps ?: 160
+            codecLower.contains("opus") || codecLower.contains("vorbis") -> {
+                val kbps = stream.format.kbps ?: 0
                 OptionDraft(
                     id = "${pSlug}_opus_${kbps}_$idSuffix",
-                    label = "Opus • $kbps kbps ($srcName)",
+                    label = if (kbps > 0) {
+                        "Opus • $kbps kbps ($srcName)"
+                    } else {
+                        "Opus ($srcName)"
+                    },
                     codec = "opus",
                     bitrateKbps = kbps,
                     sampleRateHz = stream.format.sampleRateHz ?: 48000,
@@ -899,11 +980,15 @@ object DownloadFormatResolver {
                     sourceConfigId = stream.sourceConfigId,
                 )
             }
-            codecLower.contains("mp3") && (stream.format.kbps ?: 0) >= 256 -> {
-                val kbps = stream.format.kbps ?: 320
+            codecLower.contains("mp3") -> {
+                val kbps = stream.format.kbps ?: 0
                 OptionDraft(
                     id = "${pSlug}_mp3_${kbps}_$idSuffix",
-                    label = "MP3 • $kbps kbps ($srcName)",
+                    label = if (kbps > 0) {
+                        "MP3 • $kbps kbps ($srcName)"
+                    } else {
+                        "MP3 ($srcName)"
+                    },
                     codec = "mp3",
                     bitrateKbps = kbps,
                     sampleRateHz = stream.format.sampleRateHz ?: 44100,
@@ -917,17 +1002,30 @@ object DownloadFormatResolver {
                     sourceConfigId = stream.sourceConfigId,
                 )
             }
-            (stream.format.kbps ?: 0) >= 256 -> {
-                val kbps = stream.format.kbps ?: 256
+            else -> {
+                // AAC, and every unknown-codec / unstated-kbps answer
+                // an enabled addon returned: list it under its real
+                // source name instead of silently dropping the file.
+                val kbps = stream.format.kbps ?: 0
+                val codec = stream.format.codec?.takeIf { it.isNotBlank() } ?: "aac"
+                val badge = codec.uppercase(Locale.ROOT)
                 OptionDraft(
-                    id = "${pSlug}_aac_${kbps}_$idSuffix",
-                    label = "M4A / AAC • $kbps kbps ($srcName)",
-                    codec = stream.format.codec ?: "aac",
+                    id = "${pSlug}_${codec}_${kbps}_$idSuffix",
+                    label = if (kbps > 0) {
+                        "$badge • $kbps kbps ($srcName)"
+                    } else {
+                        "$badge ($srcName)"
+                    },
+                    codec = codec,
                     bitrateKbps = kbps,
                     sampleRateHz = stream.format.sampleRateHz ?: 44100,
                     bitDepth = 16,
                     streamUrl = safeUrl,
-                    fileExtension = "m4a",
+                    fileExtension = when {
+                        codec.contains("mp3") -> "mp3"
+                        codec.contains("opus") || codec.contains("ogg") -> "opus"
+                        else -> "m4a"
+                    },
                     isLossless = false,
                     isDolbyAtmos = false,
                     headers = headers,
@@ -935,7 +1033,6 @@ object DownloadFormatResolver {
                     sourceConfigId = stream.sourceConfigId,
                 )
             }
-            else -> null
         }
     }
 

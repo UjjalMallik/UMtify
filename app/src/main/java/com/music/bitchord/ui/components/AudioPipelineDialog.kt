@@ -114,6 +114,8 @@ fun AudioPipelineDialog(
 ) {
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
     val losslessUpgradeStatus by NerdStats.losslessUpgradeStatus.collectAsStateWithLifecycle()
+    val losslessProviderDiagnostics by
+        NerdStats.losslessProviderDiagnostics.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
     val usbDac by com.music.bitchord.playback.audio.usb.UsbDacManager.state.collectAsStateWithLifecycle()
 
@@ -246,48 +248,31 @@ fun AudioPipelineDialog(
                 ?: if (nerdStats?.locationUri?.startsWith("file:", ignoreCase = true) == true ||
                     nerdStats?.locationUri?.startsWith("content:", ignoreCase = true) == true ||
                     nerdStats?.locationUri?.startsWith("umtify://local", ignoreCase = true) == true
-                ) "Local File" else "Not reported"
+                ) "Local File" else "Unknown"
             // No DSD decoder is installed; a DSD source is named as
             // unsupported below rather than described as decimated to PCM.
             val dsdRateHz = nerdStats?.takeIf { it.mimeType?.startsWith("audio/dsd") == true }?.sampleRateHz
             val pcmRateHz = nerdStats?.sampleRateHz
             val codec = NerdStats.codecLabel(nerdStats?.mimeType) ?: "Not reported"
             val format = nerdStats?.container?.let { "$codec ($it)" } ?: codec
-            // A lossy codec has no bit depth of its own; the decoder's PCM
-            // depth is not the source's, so it is only shown for lossless.
-            val bitDepth = if (nerdStats?.isLossless == true) {
-                nerdStats?.bitDepth?.let { "$it-bit" } ?: "Not reported"
-            } else {
-                val decodedDepth = when {
-                    outputStatus.decoderOutputEncoding?.startsWith("Float32") == true -> "32-bit float"
-                    outputStatus.decoderOutputEncoding?.startsWith("24-bit") == true -> "24-bit"
-                    outputStatus.decoderOutputEncoding?.startsWith("32-bit") == true -> "32-bit"
-                    else -> nerdStats?.bitDepth?.let { "$it-bit" } ?: "Not reported"
-                }
-                "$decodedDepth (Decoded)"
-            }
+            // A lossy codec has no bit depth of its own. The decoder's
+            // internal PCM depth (32-bit float) is processing, not source
+            // quality, and must never stand in the main Bit Depth field
+            // where it reads as Hi-Res: lossy shows a dash here, and the
+            // decoded format lives only in the DECODER section below,
+            // labelled as internal processing.
+            val bitDepth = nerdStats?.mainBitDepthText() ?: "Unknown"
             val sampleRate = nerdStats?.sampleRateHz?.let(::rateText) ?: "Not reported"
             val sourceClaim = buildList {
                 nerdStats?.claimed?.bitDepth?.let { add("$it-bit") }
                 nerdStats?.claimed?.sampleRateHz?.let { add(rateText(it)) }
             }.takeIf { it.isNotEmpty() }?.joinToString(" / ")
-            val bitrate = nerdStats?.bitrateKbps?.let { "$it kbps" } ?: "Not reported"
-            val decodedDepthForRate = when {
-                outputStatus.decoderOutputEncoding?.startsWith("Float32") == true -> 32
-                outputStatus.decoderOutputEncoding?.startsWith("24-bit") == true -> 24
-                outputStatus.decoderOutputEncoding?.startsWith("32-bit") == true -> 32
-                else -> nerdStats?.bitDepth
-            }
-            val pcmRate = nerdStats?.pcmDataRateKbps ?: run {
-                val rate = nerdStats?.sampleRateHz
-                val channels = nerdStats?.channels
-                if (rate != null && decodedDepthForRate != null && channels != null) {
-                    (rate.toLong() * decodedDepthForRate * channels / 1_000L).toInt()
-                } else {
-                    null
-                }
-            }
-            val pcmDataRate = pcmRate?.let { "$it kbps" } ?: "Not reported"
+            // Encoded bitrate is the real compressed rate (container /
+            // Content-Length over duration), never the PCM rate; PCM
+            // throughput is its own labelled row, lossless only. A
+            // lossy stream's decoded-PCM rate is not shown here at all.
+            val bitrate = nerdStats?.mainBitrateText() ?: "Unknown"
+            val pcmDataRate = nerdStats?.mainPcmDataRateText() ?: "Unknown"
             val channels = when (nerdStats?.channels) {
                 1 -> stringResource(R.string.mono)
                 2 -> stringResource(R.string.stereo)
@@ -310,6 +295,13 @@ fun AudioPipelineDialog(
                 // reason — a track stuck on AAC says why, here.
                 losslessUpgradeStatus?.let { status ->
                     PipelineRow("Lossless upgrade", status)
+                }
+                // Per-addon verdicts from the same search: which enabled
+                // sources returned 24-bit / 16-bit / nothing, and which
+                // timed out or errored — the exact reason a swap did or
+                // did not happen, per provider.
+                losslessProviderDiagnostics.forEach { line ->
+                    PipelineRow("Addon check", line)
                 }
                 PipelineRow(stringResource(R.string.pipeline_format), format)
                 PipelineRow(stringResource(R.string.pipeline_bit_depth), bitDepth)
@@ -366,9 +358,13 @@ fun AudioPipelineDialog(
                         onStageIconPositioned = onStageIconPositioned,
                     ) {
                         PipelineRow(stringResource(R.string.pipeline_decoder_name), decoderName)
-                        val decoderFormat = outputStatus.decoderOutputEncoding ?: "Not reported"
-                        val withRate = decoderFormat
-                        PipelineRow(stringResource(R.string.pipeline_format), withRate)
+                        // Internal processing format only: this is what
+                        // the decoder hands the DSP chain, not the
+                        // source's bit depth or bitrate.
+                        val decoderFormat = outputStatus.decoderOutputEncoding
+                            ?.let { "$it (internal processing)" }
+                            ?: "Not reported"
+                        PipelineRow(stringResource(R.string.pipeline_format), decoderFormat)
                     }
 
             // 3. Resampler Stage
@@ -522,6 +518,8 @@ fun AudioPipelineDialog(
                             // delegate path, no longer earns a "Yes".
                             mixerBitPerfectVerified = outputStatus.directPathActive &&
                                 outputStatus.directPathVerified,
+                            bluetoothRoute = outputStatus.routeKind ==
+                                com.music.bitchord.playback.AudioRouting.Kind.BLUETOOTH,
                         ),
                     ),
                 )
@@ -560,19 +558,11 @@ fun AudioPipelineDialog(
             }
             // What the track itself is, independent of how it is delivered.
             val sourceFormatText = buildString {
-                val depth = nerdStats?.bitDepth
+                // Source depth only: a lossy source has none, and the
+                // decoder's internal float PCM must not pose as one.
+                val depth = if (nerdStats?.isLossless == true) nerdStats?.bitDepth else null
                 val sourceRate = dsdRateHz ?: nerdStats?.sampleRateHz
                 if (depth != null) append("$depth-bit")
-                else if (nerdStats?.isLossless != true) {
-                    append(
-                        when {
-                            outputStatus.decoderOutputEncoding?.startsWith("Float32") == true -> "32-bit float (Decoded)"
-                            outputStatus.decoderOutputEncoding?.startsWith("24-bit") == true -> "24-bit (Decoded)"
-                            outputStatus.decoderOutputEncoding?.startsWith("32-bit") == true -> "32-bit (Decoded)"
-                            else -> "16-bit (Decoded)"
-                        },
-                    )
-                }
                 if (sourceRate != null) {
                     if (isNotEmpty()) append(" / ")
                     append(rateText(sourceRate))

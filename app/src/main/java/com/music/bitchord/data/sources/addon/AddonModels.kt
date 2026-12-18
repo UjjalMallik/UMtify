@@ -136,7 +136,14 @@ data class AddonSettingOption(
 @Serializable
 data class AddonSearchResponse(
     @SerialName("tracks") val tracks: List<AddonTrack> = emptyList(),
-)
+    /** Variant array spellings addons in the wild answer with. */
+    @SerialName("results") val results: List<AddonTrack> = emptyList(),
+    @SerialName("items") val items: List<AddonTrack> = emptyList(),
+) {
+    /** Whichever array the addon filled in. */
+    val allTracks: List<AddonTrack>
+        get() = tracks.ifEmpty { results }.ifEmpty { items }
+}
 
 @Serializable
 data class AddonTrack(
@@ -276,7 +283,38 @@ data class AddonStream(
      * track that silently plays from YouTube instead.
      */
     @SerialName("error") val error: String? = null,
+    /** Variant URL spellings; [effectiveUrl] reads whichever arrived. */
+    @SerialName("streamURL") val streamURL: String? = null,
+    @SerialName("streamUrl") val streamUrl: String? = null,
+    @SerialName("downloadUrl") val downloadUrl: String? = null,
+    /** Headers the stream must be opened with (UA, Referer, auth…). */
+    @SerialName("headers") val headers: JsonElement? = null,
+    @SerialName("sampleRateHz") val sampleRateHzField: Double? = null,
+    @SerialName("bit_depth") val bitDepthSnake: Double? = null,
+    @SerialName("kbps") val kbpsField: Double? = null,
+    @SerialName("hiRes") val hiRes: JsonElement? = null,
+    @SerialName("sizeBytes") val sizeBytes: Double? = null,
 ) {
+    /** The stream URL, whichever field carried it. */
+    val effectiveUrl: String
+        get() = url.ifBlank { streamURL.orEmpty() }
+            .ifBlank { streamUrl.orEmpty() }
+            .ifBlank { downloadUrl.orEmpty() }
+
+    /** Stated headers as a plain map; non-string values are dropped. */
+    val headerMap: Map<String, String>
+        get() {
+            val obj = headers as? kotlinx.serialization.json.JsonObject
+                ?: return emptyMap()
+            return obj.entries.mapNotNull { (key, value) ->
+                val primitive = value as? JsonPrimitive ?: return@mapNotNull null
+                if (key.isBlank() || key.any { it.isISOControl() || it == ':' }) {
+                    return@mapNotNull null
+                }
+                val text = primitive.content
+                if (text.any { it == '\r' || it == '\n' }) null else key to text
+            }.toMap()
+        }
     /** Whichever codec field the addon filled in, lowercased. */
     val statedCodec: String?
         get() = (codec?.ifBlank { null } ?: fileCodec?.ifBlank { null })?.lowercase()
@@ -366,7 +404,7 @@ data class AddonStream(
      * more specific than "FLAC".
      */
     val sampleRateHz: Int?
-        get() = sampleRate?.takeIf { it > 0 }?.let {
+        get() = (sampleRate ?: sampleRateHzField)?.takeIf { it > 0 }?.let {
             // Tolerated because a module in the old system did exactly this:
             // some publishers state kHz where the field is specified in Hz.
             if (it < 1000) (it * 1000).toInt() else it.toInt()
@@ -375,9 +413,10 @@ data class AddonStream(
 
     /** As [sampleRateHz], for bit depth: the number in `24-bit` when there is no field. */
     val bits: Int?
-        get() = bitDepth?.takeIf { it > 0 }?.toInt()
+        get() = (bitDepth ?: bitDepthSnake)?.takeIf { it > 0 }?.toInt()
             ?: BIT_DEPTH_LABEL.find(qualityText)?.groupValues?.get(1)?.toIntOrNull()
                 ?.takeIf { it in 8..32 }
+            ?: if (hiRes.asFlag() == true) 24 else null
 
     /**
      * The bitrate in kbps, whichever unit the addon used.
@@ -388,7 +427,8 @@ data class AddonStream(
      * rendition this app will ever play can exceed as kbps.
      */
     val kbps: Int?
-        get() = bitrate?.takeIf { it > 0 }?.let { if (it > 3_000) (it / 1000).toInt() else it.toInt() }
+        get() = (bitrate ?: kbpsField)?.takeIf { it > 0 }
+            ?.let { if (it > 3_000) (it / 1000).toInt() else it.toInt() }
             ?: KBPS_LABEL.find(qualityText)?.groupValues?.get(1)?.toIntOrNull()
 
     /** Whether the addon says this is the immersive mix rather than a stereo one. */

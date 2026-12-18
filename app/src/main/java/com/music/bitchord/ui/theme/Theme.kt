@@ -124,8 +124,9 @@ internal fun ambientBackdropBrush(
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0f to stops[0],
-                0.38f to stops[1],
-                1f to stops[2],
+                0.32f to stops[1],
+                0.64f to stops[2],
+                1f to stops[3],
             ),
         )
     } else {

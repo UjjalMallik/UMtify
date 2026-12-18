@@ -95,7 +95,7 @@ internal fun glassTintColor(
     )
 
 /** Muted-accent fraction in the Dynamic floating-chrome glass tint. */
-internal const val GLASS_DYNAMIC_TINT_BLEND = 0.11f
+internal const val GLASS_DYNAMIC_TINT_BLEND = 0.09f
 
 /** Liquid Glass OFF fill: soft tinted translucent slate. */
 internal fun glassOffColor(scheme: androidx.compose.material3.ColorScheme): Color =
@@ -152,7 +152,7 @@ fun glassIndicatorColor(): Color {
         primary.copy(alpha = 0.20f)
     } else if (LocalDynamicTheme.current) {
         // Graded: a clear jewel-accent wash in Dynamic, below Dark.
-        primary.copy(alpha = 0.22f)
+        primary.copy(alpha = 0.18f)
     } else {
         primary.copy(alpha = 0.28f)
     }
@@ -257,7 +257,7 @@ fun Modifier.liquidGlass(shape: CornerBasedShape): Modifier {
             // 1.12x in Dynamic keeps the frosted chrome alive; Dark keeps
             // its exact previous boost.
             colorControls(
-                saturation = if (dynamicTheme) 1.12f else 1f + 0.5f * VIBRANCY,
+                saturation = if (dynamicTheme) 1.06f else 1f + 0.5f * VIBRANCY,
             )
             blur(blurPx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -276,5 +276,5 @@ fun Modifier.liquidGlass(shape: CornerBasedShape): Modifier {
         },
         exportedBackdrop = exportedBackdrop,
         backdropScale = GLASS_RESOLUTION_SCALE,
-    ).border(0.75.dp, Color.White.copy(alpha = 0.22f), shape)
+    ).border(0.75.dp, Color.White.copy(alpha = if (dynamicTheme) 0.16f else 0.22f), shape)
 }

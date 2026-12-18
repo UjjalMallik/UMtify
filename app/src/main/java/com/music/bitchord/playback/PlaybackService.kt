@@ -7594,19 +7594,25 @@ class PlaybackService : MediaLibraryService() {
 
     /**
      * The active stream's source name with the format of the
-     * candidate it came from, as one pair. The pill must never
+     * candidate it came from, as one triple. The pill must never
      * pair a measured codec/bitrate with another candidate's
-     * source (AAC over "Qobuz"), so publishNerdStats checks the
-     * pair against the decoder before showing the name. A null
-     * format means the name carries no format claim to check.
+     * source (AAC over "Qobuz"), so publishNerdStats checks a
+     * *claimed* name against the decoder before showing it: the
+     * candidate must positively state a codec matching what is
+     * actually decoding. The third element marks identity names —
+     * local file, source-backed track key, the playing URL's own
+     * host, virtual source URI, YouTube id — which describe the
+     * item itself rather than a candidate's promise, and need no
+     * format check. A recorded/forced/substituted name with no
+     * stated codec is exactly how a stale "Qobuz" rode over AAC.
      */
     private fun currentSourceCandidate(
         mediaId: String?,
         mediaItem: MediaItem?,
-    ): Pair<String?, StreamFormat?> {
-        val id = mediaId ?: return null to null
+    ): Triple<String?, StreamFormat?, Boolean> {
+        val id = mediaId ?: return Triple(null, null, false)
         if (isLocalPlayback(id, mediaItem)) {
-            return "Local Storage" to null
+            return Triple("Local Storage", null, true)
         }
 
         // 1. Forced upgrade stream on active playback URI
@@ -7615,7 +7621,7 @@ class PlaybackService : MediaLibraryService() {
             QualityUpgrade.forcedStream(uri)?.let { upgraded ->
                 val name = upgraded.sourceName
                     ?: upgraded.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
-                if (!name.isNullOrBlank()) return name to upgraded.format
+                if (!name.isNullOrBlank()) return Triple(name, upgraded.format, false)
             }
         }
 
@@ -7623,15 +7629,15 @@ class PlaybackService : MediaLibraryService() {
         // format recorded alongside it.
         val exactRecorded = NerdStats.exactSourceFor(id)
         if (!exactRecorded.isNullOrBlank()) {
-            return exactRecorded to NerdStats.declaredFormat(id)
+            return Triple(exactRecorded, NerdStats.declaredFormat(id), false)
         }
 
         // 3. Source-backed track key (e.g. src:<configId>::<trackId>)
         val sourceTrack = SourceRegistry.parseTrackKey(id)
         if (sourceTrack != null) {
             val config = SourceRegistry.config(sourceTrack.first)
-            if (config != null) return config.displayName to null
-            return "Unknown" to null
+            if (config != null) return Triple(config.displayName, null, true)
+            return Triple("Unknown", null, true)
         }
 
         // 4. Stream substitution (e.g. YouTube substituted by addon)
@@ -7639,41 +7645,41 @@ class PlaybackService : MediaLibraryService() {
             val name = serving.sourceName
                 ?: serving.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
                 ?: if (StreamChoice.isSubstitute(id)) "Module" else null
-            if (!name.isNullOrBlank()) return name to serving.format
+            if (!name.isNullOrBlank()) return Triple(name, serving.format, false)
         }
 
         // Direct stream URL detection for built-in native providers
         val uriStr = uri?.toString() ?: id
         if (uriStr.contains("archive.org")) {
-            return "Archive.org" to null
+            return Triple("Archive.org", null, true)
         }
         if (uriStr.contains("jamendo.com")) {
-            return "Jamendo" to null
+            return Triple("Jamendo", null, true)
         }
         if (uriStr.contains("soundcloud.com") || uriStr.contains("sndcdn.com")) {
-            return "SoundCloud" to null
+            return Triple("SoundCloud", null, true)
         }
 
         // 5. Virtual bitchord://source?s=... playback URI
         if (uri?.authority == "source") {
             val configId = uri.getQueryParameter("s")
             val name = configId?.let { SourceRegistry.config(it)?.displayName }
-            if (!name.isNullOrBlank()) return name to null
-            return "Unknown" to null
+            if (!name.isNullOrBlank()) return Triple(name, null, true)
+            return Triple("Unknown", null, true)
         }
 
         // 6. Non-prefixed mediaId fallback to recorded source if any
         val recorded = NerdStats.sourceFor(id)
         if (!recorded.isNullOrBlank()) {
-            return recorded to NerdStats.declaredFormat(id)
+            return Triple(recorded, NerdStats.declaredFormat(id), false)
         }
 
         // 7. YouTube video ID
         if (id.length == 11 || uri?.getQueryParameter("v") != null) {
-            return "YouTube" to null
+            return Triple("YouTube", null, true)
         }
 
-        return "Unknown" to null
+        return Triple("Unknown", null, true)
     }
 
     private fun resolveLocalUri(mediaId: String, mediaItem: MediaItem?): Uri? {
@@ -7756,6 +7762,29 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Known byte size of the playing item's own URI — local file,
+     * content provider, or a `clen`/`contentLength` the stream URL
+     * itself carries. Null when nobody stated it; never estimated.
+     */
+    private fun locationUriSizeBytes(mediaItem: MediaItem?): Long? {
+        val uri = mediaItem?.localConfiguration?.uri?.toString() ?: return null
+        return runCatching {
+            val parsed = Uri.parse(uri)
+            when (parsed.scheme) {
+                "file" -> parsed.path?.let { java.io.File(it).takeIf { file -> file.isFile }?.length() }
+                "content" -> contentResolver.query(parsed, arrayOf(OpenableColumns.SIZE), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+                    }
+                "http", "https" ->
+                    parsed.getQueryParameter("clen")?.toLongOrNull()
+                        ?: parsed.getQueryParameter("contentLength")?.toLongOrNull()
+                else -> null
+            }
+        }.getOrNull()?.takeIf { it > 0L }
+    }
+
     private fun publishNerdStats(overrideFormat: Format? = null) {
         val player = player ?: return
         val mediaId = player.currentMediaItem?.mediaId
@@ -7801,34 +7830,68 @@ class PlaybackService : MediaLibraryService() {
         } else {
             declared
         }
-        val validClaimedKbps = validClaimed?.kbps
+        // A claimed kbps that is exactly the PCM rate is not a
+        // compressed bitrate measurement — providers state 1411 for
+        // every 16-bit/44.1 kHz FLAC whatever the file compresses to.
+        val validClaimedKbps = validClaimed?.kbps?.takeUnless { claimedKbps ->
+            isLossless && !isRawPcm && NerdStats.isPcmRateKbps(
+                claimedKbps,
+                validClaimed.bitDepth ?: measured?.bitDepth,
+                validClaimed.sampleRateHz ?: measured?.sampleRateHz,
+                measured?.channels ?: 2,
+            )
+        }
         val pickedKbps = NerdStats.pickedBitrateKbps(mediaId)
+        // Real compressed rate from the playing file's known size
+        // (local file / clen) over its duration — a measurement of
+        // this exact candidate, preferred over any claim.
+        val sizeKbps = NerdStats.compressedKbpsFromSize(
+            locationUriSizeBytes(player.currentMediaItem),
+            player.duration.takeIf { it > 0L },
+        )
 
         val (bitrate, provenance) = when {
-            rawFormatBitrate != null ->
+            rawFormatBitrate != null && !(isLossless && !isRawPcm &&
+                NerdStats.isPcmRateKbps(
+                    rawFormatBitrate, measured?.bitDepth,
+                    measured?.sampleRateHz, measured?.channels ?: 2,
+                )) ->
                 Pair(rawFormatBitrate, TelemetryProvenance.AUTHORITATIVE)
             mediaId != null && localBitrateCache.containsKey(mediaId) ->
                 Pair(localBitrateCache[mediaId], TelemetryProvenance.AUTHORITATIVE)
+            sizeKbps != null && (!isLossless || sizeKbps >= 450) ->
+                Pair(sizeKbps, TelemetryProvenance.MEASURED)
             validClaimedKbps != null && (!isLossless || validClaimedKbps >= 450) ->
                 Pair(validClaimedKbps, TelemetryProvenance.AUTHORITATIVE)
             !isLossless && pickedKbps != null ->
                 Pair(pickedKbps, TelemetryProvenance.AUTHORITATIVE)
-            isLossless && dsd == null && pcmDataRate != null ->
-                Pair(pcmDataRate, TelemetryProvenance.DERIVED)
+            // Raw PCM/WAV only: there the encoded rate really is the
+            // PCM throughput. A compressed lossless stream with no
+            // measured rate stays Unknown — substituting 1411 kbps
+            // would fabricate a bitrate nobody measured.
             dsd == null && isRawPcm && pcmDataRate != null ->
                 Pair(pcmDataRate, TelemetryProvenance.DERIVED)
             else ->
                 Pair(null, TelemetryProvenance.UNKNOWN)
         }
 
-        val (candidateSourceName, candidateFormat) =
+        val (candidateSourceName, candidateFormat, identitySource) =
             currentSourceCandidate(mediaId, player.currentMediaItem)
+        // Atomic candidate integrity: a claimed source name shows only
+        // when its candidate positively states a codec matching the
+        // decoder's. No stated codec, no measured codec, or a family
+        // mismatch all mean the name may belong to another candidate
+        // (the AAC · 325 kbps · Qobuz bleed) — show Unknown instead.
         val rawSourceName = providerLabel(
             candidateSourceName.takeIf {
-                LosslessPolicy.formatMatchesMeasured(
-                    candidateFormat, measuredCodec, measuredLossless,
-                )
-            },
+                identitySource || (
+                    candidateFormat?.normalizedCodec != null &&
+                        measuredCodec != null &&
+                        LosslessPolicy.formatMatchesMeasured(
+                            candidateFormat, measuredCodec, measuredLossless,
+                        )
+                    )
+            } ?: "Unknown",
         )
         val safeSourceName = if (!isLossless && (rawSourceName == "Hi-Res FLAC" || rawSourceName == "FLAC Lossless")) {
             "YouTube"
@@ -7837,22 +7900,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val currentMediaItem = player.currentMediaItem
         val locationUri = currentMediaItem?.localConfiguration?.uri?.toString()
-        val fileSizeBytes = locationUri?.let { uri ->
-            runCatching {
-                val parsed = Uri.parse(uri)
-                when (parsed.scheme) {
-                    "file" -> parsed.path?.let { java.io.File(it).takeIf { file -> file.isFile }?.length() }
-                    "content" -> contentResolver.query(parsed, arrayOf(OpenableColumns.SIZE), null, null, null)
-                        ?.use { cursor ->
-                            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
-                        }
-                    "http", "https" ->
-                        parsed.getQueryParameter("clen")?.toLongOrNull()
-                            ?: parsed.getQueryParameter("contentLength")?.toLongOrNull()
-                    else -> null
-                }
-            }.getOrNull()
-        }
+        val fileSizeBytes = locationUriSizeBytes(currentMediaItem)
 
         NerdStats.current.value = NerdStats.Snapshot(
             mimeType = dsd?.let { "audio/$it" } ?: format?.sampleMimeType,
@@ -8631,6 +8679,13 @@ class PlaybackService : MediaLibraryService() {
                                     headers = flacHeaders,
                                     sourceName = lossless.sourceName,
                                 )
+                                // Plain Lossless never pins a stated
+                                // 24-bit/>48kHz mirror copy for direct
+                                // start; unstated depth is verified by
+                                // the decoder before any badge/swap.
+                                if (!SourceResolver.tierAllowsNow(sourceStream.format)) {
+                                    return@let
+                                }
                                 SourceResolver.rememberUMtifyStream(nextItem.title, nextItem.artist, sourceStream)
                                 StreamChoice.remember(nextItem.videoId, sourceStream, substituted = true)
                                 prefetched = true

@@ -2,6 +2,9 @@ package com.music.bitchord.data.sources.module
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** One track returned by a module's `searchTracks()` export. */
 @Serializable
@@ -33,7 +36,15 @@ data class ModuleSearchResult(
 data class ModuleSearchResponse(
     @SerialName("tracks") val tracks: List<ModuleSearchResult> = emptyList(),
     @SerialName("total") val total: Int = 0,
-)
+    /** Variant array spellings modules in the wild answer with. */
+    @SerialName("results") val results: List<ModuleSearchResult> = emptyList(),
+    @SerialName("items") val items: List<ModuleSearchResult> = emptyList(),
+    @SerialName("error") val error: String? = null,
+) {
+    /** Whichever array the module filled in. */
+    val allTracks: List<ModuleSearchResult>
+        get() = tracks.ifEmpty { results }.ifEmpty { items }
+}
 
 /** The top-level response object from `getTrackStreamUrl()`. */
 @Serializable
@@ -43,7 +54,34 @@ data class ModuleStreamResponse(
     // source-resolution budget before the JioSaavn/YouTube fallback runs.
     @SerialName("streamUrl") val streamUrl: String? = null,
     @SerialName("track") val track: ModuleStreamTrack? = null,
-)
+    /** Variant URL spellings; [effectiveUrl] reads whichever arrived. */
+    @SerialName("url") val url: String? = null,
+    @SerialName("streamURL") val streamURL: String? = null,
+    @SerialName("downloadUrl") val downloadUrl: String? = null,
+    /** Headers the stream must be opened with (UA, Referer, auth…). */
+    @SerialName("headers") val headers: JsonElement? = null,
+    /** Why there is no URL, when the module bothered to say. */
+    @SerialName("error") val error: String? = null,
+) {
+    /** The stream URL, whichever field carried it. */
+    val effectiveUrl: String?
+        get() = listOf(streamUrl, url, streamURL, downloadUrl)
+            .firstOrNull { !it.isNullOrBlank() }
+
+    /** Stated headers as a plain map; non-string values are dropped. */
+    val headerMap: Map<String, String>
+        get() {
+            val obj = headers as? JsonObject ?: return emptyMap()
+            return obj.entries.mapNotNull { (key, value) ->
+                val primitive = value as? JsonPrimitive ?: return@mapNotNull null
+                if (key.isBlank() || key.any { it.isISOControl() || it == ':' }) {
+                    return@mapNotNull null
+                }
+                val text = primitive.content
+                if (text.any { it == '\r' || it == '\n' }) null else key to text
+            }.toMap()
+        }
+}
 
 /** Format metadata the module reports alongside the stream URL. */
 @Serializable
@@ -55,4 +93,30 @@ data class ModuleStreamTrack(
     @SerialName("sampleRate") val sampleRate: Double? = null,
     @SerialName("bitrate") val bitrate: Int? = null,
     @SerialName("audioModes") val audioModes: List<String>? = null,
-)
+    /** Variant spellings; the effective getters read whichever arrived. */
+    @SerialName("codec") val codec: String? = null,
+    @SerialName("format") val format: String? = null,
+    @SerialName("sampleRateHz") val sampleRateHzField: Double? = null,
+    @SerialName("bit_depth") val bitDepthSnake: Int? = null,
+    @SerialName("kbps") val kbpsField: Int? = null,
+    @SerialName("hiRes") val hiRes: Boolean? = null,
+) {
+    val effectiveBitDepth: Int?
+        get() = (bitDepth ?: bitDepthSnake)?.takeIf { it > 0 }
+            ?: if (hiRes == true) 24 else null
+
+    val effectiveSampleRate: Double?
+        get() = sampleRate ?: sampleRateHzField
+
+    val effectiveBitrate: Int?
+        get() = (bitrate ?: kbpsField)?.takeIf { it > 0 }
+            ?.let { if (it > 3_000) it / 1_000 else it }
+
+    /** Codec as stated, from whichever field named it. */
+    val statedCodec: String?
+        get() = listOf(codec, format, mimeType)
+            .firstOrNull { !it.isNullOrBlank() }
+            ?.substringAfterLast('/')?.substringBefore(';')
+            ?.trim()?.lowercase()
+            ?.takeIf { it in setOf("flac","alac","wav","aac","mp4a","m4a","mp3","opus","ogg","vorbis","eac3","eac3-joc","ec-3") }
+}

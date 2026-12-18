@@ -304,7 +304,7 @@ object SourceRegistry {
     fun downloadableAddonSources(): List<AddonSource> =
         configs.value
             .filter { it.isComplete && it.kind == SourceKind.ADDON && it.isDownloadEnabled && !it.metadataOnly }
-            .mapNotNull { instances[it.id] as? AddonSource }
+            .map { AddonSource(it, forDownload = true) }
 
     /** Group 1 (`AUDIO STREAMING`): only sources with direct audio/FLAC streaming capability. */
     fun streamingGroupConfigs(all: List<SourceConfig> = configs.value): List<SourceConfig> =
@@ -355,8 +355,14 @@ object SourceRegistry {
      */
     fun activeForDownload(): List<MusicSource> =
         configs.value
-            .filter { it.isComplete && !it.metadataOnly && it.isDownloadEnabled && !it.awaitsLosslessOutput }
-            .mapNotNull { instances[it.id] }
+            .filter { it.isComplete && !it.metadataOnly && it.isDownloadEnabled }
+            .mapNotNull { config ->
+                if (config.kind == SourceKind.ADDON) {
+                    AddonSource(config, forDownload = true)
+                } else {
+                    instances[config.id]
+                }
+            }
 
     /**
      * Records what an addon's manifest said about downloads and lossless
@@ -543,7 +549,7 @@ object SourceRegistry {
                     config.copy(
                         enabled = enabled,
                         downloadEnabled = enabled,
-                        allowDownloads = if (enabled) true else config.allowDownloads,
+                        allowDownloads = config.allowDownloads,
                     )
                 } else {
                     config
@@ -565,12 +571,12 @@ object SourceRegistry {
             configs.value.map { config ->
                 if (config.id == configId) {
                     if (target?.kind == SourceKind.YOUTUBE) {
-                        config.copy(downloadEnabled = enabled, allowDownloads = if (enabled) true else config.allowDownloads)
+                        config.copy(downloadEnabled = enabled, allowDownloads = config.allowDownloads)
                     } else {
                         config.copy(
                             enabled = enabled,
                             downloadEnabled = enabled,
-                            allowDownloads = if (enabled) true else config.allowDownloads,
+                            allowDownloads = config.allowDownloads,
                         )
                     }
                 } else {

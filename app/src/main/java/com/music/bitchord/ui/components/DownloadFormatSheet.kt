@@ -84,18 +84,23 @@ fun DownloadFormatSheet(
         mutableStateOf(cachedFormats ?: emptyList())
     }
     var pendingProviders by remember(song.videoId) { mutableStateOf<List<String>>(emptyList()) }
+    var providerDiagnostics by remember(song.videoId) { mutableStateOf<List<String>>(emptyList()) }
     var isComplete by remember(song.videoId) { mutableStateOf(cachedFormats != null) }
 
     LaunchedEffect(song.videoId) {
         if (cachedFormats == null) {
             formats = emptyList()
             pendingProviders = emptyList()
+            providerDiagnostics = emptyList()
             isComplete = false
         }
         runCatching {
             DownloadFormatResolver.resolveFormatsFlow(song).collect { progress ->
+                // Progressive snapshots are cumulative: rows already
+                // shown are never wiped by a later provider answering.
                 formats = progress.formats
                 pendingProviders = progress.pendingProviders
+                providerDiagnostics = progress.providerDiagnostics
                 isComplete = progress.isComplete
             }
         }
@@ -260,6 +265,21 @@ fun DownloadFormatSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+
+            // Per-addon outcomes: which enabled sources returned a
+            // file, and the real timeout/error reason for any that
+            // did not — never a silently missing provider.
+            if (providerDiagnostics.isNotEmpty() && (isComplete || formats.isEmpty())) {
+                Column(modifier = Modifier.padding(bottom = 10.dp)) {
+                    providerDiagnostics.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 

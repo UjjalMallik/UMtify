@@ -29,18 +29,21 @@ object BitExactVerdict {
         val resamplerPassthrough: Boolean = false,
         /** Exact bit-perfect mixer format pinned and read back for this rate. */
         val mixerBitPerfectVerified: Boolean = false,
+        /** Bluetooth always re-encodes; it can never be bit-exact. */
+        val bluetoothRoute: Boolean = false,
     )
 
     fun verdict(inputs: Inputs): String = when {
         // No DSD decoder or DoP output path is installed at all.
         inputs.dsd -> "No — DSD not supported (no decoder installed)"
+        inputs.bluetoothRoute -> "No — Bluetooth re-encode"
         inputs.crossfadeActive -> "No — crossfade/Automix blending"
         inputs.loudnessActive -> "No — loudness normalization"
         inputs.eqActive -> "No — equalizer"
         inputs.spatialActive -> "No — spatial audio"
         inputs.skipSilenceActive -> "No — skip silence"
         inputs.playbackSpeed != 1f -> "No — playback speed ${inputs.playbackSpeed}x"
-        inputs.playerVolume < 1f -> "No — player volume below unity"
+        inputs.playerVolume != 1f -> "No — player volume not unity"
         !inputs.resamplerPassthrough -> "No — resampled"
         !inputs.outputExact -> "No — ${inputs.outputExactDetail ?: "converted downstream"}"
         inputs.mixerBitPerfectVerified -> "Yes — Bit-Perfect mixer verified"
