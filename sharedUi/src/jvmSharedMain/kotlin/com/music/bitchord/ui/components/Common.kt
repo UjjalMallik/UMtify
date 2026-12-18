@@ -227,19 +227,19 @@ fun Modifier.liquidGlassCard(
     // near-opaque and flat. Cards previously ignored the toggle entirely.
     val glassOn = LocalLiquidGlassEnabled.current
     // Dynamic colour grading: the accent stop drops from a 22% pastel wash
-    // (the milky green/purple slab) to a 7% whisper over neutral smoked
+    // (the milky green/purple slab) to a 12% chromatic tint over smoked
     // glass, and the border's accent stop likewise. Fixed Dark/AMOLED keep
     // their exact previous alphas.
     val dynamic = LocalDynamicTheme.current
     val accentStopAlpha = when {
-        dynamic && glassOn -> 0.07f
-        dynamic -> 0.04f
+        dynamic && glassOn -> 0.12f
+        dynamic -> 0.07f
         glassOn -> 0.22f
         else -> 0.10f
     }
     val accentBorderAlpha = when {
-        dynamic && glassOn -> 0.10f
-        dynamic -> 0.05f
+        dynamic && glassOn -> 0.18f
+        dynamic -> 0.09f
         glassOn -> 0.32f
         else -> 0.12f
     }

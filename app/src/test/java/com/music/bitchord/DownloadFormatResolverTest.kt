@@ -2,6 +2,7 @@ package com.music.bitchord
 
 import com.music.bitchord.download.DownloadFormatOption
 import com.music.bitchord.download.FormatManifestCache
+import com.music.bitchord.download.DownloadFormatResolver
 import com.music.bitchord.download.FormatSizeEstimator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -286,4 +287,79 @@ class DownloadFormatResolverTest {
         assertEquals("~28.6 MB", FormatSizeEstimator.formatSize(30_000_000, true))
         assertEquals("28.6 MB", FormatSizeEstimator.formatSize(30_000_000, false))
     }
+    // ---- Duplicate AAC row (Hips Don't Lie) ---------------------------
+
+    private fun aacOption(
+        id: String,
+        source: String,
+        codec: String = "aac",
+        kbps: Int = 320,
+        sizeBytes: Long = 8_000_000L,
+        url: String = "https://example.invalid/$id.m4a",
+        sourceConfigId: String? = null,
+    ) = DownloadFormatOption(
+        id = id,
+        label = id,
+        codec = codec,
+        bitrateKbps = kbps,
+        sampleRateHz = 44_100,
+        bitDepth = 16,
+        sizeBytes = sizeBytes,
+        formattedSize = "8.0 MB",
+        streamUrl = url,
+        fileExtension = "m4a",
+        isLossless = false,
+        sourceName = source,
+        sourceConfigId = sourceConfigId,
+    )
+
+    @Test
+    fun `duplicate 320 kbps aac rows collapse to the plain provider row`() {
+        // Hips Don't Lie: JioSaavn's own M4A/AAC 320 kbps row
+        // beside a hook row labelled "Lossless FLAC \u00b7 JioSaavn"
+        // pointing at the same ~8.0 MB AAC stream.
+        val jioSaavn = aacOption("jiosaavn", "JioSaavn")
+        val hookRow = aacOption(
+            "hook", "Lossless FLAC \u00b7 JioSaavn",
+            codec = "m4a", sourceConfigId = "ext:lossless",
+        )
+        for (rows in listOf(listOf(jioSaavn, hookRow), listOf(hookRow, jioSaavn))) {
+            val deduped = DownloadFormatResolver.dedupeDownloadOptions(rows)
+            assertEquals(1, deduped.size)
+            assertEquals("JioSaavn", deduped[0].sourceName)
+            assertEquals(320, deduped[0].bitrateKbps)
+            assertEquals(8_000_000L, deduped[0].sizeBytes)
+        }
+        // Truncated hook label, same stream.
+        val truncated = aacOption("trunc", "Lossless FLAC \u00b7 JioSa\u2026")
+        assertEquals(
+            1,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(jioSaavn, truncated),
+            ).size,
+        )
+    }
+
+    @Test
+    fun `distinct provider aac rows at the same size stay separate`() {
+        val jioSaavn = aacOption("jiosaavn", "JioSaavn")
+        val other = aacOption("other", "Lossless FLAC \u00b7 NetEase")
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(jioSaavn, other),
+            ).size,
+        )
+        // Same provider, genuinely different size: two renditions.
+        val bigger = aacOption(
+            "bigger", "Lossless FLAC \u00b7 JioSaavn", sizeBytes = 12_000_000L,
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(jioSaavn, bigger),
+            ).size,
+        )
+    }
+
 }

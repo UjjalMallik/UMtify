@@ -183,7 +183,7 @@ class Stage3HiResUpgradeTest {
                 requiredKbps = 2898,
             ),
         )
-        // Buffer growing slower than the 1.25x headroom stalls
+        // Buffer growing slower than the 1.20x headroom stalls
         // eventually, whatever the byte count says.
         assertFalse(
             LosslessPolicy.stage3ThroughputOk(
@@ -526,4 +526,215 @@ class Stage3HiResUpgradeTest {
         assertEquals(1, deduped48.size)
         assertEquals(1000, deduped48[0].bitrateKbps)
     }
+    // ---- Shivers regression: 24-bit listed, 16-bit kept playing ----
+
+    @Test
+    fun `healthy 1841 kbps hi-res passes throughput despite initial dip`() {
+        // Shivers shape: FLAC 24-bit/48kHz, 1841 kbps, 45.7 MB
+        // NetEase row; playing Qobuz 16-bit. Audition samples:
+        // first second dips (range-open + 16-bit stream still
+        // competing), then a steady ~2.6 Mbps delivery buffers
+        // 12s of media. The whole-window average is dragged by
+        // the dip; the sampled proof must pass at 1.20x headroom
+        // (1841 * 1.20 = 2209 kbps required).
+        val samples = listOf(
+            LosslessPolicy.ThroughputSample(0L, 0L, 0L),
+            LosslessPolicy.ThroughputSample(1_000L, 60_000L, 300L),
+            LosslessPolicy.ThroughputSample(2_000L, 390_000L, 2_100L),
+            LosslessPolicy.ThroughputSample(4_000L, 1_040_000L, 6_300L),
+            LosslessPolicy.ThroughputSample(6_000L, 1_690_000L, 10_500L),
+            LosslessPolicy.ThroughputSample(6_800L, 1_950_000L, 12_000L),
+        )
+        assertTrue(LosslessPolicy.stage3ThroughputOk(samples, requiredKbps = 1841))
+        // The same candidate on a genuinely slow link: steady
+        // ~1.6 Mbps after the dip never clears 1841 kbps realtime,
+        // let alone headroom — stays on 16-bit.
+        val trickle = listOf(
+            LosslessPolicy.ThroughputSample(0L, 0L, 0L),
+            LosslessPolicy.ThroughputSample(1_000L, 60_000L, 300L),
+            LosslessPolicy.ThroughputSample(3_000L, 460_000L, 2_400L),
+            LosslessPolicy.ThroughputSample(6_000L, 1_060_000L, 5_600L),
+            LosslessPolicy.ThroughputSample(8_000L, 1_460_000L, 7_700L),
+        )
+        assertFalse(LosslessPolicy.stage3ThroughputOk(trickle, requiredKbps = 1841))
+        val reason = LosslessPolicy.stage3ThroughputReason(trickle, requiredKbps = 1841)
+        assertTrue(reason.contains("1841 kbps"))
+        assertTrue(reason.contains("too slow"))
+    }
+
+    @Test
+    fun `hi-res only search gives the download hook the realistic window`() {
+        // Stage 3 search slice is 11s of the 20s window; the
+        // generic hook split left the download hook (where the
+        // picker's NetEase 24-bit row lives) only ~7.3s, killing
+        // a slow-but-healthy provider before it answered.
+        val (downloadMs, audioMs) = LosslessPolicy.hookBudgets(
+            timeoutMs = 11_000L, hasAudio = true, hasDownload = true,
+            hiResOnly = true,
+        )
+        assertTrue(downloadMs >= 9_000L)
+        assertTrue(audioMs in 1_000L..2_000L)
+        // The generic split is unchanged for Stage 2 / picker.
+        val (genericDownloadMs, _) = LosslessPolicy.hookBudgets(
+            timeoutMs = 11_000L, hasAudio = true, hasDownload = true,
+        )
+        assertTrue(genericDownloadMs < downloadMs)
+        // Search window stays inside the bounded total.
+        assertEquals(
+            11_000L,
+            LosslessPolicy.stage3SearchBudgetMs(LosslessPolicy.STAGE3_TOTAL_BUDGET_MS),
+        )
+        assertTrue(LosslessPolicy.STAGE3_TOTAL_BUDGET_MS <= 20_000L)
+    }
+
+    @Test
+    fun `no-candidate settle re-arms once on picker cache evidence`() = runBlocking {
+        val mediaId = "stage3-rearm"
+        QualityUpgrade.resetStage3(mediaId)
+        QualityUpgrade.hiResSearchForTest = { _, _, _ -> emptyList() }
+        try {
+            val target = TrackMatcher.Target(
+                title = "Shivers", artist = "Ed Sheeran", durationSec = 208,
+            )
+            // First hunt misses the slow 24-bit provider and
+            // settles — but rearmably, not for the whole playback.
+            val first = QualityUpgrade.lookForHiResCandidates(
+                mediaId, target, playing16, searchBudgetMs = 11_000L,
+            )
+            assertTrue(first.isEmpty())
+            assertTrue(QualityUpgrade.isStage3Settled(mediaId))
+            assertTrue(QualityUpgrade.isStage3CacheRearmable(mediaId))
+            assertFalse(QualityUpgrade.beginStage3(mediaId))
+
+            // The picker now lists the 24-bit row: one re-arm,
+            // and the re-armed hunt reuses that candidate.
+            assertTrue(QualityUpgrade.rearmStage3ForPickerCache(mediaId))
+            assertFalse(QualityUpgrade.isStage3Settled(mediaId))
+            assertFalse(QualityUpgrade.rearmStage3ForPickerCache(mediaId))
+            val candidate = stream(
+                "https://x/netease-shivers24.flac",
+                StreamFormat(
+                    codec = "flac", kbps = 1841,
+                    sampleRateHz = 48_000, bitDepth = 24,
+                ),
+                "Lossless FLAC",
+                durationSec = 208,
+            )
+            QualityUpgrade.hiResSearchForTest = { _, _, _ -> listOf(candidate) }
+            val second = QualityUpgrade.lookForHiResCandidates(
+                mediaId, target, playing16, searchBudgetMs = 11_000L,
+            )
+            assertEquals(listOf(candidate), second)
+            // An audition refusal is a verdict about the
+            // candidate: settled, never cache-rearmable.
+            val swapped = QualityUpgrade.tryStage3Candidates(mediaId, second) {
+                QualityUpgrade.CandidateOutcome.AUDITION_FAILED to
+                    "24-bit throughput too slow"
+            }
+            assertEquals(null, swapped)
+            assertTrue(QualityUpgrade.isStage3Settled(mediaId))
+            assertFalse(QualityUpgrade.isStage3CacheRearmable(mediaId))
+            assertFalse(QualityUpgrade.rearmStage3ForPickerCache(mediaId))
+            assertFalse(mediaId in NerdStats.racingLossless.value)
+        } finally {
+            QualityUpgrade.hiResSearchForTest = null
+            QualityUpgrade.resetStage3(mediaId)
+            NerdStats.clearLosslessUpgradeStatus(mediaId)
+        }
+    }
+
+    @Test
+    fun `claimed 24-bit measured 16-bit still hunts, plain lossless never does`() {
+        val claimed24 = hiRes24
+        val measured16 = playing16
+        // Decoder truth wins over a 24-bit claim: the track is
+        // audibly 16-bit and Stage 3 must run.
+        assertEquals(
+            measured16,
+            LosslessPolicy.stage3PlayingFormat(claimed24, measured16),
+        )
+        // A 16-bit claim is believed over a stale 24-bit
+        // measurement from an earlier play.
+        assertEquals(
+            playing16,
+            LosslessPolicy.stage3PlayingFormat(playing16, hiRes24),
+        )
+        assertEquals(
+            playing16,
+            LosslessPolicy.stage3PlayingFormat(null, playing16),
+        )
+        // Plain Lossless tier: no hunt, whatever is playing.
+        assertFalse(
+            LosslessPolicy.stage3Allowed(
+                AudioQuality.LOSSLESS, true, false,
+                prefersHiRes = false, playing = playing16,
+            ),
+        )
+        assertTrue(
+            LosslessPolicy.stage3Allowed(
+                AudioQuality.LOSSLESS, true, false,
+                prefersHiRes = true, playing = playing16,
+            ),
+        )
+    }
+
+    @Test
+    fun `picker cache 24-bit row survives stated duration drift`() {
+        // Same recording, stated runtimes 20s apart: past the
+        // upgrade slack, inside the severe-mismatch bar. The
+        // picker lists it; Stage 3 must reuse it.
+        val target = TrackMatcher.Target(
+            title = "Shivers", artist = "Ed Sheeran", durationSec = 208,
+        )
+        val netEase24 = stream(
+            "https://x/netease24.flac",
+            StreamFormat(
+                codec = "flac", kbps = 1841,
+                sampleRateHz = 48_000, bitDepth = 24,
+            ),
+            "Lossless FLAC",
+            durationSec = 228,
+        )
+        assertEquals(
+            listOf(netEase24),
+            SourceResolver.cachedHiResCandidates(listOf(netEase24), target),
+        )
+    }
+
+    @Test
+    fun `pill source and bitrate must match the measured candidate`() {
+        val aac = StreamFormat(codec = "aac", kbps = 325, sampleRateHz = 44_100)
+        val flac = playing16
+        // You and Me shape: measured AAC, Qobuz FLAC candidate
+        // behind the source name — stale pairing, refused.
+        assertFalse(
+            LosslessPolicy.formatMatchesMeasured(flac, "AAC", measuredLossless = false),
+        )
+        // The same candidate measured: consistent.
+        assertTrue(
+            LosslessPolicy.formatMatchesMeasured(aac, "AAC", measuredLossless = false),
+        )
+        assertTrue(
+            LosslessPolicy.formatMatchesMeasured(flac, "FLAC", measuredLossless = true),
+        )
+        // AAC claim over measured Opus: bitrate must not ride along.
+        assertFalse(
+            LosslessPolicy.formatMatchesMeasured(aac, "Opus", measuredLossless = false),
+        )
+        // m4a spelling is the AAC family.
+        assertTrue(
+            LosslessPolicy.formatMatchesMeasured(
+                StreamFormat(codec = "m4a", kbps = 320), "AAC",
+                measuredLossless = false,
+            ),
+        )
+        // Unknown on either side is not a mismatch.
+        assertTrue(
+            LosslessPolicy.formatMatchesMeasured(null, "AAC", measuredLossless = false),
+        )
+        assertTrue(
+            LosslessPolicy.formatMatchesMeasured(flac, null, measuredLossless = null),
+        )
+    }
+
 }

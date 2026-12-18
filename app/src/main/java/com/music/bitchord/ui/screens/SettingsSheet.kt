@@ -3436,19 +3436,19 @@ internal fun Modifier.liquidGlassCard(
     // near-opaque and flat. Cards previously ignored the toggle entirely.
     val glassOn = LocalLiquidGlassEnabled.current
     // Dynamic colour grading: the accent stop drops from a 22% pastel wash
-    // (the milky green/purple slab) to a 7% whisper over neutral smoked
+    // (the milky green/purple slab) to a 12% chromatic tint over smoked
     // glass, and the border's accent stop likewise. Fixed Dark/AMOLED keep
     // their exact previous alphas.
     val dynamic = LocalDynamicTheme.current
     val accentStopAlpha = when {
-        dynamic && glassOn -> 0.07f
-        dynamic -> 0.04f
+        dynamic && glassOn -> 0.12f
+        dynamic -> 0.07f
         glassOn -> 0.22f
         else -> 0.10f
     }
     val accentBorderAlpha = when {
-        dynamic && glassOn -> 0.10f
-        dynamic -> 0.05f
+        dynamic && glassOn -> 0.18f
+        dynamic -> 0.09f
         glassOn -> 0.32f
         else -> 0.12f
     }
@@ -3663,17 +3663,17 @@ private fun SettingsCategoryCard(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    // Dynamic grading: category icon chip is a whisper of
-                    // accent over neutral glass; Dark keeps its alphas.
+                    // Dynamic grading: category icon chip is a jewel-accent
+                    // tint over smoked glass; Dark keeps its alphas.
                     .background(
                         MaterialTheme.colorScheme.primary.copy(
-                            alpha = if (LocalDynamicTheme.current) 0.10f else 0.20f,
+                            alpha = if (LocalDynamicTheme.current) 0.16f else 0.20f,
                         ),
                     )
                     .border(
                         1.dp,
                         MaterialTheme.colorScheme.primary.copy(
-                            alpha = if (LocalDynamicTheme.current) 0.18f else 0.40f,
+                            alpha = if (LocalDynamicTheme.current) 0.28f else 0.40f,
                         ),
                         CircleShape,
                     ),
@@ -4158,16 +4158,16 @@ private fun DynamicThemeVariantSelector(
             modifier = Modifier
                 .clip(pillShape)
                 .background(
-                    // Graded selected fill: a whisper of accent over the
-                    // neutral card, not a pastel slab. (This selector only
+                    // Graded selected fill: a clear accent tint over the
+                    // tonal card, not a pastel slab. (This selector only
                     // composes in Dynamic, so Dark is unaffected.)
-                    if (isCoverSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                    if (isCoverSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                     else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                 )
                 .border(
                     width = if (isCoverSelected) 1.5.dp else 1.dp,
                     color = if (isCoverSelected) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.70f)
                     } else {
                         MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
                     },

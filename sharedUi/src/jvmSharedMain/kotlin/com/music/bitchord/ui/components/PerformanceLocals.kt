@@ -25,7 +25,7 @@ val LocalLiquidGlassEnabled = staticCompositionLocalOf { false }
  * Whether the Dynamic (cover/preset-derived) theme is active, provided once
  * at the app root. Shared surfaces that lay the accent over glass — card
  * gradients, hairline borders, selection pills — read it to apply the
- * Dynamic colour grading (much lower tint alphas) only there, leaving the
+ * Dynamic colour grading (sweet-spot tint alphas) only there, leaving the
  * fixed Dark slate and AMOLED black rendering byte-for-byte as it was.
  * Defaults to false, so any composition without the provider (previews,
  * tests) keeps the Dark behaviour.

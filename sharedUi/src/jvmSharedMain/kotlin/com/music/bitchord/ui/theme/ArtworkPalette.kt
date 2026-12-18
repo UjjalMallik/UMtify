@@ -15,7 +15,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.ImageBitmap
 import coil3.compose.LocalPlatformContext
@@ -343,42 +342,53 @@ private val NEUTRAL_SEED = Seed(
 )
 
 /**
- * Builds the tonal palette from the two cover seeds, colour-graded.
+ * Builds the tonal palette from the two cover seeds, colour-graded to the
+ * Material 3 sweet spot.
  *
- * Dynamic used to take the seed hue at 30-55% HSL saturation for every
- * surface and up to 88% for the primary, so a saturated sleeve or preset
- * flooded the whole app in deep green/purple: milky Settings slabs, loud
- * mint/lavender rims, a solid-coloured floating bar. The grading here is
- * the opposite construction, in three parts:
+ * Two earlier constructions missed in opposite directions. The original
+ * took the seed hue at 30-55% HSL saturation for every surface and up to
+ * 88% for the primary, flooding the app in deep green/purple. The first
+ * grading pass over-corrected: slate rungs with only 6-9% of a muted seed
+ * lerped in, which read as flat neutral grey — worst for warm seeds,
+ * whose orange/amber tone nearly cancels the blue slate in an sRGB lerp
+ * (an orange preset's ambient top measured 4% HSL saturation: grey).
  *
- * 1. **Slate first.** Every surface starts from the fixed Dark theme's
- *    cool-slate ladder (the same values, copied below because that palette
- *    lives in the app module) and blends in only 6-9% of a muted seed tone.
- *    Cards and chrome therefore stay neutral smoked glass with a whisper of
- *    hue, and Dynamic stays visibly distinct from both plain Dark slate
- *    (the blend shifts every rung) and AMOLED #000000 (no rung is black).
- * 2. **Capped, luminance-compensated chroma.** The muted seed tone's
- *    saturation is capped, and the cap itself is scaled by
- *    [hueChromaCompensation]: hues the eye reads as bright (yellow, green,
- *    cyan) get a much tighter cap than blue/purple, so an emerald cover no
- *    longer shouts louder than an indigo one at the same nominal saturation.
- * 3. **Restrained accents.** Primary/secondary/tertiary keep the seed hue
- *    at a refined mid-level cap (no neon, no chalky pastel glare) with
- *    lightness chosen so the dark on-colours clear 4.5:1 on them.
+ * This construction is the M3 tonal one, in OKLCH so chroma is perceptual
+ * and every hue family lands at the same perceived richness:
  *
- * A near-neutral seed stays near-neutral: below
- * [CHROMATIC_SATURATION_THRESHOLD] the source saturation is kept as-is
- * rather than boosted to a floor, so grey artwork never invents a hue.
- * The preset swatches themselves are untouched — only the theme derived
- * from them is graded. Dark and AMOLED tokens are not read or altered here.
+ * 1. **Tonal surfaces.** Each surface keeps the fixed Dark slate ladder's
+ *    OKLCH lightness (the same rungs, mirrored below because that palette
+ *    lives in the app module) but takes the seed's hue, with chroma set by
+ *    a blend fraction of a reference chroma: 9.5-13% for surfaces/cards/
+ *    chrome, 16% for hairlines. Because the hue is the seed's own rather
+ *    than an sRGB mix toward it, warm hues tint instead of cancelling,
+ *    and green/orange/yellow/cyan/pink/red/purple all read equally alive
+ *    over smoked dark glass — never flat grey, never a saturation flood.
+ * 2. **Ambient falloff.** A 30% blend radial wash behind the header/hero
+ *    (lightness lifted above the background rung) falling to a visibly
+ *    tinted 14% deep-slate lower stop; see [dynamicAmbientColors].
+ * 3. **Jewel accents.** Primary/secondary/tertiary at OKLCH lightness
+ *    ~0.76 with chroma 0.088-0.128 — unmistakably coloured, not chalky
+ *    pastel — over deep jewel containers (lightness ~0.38, chroma
+ *    0.076-0.092) for active pills/toggles. OKLCH lightness is perceptual,
+ *    so the dark on-colours clear 4.5:1 on every hue (asserted in tests);
+ *    no per-hue HSL compensation table is needed any more.
+ *
+ * Chroma is gamut-clamped by reduction (never channel-clipped, which
+ * would shift hue), and scaled by how chromatic the seed actually is: a
+ * near-neutral seed stays near-neutral rather than inventing a hue. The
+ * preset swatches themselves are untouched — only the theme derived from
+ * them is graded. Dark and AMOLED tokens are not read or altered here,
+ * and every alpha change outside this file stays behind
+ * `LocalDynamicTheme`, so both fixed themes render byte-identical.
  */
-/** Enough separation for a secondary and tertiary that belongs to the cover without echoing it, in degrees. */
+/** Enough separation for a secondary and tertiary that belongs to the cover without echoing it, in OKLCH degrees. */
 private const val SECONDARY_HUE_SHIFT = 15f
 private const val TERTIARY_HUE_SHIFT = 35f
 
-// The Dark (AMOLED-off) slate ladder, mirrored as the neutral base every
-// Dynamic surface is graded from. Keep in step with DarkColors in Theme.kt;
-// the blend fractions below are what keep Dynamic distinct from it.
+// The Dark (AMOLED-off) slate ladder, mirrored as the lightness ladder
+// every Dynamic surface is graded from. Keep in step with DarkColors in
+// Theme.kt; the seed hue and blend chroma are what keep Dynamic distinct.
 private val SlateBackground = Color(0xFF12161F)
 private val SlateSurface = Color(0xFF171C27)
 private val SlateSurfaceVariant = Color(0xFF222A38)
@@ -393,70 +403,130 @@ private val SlateOutline = Color(0xFF3D4657)
 private val SlateOutlineVariant = Color(0xFF2A3242)
 
 /**
- * How much of the nominal saturation cap a hue may actually use.
- *
- * HSL saturation is not perceptual: pure yellow/green/cyan carry far more
- * relative luminance than pure blue at the same saturation and lightness,
- * so one flat cap makes bright hues blast and blue/purple whisper. Scaling
- * the cap by the inverse square root of the pure hue's luminance evens the
- * perceived chroma out — roughly 0.52x for yellow, 0.57x for emerald,
- * 0.73x for cyan, 0.87x for crimson, 1.06x for royal purple, 1.09x for blue.
+ * Reference OKLCH chroma a blend fraction is taken of. A 13% card blend is
+ * therefore chroma 0.029 at the slate rung's lightness — richly tinted
+ * smoked glass, far below the ~0.15-0.22 chroma of the raw seeds and the
+ * old full-screen flood, and well above the previous pass's effective
+ * ~0.01 for warm hues.
  */
-internal fun hueChromaCompensation(hueDegrees: Float): Float {
-    val pureHue = Color(ColorUtils.HSLToColor(floatArrayOf(hueDegrees, 1f, 0.5f)))
-    val luminance = relativeLuminance(pureHue.toArgb())
-    return sqrt(0.30f / (0.18f + luminance)).coerceIn(0.50f, 1.12f)
-}
+private const val BLEND_REFERENCE_CHROMA = 0.22f
 
-/**
- * [source] re-toned to [lightness] with its saturation graded: kept as-is
- * when the seed is near-neutral (never boosted into an invented hue),
- * otherwise capped at [saturationCap] scaled by [hueChromaCompensation].
- */
-private fun Color.gradedTone(lightness: Float, saturationCap: Float): Color {
-    val hsl = FloatArray(3).also { ColorUtils.colorToHSL(toArgb(), it) }
-    val cap = saturationCap * hueChromaCompensation(hsl[0])
-    return withHsl(
-        saturation = { if (it < CHROMATIC_SATURATION_THRESHOLD) it else minOf(it, cap) },
-        lightness = { lightness },
+/** OKLCH coordinates of a colour: lightness 0-1, chroma, hue degrees. */
+private data class Oklch(val lightness: Float, val chroma: Float, val hue: Float)
+
+private fun Color.toOklch(): Oklch {
+    fun linear(channel: Float): Float =
+        if (channel <= 0.04045f) channel / 12.92f
+        else ((channel + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
+    val r = linear(red)
+    val g = linear(green)
+    val b = linear(blue)
+    val l = cbrt(0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b)
+    val m = cbrt(0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b)
+    val s = cbrt(0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b)
+    val labL = 0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s
+    val labA = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s
+    val labB = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s
+    val hue = Math.toDegrees(kotlin.math.atan2(labB.toDouble(), labA.toDouble())).toFloat()
+    return Oklch(
+        lightness = labL,
+        chroma = sqrt(labA * labA + labB * labB),
+        hue = ((hue % 360f) + 360f) % 360f,
     )
 }
 
+private fun cbrt(value: Float): Float =
+    kotlin.math.sign(value) * kotlin.math.abs(value).toDouble().pow(1.0 / 3.0).toFloat()
+
 /**
- * A neutral slate rung with [fraction] of the muted seed tone blended in —
- * the smoked-glass construction every Dynamic surface uses. Fractions are
- * deliberately small: 6-9% for surfaces/cards/chrome, so the hue tints the
- * slate rather than replacing it.
+ * The sRGB colour at OKLCH ([lightness], [chroma], [hue]), with chroma
+ * reduced until the colour fits the gamut. Reducing chroma preserves hue
+ * and lightness — the two things the grading promises — where clamping
+ * channels would shift both, which is how bright hues used to blast and
+ * blue/purple whisper under one flat HSL cap.
  */
-private fun Color.slateBlend(seed: Color, toneLightness: Float, fraction: Float): Color =
-    lerp(this, seed.gradedTone(toneLightness, SURFACE_SATURATION_CAP), fraction)
-
-/** Cap for the muted seed tone blended into surfaces, before hue compensation. */
-private const val SURFACE_SATURATION_CAP = 0.52f
+private fun oklchColor(lightness: Float, chroma: Float, hue: Float): Color {
+    fun linearRgb(c: Float): FloatArray {
+        val radians = Math.toRadians(hue.toDouble())
+        val a = (c * kotlin.math.cos(radians)).toFloat()
+        val b = (c * kotlin.math.sin(radians)).toFloat()
+        val l = lightness + 0.3963377774f * a + 0.2158037573f * b
+        val m = lightness - 0.1055613458f * a - 0.0638541728f * b
+        val s = lightness - 0.0894841775f * a - 1.2914855480f * b
+        val l3 = l * l * l
+        val m3 = m * m * m
+        val s3 = s * s * s
+        return floatArrayOf(
+            4.0767416621f * l3 - 3.3077115913f * m3 + 0.2309699292f * s3,
+            -1.2684380046f * l3 + 2.6097574011f * m3 - 0.3413193965f * s3,
+            -0.0041960863f * l3 - 0.7034186147f * m3 + 1.7076147010f * s3,
+        )
+    }
+    var c = chroma
+    var rgb = linearRgb(c)
+    while (c > 0.001f && rgb.any { it < -0.0005f || it > 1.0005f }) {
+        c *= 0.96f
+        rgb = linearRgb(c)
+    }
+    fun encode(channel: Float): Float {
+        val clamped = channel.coerceIn(0f, 1f)
+        return if (clamped <= 0.0031308f) 12.92f * clamped
+        else (1.055 * clamped.toDouble().pow(1.0 / 2.4) - 0.055).toFloat()
+    }
+    return Color(encode(rgb[0]), encode(rgb[1]), encode(rgb[2]))
+}
 
 /**
- * The ambient backdrop stops for Dynamic: a subtle muted-seed wash behind
- * the top header/hero (19% blend) falling off through the scheme
- * background (itself an 8% blend) to a nearly neutral slate at the bottom
- * (7% blend), instead of the old full-screen chroma flood. Public so app
- * unit tests can assert the falloff bounds.
+ * How chromatic a seed is, 0-1: every preset swatch and saturated cover
+ * accent scores 1, a muted cover dominant scores proportionally less, and
+ * a near-neutral seed scores ~0 so grey artwork never invents a hue.
+ */
+private fun Oklch.seedStrength(): Float = (chroma / 0.12f).coerceIn(0f, 1f)
+
+/**
+ * The ambient backdrop stops for Dynamic: a controlled-chroma seed wash
+ * behind the top header/hero (30% blend, lightness lifted above the
+ * background rung so it glows rather than saturates) falling through the
+ * scheme background to a visibly tinted deep slate across the lower
+ * scrolling content (14% blend) — alive at the bottom of the screen,
+ * never flat grey and never the old full-screen chroma flood. Derived
+ * from the background's own OKLCH hue/chroma, so the wash always belongs
+ * to the same grading as the surfaces under it. Public so app unit tests
+ * can assert the falloff bounds.
  */
 fun dynamicAmbientColors(scheme: ColorScheme): List<Color> {
-    // The primary already carries the graded hue/saturation; taking it down
-    // to a mid lightness gives the muted seed tone the wash blends from.
-    val mutedSeed = scheme.primary.withHsl(lightness = { 0.32f })
+    val background = scheme.background.toOklch()
+    // The background is itself a BACKGROUND_BLEND of the seed; scaling its
+    // chroma by the blend ratio recovers the top/lower blend chroma for
+    // saturated and muted seeds alike.
+    val topChroma = background.chroma * (AMBIENT_TOP_BLEND / BACKGROUND_BLEND)
+    val lowerChroma = background.chroma * (AMBIENT_LOWER_BLEND / BACKGROUND_BLEND)
     return listOf(
-        lerp(SlateBackground, mutedSeed, AMBIENT_TOP_BLEND),
+        oklchColor(
+            lightness = (background.lightness + AMBIENT_TOP_LIGHTNESS_LIFT).coerceAtMost(0.34f),
+            chroma = topChroma,
+            hue = background.hue,
+        ),
         scheme.background,
-        lerp(SlateSurfaceDim, mutedSeed, AMBIENT_LOWER_BLEND),
+        oklchColor(
+            lightness = (background.lightness - 0.012f).coerceAtLeast(0.16f),
+            chroma = lowerChroma,
+            hue = background.hue,
+        ),
     )
 }
 
-/** Muted-seed fraction in the upper ambient wash. */
-internal const val AMBIENT_TOP_BLEND = 0.19f
+/** Seed fraction in the upper ambient wash. */
+const val AMBIENT_TOP_BLEND = 0.30f
 
-/** Muted-seed fraction in the lower ambient falloff. */
-internal const val AMBIENT_LOWER_BLEND = 0.07f
+/** Seed fraction in the lower ambient falloff. */
+const val AMBIENT_LOWER_BLEND = 0.14f
+
+/** Seed fraction in the scheme background (the ambient mid stop). */
+const val BACKGROUND_BLEND = 0.13f
+
+/** How far the ambient wash lifts above the background lightness. */
+private const val AMBIENT_TOP_LIGHTNESS_LIFT = 0.07f
 
 /** Public so app unit tests can assert Dynamic-vs-AMOLED token separation. */
 fun dynamicDarkScheme(dominant: Color, accent: Color): ColorScheme {
@@ -467,81 +537,76 @@ fun dynamicDarkScheme(dominant: Color, accent: Color): ColorScheme {
         else -> NEUTRAL_SEED.dominant
     }
     val highlight = if (accent.hasChroma()) accent else base
-    val secondarySource = highlight.withHsl(hue = { it + SECONDARY_HUE_SHIFT })
-    val tertiarySource = highlight.withHsl(hue = { it + TERTIARY_HUE_SHIFT })
+    val baseOklch = base.toOklch()
+    val accentOklch = highlight.toOklch()
+    val surfaceStrength = baseOklch.seedStrength()
+    // Accents keep a floor of colour even for a muted cover accent, so
+    // active pills/toggles never go chalky-grey; saturated seeds use the
+    // full jewel chroma below.
+    val accentStrength = 0.45f + 0.55f * accentOklch.seedStrength()
 
-    // Restrained accents: refined mid-level chroma, lightness held where the
-    // dark on-colours below clear 4.5:1 (asserted in tests across seeds).
-    val primary = highlight.gradedTone(lightness = 0.74f, saturationCap = 0.44f)
-    val secondary = secondarySource.gradedTone(lightness = 0.76f, saturationCap = 0.34f)
-    val tertiary = tertiarySource.gradedTone(lightness = 0.76f, saturationCap = 0.38f)
+    /** A slate rung re-hued to the seed at a [fraction] chroma blend. */
+    fun tonal(slate: Color, fraction: Float): Color = oklchColor(
+        lightness = slate.toOklch().lightness,
+        chroma = fraction * BLEND_REFERENCE_CHROMA * surfaceStrength,
+        hue = baseOklch.hue,
+    )
 
-    // Accent containers: slate lifted halfway toward a muted seed tone, so
-    // selected pills/cards read tinted-neutral rather than solid colour.
-    fun container(source: Color, fraction: Float): Color =
-        lerp(
-            SlateContainerHigh,
-            source.gradedTone(lightness = 0.32f, saturationCap = SURFACE_SATURATION_CAP),
-            fraction,
-        )
+    /** A jewel accent tone at the accent hue (plus [hueShift]). */
+    fun accentTone(lightness: Float, chroma: Float, hueShift: Float = 0f): Color =
+        oklchColor(lightness, chroma * accentStrength, accentOklch.hue + hueShift)
 
     return darkColorScheme(
-        primary = primary,
-        onPrimary = highlight.gradedTone(lightness = 0.15f, saturationCap = 0.38f),
-        primaryContainer = container(highlight, 0.50f),
-        onPrimaryContainer = highlight.gradedTone(lightness = 0.90f, saturationCap = 0.26f),
-        inversePrimary = highlight.gradedTone(lightness = 0.42f, saturationCap = 0.48f),
-        secondary = secondary,
-        onSecondary = secondarySource.gradedTone(lightness = 0.16f, saturationCap = 0.34f),
-        secondaryContainer = container(secondarySource, 0.42f),
-        onSecondaryContainer = secondarySource.gradedTone(lightness = 0.90f, saturationCap = 0.24f),
-        tertiary = tertiary,
-        onTertiary = tertiarySource.gradedTone(lightness = 0.16f, saturationCap = 0.36f),
-        tertiaryContainer = container(tertiarySource, 0.46f),
-        onTertiaryContainer = tertiarySource.gradedTone(lightness = 0.90f, saturationCap = 0.24f),
-        // Smoked-glass surface ladder: slate + 6-9% muted seed. The higher
-        // rungs (floating chrome, elevated cards) take the top of that band;
-        // the page floor takes the bottom. No rung is pure black.
-        background = SlateBackground.slateBlend(base, toneLightness = 0.17f, fraction = 0.08f),
-        onBackground = Color(0xFFF0F1F5),
-        surface = SlateSurface.slateBlend(base, toneLightness = 0.19f, fraction = 0.07f),
-        onSurface = Color(0xFFE8E9ED),
-        surfaceVariant = SlateSurfaceVariant.slateBlend(base, toneLightness = 0.23f, fraction = 0.07f),
-        onSurfaceVariant = lerp(
-            Color(0xFF9AA3B2),
-            base.gradedTone(lightness = 0.80f, saturationCap = 0.30f),
-            0.12f,
-        ),
-        // Elevation tint: neutral slate with a whisper of hue, not the
-        // primary — surfaceColorAtElevation must not re-flood raised sheets.
-        surfaceTint = lerp(
-            Color(0xFF5B6B84),
-            base.gradedTone(lightness = 0.42f, saturationCap = 0.40f),
-            0.10f,
-        ),
-        inverseSurface = lerp(
-            Color(0xFFE8EAF0),
-            base.gradedTone(lightness = 0.90f, saturationCap = 0.25f),
-            0.08f,
-        ),
-        inverseOnSurface = SlateBackground.slateBlend(base, toneLightness = 0.14f, fraction = 0.08f),
+        // Jewel accents: perceptual lightness ~0.76 at chroma 0.088-0.128,
+        // so emerald, orange and purple primaries feel equally rich and
+        // their dark on-colours clear 4.5:1 on every hue.
+        primary = accentTone(lightness = 0.755f, chroma = 0.128f),
+        onPrimary = accentTone(lightness = 0.235f, chroma = 0.055f),
+        // Deep jewel containers: active Dynamic/All pills and toggles sit
+        // on a clearly coloured dark tone, not a pale cream/sage slab.
+        primaryContainer = accentTone(lightness = 0.385f, chroma = 0.092f),
+        onPrimaryContainer = accentTone(lightness = 0.91f, chroma = 0.045f),
+        inversePrimary = accentTone(lightness = 0.52f, chroma = 0.11f),
+        secondary = accentTone(0.76f, 0.088f, SECONDARY_HUE_SHIFT),
+        onSecondary = accentTone(0.25f, 0.042f, SECONDARY_HUE_SHIFT),
+        secondaryContainer = accentTone(0.365f, 0.076f, SECONDARY_HUE_SHIFT),
+        onSecondaryContainer = accentTone(0.91f, 0.038f, SECONDARY_HUE_SHIFT),
+        tertiary = accentTone(0.76f, 0.102f, TERTIARY_HUE_SHIFT),
+        onTertiary = accentTone(0.25f, 0.048f, TERTIARY_HUE_SHIFT),
+        tertiaryContainer = accentTone(0.375f, 0.084f, TERTIARY_HUE_SHIFT),
+        onTertiaryContainer = accentTone(0.91f, 0.042f, TERTIARY_HUE_SHIFT),
+        // Layered tonal glass ladder: slate lightness, seed hue, 9.5-13%
+        // blend chroma. Higher rungs (floating chrome, elevated cards)
+        // take the top of the band; the page floor stays visibly tinted.
+        // No rung is pure black.
+        background = tonal(SlateBackground, BACKGROUND_BLEND),
+        onBackground = oklchColor(0.95f, 0.012f * surfaceStrength, baseOklch.hue),
+        surface = tonal(SlateSurface, 0.115f),
+        onSurface = oklchColor(0.93f, 0.014f * surfaceStrength, baseOklch.hue),
+        surfaceVariant = tonal(SlateSurfaceVariant, 0.12f),
+        onSurfaceVariant = oklchColor(0.74f, 0.032f * surfaceStrength, baseOklch.hue),
+        // Elevation tint carries the seed hue at mid lightness so raised
+        // sheets warm toward the theme instead of flooding or greying.
+        surfaceTint = oklchColor(0.55f, 0.065f * surfaceStrength, baseOklch.hue),
+        inverseSurface = oklchColor(0.90f, 0.02f * surfaceStrength, baseOklch.hue),
+        inverseOnSurface = tonal(SlateBackground, 0.12f),
         error = Color(0xFFFFB4AB),
         onError = Color(0xFF690005),
         errorContainer = Color(0xFF93000A),
         onErrorContainer = Color(0xFFFFDAD6),
-        // Hairlines: soft neutral slate, at most a whisper of adaptive hue —
-        // never a loud mint/lavender outline. Also the segmented-control
-        // track and top-bar divider, which read this token directly.
-        outline = SlateOutline.slateBlend(base, toneLightness = 0.36f, fraction = 0.08f),
-        outlineVariant = SlateOutlineVariant.slateBlend(base, toneLightness = 0.26f, fraction = 0.07f),
-        scrim = Color(0xFF05070A).slateBlend(base, toneLightness = 0.08f, fraction = 0.06f),
-        surfaceBright = SlateSurfaceBright.slateBlend(base, toneLightness = 0.32f, fraction = 0.09f),
-        surfaceDim = SlateSurfaceDim.slateBlend(base, toneLightness = 0.14f, fraction = 0.06f),
-        surfaceContainer = SlateContainer.slateBlend(base, toneLightness = 0.22f, fraction = 0.07f),
-        surfaceContainerHigh = SlateContainerHigh.slateBlend(base, toneLightness = 0.26f, fraction = 0.09f),
-        surfaceContainerHighest = SlateContainerHighest.slateBlend(base, toneLightness = 0.29f, fraction = 0.09f),
-        surfaceContainerLow = SlateContainerLow.slateBlend(base, toneLightness = 0.20f, fraction = 0.07f),
-        surfaceContainerLowest = SlateContainerLowest.slateBlend(base, toneLightness = 0.13f, fraction = 0.06f),
+        // Crisp tonal hairlines: the strongest surface blend, so card and
+        // Settings panel edges read as a delicate coloured rim over the
+        // smoked glass rather than a neutral grey line.
+        outline = tonal(SlateOutline, 0.16f),
+        outlineVariant = tonal(SlateOutlineVariant, 0.12f),
+        scrim = tonal(Color(0xFF05070A), 0.10f),
+        surfaceBright = tonal(SlateSurfaceBright, 0.13f),
+        surfaceDim = tonal(SlateSurfaceDim, 0.11f),
+        surfaceContainer = tonal(SlateContainer, 0.12f),
+        surfaceContainerHigh = tonal(SlateContainerHigh, 0.13f),
+        surfaceContainerHighest = tonal(SlateContainerHighest, 0.13f),
+        surfaceContainerLow = tonal(SlateContainerLow, 0.105f),
+        surfaceContainerLowest = tonal(SlateContainerLowest, 0.095f),
     )
 }
 

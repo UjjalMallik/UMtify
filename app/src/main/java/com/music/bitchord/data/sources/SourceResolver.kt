@@ -132,6 +132,16 @@ object SourceResolver {
         target: TrackMatcher.Target,
         allowAtmos: Boolean = false,
         forDownload: Boolean = false,
+        /**
+         * Duration tolerance for cached rows. The default is the
+         * listener's upgrade slack; Stage 3 passes the severe-
+         * mismatch bar instead, matching [cachedHiResCandidates]
+         * — a picker row whose stated runtime differs by more
+         * than the slack (but is plainly the same recording) was
+         * filtered here before Stage 3 ever saw it, while the
+         * sheet listed it as a valid 24-bit row.
+         */
+        durationSlackSec: Int? = null,
     ): List<SourceStream> {
         if (target.title.isBlank() || target.isVideo) return emptyList()
         val key = umtifyCacheKey(target.title, target.artist)
@@ -164,7 +174,9 @@ object SourceResolver {
             if (!allowAtmos && stream.format.isDolbyAtmos) return@filter false
             val targetDur = target.durationSec
             val streamDur = stream.durationSec
-            targetDur == null || streamDur == null || kotlin.math.abs(targetDur - streamDur) <= lengthToleranceSec()
+            targetDur == null || streamDur == null ||
+                kotlin.math.abs(targetDur - streamDur) <=
+                (durationSlackSec ?: lengthToleranceSec())
         }
     }
 
@@ -789,6 +801,22 @@ object SourceResolver {
         .distinctBy { it.url }
 
     /**
+     * The picker cache's 24-bit candidates for [target] right
+     * now — Stage 3's immediate first check, and the evidence
+     * that re-arms a no-candidate settle when the picker lists
+     * a 24-bit row after the first hunt missed it.
+     */
+    fun cachedHiResCandidatesNow(
+        target: TrackMatcher.Target,
+    ): List<SourceStream> = cachedHiResCandidates(
+        getCachedUMtifyStreams(
+            target,
+            durationSlackSec = TrackMatcher.DURATION_LIMIT_SEC,
+        ),
+        target,
+    )
+
+    /**
      * Ranked 24-bit Hi-Res candidates for the silent Stage 3 check,
      * best first, for audition fall-through.
      *
@@ -824,7 +852,7 @@ object SourceResolver {
             )
             return emptyList()
         }
-        val cached = cachedHiResCandidates(getCachedUMtifyStreams(target), target)
+        val cached = cachedHiResCandidatesNow(target)
         if (cached.isNotEmpty()) {
             onStage?.invoke(
                 "Hi-Res check: reusing format-picker " +
@@ -1089,6 +1117,7 @@ object SourceResolver {
         servedBy: String?,
         allowLossy: Boolean,
         includeCooldownSources: Boolean = false,
+        hiResOnly: Boolean = false,
     ): List<ProviderJob> {
         val playback = purpose == LosslessPurpose.PLAYBACK
         val losslessAllowed = !playback || losslessAllowedNow()
@@ -1239,7 +1268,10 @@ object SourceResolver {
                         // LosslessPolicy.hookBudgets) bounds both.
                         val startedMs = System.currentTimeMillis()
                         val (downloadBudgetMs, audioBudgetMs) =
-                            LosslessPolicy.hookBudgets(timeoutMs, hasAudio, hasDownload)
+                            LosslessPolicy.hookBudgets(
+                                timeoutMs, hasAudio, hasDownload,
+                                hiResOnly = hiResOnly,
+                            )
                         deliverHooksInOrder(
                             downloadHook = {
                                 if (!hasDownload) {
@@ -1404,7 +1436,7 @@ object SourceResolver {
         }
         val jobs = losslessProviderJobs(
             target, timeoutMs, wantsAtmos, purpose, trackIdHint, servedBy, allowLossy,
-            includeCooldownSources,
+            includeCooldownSources, hiResOnly = hiResOnly,
         )
         if (jobs.isEmpty()) return emptyList()
         val prefersHiRes = LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value)

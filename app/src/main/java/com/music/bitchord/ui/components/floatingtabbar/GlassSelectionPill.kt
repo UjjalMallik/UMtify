@@ -517,8 +517,8 @@ internal fun FlatSelectionPill(
     val primary = MaterialTheme.colorScheme.primary
     val tertiary = MaterialTheme.colorScheme.tertiary
     val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-    // Dynamic grading: accent washes/shadow in the pill drop to a whisper
-    // over neutral glass; Dark keeps its exact previous alphas.
+    // Dynamic grading: accent washes/shadow in the pill sit at the
+    // graded sweet spot over tinted glass; Dark keeps its exact previous alphas.
     val dynamic = LocalDynamicTheme.current
 
     Box(
@@ -527,8 +527,8 @@ internal fun FlatSelectionPill(
                 elevation = 6.dp,
                 shape = pillShape,
                 clip = false,
-                ambientColor = primary.copy(alpha = if (dynamic) 0.22f else 0.45f),
-                spotColor = primary.copy(alpha = if (dynamic) 0.22f else 0.45f),
+                ambientColor = primary.copy(alpha = if (dynamic) 0.32f else 0.45f),
+                spotColor = primary.copy(alpha = if (dynamic) 0.32f else 0.45f),
             )
             .clip(pillShape)
             .background(
@@ -539,8 +539,8 @@ internal fun FlatSelectionPill(
                         tertiary.copy(alpha = 0.14f),
                     ) else listOf(
                         Color.White.copy(alpha = 0.18f),
-                        primary.copy(alpha = if (dynamic) 0.14f else 0.28f),
-                        tertiary.copy(alpha = if (dynamic) 0.07f else 0.16f),
+                        primary.copy(alpha = if (dynamic) 0.22f else 0.28f),
+                        tertiary.copy(alpha = if (dynamic) 0.12f else 0.16f),
                     ),
                     start = Offset.Zero,
                     end = Offset.Infinite,
@@ -551,7 +551,7 @@ internal fun FlatSelectionPill(
                 brush = Brush.verticalGradient(
                     colors = listOf(
                         Color.White.copy(alpha = 0.55f),
-                        primary.copy(alpha = if (dynamic) 0.16f else 0.40f),
+                        primary.copy(alpha = if (dynamic) 0.26f else 0.40f),
                     )
                 ),
                 shape = pillShape,
@@ -612,8 +612,8 @@ internal fun GlassSelectionPill(
                 elevation = 8.dp,
                 shape = pillShape,
                 clip = false,
-                ambientColor = primary.copy(alpha = if (dynamic) 0.26f else 0.55f),
-                spotColor = primary.copy(alpha = if (dynamic) 0.26f else 0.55f),
+                ambientColor = primary.copy(alpha = if (dynamic) 0.36f else 0.55f),
+                spotColor = primary.copy(alpha = if (dynamic) 0.36f else 0.55f),
             )
             .clip(pillShape)
             .background(
@@ -624,8 +624,8 @@ internal fun GlassSelectionPill(
                         tertiary.copy(alpha = 0.16f),
                     ) else listOf(
                         Color.White.copy(alpha = 0.22f),
-                        primary.copy(alpha = if (dynamic) 0.16f else 0.32f),
-                        tertiary.copy(alpha = if (dynamic) 0.08f else 0.18f),
+                        primary.copy(alpha = if (dynamic) 0.24f else 0.32f),
+                        tertiary.copy(alpha = if (dynamic) 0.13f else 0.18f),
                     ),
                     start = Offset.Zero,
                     end = Offset.Infinite,
@@ -636,7 +636,7 @@ internal fun GlassSelectionPill(
                 brush = Brush.verticalGradient(
                     colors = listOf(
                         Color.White.copy(alpha = 0.60f),
-                        primary.copy(alpha = if (dynamic) 0.18f else 0.45f),
+                        primary.copy(alpha = if (dynamic) 0.28f else 0.45f),
                     )
                 ),
                 shape = pillShape,

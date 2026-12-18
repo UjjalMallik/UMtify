@@ -79,8 +79,9 @@ internal const val GLASS_FALLBACK_ALPHA = 0.94f
 
 /**
  * Scheme-derived glass tint: elevated surface warmed toward the accent.
- * In Dynamic the warm-up is graded down to an 8% muted-accent blend so the
- * floating chrome stays neutral smoked glass instead of a solid
+ * In Dynamic the warm-up is graded to an 11% adaptive-accent blend so the
+ * floating chrome stays smoked frosted glass with a clean specular rim
+ * instead of a solid
  * green/purple pill; fixed Dark keeps its exact previous 20% blend.
  */
 internal fun glassTintColor(
@@ -94,7 +95,7 @@ internal fun glassTintColor(
     )
 
 /** Muted-accent fraction in the Dynamic floating-chrome glass tint. */
-internal const val GLASS_DYNAMIC_TINT_BLEND = 0.08f
+internal const val GLASS_DYNAMIC_TINT_BLEND = 0.11f
 
 /** Liquid Glass OFF fill: soft tinted translucent slate. */
 internal fun glassOffColor(scheme: androidx.compose.material3.ColorScheme): Color =
@@ -150,8 +151,8 @@ fun glassIndicatorColor(): Color {
     return if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
         primary.copy(alpha = 0.20f)
     } else if (LocalDynamicTheme.current) {
-        // Graded: a whisper of accent in Dynamic, not a luminous wash.
-        primary.copy(alpha = 0.16f)
+        // Graded: a clear jewel-accent wash in Dynamic, below Dark.
+        primary.copy(alpha = 0.22f)
     } else {
         primary.copy(alpha = 0.28f)
     }
@@ -252,10 +253,11 @@ fun Modifier.liquidGlass(shape: CornerBasedShape): Modifier {
         effects = {
             // Dynamic grading: the backdrop is already tinted, so the 1.5x
             // vibrancy boost that flatters Dark slate would re-saturate the
-            // graded palette straight back into a colour flood. Neutral 1x
-            // in Dynamic; Dark keeps its exact previous boost.
+            // graded palette straight back into a colour flood. A gentle
+            // 1.12x in Dynamic keeps the frosted chrome alive; Dark keeps
+            // its exact previous boost.
             colorControls(
-                saturation = if (dynamicTheme) 1f else 1f + 0.5f * VIBRANCY,
+                saturation = if (dynamicTheme) 1.12f else 1f + 0.5f * VIBRANCY,
             )
             blur(blurPx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

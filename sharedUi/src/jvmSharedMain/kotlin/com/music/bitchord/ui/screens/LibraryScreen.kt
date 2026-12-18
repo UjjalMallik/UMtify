@@ -448,15 +448,15 @@ private fun MostPlayedLibrarySection(
     val outlineVariant = MaterialTheme.colorScheme.outlineVariant
     val accent = MaterialTheme.colorScheme.primary
     // Dynamic grading matches liquidGlassCard: accent stop/border drop to
-    // a whisper over neutral smoked glass; Dark keeps its alphas.
+    // a 12% tint over smoked glass; Dark keeps its alphas.
     val dynamic = com.music.bitchord.ui.components.LocalDynamicTheme.current
     val cardBackground = Brush.linearGradient(
         listOf(
             surfaceHigh.copy(alpha = if (glassOn) 0.55f else 0.88f),
             accent.copy(
                 alpha = when {
-                    dynamic && glassOn -> 0.07f
-                    dynamic -> 0.04f
+                    dynamic && glassOn -> 0.12f
+                    dynamic -> 0.07f
                     glassOn -> 0.22f
                     else -> 0.10f
                 },
@@ -469,7 +469,7 @@ private fun MostPlayedLibrarySection(
     val cardBorder = Brush.linearGradient(
         listOf(
             Color.White.copy(alpha = 0.24f),
-            accent.copy(alpha = if (dynamic) 0.10f else 0.35f),
+            accent.copy(alpha = if (dynamic) 0.18f else 0.35f),
             outlineVariant.copy(alpha = 0.12f),
         ),
         start = Offset.Zero,

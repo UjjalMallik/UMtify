@@ -5518,8 +5518,12 @@ class PlaybackService : MediaLibraryService() {
         if (stage3Job?.isActive == true) return
         val item = player.currentMediaItem ?: return
         val mediaId = item.mediaId
-        if (QualityUpgrade.isStage3Running(mediaId) ||
-            QualityUpgrade.isStage3Settled(mediaId)
+        if (QualityUpgrade.isStage3Running(mediaId)) return
+        // Settled is final — except a no-candidate settle, which
+        // re-arms below if the picker cache has since listed a
+        // 24-bit candidate (see QualityUpgrade.stage3CacheRearmable).
+        if (QualityUpgrade.isStage3Settled(mediaId) &&
+            !QualityUpgrade.isStage3CacheRearmable(mediaId)
         ) {
             return
         }
@@ -5542,16 +5546,23 @@ class PlaybackService : MediaLibraryService() {
         if (QualityUpgrade.shelvedFor(mediaId) != null) return
         // What is actually playing, from the strongest evidence:
         // the parked upgrade stream, the resolver's chosen stream,
-        // then the declared/measured formats. Resolver evidence is
-        // required — a declared format alone could be a stale claim
-        // over a cache entry nothing resolved this process.
+        // then the declared format — corrected by the decoder's
+        // measurement when a 24-bit claim is audibly 16-bit (see
+        // LosslessPolicy.stage3PlayingFormat). A measured 16-bit
+        // format alone is evidence enough: a fast 16-bit start
+        // from cache must hunt 24-bit like any other, and the
+        // local/downloaded exclusions above already ran.
         val forced = QualityUpgrade.forcedOnly(mediaId)
         val serving = StreamChoice.of(mediaId)
-        if (forced == null && serving == null) return
-        val playing = forced?.format?.takeIf { it.isLossless == true }
+        val claimed = forced?.format?.takeIf { it.isLossless == true }
             ?: serving?.format?.takeIf { it.isLossless == true }
-            ?: NerdStats.measuredFormat(mediaId)
             ?: NerdStats.declaredFormat(mediaId)
+                ?.takeIf { it.isLossless == true }
+        val playing = LosslessPolicy.stage3PlayingFormat(
+            claimed,
+            NerdStats.measuredFormat(mediaId),
+        )
+        if (playing == null) return
         if (!SourceResolver.stage3AllowedNow(playing)) {
             // Never silent when 16-bit is playing and Hi-Res was asked
             // for: say exactly why the 24-bit check is not running.
@@ -5576,6 +5587,16 @@ class PlaybackService : MediaLibraryService() {
         val target = SourceResolver.targetIn(uri)
         if (target.title.isBlank() || target.isVideo) return
         val playingFormat = playing ?: return
+        // A no-candidate settle re-arms only on new evidence:
+        // the shared picker cache listing a 24-bit candidate
+        // now. The hunt then reuses that candidate immediately
+        // (hiResUpgradeCandidates checks the cache first) inside
+        // the same bounded window. No new evidence, no re-search
+        // loop on every sampler tick.
+        if (QualityUpgrade.isStage3Settled(mediaId)) {
+            if (SourceResolver.cachedHiResCandidatesNow(target).isEmpty()) return
+            if (!QualityUpgrade.rearmStage3ForPickerCache(mediaId)) return
+        }
         stage3For = mediaId
         TrackLog.d(
             "BitChord",
@@ -6214,6 +6235,7 @@ class PlaybackService : MediaLibraryService() {
             } else {
                 UPGRADE_AUDITION_MS
             },
+            hiResStage3 = hiResStage3,
         )
         val warmedThrough = audition.warmedThrough
         if (warmedThrough == null) {
@@ -6248,10 +6270,12 @@ class PlaybackService : MediaLibraryService() {
         if (hiResStage3) {
             val requiredKbps = LosslessPolicy.stage3RequiredKbps(stream.format)
             val bufferedAdvanceMs = (warmedThrough - at.position).coerceAtLeast(0L)
+            // Sampled proof: the initial dip (range-open, first
+            // chunk, 16-bit stream still competing) is excluded,
+            // so a healthy 1841 kbps candidate is judged on the
+            // rate it actually sustained.
             if (!LosslessPolicy.stage3ThroughputOk(
-                    bytesLoaded = audition.bytesLoaded,
-                    elapsedMs = audition.elapsedMs,
-                    bufferedAdvanceMs = bufferedAdvanceMs,
+                    samples = audition.samples,
                     requiredKbps = requiredKbps,
                 )
             ) {
@@ -6260,9 +6284,7 @@ class PlaybackService : MediaLibraryService() {
                     AudioCache.discardRendition(Uri.parse(upgradedUri))
                 }
                 val reason = LosslessPolicy.stage3ThroughputReason(
-                    bytesLoaded = audition.bytesLoaded,
-                    elapsedMs = audition.elapsedMs,
-                    bufferedAdvanceMs = bufferedAdvanceMs,
+                    samples = audition.samples,
                     requiredKbps = requiredKbps,
                 )
                 TrackLog.d("BitChord", "stage 3 refused for $mediaId: $reason", about = mediaId)
@@ -6426,6 +6448,17 @@ class PlaybackService : MediaLibraryService() {
             // NerdStats cleanup for why the pre-upgrade claim has to be
             // captured here rather than looked up again on revert.
             val previousFormat = NerdStats.declaredFormat(mediaId)
+            // The pre-swap source, captured with its format as one
+            // candidate. Deriving it at revert time from
+            // StreamChoice named the *upgrade* (Qobuz) over the
+            // restored AAC stream — the stale-source pill.
+            // Recorded source first: during a Stage 3 audition
+            // the parked 24-bit candidate already sits in
+            // `forced` behind the marked URI, so deriving the
+            // name from the item would name the upgrade again.
+            val previousSource = NerdStats.exactSourceFor(mediaId)
+                ?: NerdStats.sourceFor(mediaId)
+                ?: if (!hiResStage3) currentSourceName(mediaId, now.item) else null
             // No volume dip in Bit-Perfect mode: the swap hard-cuts at unity.
             val shouldRampSwap = crossfade?.isTransitioning() != true && player.isPlaying &&
                 !isBitPerfectEffective()
@@ -6519,7 +6552,10 @@ class PlaybackService : MediaLibraryService() {
                 QualityUpgrade.onSwapSuccess(mediaId, recordedStream)
             }
             TrackLog.d("BitChord", "upgraded to ${stream.format.summary} at ${swapTargetNow.position}ms ($upgradedSourceName)")
-            watchUpgrade(mediaId, swapTargetNow.uri, swapTargetNow.position, swapTargetNow.duration, previousFormat)
+            watchUpgrade(
+                mediaId, swapTargetNow.uri, swapTargetNow.position,
+                swapTargetNow.duration, previousFormat, previousSource,
+            )
             if (shouldRampSwap) {
                 try {
                     for (i in 1..UPGRADE_SWAP_RAMP_STEPS) {
@@ -6672,6 +6708,8 @@ class PlaybackService : MediaLibraryService() {
         val failureReason: String? = null,
         val bytesLoaded: Long = 0L,
         val elapsedMs: Long = 0L,
+        /** Progress samples for Stage 3's dip-excluded throughput proof. */
+        val samples: List<LosslessPolicy.ThroughputSample> = emptyList(),
     )
 
     private suspend fun auditionUpgrade(
@@ -6681,6 +6719,7 @@ class PlaybackService : MediaLibraryService() {
         stream: SourceStream,
         renditionAlreadyFilled: Boolean,
         timeoutMs: Long = UPGRADE_AUDITION_MS,
+        hiResStage3: Boolean = false,
     ): AuditionResult {
         QualityUpgrade.beginAudition(mediaId)
         val startedAt = SystemClock.elapsedRealtime()
@@ -6752,6 +6791,7 @@ class PlaybackService : MediaLibraryService() {
         }
         var failureReason: String? = null
         var readyAtMs = 0L
+        val samples = mutableListOf<LosslessPolicy.ThroughputSample>()
         val warmedThrough: Long?
         try {
             // The audition allowance runs from when the candidate was
@@ -6768,6 +6808,23 @@ class PlaybackService : MediaLibraryService() {
                     val verdict = withContext(Dispatchers.Main) {
                         auditionVerdict(
                             audition, at.duration, stream, meter.bytes.get(), at.position,
+                            hiResStage3 = hiResStage3,
+                            livePositionMs = player
+                                ?.takeIf { it.currentMediaItem?.mediaId == mediaId }
+                                ?.currentPosition ?: at.position,
+                        )
+                    }
+                    if (hiResStage3) {
+                        val bufferedTo = when (verdict) {
+                            is Audition.Ready -> verdict.bufferedTo
+                            is Audition.Waiting -> verdict.bufferedTo
+                            is Audition.Rejected -> -1L
+                        }
+                        samples += LosslessPolicy.ThroughputSample(
+                            elapsedMs = SystemClock.elapsedRealtime() - auditionStartedAt,
+                            bytesLoaded = meter.bytes.get(),
+                            bufferedAdvanceMs =
+                                (bufferedTo - at.position).coerceAtLeast(0L),
                         )
                     }
                     when (verdict) {
@@ -6834,6 +6891,7 @@ class PlaybackService : MediaLibraryService() {
                 null, failureReason,
                 bytesLoaded = meter.bytes.get(),
                 elapsedMs = auditionElapsedMs,
+                samples = samples,
             )
         }
         TrackLog.d(
@@ -6852,6 +6910,7 @@ class PlaybackService : MediaLibraryService() {
             warmedThrough,
             bytesLoaded = meter.bytes.get(),
             elapsedMs = auditionElapsedMs,
+            samples = samples,
         )
     }
 
@@ -6897,6 +6956,8 @@ class PlaybackService : MediaLibraryService() {
         stream: SourceStream,
         bytesLoaded: Long,
         swapPointMs: Long,
+        hiResStage3: Boolean = false,
+        livePositionMs: Long = swapPointMs,
     ): Audition {
         audition.playerError?.let {
             return Audition.Rejected("${it.errorCodeName} opening ${stream.format.summary}")
@@ -6957,7 +7018,25 @@ class PlaybackService : MediaLibraryService() {
         // cover the drift — the audition is capped at 6s, so
         // buffered through swap-point + prebuffer is still ahead
         // of wherever the listener has reached when it lands.
-        val wantedThrough = swapPointMs + UPGRADE_PREBUFFER_MS
+        // Stage 3's target is smaller than Stage 2's 12s: the
+        // 1 MB header warm plus 12s of a 1841 kbps file inside
+        // the 8s audition allowance timed out healthy Wi-Fi
+        // before the throughput proof ever ran. Eight seconds
+        // of media buffered and at least six seconds ahead of
+        // the live position is the same no-rebuffer guarantee
+        // (the sampled throughput proof still has to pass), and
+        // a slow audition still gets the full 12s target.
+        val wantedThrough = if (hiResStage3) {
+            minOf(
+                swapPointMs + UPGRADE_PREBUFFER_MS,
+                maxOf(
+                    swapPointMs + STAGE3_PREBUFFER_MS,
+                    livePositionMs + STAGE3_MIN_AHEAD_MS,
+                ),
+            )
+        } else {
+            swapPointMs + UPGRADE_PREBUFFER_MS
+        }
         // The only reason to settle for less: there is no more track to buffer.
         //
         // `isLoading` was tried here as a second escape — "the loader has
@@ -7037,6 +7116,7 @@ class PlaybackService : MediaLibraryService() {
         position: Long,
         previousDuration: Long,
         previousFormat: StreamFormat?,
+        previousSource: String? = null,
     ) {
         if (previousDuration <= 0) return
         scope.launch(TrackLog.about(mediaId)) {
@@ -7078,7 +7158,10 @@ class PlaybackService : MediaLibraryService() {
             // keep calling the fallback lossless after the upgrade it
             // borrowed that claim from got reverted.
             if (previousFormat != null) {
-                val prevSource = StreamChoice.of(mediaId)?.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
+                // The source captured with previousFormat before
+                // the swap — never StreamChoice here, which by
+                // now names the abandoned upgrade.
+                val prevSource = previousSource
                     ?: if (StreamChoice.isSubstitute(mediaId)) "Module" else "YouTube"
                 NerdStats.onSourceStream(mediaId, previousFormat, prevSource)
             } else {
@@ -7506,10 +7589,24 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun currentSourceName(mediaId: String?, mediaItem: MediaItem?): String? {
-        val id = mediaId ?: return null
+    private fun currentSourceName(mediaId: String?, mediaItem: MediaItem?): String? =
+        currentSourceCandidate(mediaId, mediaItem).first
+
+    /**
+     * The active stream's source name with the format of the
+     * candidate it came from, as one pair. The pill must never
+     * pair a measured codec/bitrate with another candidate's
+     * source (AAC over "Qobuz"), so publishNerdStats checks the
+     * pair against the decoder before showing the name. A null
+     * format means the name carries no format claim to check.
+     */
+    private fun currentSourceCandidate(
+        mediaId: String?,
+        mediaItem: MediaItem?,
+    ): Pair<String?, StreamFormat?> {
+        val id = mediaId ?: return null to null
         if (isLocalPlayback(id, mediaItem)) {
-            return "Local Storage"
+            return "Local Storage" to null
         }
 
         // 1. Forced upgrade stream on active playback URI
@@ -7518,20 +7615,23 @@ class PlaybackService : MediaLibraryService() {
             QualityUpgrade.forcedStream(uri)?.let { upgraded ->
                 val name = upgraded.sourceName
                     ?: upgraded.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
-                if (!name.isNullOrBlank()) return name
+                if (!name.isNullOrBlank()) return name to upgraded.format
             }
         }
 
-        // 2. Exact recorded source for this media item
+        // 2. Exact recorded source for this media item, with the
+        // format recorded alongside it.
         val exactRecorded = NerdStats.exactSourceFor(id)
-        if (!exactRecorded.isNullOrBlank()) return exactRecorded
+        if (!exactRecorded.isNullOrBlank()) {
+            return exactRecorded to NerdStats.declaredFormat(id)
+        }
 
         // 3. Source-backed track key (e.g. src:<configId>::<trackId>)
         val sourceTrack = SourceRegistry.parseTrackKey(id)
         if (sourceTrack != null) {
             val config = SourceRegistry.config(sourceTrack.first)
-            if (config != null) return config.displayName
-            return "Unknown"
+            if (config != null) return config.displayName to null
+            return "Unknown" to null
         }
 
         // 4. Stream substitution (e.g. YouTube substituted by addon)
@@ -7539,39 +7639,41 @@ class PlaybackService : MediaLibraryService() {
             val name = serving.sourceName
                 ?: serving.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
                 ?: if (StreamChoice.isSubstitute(id)) "Module" else null
-            if (!name.isNullOrBlank()) return name
+            if (!name.isNullOrBlank()) return name to serving.format
         }
 
         // Direct stream URL detection for built-in native providers
         val uriStr = uri?.toString() ?: id
         if (uriStr.contains("archive.org")) {
-            return "Archive.org"
+            return "Archive.org" to null
         }
         if (uriStr.contains("jamendo.com")) {
-            return "Jamendo"
+            return "Jamendo" to null
         }
         if (uriStr.contains("soundcloud.com") || uriStr.contains("sndcdn.com")) {
-            return "SoundCloud"
+            return "SoundCloud" to null
         }
 
         // 5. Virtual bitchord://source?s=... playback URI
         if (uri?.authority == "source") {
             val configId = uri.getQueryParameter("s")
             val name = configId?.let { SourceRegistry.config(it)?.displayName }
-            if (!name.isNullOrBlank()) return name
-            return "Unknown"
+            if (!name.isNullOrBlank()) return name to null
+            return "Unknown" to null
         }
 
         // 6. Non-prefixed mediaId fallback to recorded source if any
         val recorded = NerdStats.sourceFor(id)
-        if (!recorded.isNullOrBlank()) return recorded
+        if (!recorded.isNullOrBlank()) {
+            return recorded to NerdStats.declaredFormat(id)
+        }
 
         // 7. YouTube video ID
         if (id.length == 11 || uri?.getQueryParameter("v") != null) {
-            return "YouTube"
+            return "YouTube" to null
         }
 
-        return "Unknown"
+        return "Unknown" to null
     }
 
     private fun resolveLocalUri(mediaId: String, mediaItem: MediaItem?): Uri? {
@@ -7679,8 +7781,22 @@ class PlaybackService : MediaLibraryService() {
         val pcmDataRate = measured?.pcmBitrateKbps
 
         val declared = NerdStats.declaredFormat(mediaId)
+        // Codec, bitrate and source on the pill must describe
+        // the same active candidate the decoder is measuring.
+        // A claim from another candidate (FLAC declared over
+        // measured AAC, AAC claimed over measured Opus) is
+        // stale: its bitrate and source must not ride along.
+        val measuredCodec = NerdStats.codecLabel(format?.sampleMimeType)
+        val measuredLossless = format?.sampleMimeType?.let {
+            !isDolbyAtmos && (dsd != null || NerdStats.isLosslessMime(it))
+        }
         val validClaimed = if (!isLossless && format?.sampleMimeType != null && declared?.isLossless == true) {
             NerdStats.clearDeclared(mediaId)
+            null
+        } else if (!LosslessPolicy.formatMatchesMeasured(
+                declared, measuredCodec, measuredLossless,
+            )
+        ) {
             null
         } else {
             declared
@@ -7705,7 +7821,15 @@ class PlaybackService : MediaLibraryService() {
                 Pair(null, TelemetryProvenance.UNKNOWN)
         }
 
-        val rawSourceName = providerLabel(currentSourceName(mediaId, player.currentMediaItem))
+        val (candidateSourceName, candidateFormat) =
+            currentSourceCandidate(mediaId, player.currentMediaItem)
+        val rawSourceName = providerLabel(
+            candidateSourceName.takeIf {
+                LosslessPolicy.formatMatchesMeasured(
+                    candidateFormat, measuredCodec, measuredLossless,
+                )
+            },
+        )
         val safeSourceName = if (!isLossless && (rawSourceName == "Hi-Res FLAC" || rawSourceName == "FLAC Lossless")) {
             "YouTube"
         } else {
@@ -12045,6 +12169,12 @@ class PlaybackService : MediaLibraryService() {
          * more than either.
          */
         const val UPGRADE_PREBUFFER_MS = 12_000L
+
+        /** Stage 3 audition media target — see auditionVerdict. */
+        const val STAGE3_PREBUFFER_MS = 8_000L
+
+        /** Stage 3 swap must land at least this far ahead of live. */
+        const val STAGE3_MIN_AHEAD_MS = 6_000L
 
         /**
          * How much of the upgraded file's opening is fetched before the

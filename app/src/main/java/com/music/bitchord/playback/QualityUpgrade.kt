@@ -172,6 +172,23 @@ object QualityUpgrade {
     private val stage3Settled =
         java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
+    /**
+     * Settled only because the search found no 24-bit candidate
+     * (or never answered) — not because a candidate was tried
+     * and refused. Such a verdict is about that moment's
+     * provider contention: the extension JS thread Stage 2 just
+     * used can still be holding the slow Hi-Res hook when Stage 3
+     * asks, the search times out, and the check settled for the
+     * whole playback even though the format picker lists the
+     * 24-bit row minutes later. If the shared picker cache later
+     * proves a 24-bit candidate exists, the hunt re-arms once
+     * ([rearmStage3ForPickerCache]) and reuses that candidate
+     * immediately. An audition/throughput refusal is a verdict
+     * about the candidate itself and never re-arms this way.
+     */
+    private val stage3CacheRearmable =
+        java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
     /** Whether a Stage 3 check is running for [mediaId]. */
     fun isStage3Running(mediaId: String?): Boolean =
         mediaId != null && mediaId in stage3Running
@@ -219,9 +236,18 @@ object QualityUpgrade {
      * The badge was never lit, so there is nothing to put out —
      * that is the point of the separate state.
      */
-    fun settleStage3(mediaId: String, reason: String) {
+    fun settleStage3(
+        mediaId: String,
+        reason: String,
+        cacheRearmable: Boolean = false,
+    ) {
         stage3Running -= mediaId
         stage3Settled += mediaId
+        if (cacheRearmable) {
+            stage3CacheRearmable += mediaId
+        } else {
+            stage3CacheRearmable -= mediaId
+        }
         stage3StartedAtMs.remove(mediaId)
         restoreStage3Forced(mediaId)
         NerdStats.setLosslessUpgradeStatus(
@@ -235,6 +261,7 @@ object QualityUpgrade {
     fun markStage3Settled(mediaId: String) {
         stage3Running -= mediaId
         stage3Settled += mediaId
+        stage3CacheRearmable -= mediaId
         stage3StartedAtMs.remove(mediaId)
         restoreStage3Forced(mediaId)
     }
@@ -243,6 +270,7 @@ object QualityUpgrade {
     fun onStage3SwapSuccess(mediaId: String, stream: SourceStream) {
         stage3Running -= mediaId
         stage3Settled += mediaId
+        stage3CacheRearmable -= mediaId
         stage3StartedAtMs.remove(mediaId)
         // The candidate is the playing stream now; the displaced
         // 16-bit forced entry must never be restored over it.
@@ -296,8 +324,38 @@ object QualityUpgrade {
     fun resetStage3(mediaId: String) {
         stage3Running -= mediaId
         stage3Settled -= mediaId
+        stage3CacheRearmable -= mediaId
         stage3StartedAtMs.remove(mediaId)
         restoreStage3Forced(mediaId)
+    }
+
+    /**
+     * Whether a settled Stage 3 may re-arm on new picker-cache
+     * evidence — see [stage3CacheRearmable].
+     */
+    fun isStage3CacheRearmable(mediaId: String?): Boolean =
+        mediaId != null && mediaId in stage3Settled &&
+            mediaId in stage3CacheRearmable
+
+    /**
+     * Reopens a no-candidate settle because the shared picker
+     * cache now holds a 24-bit candidate it did not hold (or
+     * could not reach) during the first hunt. Once only: the
+     * re-armed hunt checks that cache first, so a second empty
+     * answer means the candidate is gone, and an audition
+     * refusal settles non-rearmable.
+     */
+    fun rearmStage3ForPickerCache(mediaId: String): Boolean {
+        if (!isStage3CacheRearmable(mediaId)) return false
+        stage3Settled -= mediaId
+        stage3CacheRearmable -= mediaId
+        stage3StartedAtMs.remove(mediaId)
+        TrackLog.d(
+            TAG,
+            "stage 3 re-armed for $mediaId: picker cache now lists 24-bit",
+            about = mediaId,
+        )
+        return true
     }
 
     /**
@@ -346,6 +404,7 @@ object QualityUpgrade {
                         diagnostic
                             ?: "24-bit search did not answer inside the " +
                             "${LosslessPolicy.STAGE3_TOTAL_BUDGET_MS / 1000}s Hi-Res window",
+                        cacheRearmable = true,
                     )
                     emptyList()
                 }
@@ -353,6 +412,7 @@ object QualityUpgrade {
                     settleStage3(
                         mediaId,
                         diagnostic ?: "no 24-bit Hi-Res candidate from any enabled source",
+                        cacheRearmable = true,
                     )
                     emptyList()
                 }
@@ -1523,6 +1583,7 @@ object QualityUpgrade {
         stage3StartedAtMs.clear()
         stage3Running.clear()
         stage3Settled.clear()
+        stage3CacheRearmable.clear()
         stage3DisplacedForced.clear()
         stage3DisplacedNone.clear()
         NerdStats.clearLosslessUpgradeStatus()

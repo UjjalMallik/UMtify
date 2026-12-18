@@ -1764,7 +1764,7 @@ private fun SlimTimeOfDayPill(
                     .border(
                         0.6.dp,
                         primary.copy(
-                            alpha = if (LocalDynamicTheme.current) 0.22f else 0.45f,
+                            alpha = if (LocalDynamicTheme.current) 0.32f else 0.45f,
                         ),
                         RoundedCornerShape(50),
                     )
@@ -2179,7 +2179,7 @@ private fun SpotlightDiscoverShelf(
                             .border(
                         0.6.dp,
                         primary.copy(
-                            alpha = if (LocalDynamicTheme.current) 0.22f else 0.45f,
+                            alpha = if (LocalDynamicTheme.current) 0.32f else 0.45f,
                         ),
                         RoundedCornerShape(50),
                     )
@@ -2807,7 +2807,7 @@ internal fun ShelfCard(
     val cardShape = RoundedCornerShape(18.dp)
     val coverBorder = if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.14f)
     // Dynamic grading: the selected/mix hero rim drops from a loud
-    // mint/lavender outline to a restrained accent hairline; Dark keeps
+    // mint/lavender outline to a crisp tonal accent hairline; Dark keeps
     // its exact previous alphas.
     val dynamic = LocalDynamicTheme.current
     val mixBorderModifier = if (cardStyle == ShelfCardStyle.MIX_RECAP) {
@@ -2815,9 +2815,9 @@ internal fun ShelfCard(
             width = 1.dp,
             brush = Brush.linearGradient(
                 listOf(
-                    primary.copy(alpha = if (dynamic) 0.28f else 0.58f),
+                    primary.copy(alpha = if (dynamic) 0.40f else 0.58f),
                     Color.White.copy(alpha = if (isLight) 0.45f else 0.32f),
-                    secondary.copy(alpha = if (dynamic) 0.18f else 0.42f),
+                    secondary.copy(alpha = if (dynamic) 0.26f else 0.42f),
                 ),
             ),
             shape = cardShape,

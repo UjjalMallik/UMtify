@@ -900,6 +900,9 @@ fun NowPlayingScreen(
         onSeek(adjustedLyricsSeekTarget(lineTimeMs, lyricsOffsetMs))
     }
     val hideVolumeBar by PlayerSettings.hideVolumeBar.collectAsStateWithLifecycle()
+    // Collected here rather than beside the badge: the layout tier below
+    // reserves the pill's slot when it budgets the cover against the deck.
+    val showNerdStats by PlayerSettings.showNerdStats.collectAsStateWithLifecycle()
     val hideSongStatus by PlayerSettings.hideSongStatus.collectAsStateWithLifecycle()
     // The bottom action row: a master switch plus one per key. Everything
     // hidden means the row is not composed at all, so the caption below it
@@ -1641,6 +1644,29 @@ fun NowPlayingScreen(
         }
     }
 
+    // Whether the player takes its landscape shape — worked out here, ahead
+    // of the branch that draws it, because the portrait layout tier and the
+    // shared action row both need to know which shape they are sizing for.
+    val landscape = landscapePlayerAvailable(windowWidth, windowHeight)
+    // Width-first square cover, controls compact first: the tier is chosen
+    // from the usable height (window minus the insets the portrait column
+    // pads for) so a short phone, 100% display scaling, the volume slider,
+    // the stats pill, or a larger font scale tightens the deck's rhythm
+    // instead of shaving the sleeve. See [calculateNowPlayingLayout].
+    val nowPlayingLayout = calculateNowPlayingLayout(
+        availableWidthDp = windowWidth.value,
+        availableHeightDp = (
+            windowHeight -
+                stableStatusBarInsets().asPaddingValues().calculateTopPadding() -
+                stableNavigationBarInsets().asPaddingValues().calculateBottomPadding()
+            ).value,
+        volumeSliderVisible = !hideVolumeBar,
+        fontScale = density.fontScale,
+        statsVisible = showNerdStats,
+        actionRowVisible = showPlayerBottomToolbar && actionVisibility.showsAnything,
+    )
+    // Legacy proportional scale, retained only where the tier does not
+    // apply: the landscape player's and custom interfaces' action row.
     val horizontalPad = 16.dp
     val targetCoverWidth = (minOf(windowWidth, PLAYER_MAX_WIDTH) - horizontalPad * 2).coerceAtLeast(240.dp)
     val remainingForControls = windowHeight - targetCoverWidth
@@ -1653,6 +1679,9 @@ fun NowPlayingScreen(
     // an empty row would only cost the player a band of dead space.
     val playerActions: @Composable () -> Unit = {
         val style = playerInterfaceStyle
+        // The tier budgets this row for the portrait default player only;
+        // landscape and custom interfaces keep their legacy sizing.
+        val tiered = !landscape && style == PlayerInterfaceStyle.UMTIFY_DEFAULT
         if (showPlayerBottomToolbar && actionVisibility.showsAnything) {
             PlayerActionBar(
                 interfaceStyle = style,
@@ -1670,11 +1699,17 @@ fun NowPlayingScreen(
                 menuIcon = if (showRevertCue) Icons.AutoMirrored.Rounded.Undo else Icons.Rounded.MoreHoriz,
                 sleepTimerActive = sleepTimerActive,
                 visibility = actionVisibility,
-                barHeight = (44.dp * uiScale).coerceAtLeast(36.dp),
+                barHeight = if (tiered) nowPlayingLayout.actionRowHeightDp.dp
+                else (44.dp * uiScale).coerceAtLeast(36.dp),
             )
             // Keep the current output capsule visible in every state, with the
             // way into Listen Together beside it when there is no party to open.
-            Spacer(Modifier.height((8.dp * uiScale).coerceAtLeast(4.dp)))
+            Spacer(
+                Modifier.height(
+                    if (tiered) nowPlayingLayout.actionToOutputGapDp.dp
+                    else (8.dp * uiScale).coerceAtLeast(4.dp),
+                ),
+            )
         }
         // Keep the output control's full 48 dp touch target clear of navigation
         // gestures and above neighboring player content on short phone layouts.
@@ -1686,7 +1721,9 @@ fun NowPlayingScreen(
                     if (style == PlayerInterfaceStyle.UMTIFY_DEFAULT) Modifier.navigationBarsPadding()
                     else Modifier,
                 )
-                .padding(bottom = 12.dp)
+                .padding(
+                    bottom = if (tiered) nowPlayingLayout.outputBottomPaddingDp.dp else 12.dp,
+                )
                 .zIndex(12f),
             contentAlignment = Alignment.Center,
         ) {
@@ -1770,7 +1807,6 @@ fun NowPlayingScreen(
     // gesture exist to let one tall column be the player, the lyrics and the
     // queue in turn, and in landscape none of them has anything to do — the
     // sleeve never has to get out of anything's way.
-    val landscape = landscapePlayerAvailable(windowWidth, windowHeight)
     // Short portrait windows get the tight rhythm — see [DENSE_PLAYER_HEIGHT].
     val densePortrait = !landscape && windowHeight < DENSE_PLAYER_HEIGHT
     // Tablet-sized players use the full-cover blur in all three states. On a
@@ -3047,9 +3083,11 @@ fun NowPlayingScreen(
                     // Reserving it whether or not the decoder has spoken yet
                     // keeps the cover from growing and shrinking as the figures
                     // arrive at the start of each track.
-                    val showNerdStats by PlayerSettings.showNerdStats.collectAsStateWithLifecycle()
-                    val statsTitleGap = 6.dp
-                    val statsSlot = if (showNerdStats) NERD_STATS_BADGE_HEIGHT + statsTitleGap else 0.dp
+                    // The tier already reserved the pill's slot (badge plus
+                    // its gap, font-scaled) when it budgeted the cover, so
+                    // the box spends exactly what the tier accounted for.
+                    val statsTitleGap = nowPlayingLayout.statsTitleGapDp.dp
+                    val statsSlot = nowPlayingLayout.statsSlotDp.dp
                     // Height the artwork block below turns out not to need, spent by the
                     // controls at the foot of the screen. Filled in from inside the box,
                     // where the sleeve's real size is known; see [lastControlSpread].
@@ -3060,15 +3098,12 @@ fun NowPlayingScreen(
                             .weight(1f)
                             .widthIn(max = PLAYER_MAX_WIDTH)
                             .fillMaxWidth()
+                            // Tier padding: on a short window the air above
+                            // and below this box is given up before the
+                            // artwork is — see [calculateNowPlayingLayout].
                             .padding(
-                                top = if (densePortrait) 6.dp else (6.dp * uiScale).coerceAtLeast(4.dp),
-                                // One sixth of the tighten lands here: padding only,
-                                // so a short window gives up air under the credits
-                                // rather than artwork.
-                                bottom = when {
-                                    densePortrait -> (2.dp - controlTighten / 6).coerceAtLeast(0.dp)
-                                    else -> (4.dp - controlTighten / 6).coerceAtLeast(0.dp)
-                                },
+                                top = nowPlayingLayout.artBoxTopPaddingDp.dp,
+                                bottom = nowPlayingLayout.artBoxBottomPaddingDp.dp,
                             ),
                     ) {
                         if (spotifyCanvasPresentation && playerDeckSettledOpen &&
@@ -3093,31 +3128,40 @@ fun NowPlayingScreen(
                         // rebuilt from scratch) was pocketed for good. The gaps
                         // ratcheted open a little at a time and the sleeve paid for it.
                         val roomy = maxHeight + controlSpread - controlTighten
-                        // The sleeve is square, and it is sized off the window rather
-                        // than off whatever the controls below happen to have left:
-                        // switching the volume row or the action bar on must not make
-                        // the card a size smaller, which is exactly what a height-bound
-                        // card did — every row the controls added came straight off the
-                        // artwork's side. Width first, with one ceiling: on an
-                        // ultra-short window a full-width square would leave no room
-                        // for the controls at all, so it is held to [ART_HEIGHT_SHARE]
-                        // of the window's height, which depends on the window and not
-                        // on which rows are showing.
-                        val fullSquareSize = maxWidth.coerceAtLeast(240.dp)
-                        val minCoverToControlsGap = (10.dp * uiScale).coerceAtLeast(6.dp)
-                        val availableCoverHeight = (maxHeight - minCoverToControlsGap - HEADER_HEIGHT - statsSlot)
-                            .coerceAtLeast(THUMB_SIZE)
-                        val finalSquareSize = minOf(fullSquareSize, availableCoverHeight).coerceAtLeast(THUMB_SIZE)
+                        // The sleeve is a strict square sized width-first:
+                        // the full content width (16dp margins, capped for
+                        // tablets), as decided by the layout tier. The deck
+                        // below has already compacted to make room for it,
+                        // so switching the volume row, the stats pill, or
+                        // the action bar on tightens the controls' rhythm
+                        // rather than shaving the card — the old height-bound
+                        // sizing took every extra row straight off the
+                        // artwork's side. Only the tier's last resort
+                        // (split-screen, an ultra-short window) asks for a
+                        // smaller square.
+                        //
+                        // The measured box remains a safety cap, not the
+                        // sizing rule: if the real deck ever measures taller
+                        // than the tier modelled, the cover gives up the
+                        // difference instead of overlapping the credits.
+                        val coverToPillOrTitleGap = nowPlayingLayout.coverToTitleGapDp.dp
+                        val availableCoverHeight = (
+                            maxHeight - coverToPillOrTitleGap - HEADER_HEIGHT - statsSlot
+                            ).coerceAtLeast(THUMB_SIZE)
+                        val finalSquareSize = minOf(
+                            nowPlayingLayout.coverSizeDp.dp,
+                            maxWidth,
+                            availableCoverHeight,
+                        ).coerceAtLeast(THUMB_SIZE)
                         val coverWidth = finalSquareSize
                         val coverHeight = finalSquareSize
-                        val coverToPillOrTitleGap = 10.dp
                         val fullArt = coverHeight
                         // What's left over once the sleeve, the gap and the credits have
                         // had theirs. A few dp on a phone; the better part of a
                         // centimetre on anything taller, and since the group is centred,
                         // half of it used to land between the credits and the lyric strip
                         // as one wide hole in the middle of the controls.
-                        val slack = (roomy - coverWidth - minCoverToControlsGap - HEADER_HEIGHT - statsSlot)
+                        val slack = (roomy - coverWidth - coverToPillOrTitleGap - HEADER_HEIGHT - statsSlot)
                             .coerceAtLeast(0.dp)
                         // Handed to the two gaps around the transport row instead, which
                         // is where a tall screen should be doing its breathing.
@@ -4285,7 +4329,7 @@ fun NowPlayingScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height((28.dp * uiScale).coerceAtLeast(22.dp)),
+                            .height(nowPlayingLayout.lyricStripHeightDp.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (!lyricsOpen && syncedLyricsEnabled) {
@@ -4367,7 +4411,7 @@ fun NowPlayingScreen(
                         )
 
                         Spacer(
-                            Modifier.height((10.dp * uiScale).coerceAtLeast(8.dp)),
+                            Modifier.height(nowPlayingLayout.seekbarToQualityGapDp.dp),
                         )
                         Box(
                             modifier = Modifier.fillMaxWidth(),
@@ -4382,9 +4426,7 @@ fun NowPlayingScreen(
                         // Keep the badge visually separate from both the seekbar and the
                         // transport controls, including on short phone layouts.
                         Spacer(
-                            Modifier.height(
-                                (14.dp * uiScale).coerceAtLeast(10.dp),
-                            ),
+                            Modifier.height(nowPlayingLayout.qualityToTransportGapDp.dp),
                         )
 
                         // Progress as the `shown` lambda, never a value:
@@ -4400,50 +4442,40 @@ fun NowPlayingScreen(
                             onPlayPause = onPlayPause,
                             onNext = onNext,
                             compact = densePortrait,
-                            buttonHeight = if (densePortrait) 44.dp else (54.dp * uiScale).coerceAtLeast(44.dp),
+                            buttonHeight = nowPlayingLayout.transportHeightDp.dp,
                             progress = shown,
                         )
 
                         Spacer(
-                            Modifier.height(
-                                (4.dp * uiScale).coerceAtLeast(2.dp),
-                            ),
+                            Modifier.height(nowPlayingLayout.transportToWaveformGapDp.dp),
                         )
 
                         TransportWaveVisualizer(
                             isPlaying = isPlaying,
-                            height = (24.dp * uiScale).coerceAtLeast(14.dp),
+                            height = nowPlayingLayout.waveformHeightDp.dp,
                         )
 
                     if (!hideVolumeBar) {
                         Spacer(
-                            Modifier.height(
-                                (4.dp * uiScale).coerceAtLeast(2.dp),
-                            ),
+                            Modifier.height(nowPlayingLayout.volumeTopGapDp.dp),
                         )
 
                         PlayerVolumeBar(
-                            height = (26.dp * uiScale).coerceAtLeast(20.dp),
+                            height = nowPlayingLayout.volumeHeightDp.dp,
                         )
 
                         Spacer(
-                            Modifier.height(
-                                (4.dp * uiScale).coerceAtLeast(2.dp),
-                            ),
+                            Modifier.height(nowPlayingLayout.volumeBottomGapDp.dp),
                         )
                     } else {
                         Spacer(
-                            Modifier.height(
-                                (6.dp * uiScale).coerceAtLeast(4.dp),
-                            ),
+                            Modifier.height(nowPlayingLayout.noVolumeGapDp.dp),
                         )
                     }
 
                     playerActions()
                     Spacer(
-                        Modifier.height(
-                            (8.dp * uiScale).coerceAtLeast(4.dp),
-                        ),
+                        Modifier.height(nowPlayingLayout.deckBottomSpacerDp.dp),
                     )
                     }
                     }

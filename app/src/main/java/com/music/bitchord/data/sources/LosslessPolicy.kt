@@ -186,18 +186,74 @@ object LosslessPolicy {
     /**
      * Headroom over realtime a Stage 3 audition must sustain.
      *
-     * 1.25x, not the original 1.5x: the long-run stall condition is
-     * >=1.0x, the swap lands with ~12s already buffered ahead, buffer
-     * rebuilds at 0.25s/s at this rate, and the audition rate
-     * understates the post-swap rate because the playing 16-bit
-     * stream stops competing for the link. At 1.5x a 1690 kbps
-     * Hi-Res file needed 2535 kbps sustained over a short,
-     * startup-dominated window, so healthy Wi-Fi (e.g. 2400 kbps
-     * delivered, buffer growing 2.4x realtime on a quiet section)
-     * was falsely rejected and playback settled on 16-bit. Exactly
-     * realtime and trickle links still fail.
+     * 1.20x, not the original 1.5x (nor the interim 1.25x): the
+     * long-run stall condition is >=1.0x, the swap lands with
+     * several seconds already buffered ahead, buffer rebuilds at
+     * 0.20s/s at this rate, and the audition rate understates the
+     * post-swap rate because the playing 16-bit stream stops
+     * competing for the link. At 1.5x a 1690 kbps Hi-Res file
+     * needed 2535 kbps sustained over a short, startup-dominated
+     * window, so healthy Wi-Fi was falsely rejected and playback
+     * settled on 16-bit. Exactly realtime and trickle links still
+     * fail; a healthy 1841 kbps stream delivered at ~2.3 Mbps
+     * after its initial dip passes.
      */
-    const val STAGE3_THROUGHPUT_HEADROOM = 1.25
+    const val STAGE3_THROUGHPUT_HEADROOM = 1.20
+
+    /**
+     * Which format Stage 3 should believe is playing: the claim,
+     * unless the decoder measured 16-bit under a 24-bit claim —
+     * that track is audibly 16-bit whatever the catalogue said,
+     * and believing the claim silently disabled the hunt for it.
+     * A 16-bit claim is believed even over a stale 24-bit
+     * measurement (measurements are keyed by track and can
+     * predate this play).
+     */
+    fun stage3PlayingFormat(
+        claimed: StreamFormat?,
+        measured: StreamFormat?,
+    ): StreamFormat? =
+        if (is24BitHiRes(claimed) && is16BitLossless(measured)) measured
+        else claimed ?: measured
+
+    /**
+     * Whether a candidate's format can be the stream the decoder
+     * is measuring — the stats pill's consistency rule. Codec,
+     * bitrate and source must all describe the same active
+     * candidate: a FLAC candidate's source name ("Qobuz") over a
+     * measured AAC stream is a stale pairing, however the maps
+     * behind it got that way. Unknown on either side is not a
+     * mismatch.
+     */
+    fun formatMatchesMeasured(
+        candidate: StreamFormat?,
+        measuredCodec: String?,
+        measuredLossless: Boolean?,
+    ): Boolean {
+        if (candidate == null) return true
+        val candidateLossless = candidate.isLossless
+        if (candidateLossless != null && measuredLossless != null &&
+            candidateLossless != measuredLossless
+        ) {
+            return false
+        }
+        val claimedCodec = candidate.normalizedCodec ?: return true
+        val measured = measuredCodec?.trim()?.lowercase(Locale.ROOT)
+            ?.substringAfterLast('/')?.removePrefix("x-")
+            ?.ifBlank { null } ?: return true
+        fun family(codec: String): String = when {
+            codec.contains("mp4a") || codec == "m4a" || codec.contains("aac") -> "aac"
+            codec.contains("flac") -> "flac"
+            codec.contains("alac") -> "alac"
+            codec.contains("opus") -> "opus"
+            codec.contains("mpeg") || codec == "mp3" -> "mp3"
+            codec.contains("vorbis") -> "vorbis"
+            codec.contains("eac3") || codec.contains("ec3") -> "eac3"
+            codec.startsWith("dsd") || codec == "dsf" || codec == "dff" -> "dsd"
+            else -> codec
+        }
+        return family(claimedCodec) == family(measured)
+    }
 
     /**
      * Whether an audition proved the connection can carry this
@@ -263,6 +319,98 @@ object LosslessPolicy {
         return "24-bit throughput too slow: delivered ~$deliveredKbps kbps, " +
             "buffer grew ${ratio}x realtime ($required, " +
             "${STAGE3_THROUGHPUT_HEADROOM}x headroom required)"
+    }
+
+    /** One audition progress sample: wall time, bytes delivered, media buffered. */
+    data class ThroughputSample(
+        val elapsedMs: Long,
+        val bytesLoaded: Long,
+        val bufferedAdvanceMs: Long,
+    )
+
+    /**
+     * The sampled half of the throughput proof. Averaging from
+     * audition start charges the connection for its initial dip —
+     * DNS/TLS/range-open and the first chunk arriving while the
+     * 16-bit stream still competes — so a healthy 1841 kbps
+     * candidate whose first second trickled was refused on a
+     * whole-window average its steady rate never deserved. The
+     * verdict is measured over the realistic window after that
+     * dip: from one second after first progress (keeping at
+     * least a two-second window) to the Ready sample. A link
+     * that is genuinely slow is slow in that window too, and
+     * still fails; a fast audition with too few samples falls
+     * back to the whole-window proof.
+     */
+    fun stage3ThroughputWindow(
+        samples: List<ThroughputSample>,
+    ): Triple<Long, Long, Long>? {
+        val ordered = samples.sortedBy { it.elapsedMs }
+        val end = ordered.lastOrNull() ?: return null
+        val firstProgress = ordered.firstOrNull {
+            it.bytesLoaded > 0L || it.bufferedAdvanceMs > 0L
+        } ?: return null
+        val spanMs = end.elapsedMs - firstProgress.elapsedMs
+        if (spanMs < 3_000L) return null
+        val windowStartMs = minOf(
+            firstProgress.elapsedMs + 1_000L,
+            end.elapsedMs - 2_000L,
+        )
+        val start = ordered.lastOrNull { it.elapsedMs <= windowStartMs }
+            ?: firstProgress
+        val elapsedMs = end.elapsedMs - start.elapsedMs
+        if (elapsedMs < 1_500L) return null
+        return Triple(
+            (end.bytesLoaded - start.bytesLoaded).coerceAtLeast(0L),
+            elapsedMs,
+            (end.bufferedAdvanceMs - start.bufferedAdvanceMs).coerceAtLeast(0L),
+        )
+    }
+
+    /** [stage3ThroughputOk] over audition [samples], dip excluded. */
+    fun stage3ThroughputOk(
+        samples: List<ThroughputSample>,
+        requiredKbps: Int?,
+    ): Boolean {
+        val window = stage3ThroughputWindow(samples)
+        if (window != null) {
+            return stage3ThroughputOk(
+                bytesLoaded = window.first,
+                elapsedMs = window.second,
+                bufferedAdvanceMs = window.third,
+                requiredKbps = requiredKbps,
+            )
+        }
+        val end = samples.maxByOrNull { it.elapsedMs } ?: return false
+        return stage3ThroughputOk(
+            bytesLoaded = end.bytesLoaded,
+            elapsedMs = end.elapsedMs,
+            bufferedAdvanceMs = end.bufferedAdvanceMs,
+            requiredKbps = requiredKbps,
+        )
+    }
+
+    /** One-line reason for a sampled throughput verdict. */
+    fun stage3ThroughputReason(
+        samples: List<ThroughputSample>,
+        requiredKbps: Int?,
+    ): String {
+        val window = stage3ThroughputWindow(samples)
+        if (window != null) {
+            return stage3ThroughputReason(
+                bytesLoaded = window.first,
+                elapsedMs = window.second,
+                bufferedAdvanceMs = window.third,
+                requiredKbps = requiredKbps,
+            )
+        }
+        val end = samples.maxByOrNull { it.elapsedMs }
+        return stage3ThroughputReason(
+            bytesLoaded = end?.bytesLoaded ?: 0L,
+            elapsedMs = end?.elapsedMs ?: 0L,
+            bufferedAdvanceMs = end?.bufferedAdvanceMs ?: 0L,
+            requiredKbps = requiredKbps,
+        )
     }
 
     /**
@@ -552,8 +700,25 @@ object LosslessPolicy {
      *
      * @return download-hook budget to audio-hook budget; 0 = not asked.
      */
-    fun hookBudgets(timeoutMs: Long, hasAudio: Boolean, hasDownload: Boolean): Pair<Long, Long> =
+    fun hookBudgets(
+        timeoutMs: Long,
+        hasAudio: Boolean,
+        hasDownload: Boolean,
+        hiResOnly: Boolean = false,
+    ): Pair<Long, Long> =
         when {
+            hasAudio && hasDownload && hiResOnly -> {
+                // Stage 3's 24-bit candidate lives behind the
+                // download hook (the picker's NetEase row); the
+                // generic split gave it only ~7.3s of an 11s
+                // search, so a slow-but-healthy Hi-Res provider
+                // was killed before it answered and the check
+                // settled on 16-bit for the whole playback. The
+                // audio hook keeps a short tail for a fast answer;
+                // the download hook gets the realistic window.
+                val audio = 2_000L
+                (timeoutMs - audio).coerceAtLeast(2_000L) to audio
+            }
             hasAudio && hasDownload -> {
                 val audio = (timeoutMs / 3).coerceIn(1_500L, 4_000L)
                 (timeoutMs - audio).coerceAtLeast(2_000L) to audio

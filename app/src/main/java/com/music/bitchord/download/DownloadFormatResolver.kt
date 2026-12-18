@@ -127,15 +127,67 @@ object DownloadFormatResolver {
         .trim()
         .replace(Regex("""\s+"""), " ")
 
+    /**
+     * Provider identity with leading format words stripped:
+     * "Lossless FLAC \u00b7 JioSaavn" and "JioSaavn" are the same
+     * provider — one hook labels its AAC row with the format it
+     * was asked for, the built-in row with the provider alone,
+     * and the sheet listed the identical 320 kbps / ~8.0 MB
+     * stream twice. A label that is only format words
+     * ("Lossless FLAC", "FLAC \u00b7 16-bit") has no identity left
+     * and is generic. Distinct providers keep distinct
+     * identities ("Lossless FLAC \u00b7 NetEase" vs "\u00b7 Qobuz").
+     */
+    internal fun providerIdentity(raw: String?): String {
+        val tokens = canonicalProviderName(raw ?: "source")
+            .split(" ")
+            .filter { it.isNotBlank() }
+            .toMutableList()
+        val formatWords = setOf(
+            "lossless", "flac", "alac", "wav", "hi", "res", "hires",
+            "m4a", "aac", "mp3", "opus", "high", "quality",
+            "16", "24", "bit",
+        )
+        while (tokens.isNotEmpty() && tokens.first() in formatWords) {
+            tokens.removeAt(0)
+        }
+        return tokens.joinToString(" ")
+    }
+
     /** Same provider, allowing one label to be a truncation of the other. */
     private fun sameProvider(a: String?, b: String?): Boolean {
-        val ca = canonicalProviderName(a ?: "source")
-        val cb = canonicalProviderName(b ?: "source")
-        if (ca == cb) return true
-        val (short, long) = if (ca.length <= cb.length) ca to cb else cb to ca
-        // A truncated label is a prefix of the full one; require
-        // enough of it to be unambiguous ("lossless fla" yes, "lo" no).
+        val ca = providerIdentity(a)
+        val cb = providerIdentity(b)
+        if (ca.isNotBlank() && cb.isNotBlank()) {
+            if (ca == cb) return true
+            val (short, long) = if (ca.length <= cb.length) ca to cb else cb to ca
+            // A truncated identity is a prefix of the full one;
+            // require enough of it to be unambiguous ("jiosa"
+            // yes, "ji" no).
+            return short.length >= 5 && long.startsWith(short)
+        }
+        // A label with no identity left ("Lossless FLAC" is a
+        // provider name in its own right, distinct from Qobuz)
+        // compares by its full canonical label, truncation
+        // included: "Lossless FLA\u2026" is "Lossless FLAC".
+        val na = canonicalProviderName(a ?: "source")
+        val nb = canonicalProviderName(b ?: "source")
+        if (na == nb) return true
+        val (short, long) = if (na.length <= nb.length) na to nb else nb to na
         return short.length >= 6 && long.startsWith(short)
+    }
+
+    /** Codec family: m4a/mp4a rows and aac rows are one rendition. */
+    internal fun codecFamily(codec: String): String {
+        val c = codec.lowercase(Locale.ROOT)
+        return when {
+            c.contains("mp4a") || c == "m4a" || c.contains("aac") -> "aac"
+            c.contains("flac") -> "flac"
+            c.contains("alac") -> "alac"
+            c.contains("opus") -> "opus"
+            c.contains("mpeg") || c == "mp3" -> "mp3"
+            else -> c
+        }
     }
 
     /** Bitrate identity bucket: estimates and probed figures of one file land together. */
@@ -181,6 +233,9 @@ object DownloadFormatResolver {
      */
     internal fun isGenericFormatLabel(name: String?): Boolean {
         val c = canonicalProviderName(name ?: return false)
+        // "Lossless FLAC" is deliberately not generic: it is a
+        // provider's own name, distinct from Qobuz. Only a label
+        // that is purely a format description is generic.
         return c in setOf("flac", "alac", "wav", "lossless", "source") ||
             Regex("""^(flac|alac|wav) \d+ bit$""").matches(c) ||
             Regex("""^\d+ bit (flac|alac|wav)$""").matches(c)
@@ -254,14 +309,19 @@ object DownloadFormatResolver {
         // generic format label against a named provider.
         val sameSourceId = a.sourceConfigId != null &&
             a.sourceConfigId == b.sourceConfigId
+        // The identical stream URL is the identical rendition,
+        // however the two hooks labelled it.
+        val sameStreamUrl = a.streamUrl.isNotBlank() &&
+            a.streamUrl == b.streamUrl
         val genericVsNamed = isGenericFormatLabel(a.sourceName) !=
             isGenericFormatLabel(b.sourceName)
-        if (!sameSourceId && !sameProvider(a.sourceName, b.sourceName) &&
+        if (!sameSourceId && !sameStreamUrl &&
+            !sameProvider(a.sourceName, b.sourceName) &&
             !genericVsNamed
         ) {
             return false
         }
-        if (!a.codec.equals(b.codec, ignoreCase = true)) return false
+        if (codecFamily(a.codec) != codecFamily(b.codec)) return false
         if ((a.bitDepth ?: 0) != (b.bitDepth ?: 0)) return false
         if ((a.sampleRateHz ?: 0) != (b.sampleRateHz ?: 0)) return false
         if (a.isDolbyAtmos != b.isDolbyAtmos) return false
@@ -300,11 +360,21 @@ object DownloadFormatResolver {
         a: DownloadFormatOption,
         b: DownloadFormatOption,
     ): DownloadFormatOption {
+        // A plain provider label ("JioSaavn") beats a
+        // format-prefixed one ("Lossless FLAC \u00b7 JioSaavn")
+        // describing the same stream: the survivor's label and
+        // URL are what the sheet shows and downloads.
+        fun plainLabel(option: DownloadFormatOption): Boolean =
+            providerIdentity(option.sourceName).isNotBlank() &&
+                providerIdentity(option.sourceName) ==
+                canonicalProviderName(option.sourceName ?: "")
         val base = when {
             isGenericFormatLabel(a.sourceName) &&
                 !isGenericFormatLabel(b.sourceName) -> b
             isGenericFormatLabel(b.sourceName) &&
                 !isGenericFormatLabel(a.sourceName) -> a
+            plainLabel(a) && !plainLabel(b) -> a
+            plainLabel(b) && !plainLabel(a) -> b
             a.isEstimatedSize && !b.isEstimatedSize -> b
             else -> a
         }
