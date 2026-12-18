@@ -866,6 +866,22 @@ class CrossfadeController(
             AppSettings.smartTransitionWindow.value = null
             return
         }
+        // Offline Mode: never arm a blend into a network row the
+        // prune has not removed yet (its standby open would be
+        // gate-refused with no listener watching). A blend into a
+        // local/downloaded row stays exactly as it was.
+        if (AppSettings.isOffline) {
+            val nextIndex = player.nextMediaItemIndex
+            val nextScheme = if (nextIndex == C.INDEX_UNSET) {
+                null
+            } else {
+                player.getMediaItemAt(nextIndex).localConfiguration?.uri?.scheme
+            }
+            if (nextScheme != "file" && nextScheme != "content") {
+                AppSettings.smartTransitionWindow.value = null
+                return
+            }
+        }
 
         val duration = player.duration
         if (duration == C.TIME_UNSET || duration <= 0L) return

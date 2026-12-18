@@ -57,6 +57,7 @@ import kotlinx.coroutines.async
 import com.music.bitchord.R
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.sources.SourceLabels
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.download.DownloadFormatOption
 import com.music.bitchord.download.DownloadFormatResolver
@@ -94,7 +95,7 @@ fun DownloadFormatSheet(
             providerDiagnostics = emptyList()
             isComplete = false
         }
-        runCatching {
+        try {
             DownloadFormatResolver.resolveFormatsFlow(song).collect { progress ->
                 // Progressive snapshots are cumulative: rows already
                 // shown are never wiped by a later provider answering.
@@ -103,6 +104,14 @@ fun DownloadFormatSheet(
                 providerDiagnostics = progress.providerDiagnostics
                 isComplete = progress.isComplete
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            // Sheet dismissed (e.g. Offline Mode switched on): the
+            // resolver jobs end with the sheet, and no state is
+            // written into a composition that is going away.
+            throw cancelled
+        } catch (failure: Exception) {
+            // Provider failures already surface as diagnostics /
+            // incomplete rows; the sheet settles below either way.
         }
         isComplete = true
         pendingProviders = emptyList()
@@ -456,7 +465,18 @@ private fun FormatOptionRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
-                val sourceLabel = option.sourceName?.takeIf { it.isNotBlank() } ?: "YouTube Music"
+                // Last line of defence for cached rows built before
+                // the sanitizer: a lossy row never displays
+                // "Lossless FLAC" / "Hi-Res" as its source.
+                val sourceLabel = SourceLabels.displaySourceName(
+                    option.sourceName?.takeIf { it.isNotBlank() },
+                    option.isLossless,
+                    fallback = if (option.sourceName.isNullOrBlank()) {
+                        "YouTube Music"
+                    } else {
+                        "Extension"
+                    },
+                ) ?: "YouTube Music"
                 val khzPart = option.sampleRateHz?.takeIf { it > 0 }?.let { sr ->
                     val khzVal = sr / 1000.0
                     if (sr % 1000 == 0) "${sr / 1000} kHz" else java.lang.String.format(java.util.Locale.US, "%.1f kHz", khzVal)

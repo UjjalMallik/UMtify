@@ -13,6 +13,7 @@ import com.music.bitchord.data.sources.JioSaavnSource
 import com.music.bitchord.data.sources.SourceConfig
 import com.music.bitchord.data.sources.SourceHealthTracker
 import com.music.bitchord.data.sources.SourceKind
+import com.music.bitchord.data.sources.SourceLabels
 import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
@@ -307,6 +308,48 @@ object DownloadFormatResolver {
             maxOf(104_858L, maxOf(sizeA, sizeB) / 100)
     }
 
+    /**
+     * Whether [a] and [b] are one lossless file wearing two
+     * sample-rate labels: same codec family and bit depth (checked
+     * by the caller), different stated rates, and — load-bearing —
+     * both sizes known and agreeing, with bitrates agreeing or
+     * related as the two rates' PCM rates. Identical size and
+     * bitrate at one bit depth cannot be two renditions (a real
+     * 96 kHz file is roughly twice the 48 kHz one); it is one file
+     * whose rate one hook stated (96 kHz, matching the playing
+     * header) and the other defaulted (48 kHz). Distinct providers
+     * never reach here — [isDuplicateDownloadOption]'s source gate
+     * runs first — so Qobuz vs Lossless FLAC vs Deezer rows stay.
+     */
+    internal fun isSampleRateTwin(
+        a: DownloadFormatOption,
+        b: DownloadFormatOption,
+    ): Boolean {
+        if (!a.isLossless || !b.isLossless) return false
+        val rateA = a.sampleRateHz ?: return false
+        val rateB = b.sampleRateHz ?: return false
+        if (rateA <= 0 || rateB <= 0 || rateA == rateB) return false
+        val sizeA = a.sizeBytes ?: return false
+        val sizeB = b.sizeBytes ?: return false
+        if (sizeA <= 0L || sizeB <= 0L) return false
+        if (kotlin.math.abs(sizeA - sizeB) >
+            maxOf(104_858L, maxOf(sizeA, sizeB) / 100)
+        ) {
+            return false
+        }
+        val kbpsA = a.bitrateKbps ?: return false
+        val kbpsB = b.bitrateKbps ?: return false
+        if (kbpsA <= 0 || kbpsB <= 0) return false
+        if (kotlin.math.abs(kbpsA - kbpsB) <=
+            maxOf(16, maxOf(kbpsA, kbpsB) / 50)
+        ) {
+            return true
+        }
+        // Both rows reporting their own label's PCM rate
+        // (4608 kbps at 24/96 vs 2304 at 24/48) for the same bytes.
+        return reportsPcmRate(a) && reportsPcmRate(b)
+    }
+
     internal fun isDuplicateDownloadOption(
         a: DownloadFormatOption,
         b: DownloadFormatOption,
@@ -340,7 +383,15 @@ object DownloadFormatResolver {
         }
         if (codecFamily(a.codec) != codecFamily(b.codec)) return false
         if ((a.bitDepth ?: 0) != (b.bitDepth ?: 0)) return false
-        if ((a.sampleRateHz ?: 0) != (b.sampleRateHz ?: 0)) return false
+        // Same file, two sample-rate labels (Ganaraya's NetEase
+        // 24-bit row listed at both 96 kHz and 48 kHz, identical
+        // 44.0 MB / 2753 kbps): one hook stated the real rate, the
+        // other a default. Rate equality alone kept both rows.
+        if ((a.sampleRateHz ?: 0) != (b.sampleRateHz ?: 0) &&
+            !isSampleRateTwin(a, b)
+        ) {
+            return false
+        }
         if (a.isDolbyAtmos != b.isDolbyAtmos) return false
         val kbpsA = a.bitrateKbps ?: 0
         val kbpsB = b.bitrateKbps ?: 0
@@ -349,7 +400,7 @@ object DownloadFormatResolver {
             // …unless the gap is exactly PCM rate vs compressed
             // rate for the identical file (1411 vs 925 kbps at the
             // same 28.9 MB), which is one row described two ways.
-            !isPcmRateTwin(a, b)
+            !isPcmRateTwin(a, b) && !isSampleRateTwin(a, b)
         ) {
             return false
         }
@@ -397,6 +448,20 @@ object DownloadFormatResolver {
         }
         val twin = if (base === a) b else a
         var merged = base
+        // A sample-rate twin keeps the verified/higher rate: the
+        // 96 kHz the playing header confirms, not the 48 kHz
+        // default the other hook stamped on the same bytes.
+        val bestRate = maxOf(merged.sampleRateHz ?: 0, twin.sampleRateHz ?: 0)
+        if (bestRate > 0 && bestRate != (merged.sampleRateHz ?: 0)) {
+            val khz = String.format(Locale.US, "%.1f", bestRate / 1000.0)
+                .removeSuffix(".0")
+            merged = merged.copy(
+                sampleRateHz = bestRate,
+                label = merged.label.replace(
+                    Regex("\\d+(\\.\\d+)? kHz"), "$khz kHz",
+                ),
+            )
+        }
         if (reportsPcmRate(merged) && !reportsPcmRate(twin) &&
             (twin.bitrateKbps ?: 0) > 0
         ) {
@@ -910,10 +975,10 @@ object DownloadFormatResolver {
         ) {
             return null
         }
-        val srcName = stream.sourceName?.takeIf { it.isNotBlank() }
+        val rawSrcName = stream.sourceName?.takeIf { it.isNotBlank() }
             ?: stream.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
             ?: fallbackSourceName
-        val pSlug = providerSlug(srcName)
+        val pSlug = providerSlug(rawSrcName)
         val headers = if (stream.headers.any { it.key.equals("User-Agent", ignoreCase = true) }) {
             stream.headers
         } else {
@@ -930,6 +995,28 @@ object DownloadFormatResolver {
             codecLower.contains("flac") ||
             codecLower.contains("alac") ||
             codecLower.contains("wav")
+
+        // The row's own classification decides its source label: a
+        // lossy rendition from an extension named "Lossless FLAC"
+        // displays its upstream ("JioSaavn (Ext)", distinct from the
+        // built-in JioSaavn row), never the extension's quality
+        // words. Genuine FLAC keeps "Lossless FLAC · NetEase".
+        val draftIsLossless = !stream.format.isDolbyAtmos &&
+            !isKnownLossyCodec &&
+            (stream.format.isLossless == true || looksLikeFlacUrl ||
+                safeUrl.startsWith("data:application/dash+xml", ignoreCase = true))
+        val sanitizedSrcName = SourceLabels.displaySourceName(
+            rawSrcName, draftIsLossless, fallback = "Extension",
+        ) ?: "Extension"
+        val srcName = if (!draftIsLossless &&
+            sanitizedSrcName != rawSrcName &&
+            stream.sourceConfigId != null &&
+            !sanitizedSrcName.endsWith("(Ext)")
+        ) {
+            "$sanitizedSrcName (Ext)"
+        } else {
+            sanitizedSrcName
+        }
 
         return when {
             stream.format.isDolbyAtmos -> {

@@ -185,6 +185,7 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val lyricsOffsetMs get() = AppSettings.lyricsOffsetMs
         override val lyricsSourceOrder get() = AppSettings.lyricsSourceOrder
         override val meteredConnection get() = AppSettings.meteredConnection
+        override val offlineModeEnabled get() = AppSettings.offlineModeEnabled
         override val preferUsbDac get() = AppSettings.preferUsbDac
         override val bitPerfectMode get() = AppSettings.bitPerfectMode
         override val prioritizeSpotifyCanvas get() = AppSettings.prioritizeSpotifyCanvas

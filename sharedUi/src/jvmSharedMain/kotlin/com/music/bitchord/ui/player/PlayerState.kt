@@ -48,10 +48,14 @@ internal fun rememberCanvasArtwork(song: Song): CanvasArtwork? {
     val canvasOverCellular by PlayerSettings.canvasOverCellular.collectAsStateWithLifecycle()
     val prioritizeSpotifyCanvas by PlayerSettings.prioritizeSpotifyCanvas.collectAsStateWithLifecycle()
     val meteredConnection by PlayerSettings.meteredConnection.collectAsStateWithLifecycle()
+    val offlineModeEnabled by PlayerSettings.offlineModeEnabled.collectAsStateWithLifecycle()
     // The switch turns the feature off outright; this is the narrower "not
     // over cellular" case — see [PlayerSettings.canvasOverCellular] for why a
     // clip's own loop makes that worth guarding separately from a still image.
-    val canvasAllowedNow = canvasEnabled && (meteredConnection != true || canvasOverCellular)
+    // Offline Mode puts the network away: no canvas search, no
+    // streaming clip over a local track.
+    val canvasAllowedNow = canvasEnabled && !offlineModeEnabled &&
+        (meteredConnection != true || canvasOverCellular)
     // Keyed on the song's identity rather than its videoId: a version switch
     // swaps the videoId for another cut of the *same* song, and a canvas is
     // searched for by title and artist — resetting here threw the clip out

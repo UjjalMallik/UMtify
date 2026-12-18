@@ -305,6 +305,8 @@ interface PlayerSettingsSource {
     val lyricsOffsetMs: StateFlow<Int>
     val lyricsSourceOrder: StateFlow<List<LyricsSource>>
     val meteredConnection: StateFlow<Boolean?>
+    /** Manual Offline Mode; canvas video is network work and stops with it. */
+    val offlineModeEnabled: StateFlow<Boolean>
     val preferUsbDac: StateFlow<Boolean>
     val bitPerfectMode: StateFlow<Boolean>
     val prioritizeSpotifyCanvas: StateFlow<Boolean>

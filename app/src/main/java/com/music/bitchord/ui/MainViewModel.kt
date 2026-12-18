@@ -2061,6 +2061,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val hadOfflineResults = _offlineSearch.value != null
                     _offlineSearch.value = null
                     if (isOffline) {
+                        // Lyrics fetches are network work; embedded
+                        // lyrics still load from the file itself.
+                        lyricsJob?.cancel()
+                        lyricsJob = null
+                        manualLyricsJobs.values.forEach { it.cancel() }
+                        manualLyricsJobs.clear()
                         _results.value = null
                         _addonResults.value = null
                         _suggestions.value = emptyList()

@@ -122,6 +122,7 @@ import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.sources.DeviceCodecs
+import com.music.bitchord.data.sources.SourceLabels
 import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.download.Downloads
 import java.util.concurrent.ConcurrentHashMap
@@ -1016,6 +1017,8 @@ class PlaybackService : MediaLibraryService() {
     private val manualUpgradeThrottle = ManualUpgradeThrottle(MANUAL_UPGRADE_COOLDOWN_MS)
     /** Catalogue lookup that decides which rendition of the next video to warm. */
     private var preferredPrefetchJob: Job? = null
+    /** Next-track stream pre-resolution; tracked so Offline Mode can end it. */
+    private var nextPrefetchJob: Job? = null
     /** Logical queue request, before a video id is replaced by its audio counterpart. */
     private var preferredPrefetchRequest: Pair<Boolean, List<String>>? = null
     /** The queued track whose cover is being turned into metadata bytes. */
@@ -2513,10 +2516,29 @@ class PlaybackService : MediaLibraryService() {
             // above this factory, so arriving here with the switch on means the
             // bytes would have to come off a network. Refuse, and say why: the
             // gate is the switch, so nothing is lost by naming it.
-            if (AppSettings.offlineModeEnabled.value && dataSpec.uri.scheme == "bitchord") {
+            // A verified download behind a bitchord:// row (queued
+            // before the download finished) is on the device: let
+            // the resolver substitute its file. Everything else
+            // that would touch a network — bitchord://, a direct
+            // http(s):// addon/WebDAV row, smb:// — is refused, as
+            // a permanent error so the loader does not retry the
+            // refusal several times before retiring the row.
+            val offlineVerifiedLocal = AppSettings.offlineModeEnabled.value &&
+                dataSpec.uri.scheme == "bitchord" &&
+                mediaIdIn(dataSpec.uri)?.let { mediaId ->
+                    runCatching {
+                        Downloads.verifiedSavedUri(mediaId) != null ||
+                            AudioCache.isSongFullyCached(mediaId)
+                    }.getOrDefault(false)
+                } == true
+            if (AppSettings.offlineModeEnabled.value && !offlineVerifiedLocal &&
+                dataSpec.uri.scheme in OFFLINE_BLOCKED_SCHEMES
+            ) {
                 throw PlaybackException(
                     getString(R.string.offline_playback_blocked),
-                    /* cause= */ null,
+                    StreamResolver.PermanentlyUnplayableException(
+                        "Offline Mode is on",
+                    ),
                     PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
                 )
             }
@@ -2528,6 +2550,21 @@ class PlaybackService : MediaLibraryService() {
             // track's bytes it is fetching; this is the seam where both are in
             // hand. See [StreamContainer].
             streamResolver.resolveDataSpec(dataSpec).also { resolved ->
+                // The switch may have flipped while the resolver was
+                // blocked resolving: recheck what it returned before
+                // a network open proceeds under Offline Mode.
+                if (AppSettings.offlineModeEnabled.value &&
+                    !offlineVerifiedLocal &&
+                    resolved.uri.scheme in OFFLINE_BLOCKED_SCHEMES
+                ) {
+                    throw PlaybackException(
+                        getString(R.string.offline_playback_blocked),
+                        StreamResolver.PermanentlyUnplayableException(
+                            "Offline Mode is on",
+                        ),
+                        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                    )
+                }
                 mediaIdIn(dataSpec.uri)?.let { StreamContainer.served(it, resolved.uri.toString()) }
                 // The same seam tells the cache whose file it is writing, which
                 // decides whether the entry outlives the track — see
@@ -3714,9 +3751,23 @@ class PlaybackService : MediaLibraryService() {
         val autoplayIndex = (now + 1 until exoPlayer.mediaItemCount)
             .firstOrNull { exoPlayer.getMediaItemAt(it).queueTier == QueueTier.AUTOPLAY }
             ?: exoPlayer.mediaItemCount
-        val items = additions.map { entry ->
-            boundedMediaItem(snapshot.songs[entry.canonicalIndex], entry.canonicalIndex, entry.cycleId)
+        val items = additions.mapNotNull { entry ->
+            val song = snapshot.songs.getOrNull(entry.canonicalIndex)
+                ?: return@mapNotNull null
+            // Offline, the top-up must not put back the online
+            // context rows the prune just removed; only rows the
+            // device can actually play are materialised.
+            if (AppSettings.isOffline &&
+                Downloads.verifiedSavedUri(song.videoId) == null &&
+                !song.localUri.orEmpty().startsWith("file://") &&
+                !song.localUri.orEmpty().startsWith("content://") &&
+                song.localPath.isNullOrBlank()
+            ) {
+                return@mapNotNull null
+            }
+            boundedMediaItem(song, entry.canonicalIndex, entry.cycleId)
         }
+        if (items.isEmpty()) return
         exoPlayer.addMediaItems(autoplayIndex, items)
     }
 
@@ -3912,7 +3963,8 @@ class PlaybackService : MediaLibraryService() {
                 }
                 val latestPlayer = player ?: return@launch
                 val latestParty = ListenTogether.state.value
-                if (!autoplayEnabled(latestParty) ||
+                if (AppSettings.isOffline ||
+                    !autoplayEnabled(latestParty) ||
                     latestPlayer.repeatMode == Player.REPEAT_MODE_ALL ||
                     latestPlayer.currentMediaItem?.mediaId != current.videoId ||
                     (latestParty.inParty && autoplaySupplierId(latestParty) != latestParty.you?.memberId)
@@ -4956,7 +5008,9 @@ class PlaybackService : MediaLibraryService() {
         // describes — [MAX_RECOVERIES] failures and a skip per song, in a few
         // seconds. Retiring the refused item is bounded: one removal per track,
         // and the queue shrinks toward what this device can actually play.
-        if (AppSettings.offlineModeEnabled.value && uri?.scheme == "bitchord") {
+        if (AppSettings.offlineModeEnabled.value &&
+            uri?.scheme in OFFLINE_BLOCKED_SCHEMES
+        ) {
             retireOfflineBlockedItem(player, mediaId)
             return
         }
@@ -5455,16 +5509,19 @@ class PlaybackService : MediaLibraryService() {
      * no seek and no prepare: the queue simply gets shorter, and the listener
      * hears the next song rather than an error tone.
      *
-     * The last item is left alone. With nothing else queued, taking it away
-     * stops the music *and* empties the screen; keeping it leaves the gate's own
-     * message to be shown, which is the truer report of "there is nothing here
-     * to play offline".
+     * The last item is stopped and cleared in one guarded step: the
+     * listener asked for Offline Home, and a parked error item left
+     * the mini player up over it with a track that can never resume.
      */
     private fun retireOfflineBlockedItem(exoPlayer: ExoPlayer, mediaId: String) {
         val index = exoPlayer.currentMediaItemIndex
         if (index == C.INDEX_UNSET || exoPlayer.currentMediaItem?.mediaId != mediaId) return
         if (exoPlayer.mediaItemCount <= 1) {
-            TrackLog.w("BitChord", "$mediaId refused by Offline Mode, and it is the only track queued", about = mediaId)
+            TrackLog.w("BitChord", "$mediaId refused by Offline Mode, and it is the only track queued; stopping", about = mediaId)
+            crossfade?.onSkipRequested()
+            exoPlayer.playWhenReady = false
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
             return
         }
         TrackLog.w("BitChord", "$mediaId refused by Offline Mode; taking it out of the queue", about = mediaId)
@@ -6458,6 +6515,18 @@ class PlaybackService : MediaLibraryService() {
                     QualityUpgrade.shelve(mediaId, stream)
                 }
                 TrackLog.d("BitChord", "upgrade for $mediaId shelved: a crossfade was still running")
+                return@withContext
+            }
+            if (AppSettings.isOffline) {
+                // Offline Mode landed while the upgrade was being
+                // proved: swapping an online stream in now would
+                // re-insert exactly what the prune removed.
+                if (hiResStage3) {
+                    QualityUpgrade.restoreStage3Forced(mediaId)
+                } else {
+                    QualityUpgrade.shelve(mediaId, stream)
+                }
+                TrackLog.d("BitChord", "upgrade for $mediaId shelved: Offline Mode is on")
                 return@withContext
             }
             if (now == null) {
@@ -8086,11 +8155,13 @@ class PlaybackService : MediaLibraryService() {
                     )
             } ?: "Unknown",
         )
-        val safeSourceName = if (!isLossless && (rawSourceName == "Hi-Res FLAC" || rawSourceName == "FLAC Lossless")) {
-            "YouTube"
-        } else {
-            rawSourceName
-        }
+        // Measured lossy playback never displays a lossless source
+        // name: "Lossless FLAC · JioSaavn" reads "JioSaavn", a bare
+        // "Lossless FLAC" / "Hi-Res FLAC" reads "Unknown" — never a
+        // fabricated "YouTube". Genuine FLAC keeps its name.
+        val safeSourceName = SourceLabels.displaySourceName(
+            rawSourceName, isLossless, fallback = "Unknown",
+        ) ?: "Unknown"
         val currentMediaItem = player.currentMediaItem
         val locationUri = currentMediaItem?.localConfiguration?.uri?.toString()
         // Exact size from the stream actually read (Content-Length /
@@ -8518,6 +8589,8 @@ class PlaybackService : MediaLibraryService() {
         preferredPrefetchRequest = null
         preferredPrefetchJob?.cancel()
         preferredPrefetchJob = null
+        nextPrefetchJob?.cancel()
+        nextPrefetchJob = null
         AudioCache.cancel()
     }
 
@@ -8817,6 +8890,9 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun prefetchNextQueueItem(exoPlayer: Player, forceRefresh: Boolean = false) {
+        // Read-ahead is network work; Offline Mode ends it and no
+        // listener re-arm during the prune may restart it.
+        if (AppSettings.isOffline) return
         val upcomingSongs = collectUpcomingSongs(exoPlayer, limit = 2)
         if (upcomingSongs.isEmpty()) return
 
@@ -8833,7 +8909,8 @@ class PlaybackService : MediaLibraryService() {
         }
         toPrefetch.forEach { prefetchedNextTracksAtMs[it.videoId] = now }
 
-        scope.launch(Dispatchers.IO) {
+        nextPrefetchJob?.cancel()
+        nextPrefetchJob = scope.launch(Dispatchers.IO) {
             // Next-track prefetch must not contend with the current
             // track's lossless upgrade for the single extension JS
             // threads: a collect-all prefetch queued ahead of the
@@ -8847,6 +8924,7 @@ class PlaybackService : MediaLibraryService() {
             val wantsAtmos = AppSettings.dolbyAtmos.value && wantsLossless
 
             for (nextItem in toPrefetch) {
+                if (AppSettings.isOffline) return@launch
                 if (nextItem.videoId in Downloads.saved.value) continue
                 val target = TrackMatcher.targetOf(nextItem)
                 var prefetched = false
@@ -9680,10 +9758,9 @@ class PlaybackService : MediaLibraryService() {
      * listener just put away, or put a refused row back into the cut queue.
      */
     private fun pruneQueueToOffline(retriesLeft: Int = 2) {
-        val exoPlayer = player ?: return
-        // Both surfaces own their running order; neither asks this device to
-        // decide what is playable.
-        if (ListenTogether.state.value.inParty || castPlayback.active) return
+        // Generation first, unconditionally: a prune still judging
+        // on IO from an earlier toggle must never land on a queue
+        // that has since changed hands (party/cast included).
         val generation = ++offlinePruneGeneration
         boundedContinuationJob?.cancel()
         boundedContinuationJob = null
@@ -9703,16 +9780,57 @@ class PlaybackService : MediaLibraryService() {
         serviceLyricsJob = null
         serviceLyrics = null
         stopLyricsTicker()
+        // Artwork byte loads and the measuring republish are
+        // network-adjacent work for the online queue; they end too,
+        // and their replaceMediaItem must not land mid-prune.
+        artworkBytesJob?.cancel()
+        artworkBytesJob = null
+        artworkBytesTarget = null
+        currentArtworkBytesJob?.cancel()
+        currentArtworkBytesJob = null
+        currentArtworkBytesTarget = null
+        measuringRepublishJob?.cancel()
+        measuringRepublishJob = null
+        // No pending resolver search survives the switch — not even
+        // the current track's, which cancelStaleUpgradeJob keeps.
+        QualityUpgrade.cancelPendingExcept(null)
+        val exoPlayer = player ?: return
+        // Both surfaces own their running order; neither asks this
+        // device to decide what is playable. Their queue is left
+        // alone, but this device's network work above still ended,
+        // and the DataSource gate refuses new online opens.
+        if (ListenTogether.state.value.inParty || castPlayback.active) return
+        // A blend in flight is bailed (its online incoming ramps
+        // away and finish() retires the standby); an idle standby
+        // still holding a copy of the online queue is cleared, so
+        // no later handoff can hand that queue back. begin()
+        // reloads the standby from the pruned active queue.
+        if (crossfade?.isTransitioning() == true) {
+            crossfade?.onSkipRequested()
+        } else {
+            spare?.let { standby ->
+                standby.playWhenReady = false
+                standby.stop()
+                standby.clearMediaItems()
+            }
+        }
         val items = (0 until exoPlayer.mediaItemCount).map(exoPlayer::getMediaItemAt)
         if (items.isEmpty()) return
         fun entryKey(index: Int, item: MediaItem): String =
             item.queueEntryId ?: "pos:$index:${item.mediaId}"
         val snapshotKeys = items.mapIndexed { index, item -> entryKey(index, item) }
         scope.launch {
+          try {
             // Read on the player's own thread, judged off it: what survives is a
             // question about files on disk. Per row, not per media id.
+            // A row whose judgement throws (cache scan, download
+            // record) counts as unavailable — it must never escape
+            // this launch as an uncaught crash on the toggle.
             val available = withContext(Dispatchers.IO) {
-                items.map { item -> isMediaItemAvailableOffline(item) }
+                items.map { item ->
+                    runCatching { isMediaItemAvailableOffline(item) }
+                        .getOrDefault(false)
+                }
             }
             // Back on the player's thread (scope is Main). The world may have
             // moved during the IO hop: Offline Mode toggled back off, a new
@@ -9781,11 +9899,34 @@ class PlaybackService : MediaLibraryService() {
             // Back to front, so removing one never moves the index of the
             // next — and each removal re-checks the live timeline, because
             // listeners can mutate the queue re-entrantly while it shrinks.
+            var removed = 0
             for (index in plan.removeIndices) {
                 if (index !in 0 until exoPlayer.mediaItemCount) continue
                 if (entryKey(index, exoPlayer.getMediaItemAt(index)) != liveKeys[index]) continue
                 exoPlayer.removeMediaItem(index)
+                removed++
             }
+            // Listeners mutating the queue re-entrantly can shift
+            // indices so a planned removal is skipped; re-plan
+            // (bounded) rather than leaving online rows to be
+            // error-skipped one by one.
+            if (removed < plan.removeIndices.size && retriesLeft > 0 &&
+                AppSettings.offlineModeEnabled.value
+            ) {
+                pruneQueueToOffline(retriesLeft - 1)
+            }
+          } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+          } catch (failure: Exception) {
+            // The transition boundary never crashes the process:
+            // the gate still refuses online opens, and the next
+            // toggle re-runs the prune from a clean snapshot.
+            TrackLog.w(
+                "BitChord",
+                "Offline Mode prune failed; gate still guards playback",
+                failure,
+            )
+          }
         }
     }
 
@@ -9803,7 +9944,12 @@ class PlaybackService : MediaLibraryService() {
             // refuses. Take them out at the switch instead of letting the player
             // discover them one error at a time.
             AppSettings.offlineModeEnabled.drop(1).collect { on ->
-                if (on) pruneQueueToOffline()
+                if (on) {
+                    pruneQueueToOffline()
+                } else {
+                    // Invalidate any prune still judging on IO.
+                    offlinePruneGeneration++
+                }
             }
         }
         scope.launch {
@@ -12556,10 +12702,17 @@ private fun isValidQueueMediaItem(item: MediaItem): Boolean {
     return com.music.bitchord.data.model.SongContentFilter.isAllowed(song)
 }
 
+/** URI schemes that would touch a network; refused under Offline Mode. */
+private val OFFLINE_BLOCKED_SCHEMES = setOf("bitchord", "http", "https", "smb", "ftp")
+
 private fun isMediaItemAvailableOffline(item: MediaItem): Boolean {
     val mediaId = item.mediaId
     val scheme = item.localConfiguration?.uri?.scheme
-    if (mediaId.startsWith("local:") || scheme == "file" || scheme == "content") return true
+    // A local: id alone is not proof: a deleted local file keeps its
+    // id behind a bitchord:// item URI, which the gate then refuses.
+    // The file/content URI, a verified download, or a fully cached
+    // copy is the proof.
+    if (scheme == "file" || scheme == "content") return true
     if (Downloads.verifiedSavedUri(mediaId) != null) return true
     return AudioCache.isSongFullyCached(mediaId)
 }

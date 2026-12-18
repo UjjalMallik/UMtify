@@ -1033,7 +1033,13 @@ object SourceResolver {
             headers = withPlaybackHeaders(stream.headers),
             durationSec = stream.durationMs?.let { (it / 1000L).toInt() } ?: target.durationSec,
             sourceConfigId = "ext:${ext.id}",
-            sourceName = stream.source?.takeIf { it.isNotBlank() } ?: ext.manifest.name,
+            // Display name only: a lossy answer from an extension
+            // named "Lossless FLAC" must not carry those words.
+            sourceName = SourceLabels.displaySourceName(
+                stream.source?.takeIf { it.isNotBlank() } ?: ext.manifest.name,
+                StreamFormat(codec = codec).isLossless,
+                fallback = "Extension",
+            ),
         )
     }
 
@@ -1043,8 +1049,14 @@ object SourceResolver {
         files: List<com.music.bitchord.extensions.DownloadFile>,
         target: TrackMatcher.Target,
     ): List<SourceStream> = files.mapNotNull { file ->
-        val sourceName = file.provider?.takeIf { it.isNotBlank() } ?: ext.manifest.name
         val lossless = file.format in setOf("flac", "dash-flac", "alac", "wav")
+        // m4a/aac/mp3/opus files from a "Lossless FLAC" hook are
+        // lossy rows; only its flac/alac/wav files keep the name.
+        val sourceName = SourceLabels.displaySourceName(
+            file.provider?.takeIf { it.isNotBlank() } ?: ext.manifest.name,
+            lossless,
+            fallback = "Extension",
+        )
         fun candidate(url: String, codec: String) = SourceStream(
             url = url,
             format = StreamFormat(
@@ -1178,7 +1190,11 @@ object SourceResolver {
                                     ?.let { s ->
                                         s.copy(
                                             sourceConfigId = addon.configId,
-                                            sourceName = addon.displayName,
+                                            sourceName = SourceLabels.displaySourceName(
+                                                addon.displayName,
+                                                s.format.isLossless,
+                                                fallback = "Extension",
+                                            ),
                                         )
                                     }
                             }
@@ -1205,7 +1221,11 @@ object SourceResolver {
                                     ?.let { s ->
                                         s.copy(
                                             sourceConfigId = addon.configId,
-                                            sourceName = addon.displayName,
+                                            sourceName = SourceLabels.displaySourceName(
+                                                addon.displayName,
+                                                s.format.isLossless,
+                                                fallback = "Extension",
+                                            ),
                                         )
                                     }
                             }

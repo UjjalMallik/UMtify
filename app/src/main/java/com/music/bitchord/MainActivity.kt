@@ -1068,7 +1068,10 @@ private fun BitChordApp(
     }
     LaunchedEffect(offlineModeEnabled) {
         val transition = resolveOfflineToggleTransition(
-            manualToggle = true,
+            // Only the listener's own switch navigates; a dropped
+            // connection flipping the same flow must not yank them
+            // off their page (the service still prunes/gates).
+            manualToggle = AppSettings.isManualOfflineMode.value,
             enabled = offlineModeEnabled,
             wasEnabled = previousOfflineModeEnabled,
             selectedTab = selectedTab,
@@ -1108,6 +1111,13 @@ private fun BitChordApp(
             libraryShowAll = null
             songActions = null
             browseActions = null
+            // Download/playlist/web overlays hold live provider
+            // jobs; they close with everything else instead of
+            // resolving formats over Offline Home.
+            showDownloadManager = false
+            playlistTarget = null
+            creatingPlaylist = false
+            webSession = null
             selectedTab = transition.targetTab
             if (transition.refreshOfflineHome) viewModel.loadOfflineHome()
         } else if (!offlineModeEnabled && !AppSettings.isOffline) {
@@ -1516,6 +1526,16 @@ private fun BitChordApp(
      *  picked from (for grouping in Downloads). */
     var batchPicker by remember {
         mutableStateOf<Triple<List<Song>, Int, DownloadTarget?>?>(null)
+    }
+    // The format/batch sheets are declared after the offline
+    // transition effect above, so they get their own: switching
+    // Offline Mode on dismisses them, ending their provider jobs
+    // instead of leaving a live picker over Offline Home.
+    LaunchedEffect(offlineModeEnabled) {
+        if (offlineModeEnabled) {
+            formatPickerSong = null
+            batchPicker = null
+        }
     }
     LaunchedEffect(detailStack.map { it.browseId }) {
         val open = detailStack.mapTo(HashSet()) { it.browseId }

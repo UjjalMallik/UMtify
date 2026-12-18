@@ -4,6 +4,7 @@ import com.music.bitchord.download.DownloadFormatOption
 import com.music.bitchord.download.FormatManifestCache
 import com.music.bitchord.download.DownloadFormatResolver
 import com.music.bitchord.download.FormatSizeEstimator
+import com.music.bitchord.data.sources.SourceLabels
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -362,4 +363,152 @@ class DownloadFormatResolverTest {
         )
     }
 
+    // ---- Lossy source label (Ganaraya M4A/AAC row) --------------------
+
+    @Test
+    fun `lossy rows never display lossless format words as source`() {
+        // Ganaraya: M4A/AAC 338 kbps from the "Lossless FLAC"
+        // extension, upstream JioSaavn.
+        assertEquals(
+            "JioSaavn",
+            SourceLabels.displaySourceName(
+                "Lossless FLAC · JioSaavn", isLossless = false,
+            ),
+        )
+        assertEquals(
+            "Qobuz",
+            SourceLabels.displaySourceName(
+                "Lossless FLAC (Qobuz)", isLossless = false,
+            ),
+        )
+        // No distinct upstream: clean fallback, never the words.
+        assertEquals(
+            "Extension",
+            SourceLabels.displaySourceName(
+                "Lossless FLAC", isLossless = false, fallback = "Extension",
+            ),
+        )
+        assertEquals(
+            "Unknown",
+            SourceLabels.displaySourceName(
+                "Hi-Res FLAC", isLossless = false, fallback = "Unknown",
+            ),
+        )
+        assertEquals(
+            "Extension",
+            SourceLabels.displaySourceName(
+                "Lossless FLA…", isLossless = false, fallback = "Extension",
+            ),
+        )
+        // Honest provider names on lossy rows are untouched.
+        assertEquals(
+            "JioSaavn",
+            SourceLabels.displaySourceName("JioSaavn", isLossless = false),
+        )
+        assertEquals(
+            "Deezer",
+            SourceLabels.displaySourceName("Deezer", isLossless = false),
+        )
+    }
+
+    @Test
+    fun `genuine lossless rows keep their source name verbatim`() {
+        assertEquals(
+            "Lossless FLAC · NetEase",
+            SourceLabels.displaySourceName(
+                "Lossless FLAC · NetEase", isLossless = true,
+            ),
+        )
+        assertEquals(
+            "Qobuz",
+            SourceLabels.displaySourceName("Qobuz", isLossless = true),
+        )
+        // Unknown codec is not stripped on suspicion.
+        assertEquals(
+            "Lossless FLAC",
+            SourceLabels.displaySourceName("Lossless FLAC", isLossless = null),
+        )
+    }
+
+    // ---- Same-source twin 24-bit rows (Ganaraya 96 vs 48 kHz) ---------
+
+    private fun flac24Option(
+        id: String,
+        source: String,
+        sampleRateHz: Int,
+        kbps: Int = 2753,
+        sizeBytes: Long = 44_000_000L,
+        sourceConfigId: String? = "ext:lossless",
+    ) = DownloadFormatOption(
+        id = id,
+        label = "FLAC • 24-bit • ${sampleRateHz / 1000} kHz • $kbps kbps ($source)",
+        codec = "flac",
+        bitrateKbps = kbps,
+        sampleRateHz = sampleRateHz,
+        bitDepth = 24,
+        sizeBytes = sizeBytes,
+        formattedSize = "44.0 MB",
+        streamUrl = "https://example.invalid/$id.flac",
+        fileExtension = "flac",
+        isLossless = true,
+        sourceName = source,
+        sourceConfigId = sourceConfigId,
+    )
+
+    @Test
+    fun `same source 96 and 48 khz twins collapse keeping 96 khz`() {
+        // Ganaraya: Lossless FLAC · NetEase listed the identical
+        // 44.0 MB / 2753 kbps 24-bit file at 96 kHz and 48 kHz.
+        val real = flac24Option("real", "Lossless FLAC · NetEase", 96_000)
+        val defaulted = flac24Option("defaulted", "Lossless FLAC · NetEase", 48_000)
+        for (rows in listOf(listOf(real, defaulted), listOf(defaulted, real))) {
+            val deduped = DownloadFormatResolver.dedupeDownloadOptions(rows)
+            assertEquals(1, deduped.size)
+            assertEquals(96_000, deduped[0].sampleRateHz)
+            assertEquals(2753, deduped[0].bitrateKbps)
+            assertEquals(44_000_000L, deduped[0].sizeBytes)
+            assertTrue(deduped[0].label.contains("96 kHz"))
+        }
+    }
+
+    @Test
+    fun `distinct providers and distinct renditions are not twins`() {
+        val netEase = flac24Option("netease", "Lossless FLAC · NetEase", 96_000)
+        // Qobuz's own 48 kHz row is a different source, kept.
+        val qobuz = flac24Option(
+            "qobuz", "Qobuz", 48_000, sourceConfigId = "qobuz-config",
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(netEase, qobuz),
+            ).size,
+        )
+        // Same source, genuinely smaller 48 kHz rendition: kept.
+        val smaller = flac24Option(
+            "smaller", "Lossless FLAC · NetEase", 48_000,
+            kbps = 1400, sizeBytes = 22_000_000L,
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(netEase, smaller),
+            ).size,
+        )
+    }
+
+    @Test
+    fun `pcm rate twins at two sample rates collapse to compressed rate`() {
+        val pcm96 = flac24Option(
+            "pcm96", "Lossless FLAC · NetEase", 96_000, kbps = 4608,
+        )
+        val pcm48 = flac24Option(
+            "pcm48", "Lossless FLAC · NetEase", 48_000, kbps = 2304,
+        )
+        val deduped = DownloadFormatResolver.dedupeDownloadOptions(
+            listOf(pcm48, pcm96),
+        )
+        assertEquals(1, deduped.size)
+        assertEquals(96_000, deduped[0].sampleRateHz)
+    }
 }
