@@ -938,6 +938,24 @@ class PlaybackService : MediaLibraryService() {
     private val localBitrateCache = ConcurrentHashMap<String, Int>()
 
     /**
+     * Live compressed-bitrate measurement state for the playing
+     * stream, used only when no exact total/declared rate exists
+     * (chunked response, DASH segments): a baseline sample of
+     * (distinct bytes delivered, buffered media position) and the
+     * slope-derived kbps once the window is steady. Keyed by the
+     * exact stream identity so a source/track change can never
+     * inherit the previous stream's measurement. See
+     * [NerdStats.liveKbpsFromSlope].
+     */
+    private var liveBitrateKey: String? = null
+    private var liveBaselineBytes: Long = 0L
+    private var liveBaselineBufferedMs: Long = 0L
+    private var liveMeasuredKbps: Int? = null
+    private var measuringRepublishJob: Job? = null
+    private var measuringKey: String? = null
+    private var measuringAttempts: Int = 0
+
+    /**
      * The stream resolver the player's own data source runs, kept so a Cast
      * receiver can be handed the URL it would have produced — see
      * [resolveForCast]. Null until [onCreate] has built it.
@@ -1462,6 +1480,10 @@ class PlaybackService : MediaLibraryService() {
             }
             val actuallyPlaying = exoPlayer.isPlaying && state != Player.STATE_ENDED && state != Player.STATE_IDLE
             publishWidgetState(playing = actuallyPlaying)
+            // READY is when duration is confirmed, which is the last
+            // input exact size ÷ duration bitrate was waiting on;
+            // publish now rather than at the next progress tick.
+            if (state == Player.STATE_READY) publishNerdStats()
             if (state == Player.STATE_ENDED) {
                 SleepTimer.cancel()
                 // The queue ran dry, so no transition will ever close the last
@@ -1714,6 +1736,7 @@ class PlaybackService : MediaLibraryService() {
         // state lives.
         NerdStats.forgetLastSession()
         localBitrateCache.clear()
+        StreamByteTelemetry.clear()
         QualityUpgrade.forgetLastSession()
 
         val defaultNotificationProvider = DefaultMediaNotificationProvider.Builder(this)
@@ -2411,6 +2434,16 @@ class PlaybackService : MediaLibraryService() {
             val fileSource by lazy(LazyThreadSafetyMode.NONE) { fileUpstreamFactory.createDataSource() }
             var currentSource: DataSource? = null
             object : DataSource {
+                // The exact resolved stream URL this open is reading,
+                // for byte telemetry: this layer is the one that sees
+                // the real HTTP response headers (Content-Length /
+                // Content-Range total on 206), which is how a streamed
+                // FLAC's exact size and compressed bitrate are known
+                // instead of "Bitrate unknown" — see
+                // [StreamByteTelemetry].
+                private var telemetryKey: String? = null
+                private var readPosition: Long = 0L
+
                 override fun addTransferListener(transferListener: TransferListener) {
                     httpSource.addTransferListener(transferListener)
                     fileSource.addTransferListener(transferListener)
@@ -2420,11 +2453,40 @@ class PlaybackService : MediaLibraryService() {
                     val isLocal = dataSpec.uri.scheme == "file" || dataSpec.uri.toString().startsWith("/")
                     val delegate = if (isLocal) fileSource else httpSource
                     currentSource = delegate
-                    return delegate.open(dataSpec)
+                    val length = delegate.open(dataSpec)
+                    telemetryKey = dataSpec.uri.toString()
+                    readPosition = dataSpec.position
+                    StreamByteTelemetry.recordOpen(
+                        key = telemetryKey,
+                        position = dataSpec.position,
+                        returnedLength = length,
+                        requestedLength = dataSpec.length
+                            .takeIf { it != C.LENGTH_UNSET.toLong() },
+                        responseHeaders = runCatching { delegate.responseHeaders }
+                            .getOrDefault(emptyMap()),
+                    )
+                    // A total just learned for the playing stream is
+                    // exactly what the pill was waiting on; republish
+                    // now instead of at the next 15s progress tick.
+                    // Posted, because open() runs on a loader thread
+                    // and publishNerdStats reads the player.
+                    if (StreamByteTelemetry.totalBytesFor(listOf(telemetryKey)) != null) {
+                        scope.launch(Dispatchers.Main) { publishNerdStats() }
+                    }
+                    return length
                 }
 
-                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-                    currentSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    val read = currentSource?.read(buffer, offset, length)
+                        ?: C.RESULT_END_OF_INPUT
+                    if (read > 0) {
+                        StreamByteTelemetry.recordRead(telemetryKey, readPosition, read)
+                        readPosition += read
+                    } else if (read == C.RESULT_END_OF_INPUT) {
+                        StreamByteTelemetry.recordEnd(telemetryKey, readPosition)
+                    }
+                    return read
+                }
 
                 override fun getUri(): Uri? = currentSource?.uri
 
@@ -2434,6 +2496,7 @@ class PlaybackService : MediaLibraryService() {
                 override fun close() {
                     currentSource?.close()
                     currentSource = null
+                    telemetryKey = null
                 }
             }
         }
@@ -7785,6 +7848,86 @@ class PlaybackService : MediaLibraryService() {
         }.getOrNull()?.takeIf { it > 0L }
     }
 
+    /**
+     * Identity keys of the exact stream the decoder is reading, most
+     * specific first: the active candidate's own URL (forced upgrade,
+     * substituted/serving stream, or a direct http(s) item URI), then
+     * the virtual playback URI bytes are delivered under above the
+     * cache. Byte telemetry is keyed by these, so a size measured for
+     * another candidate of the same track can never describe this
+     * one — the zero-cross-source-bleed rule the pill already applies
+     * to codec/source, extended to size/bitrate.
+     */
+    private fun activeStreamKeys(
+        mediaId: String?,
+        mediaItem: MediaItem?,
+        measuredCodec: String? = null,
+        measuredLossless: Boolean? = null,
+    ): List<String?> {
+        val uri = mediaItem?.localConfiguration?.uri
+        val candidate = uri?.let { QualityUpgrade.forcedStream(it) }
+            ?: mediaId?.let { StreamChoice.of(it) }
+            ?: mediaId?.let { StreamChoice.downloadCandidateFor(it) }
+        // A remembered candidate whose stated codec contradicts the
+        // decoder is not the stream playing (fallback/revert left it
+        // behind); its recorded size must not describe this audio.
+        val candidateUrl = candidate?.takeIf { stream ->
+            stream.format.normalizedCodec == null || measuredCodec == null ||
+                LosslessPolicy.formatMatchesMeasured(
+                    stream.format, measuredCodec, measuredLossless,
+                )
+        }?.url
+            ?: uri?.takeIf { it.scheme == "http" || it.scheme == "https" }?.toString()
+        return listOf(candidateUrl, uri?.toString())
+    }
+
+    /**
+     * Live compressed kbps for [keys] from distinct bytes delivered
+     * vs buffered media position, or null while the window is not
+     * yet steady. Samples are taken on each publish; the baseline
+     * resets whenever the stream identity changes, the buffered
+     * position moves backwards (seek/transition), or a steady
+     * measurement has just been taken (rolling window, so a VBR
+     * stream's figure tracks its recent average rather than freezing
+     * on the intro).
+     */
+    private fun liveMeasuredBitrateKbps(
+        keys: List<String?>,
+        bufferedMs: Long,
+        durationMs: Long?,
+    ): Int? {
+        val key = keys.firstOrNull { !it.isNullOrBlank() } ?: return null
+        val distinctBytes = StreamByteTelemetry.distinctBytesFor(keys)
+        // Fully delivered (fast network buffered the whole track
+        // before a slope window could form): distinct bytes over
+        // the full duration is the exact average, manifest/init
+        // overhead aside.
+        if (durationMs != null && durationMs > 0L &&
+            bufferedMs >= durationMs * 98 / 100 && distinctBytes > 0L
+        ) {
+            return NerdStats.compressedKbpsFromSize(distinctBytes, durationMs)
+        }
+        if (key != liveBitrateKey || bufferedMs < liveBaselineBufferedMs ||
+            distinctBytes < liveBaselineBytes
+        ) {
+            liveBitrateKey = key
+            liveBaselineBytes = distinctBytes
+            liveBaselineBufferedMs = bufferedMs
+            liveMeasuredKbps = null
+            return null
+        }
+        val slope = NerdStats.liveKbpsFromSlope(
+            deltaBytes = distinctBytes - liveBaselineBytes,
+            deltaBufferedMs = bufferedMs - liveBaselineBufferedMs,
+        )
+        if (slope != null) {
+            liveMeasuredKbps = slope
+            liveBaselineBytes = distinctBytes
+            liveBaselineBufferedMs = bufferedMs
+        }
+        return liveMeasuredKbps
+    }
+
     private fun publishNerdStats(overrideFormat: Format? = null) {
         val player = player ?: return
         val mediaId = player.currentMediaItem?.mediaId
@@ -7842,29 +7985,60 @@ class PlaybackService : MediaLibraryService() {
             )
         }
         val pickedKbps = NerdStats.pickedBitrateKbps(mediaId)
-        // Real compressed rate from the playing file's known size
-        // (local file / clen) over its duration — a measurement of
-        // this exact candidate, preferred over any claim.
-        val sizeKbps = NerdStats.compressedKbpsFromSize(
-            locationUriSizeBytes(player.currentMediaItem),
-            player.duration.takeIf { it > 0L },
+        // Exact compressed bitrate, strict priority chain. The PCM
+        // rate (1411/4608 kbps) is never a candidate here; it lives
+        // only in the labelled PCM Data Rate row.
+        //  1. Container/header average bitrate (Format.averageBitrate
+        //     / bitrate when verified compressed, local retriever).
+        //  2. Exact total bytes of this stream — HTTP Content-Length,
+        //     Content-Range total on 206, cache/local/clen size —
+        //     over the confirmed duration.
+        //  3. The active candidate's own stated size/kbps (addon or
+        //     format-picker cache for this exact URL).
+        //  4. Live slope of distinct bytes delivered vs buffered
+        //     media time (chunked/manifest streams with no total).
+        val streamKeys = activeStreamKeys(
+            mediaId, player.currentMediaItem, measuredCodec, measuredLossless,
         )
+        val durationMs = player.duration.takeIf { it > 0L }
+        val exactTotalBytes = StreamByteTelemetry.totalBytesFor(streamKeys)
+            ?: locationUriSizeBytes(player.currentMediaItem)
+            ?: validClaimed?.sizeBytes?.takeIf { it > 0L }
+        val sizeKbps = NerdStats.compressedKbpsFromSize(exactTotalBytes, durationMs)
+        val containerKbps = rawFormatBitrate?.takeUnless {
+            isLossless && !isRawPcm && NerdStats.isPcmRateKbps(
+                it, measured?.bitDepth, measured?.sampleRateHz,
+                measured?.channels ?: 2,
+            )
+        }
+        val localKbps = mediaId?.let { localBitrateCache[it] }
+        val candidateKbps = validClaimedKbps
+            ?.takeIf { !isLossless || it >= 450 }
+        val liveKbps = if (containerKbps == null && localKbps == null &&
+            sizeKbps == null && candidateKbps == null
+        ) {
+            liveMeasuredBitrateKbps(
+                streamKeys,
+                player.bufferedPosition.coerceAtLeast(0L),
+                durationMs,
+            )?.takeIf { !isLossless || it >= 450 }
+        } else {
+            null
+        }
 
         val (bitrate, provenance) = when {
-            rawFormatBitrate != null && !(isLossless && !isRawPcm &&
-                NerdStats.isPcmRateKbps(
-                    rawFormatBitrate, measured?.bitDepth,
-                    measured?.sampleRateHz, measured?.channels ?: 2,
-                )) ->
-                Pair(rawFormatBitrate, TelemetryProvenance.AUTHORITATIVE)
-            mediaId != null && localBitrateCache.containsKey(mediaId) ->
-                Pair(localBitrateCache[mediaId], TelemetryProvenance.AUTHORITATIVE)
+            containerKbps != null ->
+                Pair(containerKbps, TelemetryProvenance.AUTHORITATIVE)
+            localKbps != null ->
+                Pair(localKbps, TelemetryProvenance.AUTHORITATIVE)
             sizeKbps != null && (!isLossless || sizeKbps >= 450) ->
                 Pair(sizeKbps, TelemetryProvenance.MEASURED)
-            validClaimedKbps != null && (!isLossless || validClaimedKbps >= 450) ->
-                Pair(validClaimedKbps, TelemetryProvenance.AUTHORITATIVE)
+            candidateKbps != null ->
+                Pair(candidateKbps, TelemetryProvenance.AUTHORITATIVE)
             !isLossless && pickedKbps != null ->
                 Pair(pickedKbps, TelemetryProvenance.AUTHORITATIVE)
+            liveKbps != null ->
+                Pair(liveKbps, TelemetryProvenance.MEASURED)
             // Raw PCM/WAV only: there the encoded rate really is the
             // PCM throughput. A compressed lossless stream with no
             // measured rate stays Unknown — substituting 1411 kbps
@@ -7874,6 +8048,25 @@ class PlaybackService : MediaLibraryService() {
             else ->
                 Pair(null, TelemetryProvenance.UNKNOWN)
         }
+        // "Measuring…" only while resolution is genuinely in flight:
+        // a stream is open (bytes seen or a total known) but the
+        // figure has not landed yet — duration unconfirmed, or the
+        // live slope not yet steady. A stream with no byte facts at
+        // all after that is honestly Unknown.
+        val measuringIdentity = streamKeys.firstOrNull { !it.isNullOrBlank() }
+        if (measuringIdentity != measuringKey) {
+            measuringKey = measuringIdentity
+            measuringAttempts = 0
+        }
+        if (bitrate != null) measuringAttempts = 0
+        // Bounded: ~60s of 2s samples is far past any header/slope
+        // landing; after that the honest answer is Unknown and the
+        // republish loop stops.
+        val bitrateMeasuring = bitrate == null && format != null &&
+            measuringAttempts < 30 &&
+            (exactTotalBytes != null ||
+                StreamByteTelemetry.distinctBytesFor(streamKeys) > 0L ||
+                player.playbackState == Player.STATE_BUFFERING)
 
         val (candidateSourceName, candidateFormat, identitySource) =
             currentSourceCandidate(mediaId, player.currentMediaItem)
@@ -7900,7 +8093,16 @@ class PlaybackService : MediaLibraryService() {
         }
         val currentMediaItem = player.currentMediaItem
         val locationUri = currentMediaItem?.localConfiguration?.uri?.toString()
-        val fileSizeBytes = locationUriSizeBytes(currentMediaItem)
+        // Exact size from the stream actually read (Content-Length /
+        // Content-Range / cache / candidate), not only local files:
+        // TRACK INFO shows File Size for streamed tracks too.
+        val fileSizeBytes = exactTotalBytes
+        // The real audio session, read back from the player rather
+        // than the value captured before any AudioTrack existed.
+        if (player.audioSessionId > 0) {
+            AppSettings.audioSessionId.value = player.audioSessionId
+            AudioOutputStatus.publishAudioSessionId(player.audioSessionId)
+        }
 
         NerdStats.current.value = NerdStats.Snapshot(
             mimeType = dsd?.let { "audio/$it" } ?: format?.sampleMimeType,
@@ -7922,6 +8124,7 @@ class PlaybackService : MediaLibraryService() {
             trackArtist = currentMediaItem?.mediaMetadata?.artist?.toString(),
             locationUri = locationUri,
             fileSizeBytes = fileSizeBytes,
+            bitrateMeasuring = bitrateMeasuring,
         )
         NerdStats.onMeasuredFormat(
             mediaId,
@@ -7930,8 +8133,24 @@ class PlaybackService : MediaLibraryService() {
                 kbps = bitrate,
                 sampleRateHz = dsdRateHz ?: measured?.sampleRateHz,
                 bitDepth = if (dsd != null) 1 else if (isLossless) measured?.bitDepth else null,
+                sizeBytes = fileSizeBytes,
             ),
         )
+        // While the bitrate is still measuring, sample again soon:
+        // the live slope needs samples seconds apart, and a total
+        // learned from headers should reach the pill promptly, not
+        // at the 15s progress tick. One coalesced job, keyed to the
+        // track it was scheduled for.
+        if (bitrateMeasuring && measuringRepublishJob?.isActive != true) {
+            measuringAttempts++
+            val scheduledFor = mediaId
+            measuringRepublishJob = scope.launch {
+                delay(2_000L)
+                if (player?.currentMediaItem?.mediaId == scheduledFor) {
+                    publishNerdStats()
+                }
+            }
+        }
     }
 
     /** Serialize only the bounded window needed for a future cold-start resume. */
@@ -10274,6 +10493,7 @@ class PlaybackService : MediaLibraryService() {
         AudioOutputStatus.reset()
         NerdStats.forgetLastSession()
         localBitrateCache.clear()
+        StreamByteTelemetry.clear()
         super.onDestroy()
     }
 

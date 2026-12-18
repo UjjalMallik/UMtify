@@ -15,6 +15,7 @@ import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.TelemetryProvenance
 import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.AudioRouting
+import com.music.bitchord.playback.StreamByteTelemetry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -354,5 +355,258 @@ class AudioPipelineTelemetryTest {
         assertEquals(AudioRouting.Kind.PHONE, evaluated.routeKind)
         assertNull(evaluated.bluetoothProfile)
         assertNull(evaluated.bluetoothTelemetry)
+    }
+
+    // ── 6. Exact compressed bitrate resolution ────────────────────────
+
+    @Test
+    fun exactSizeOverDurationGivesPickerBitrate() {
+        // One Night in Dubai: 19.0 MB Qobuz FLAC, ~2:41. The picker
+        // probed the size and showed 989 kbps; playback must derive
+        // the same figure from the same exact total, rounded.
+        val bytes = 19_922_944L // 19.0 MiB
+        val kbps = NerdStats.compressedKbpsFromSize(bytes, 161_000L)
+        assertEquals(990, kbps)
+        // Metadata/picture bytes are subtracted when known.
+        assertEquals(
+            985,
+            NerdStats.compressedKbpsFromSize(bytes, 161_000L, metadataBytes = 100_000L),
+        )
+        assertNull(NerdStats.compressedKbpsFromSize(null, 161_000L))
+        assertNull(NerdStats.compressedKbpsFromSize(bytes, null))
+        assertNull(NerdStats.compressedKbpsFromSize(bytes, 0L))
+    }
+
+    @Test
+    fun contentRangeTotalSurvives206Chunk() {
+        assertEquals(
+            19_922_944L,
+            NerdStats.parseContentRangeTotal("bytes 0-1048575/19922944"),
+        )
+        assertEquals(
+            19_922_944L,
+            NerdStats.parseContentRangeTotal("bytes */19922944"),
+        )
+        assertNull(NerdStats.parseContentRangeTotal("bytes 0-1048575/*"))
+        assertNull(NerdStats.parseContentRangeTotal(null))
+        assertNull(NerdStats.parseContentRangeTotal("garbage"))
+        // A 206 chunk: Content-Length is only the chunk, the total
+        // comes from Content-Range.
+        assertEquals(
+            19_922_944L,
+            NerdStats.totalBytesFromHttpHeaders(
+                headers = mapOf(
+                    "Content-Length" to listOf("1048576"),
+                    "Content-Range" to listOf("bytes 1048576-2097151/19922944"),
+                ),
+                position = 1_048_576L,
+                returnedLength = 1_048_576L,
+                requestedLength = 1_048_576L,
+            ),
+        )
+        // Open-ended from 0: Content-Length is the total.
+        assertEquals(
+            19_922_944L,
+            NerdStats.totalBytesFromHttpHeaders(
+                mapOf("content-length" to listOf("19922944")),
+                position = 0L, returnedLength = 19_922_944L,
+                requestedLength = null,
+            ),
+        )
+        // 206 remainder from mid-file: add the offset back.
+        assertEquals(
+            19_922_944L,
+            NerdStats.totalBytesFromHttpHeaders(
+                mapOf("Content-Length" to listOf("10000000")),
+                position = 9_922_944L, returnedLength = 10_000_000L,
+                requestedLength = null,
+            ),
+        )
+        // 200 ignoring the range: header is already the whole file.
+        assertEquals(
+            19_922_944L,
+            NerdStats.totalBytesFromHttpHeaders(
+                mapOf("Content-Length" to listOf("19922944")),
+                position = 9_922_944L, returnedLength = 10_000_000L,
+                requestedLength = null,
+            ),
+        )
+        // Bounded chunk with no Content-Range states no total.
+        assertNull(
+            NerdStats.totalBytesFromHttpHeaders(
+                mapOf("Content-Length" to listOf("1048576")),
+                position = 0L, returnedLength = 1_048_576L,
+                requestedLength = 1_048_576L,
+            ),
+        )
+    }
+
+    @Test
+    fun liveSlopeUsesMediaTimeNotWallClock() {
+        // 989 kbps over 10 s of buffered media = ~1.24 MB distinct.
+        assertEquals(
+            989,
+            NerdStats.liveKbpsFromSlope(
+                deltaBytes = 989L * 10_000L / 8L,
+                deltaBufferedMs = 10_000L,
+            ),
+        )
+        // Too little media/bytes: not steady, no figure.
+        assertNull(NerdStats.liveKbpsFromSlope(1_000_000L, 1_000L))
+        assertNull(NerdStats.liveKbpsFromSlope(10_000L, 10_000L))
+        assertNull(NerdStats.liveKbpsFromSlope(0L, 10_000L))
+    }
+
+    @Test
+    fun measuringOnlyWhileResolving() {
+        val measuring = NerdStats.Snapshot(
+            mimeType = "audio/flac", bitrateKbps = null,
+            sampleRateHz = 44100, channels = 2, bitDepth = 16,
+            bitrateMeasuring = true,
+        )
+        assertEquals("Measuring\u2026", measuring.mainBitrateText())
+        val unknown = NerdStats.Snapshot(
+            mimeType = "audio/flac", bitrateKbps = null,
+            sampleRateHz = 44100, channels = 2, bitDepth = 16,
+        )
+        assertEquals("Unknown", unknown.mainBitrateText())
+    }
+
+    @Test
+    fun honestKbpsRejectsFabricated320Over128File() {
+        // 2.4 MB over 2:40 is ~126 kbps, never 320.
+        val size = 2_516_582L // 2.4 MiB
+        assertEquals(126, NerdStats.honestKbps(320, size, 160_000L))
+        assertEquals(126, NerdStats.honestKbps(null, size, 160_000L))
+        assertEquals(320, NerdStats.honestKbps(320, null, 160_000L))
+        assertNull(NerdStats.honestKbps(null, null, 160_000L))
+        // Within tolerance the declared figure stands.
+        assertEquals(128, NerdStats.honestKbps(128, size, 160_000L))
+    }
+
+    // ── 7. Pipeline stage wording ─────────────────────────────────────
+
+    @Test
+    fun resamplerIoShowsMixerDestination() {
+        fun rate(hz: Int) = "${hz / 1000.0} kHz"
+        assertEquals(
+            "44.1 kHz \u2192 48.0 kHz",
+            PipelineLabels.resamplerIoRateText(44100, 44100, 48000, ::rate),
+        )
+        assertEquals(
+            "96.0 kHz \u2192 48.0 kHz",
+            PipelineLabels.resamplerIoRateText(96000, 96000, 48000, ::rate),
+        )
+        assertTrue(PipelineLabels.isResampled(44100, 44100, 48000))
+        assertFalse(PipelineLabels.isResampled(48000, 48000, 48000))
+    }
+
+    @Test
+    fun decoderAndDspWordingIsConsistent() {
+        assertEquals(
+            "PCM16 (decoder output)",
+            PipelineLabels.decoderFormatText("16-bit PCM"),
+        )
+        assertEquals(
+            "Float32 (decoder output)",
+            PipelineLabels.decoderFormatText("Float32"),
+        )
+        assertEquals("Not reported", PipelineLabels.decoderFormatText(null))
+        // Speaker bypass: no implied Float32 processing.
+        assertEquals(
+            "Bypassed (passthrough)",
+            PipelineLabels.dspPcmFormatText("Float32", dspBypassed = true, dspActive = false),
+        )
+        assertEquals(
+            "Bypassed (passthrough)",
+            PipelineLabels.dspPcmFormatText("Float32", dspBypassed = false, dspActive = false),
+        )
+        assertEquals(
+            "Float32 (internal DSP block)",
+            PipelineLabels.dspPcmFormatText("Float32", dspBypassed = false, dspActive = true),
+        )
+    }
+
+    @Test
+    fun audioTrackDistinguishesRequestedFromMixer() {
+        fun rate(hz: Int) = "${hz / 1000.0} kHz"
+        assertEquals(
+            "PCM16 / requested 96.0 kHz \u2192 mixer 48.0 kHz",
+            PipelineLabels.audioTrackText("PCM16", 96000, 48000, false, ::rate),
+        )
+        assertEquals(
+            "PCM16 / 44.1 kHz",
+            PipelineLabels.audioTrackText("PCM16", 44100, 44100, false, ::rate),
+        )
+        assertEquals(
+            "PCM24 / 96.0 kHz",
+            PipelineLabels.audioTrackText("PCM24", 96000, 48000, true, ::rate),
+        )
+        assertEquals(
+            "Not reported",
+            PipelineLabels.audioTrackText(null, null, null, false, ::rate),
+        )
+    }
+
+    @Test
+    fun sourceMetadataLabelNamesMismatchOnlyWhenReal() {
+        assertEquals(
+            "Source metadata",
+            NerdStats.sourceMetadataLabel(16, 44100, 16, 44100),
+        )
+        assertEquals(
+            "Source metadata (mismatch)",
+            NerdStats.sourceMetadataLabel(24, 192000, 16, 48000),
+        )
+        assertEquals(
+            "Source Claim (unverified)",
+            NerdStats.sourceMetadataLabel(24, 192000, null, null),
+        )
+    }
+
+    @Test
+    fun audioSessionIdPublishesOnlyRealValues() {
+        AudioOutputStatus.publishAudioSessionId(0)
+        assertNull(AudioOutputStatus.current.value.audioSessionId)
+        AudioOutputStatus.publishAudioSessionId(12345)
+        assertEquals(12345, AudioOutputStatus.current.value.audioSessionId)
+        AudioOutputStatus.publishAudioSessionId(-1)
+        assertEquals(12345, AudioOutputStatus.current.value.audioSessionId)
+    }
+
+    @Test
+    fun byteTelemetryKeysTotalsToExactStreamUrl() {
+        StreamByteTelemetry.clear()
+        val qobuz = "https://example.invalid/qobuz.flac"
+        val other = "https://example.invalid/other.flac"
+        StreamByteTelemetry.recordOpen(
+            key = qobuz, position = 0L, returnedLength = 1_048_576L,
+            requestedLength = 1_048_576L,
+            responseHeaders = mapOf(
+                "Content-Range" to listOf("bytes 0-1048575/19922944"),
+            ),
+        )
+        assertEquals(
+            19_922_944L,
+            StreamByteTelemetry.totalBytesFor(listOf(qobuz)),
+        )
+        // Zero cross-source bleed: another candidate's URL has none.
+        assertNull(StreamByteTelemetry.totalBytesFor(listOf(other)))
+        // Distinct bytes merge overlaps; re-reads do not double count.
+        StreamByteTelemetry.recordRead(qobuz, 0L, 1_000_000)
+        StreamByteTelemetry.recordRead(qobuz, 500_000L, 1_000_000)
+        StreamByteTelemetry.recordRead(qobuz, 0L, 1_000_000)
+        assertEquals(
+            1_500_000L,
+            StreamByteTelemetry.distinctBytesFor(listOf(qobuz)),
+        )
+        // Picker-probed exact size is shared under the exact URL.
+        StreamByteTelemetry.recordKnownTotal(other, 2_516_582L)
+        assertEquals(
+            2_516_582L,
+            StreamByteTelemetry.totalBytesFor(listOf(other)),
+        )
+        StreamByteTelemetry.clear()
+        assertNull(StreamByteTelemetry.totalBytesFor(listOf(qobuz)))
     }
 }

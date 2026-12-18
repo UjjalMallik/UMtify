@@ -77,6 +77,13 @@ object NerdStats {
         val trackArtist: String? = null,
         val locationUri: String? = null,
         val fileSizeBytes: Long? = null,
+        /**
+         * True while the compressed bitrate is still being resolved
+         * (Content-Length not yet seen, live byte measurement not yet
+         * steady) rather than genuinely unknowable. Display reads
+         * "Measuring…" instead of "Unknown" only in this state.
+         */
+        val bitrateMeasuring: Boolean = false,
     ) {
         /**
          * Whether what arrived is measurably worse than what was promised.
@@ -212,9 +219,10 @@ object NerdStats {
             return rate?.let { "$it kbps (uncompressed PCM)" } ?: "Unknown"
         }
 
-        /** Main-field Bitrate with provenance: measured, or Unknown. */
+        /** Main-field Bitrate with provenance: measured, measuring, or Unknown. */
         fun mainBitrateText(): String {
-            val kbps = encodedBitrateKbps ?: return "Unknown"
+            val kbps = encodedBitrateKbps
+                ?: return if (bitrateMeasuring) "Measuring\u2026" else "Unknown"
             return if (bitrateProvenance == TelemetryProvenance.UNKNOWN) {
                 "$kbps kbps (unverified)"
             } else {
@@ -249,10 +257,144 @@ object NerdStats {
      * unknown. This is a measurement of the actual file, unlike the
      * PCM rate it must never be confused with.
      */
-    fun compressedKbpsFromSize(fileSizeBytes: Long?, durationMs: Long?): Int? {
-        val bytes = fileSizeBytes?.takeIf { it > 0L } ?: return null
+    fun compressedKbpsFromSize(
+        fileSizeBytes: Long?,
+        durationMs: Long?,
+        metadataBytes: Long = 0L,
+    ): Int? {
+        val total = fileSizeBytes?.takeIf { it > 0L } ?: return null
         val duration = durationMs?.takeIf { it > 0L } ?: return null
-        return (bytes * 8_000L / duration / 1_000L).toInt().takeIf { it > 0 }
+        // Embedded picture/metadata blocks are not audio; subtract them
+        // when their size is actually known, never estimate them.
+        val bytes = (total - metadataBytes.coerceAtLeast(0L)).takeIf { it > 0L }
+            ?: return null
+        // kbps = bytes*8 / (durationMs/1000) / 1000 = bytes*8/durationMs,
+        // rounded to the nearest integer (the picker and the pill must
+        // agree on 989, not 989 vs a double-truncated 988).
+        return ((bytes * 8L + duration / 2L) / duration).toInt().takeIf { it > 0 }
+    }
+
+    /**
+     * Total resource length from a `Content-Range` header value
+     * (`bytes 0-1048575/19922944` -> 19922944), or null when the
+     * header is absent, malformed, or states `*` for the total.
+     * This is the only place the total survives a 206 range response:
+     * its `Content-Length` is just the chunk that was asked for.
+     */
+    fun parseContentRangeTotal(headerValue: String?): Long? {
+        val value = headerValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val total = value.substringAfterLast('/', missingDelimiterValue = "")
+            .trim()
+        if (total.isEmpty() || total == "*") return null
+        return total.toLongOrNull()?.takeIf { it > 0L }
+    }
+
+    /**
+     * Exact total byte size of the resource an HTTP open is reading,
+     * from its response headers and the open's own geometry.
+     *
+     * Priority: `Content-Range` total (206), then `Content-Length`
+     * reconciled with [position]/[returnedLength] — a 206 open-ended
+     * read from mid-file reports only the remainder, while a 200 that
+     * ignored the range reports the whole file and Media3 skips
+     * [position] bytes, which is exactly the case where
+     * `Content-Length > returnedLength`. A bounded request
+     * ([requestedLength] set, e.g. one chunk or a DASH segment) with
+     * no `Content-Range` states nothing about the total, so it
+     * returns null rather than dressing the chunk up as the file.
+     */
+    fun totalBytesFromHttpHeaders(
+        headers: Map<String, List<String>>,
+        position: Long,
+        returnedLength: Long,
+        requestedLength: Long?,
+    ): Long? {
+        fun header(name: String): String? =
+            headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }
+                ?.value?.firstOrNull()
+        parseContentRangeTotal(header("Content-Range"))?.let { return it }
+        val contentLength = header("Content-Length")?.trim()?.toLongOrNull()
+            ?.takeIf { it > 0L } ?: return null
+        if (requestedLength != null && requestedLength > 0L) return null
+        return when {
+            position <= 0L -> contentLength
+            // 200 ignoring the range: header is the whole file.
+            returnedLength > 0L && contentLength > returnedLength -> contentLength
+            // 206 remainder (or unknown returned length): add back the
+            // offset the read started at.
+            else -> position + contentLength
+        }
+    }
+
+    /**
+     * Live compressed bitrate from bytes actually read mapped to
+     * *media* time buffered — never wall-clock download speed, which
+     * on a fast connection is the network's rate, not the file's.
+     * The slope between two samples (distinct bytes delivered,
+     * buffered position) is bytes per media-millisecond; kbps is
+     * that × 8. Null until the window is steady enough to mean
+     * anything: at least [MIN_LIVE_MEDIA_MS] of media and
+     * [MIN_LIVE_BYTES] of distinct bytes, so container headers and
+     * a metadata probe at the end of the file cannot dominate it.
+     */
+    fun liveKbpsFromSlope(deltaBytes: Long, deltaBufferedMs: Long): Int? {
+        if (deltaBytes < MIN_LIVE_BYTES || deltaBufferedMs < MIN_LIVE_MEDIA_MS) {
+            return null
+        }
+        return ((deltaBytes * 8L + deltaBufferedMs / 2L) / deltaBufferedMs)
+            .toInt().takeIf { it > 0 }
+    }
+
+    const val MIN_LIVE_BYTES: Long = 256L * 1024L
+    const val MIN_LIVE_MEDIA_MS: Long = 5_000L
+
+    /**
+     * The kbps a format row may honestly display. An exact known
+     * size over the track duration outranks a declared figure it
+     * contradicts: a `320 kbps` label over a 2.4 MB / 2:40 file
+     * (~128 kbps) is a fabrication, however it got there — a
+     * hardcoded tier default, a provider's marketing number, or a
+     * stale claim for another rendition. A declared figure within
+     * [tolerancePercent] of the size-derived one stands (container
+     * overhead and duration rounding explain small gaps); with no
+     * exact size the declared figure stands as-is, and with neither
+     * the answer is null — unknown, never a stamped default.
+     */
+    fun honestKbps(
+        declaredKbps: Int?,
+        exactSizeBytes: Long?,
+        durationMs: Long?,
+        tolerancePercent: Int = 10,
+    ): Int? {
+        val declared = declaredKbps?.takeIf { it > 0 }
+        val fromSize = compressedKbpsFromSize(exactSizeBytes, durationMs)
+            ?: return declared
+        if (declared == null) return fromSize
+        val gap = kotlin.math.abs(declared - fromSize)
+        return if (gap * 100 <= fromSize * tolerancePercent) declared else fromSize
+    }
+
+    /**
+     * How a source's stated depth/rate may be labelled next to the
+     * decoder's measured ones. Once the header/decoder has verified
+     * both, the claim is just source metadata; a mismatch is named
+     * only when it actually disagrees; before any measurement it
+     * stays an unverified claim.
+     */
+    fun sourceMetadataLabel(
+        claimedBitDepth: Int?,
+        claimedSampleRateHz: Int?,
+        measuredBitDepth: Int?,
+        measuredSampleRateHz: Int?,
+    ): String {
+        val depthChecked = claimedBitDepth == null || measuredBitDepth != null
+        val rateChecked = claimedSampleRateHz == null || measuredSampleRateHz != null
+        if (!depthChecked || !rateChecked) return "Source Claim (unverified)"
+        val mismatch = (claimedBitDepth != null && measuredBitDepth != null &&
+            claimedBitDepth != measuredBitDepth) ||
+            (claimedSampleRateHz != null && measuredSampleRateHz != null &&
+                claimedSampleRateHz != measuredSampleRateHz)
+        return if (mismatch) "Source metadata (mismatch)" else "Source metadata"
     }
 
     /**

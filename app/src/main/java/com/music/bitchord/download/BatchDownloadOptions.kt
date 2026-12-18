@@ -63,11 +63,16 @@ object BatchDownloadOptions {
         TierKind.ATMOS -> "Dolby Atmos • E-AC-3"
         TierKind.HI_RES_LOSSLESS -> "FLAC • ${representative?.bitDepth ?: 24}-bit Hi-Res"
         TierKind.LOSSLESS -> "FLAC Lossless"
+        // Representative kbps only when actually known; a tier
+        // label must never stamp a fabricated 160/256/320.
         TierKind.OPUS_HIGH, TierKind.OPUS ->
-            "Opus • ${representative?.bitrateKbps ?: 160} kbps"
+            representative?.bitrateKbps?.takeIf { it > 0 }
+                ?.let { "Opus • $it kbps" } ?: "Opus"
         TierKind.AAC_HIGH, TierKind.AAC ->
-            "M4A / AAC • ${representative?.bitrateKbps ?: 256} kbps"
-        TierKind.MP3 -> "MP3 • ${representative?.bitrateKbps ?: 320} kbps"
+            representative?.bitrateKbps?.takeIf { it > 0 }
+                ?.let { "M4A / AAC • $it kbps" } ?: "M4A / AAC"
+        TierKind.MP3 -> representative?.bitrateKbps?.takeIf { it > 0 }
+            ?.let { "MP3 • $it kbps" } ?: "MP3"
         TierKind.OTHER -> representative?.label ?: "Audio"
     }
 

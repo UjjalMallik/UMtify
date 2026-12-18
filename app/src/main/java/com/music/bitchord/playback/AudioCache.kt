@@ -915,6 +915,14 @@ object AudioCache {
         val upstreamDs = upstream.createDataSource()
         object : DataSource {
             private var activeDs: DataSource = cacheDs
+            // Telemetry identity of the open in flight: the virtual
+            // playback URI the extractor asked for. Distinct bytes
+            // delivered here (cache hits included) are what the live
+            // compressed-bitrate slope is measured from when no
+            // Content-Length ever stated the total — see
+            // [StreamByteTelemetry].
+            private var telemetryKey: String? = null
+            private var readPosition: Long = 0L
 
             override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
                 cacheDs.addTransferListener(transferListener)
@@ -928,16 +936,40 @@ object AudioCache {
                 } else {
                     cacheDs
                 }
-                return activeDs.open(dataSpec)
+                val length = activeDs.open(dataSpec)
+                telemetryKey = dataSpec.uri.toString()
+                readPosition = dataSpec.position
+                StreamByteTelemetry.recordOpen(
+                    key = telemetryKey,
+                    position = dataSpec.position,
+                    returnedLength = length,
+                    requestedLength = dataSpec.length
+                        .takeIf { it != C.LENGTH_UNSET.toLong() },
+                    responseHeaders = runCatching { activeDs.responseHeaders }
+                        .getOrDefault(emptyMap()),
+                )
+                return length
             }
 
-            override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-                activeDs.read(buffer, offset, length)
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                val read = activeDs.read(buffer, offset, length)
+                if (read > 0) {
+                    StreamByteTelemetry.recordRead(telemetryKey, readPosition, read)
+                    readPosition += read
+                } else if (read == C.RESULT_END_OF_INPUT) {
+                    StreamByteTelemetry.recordEnd(telemetryKey, readPosition)
+                }
+                return read
+            }
 
             override fun getUri(): Uri? = activeDs.uri
 
+            override fun getResponseHeaders(): Map<String, List<String>> =
+                runCatching { activeDs.responseHeaders }.getOrDefault(emptyMap())
+
             override fun close() {
                 activeDs.close()
+                telemetryKey = null
             }
         }
     }

@@ -2324,8 +2324,12 @@ object Downloads {
             option.isDolbyAtmos || option.id.startsWith("dolby_atmos") -> "Dolby Atmos"
             option.isLossless && (option.bitDepth ?: 16) > 16 -> "FLAC ${option.bitDepth}-bit"
             option.isLossless -> "FLAC"
-            ext == "m4a" -> "AAC ${option.bitrateKbps ?: 128}k"
-            else -> "OPUS ${option.bitrateKbps ?: 160}k"
+            // Known kbps only; never stamp a default rate on a
+            // file whose bitrate nobody measured.
+            ext == "m4a" -> option.bitrateKbps?.takeIf { it > 0 }
+                ?.let { "AAC ${it}k" } ?: "AAC"
+            else -> option.bitrateKbps?.takeIf { it > 0 }
+                ?.let { "OPUS ${it}k" } ?: "OPUS"
         }
         val effectiveHeaders = when {
             option.headers.isNotEmpty() -> if (option.headers.any { it.key.equals("User-Agent", ignoreCase = true) }) {

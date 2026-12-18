@@ -1025,6 +1025,10 @@ object SourceResolver {
                 kbps = stream.bitrateKbps,
                 bitDepth = stream.bitDepth,
                 sampleRateHz = stream.sampleRate,
+                // Stated exact size rides with the candidate so
+                // playback telemetry can derive the real compressed
+                // bitrate for this exact stream.
+                sizeBytes = stream.sizeBytes,
             ),
             headers = withPlaybackHeaders(stream.headers),
             durationSec = stream.durationMs?.let { (it / 1000L).toInt() } ?: target.durationSec,
@@ -1045,10 +1049,14 @@ object SourceResolver {
             url = url,
             format = StreamFormat(
                 codec = codec,
-                kbps = file.bitrateKbps ?: if (lossless) null else 320,
+                // Never stamp a fabricated 320 kbps on a lossy file
+                // whose bitrate nobody stated; unknown stays unknown
+                // until size/duration or the stream itself measures it.
+                kbps = file.bitrateKbps,
                 bitDepth = if (lossless) file.bitDepth ?: 16 else file.bitDepth,
                 sampleRateHz = file.sampleRate
                     ?: if (file.format == "opus") 48_000 else 44_100,
+                sizeBytes = file.sizeHint,
             ),
             headers = withPlaybackHeaders(file.headers),
             durationSec = target.durationSec,
@@ -1418,8 +1426,10 @@ object SourceResolver {
                                 url = it.streamUrl,
                                 format = StreamFormat(
                                     codec = "flac",
+                                    kbps = it.bitrateKbps,
                                     bitDepth = it.bitDepth,
                                     sampleRateHz = it.sampleRate,
+                                    sizeBytes = it.sizeBytes,
                                 ),
                                 headers = mapOf(
                                     "User-Agent" to LosslessAudioProvider.BROWSER_USER_AGENT,

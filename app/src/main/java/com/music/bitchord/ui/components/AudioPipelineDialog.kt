@@ -82,6 +82,7 @@ import com.music.bitchord.playback.SpatialAudioProcessor
 import com.music.bitchord.playback.audio.BitExactVerdict
 import com.music.bitchord.playback.audio.BitPerfectLabels
 import com.music.bitchord.playback.audio.BitPerfectMode
+import com.music.bitchord.playback.audio.PipelineLabels
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
@@ -306,7 +307,17 @@ fun AudioPipelineDialog(
                 PipelineRow(stringResource(R.string.pipeline_format), format)
                 PipelineRow(stringResource(R.string.pipeline_bit_depth), bitDepth)
                 PipelineRow(stringResource(R.string.pipeline_sample_rate), sampleRate)
-                sourceClaim?.let { PipelineRow("Source Claim (unverified)", it) }
+                sourceClaim?.let {
+                    PipelineRow(
+                        NerdStats.sourceMetadataLabel(
+                            claimedBitDepth = nerdStats?.claimed?.bitDepth,
+                            claimedSampleRateHz = nerdStats?.claimed?.sampleRateHz,
+                            measuredBitDepth = nerdStats?.bitDepth,
+                            measuredSampleRateHz = nerdStats?.sampleRateHz,
+                        ),
+                        it,
+                    )
+                }
                 PipelineRow(stringResource(R.string.pipeline_bitrate), bitrate)
                 PipelineRow(stringResource(R.string.pipeline_pcm_data_rate), pcmDataRate)
                 PipelineRow(stringResource(R.string.pipeline_channels), channels)
@@ -361,9 +372,9 @@ fun AudioPipelineDialog(
                         // Internal processing format only: this is what
                         // the decoder hands the DSP chain, not the
                         // source's bit depth or bitrate.
-                        val decoderFormat = outputStatus.decoderOutputEncoding
-                            ?.let { "$it (internal processing)" }
-                            ?: "Not reported"
+                        val decoderFormat = PipelineLabels.decoderFormatText(
+                            outputStatus.decoderOutputEncoding,
+                        )
                         PipelineRow(stringResource(R.string.pipeline_format), decoderFormat)
                     }
 
@@ -378,18 +389,20 @@ fun AudioPipelineDialog(
                 ?: outputStatus.systemMixerRateHz
             val trackPassthrough = inRate != null && outRate != null && inRate == outRate
             val isPassthrough = trackPassthrough && downstreamRate != null && downstreamRate == inRate
-            val ioRateText = if (inRate != null && outRate != null) {
-                "${rateText(inRate)} → ${rateText(outRate)}"
-            } else if (inRate != null) {
-                "${rateText(inRate)} → Not reported"
-            } else if (outRate != null) {
-                "Not reported → ${rateText(outRate)}"
-            } else {
-                "Not reported"
-            }
+            // Destination is the actual downstream rate (system
+            // mixer / pinned USB mixer / Bluetooth codec), not the
+            // AudioTrack's requested rate: 44.1 -> 48 above
+            // "System mixer 48 kHz", never 44.1 -> 44.1.
+            val ioRateText = PipelineLabels.resamplerIoRateText(
+                inRateHz = inRate,
+                audioTrackRateHz = outRate,
+                downstreamRateHz = downstreamRate,
+                rateText = ::rateText,
+            )
             val resamplerType = when {
                 dsdRateHz != null -> "Not applicable (DSD unsupported)"
-                inRate == null || outRate == null -> "Not reported (rate unavailable)"
+                inRate == null || (outRate == null && downstreamRate == null) ->
+                    "Not reported (rate unavailable)"
                 isPassthrough -> "None"
                 trackPassthrough && downstreamRate == null ->
                     "None to AudioTrack (downstream not verified)"
@@ -400,7 +413,8 @@ fun AudioPipelineDialog(
             val cutoffText = "Not applicable"
             val qualityText = when {
                 dsdRateHz != null -> "DSD not supported (no decoder installed)"
-                inRate == null || outRate == null -> "Not reported (rate unavailable)"
+                inRate == null || (outRate == null && downstreamRate == null) ->
+                    "Not reported (rate unavailable)"
                 isPassthrough -> "Passthrough"
                 trackPassthrough && downstreamRate == null ->
                     "Passthrough to AudioTrack; downstream not verified"
@@ -423,7 +437,16 @@ fun AudioPipelineDialog(
             }
 
             // 4. DSP Stage
-            val pcmFormat = outputStatus.dspFormat
+            val pcmFormat = if (outputStatus.dspFormat.startsWith("Bypassed")) {
+                outputStatus.dspFormat
+            } else {
+                PipelineLabels.dspPcmFormatText(
+                    dspFormat = outputStatus.dspFormat,
+                    dspBypassed = speakerBypass || bitPerfectEffective ||
+                        !outputStatus.dspAvailable,
+                    dspActive = effectiveDspActive,
+                )
+            }
             val dspRate = outputStatus.actualSampleRateHz ?: pcmRateHz
             val dspRateText = dspRate?.let(::rateText) ?: "Not reported"
             val eqPresetText = if (eqEnabled) {
@@ -549,13 +572,17 @@ fun AudioPipelineDialog(
                 else -> null
             }
             val audioTrackRate = outputStatus.actualSampleRateHz
-            val audioTrackText = when {
-                audioTrackEncoding != null && audioTrackRate != null ->
-                    "$audioTrackEncoding / ${rateText(audioTrackRate)}"
-                audioTrackEncoding != null -> audioTrackEncoding
-                audioTrackRate != null -> rateText(audioTrackRate)
-                else -> "Not reported"
-            }
+            // Requested AudioTrack rate vs actual output/mixer rate,
+            // distinguished: a 96 kHz track through a 48 kHz speaker
+            // mixer must not read as unresampled 96 kHz output.
+            val audioTrackText = PipelineLabels.audioTrackText(
+                encodingLabel = audioTrackEncoding,
+                audioTrackRateHz = audioTrackRate,
+                mixerRateHz = downstreamRate,
+                directVerified = outputStatus.directPathActive &&
+                    outputStatus.directPathVerified,
+                rateText = ::rateText,
+            )
             // What the track itself is, independent of how it is delivered.
             val sourceFormatText = buildString {
                 // Source depth only: a lossy source has none, and the
@@ -638,7 +665,12 @@ fun AudioPipelineDialog(
                 // can accept, and what Android is actually delivering now.
                 PipelineRow("Source Format", sourceFormatText)
                 PipelineRow("Active AudioTrack", audioTrackText)
-                PipelineRow("Audio Session ID", if (audioSessionId > 0) audioSessionId.toString() else "Not reported")
+                PipelineRow(
+                    "Audio Session ID",
+                    (outputStatus.audioSessionId?.takeIf { it > 0 }
+                        ?: audioSessionId.takeIf { it > 0 })
+                        ?.toString() ?: "Not reported",
+                )
                 outputStatus.bufferSize?.let { PipelineRow("Buffer Size", "$it bytes") }
 
                 // Hardware DAC Capability — only facts Android actually

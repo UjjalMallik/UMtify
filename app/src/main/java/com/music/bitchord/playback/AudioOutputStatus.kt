@@ -146,6 +146,12 @@ object AudioOutputStatus {
         val routedDeviceName: String? = null,
         /** Direct track underrun count, when the direct path is active. */
         val underrunCount: Int? = null,
+        /**
+         * Real active AudioTrack/ExoPlayer audio session id, read back
+         * from the player once a track exists. Null/0 = not yet
+         * reported; the pipeline sheet must not invent one.
+         */
+        val audioSessionId: Int? = null,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -198,7 +204,8 @@ object AudioOutputStatus {
                 directPathVerified == other.directPathVerified &&
                 directPathDetail == other.directPathDetail &&
                 routedDeviceName == other.routedDeviceName &&
-                underrunCount == other.underrunCount
+                underrunCount == other.underrunCount &&
+                audioSessionId == other.audioSessionId
         }
 
         override fun hashCode(): Int {
@@ -251,6 +258,7 @@ object AudioOutputStatus {
             result = 31 * result + (directPathDetail?.hashCode() ?: 0)
             result = 31 * result + (routedDeviceName?.hashCode() ?: 0)
             result = 31 * result + (underrunCount ?: 0)
+            result = 31 * result + (audioSessionId ?: 0)
             return result
         }
     }
@@ -514,6 +522,12 @@ object AudioOutputStatus {
         )
         val evaluated = evaluateActualPath(next)
         if (evaluated != snapshot) current.value = evaluated
+    }
+
+    /** Real session id read back from the player/AudioTrack; ignores unset. */
+    fun publishAudioSessionId(sessionId: Int) {
+        if (sessionId <= 0 || current.value.audioSessionId == sessionId) return
+        current.value = current.value.copy(audioSessionId = sessionId)
     }
 
     fun publishAudioTrack(encoding: Int, sampleRateHz: Int, bufferSize: Int? = null) {

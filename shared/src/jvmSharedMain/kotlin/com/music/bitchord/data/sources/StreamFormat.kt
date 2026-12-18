@@ -20,6 +20,16 @@ data class StreamFormat(
     val kbps: Int? = null,
     val sampleRateHz: Int? = null,
     val bitDepth: Int? = null,
+    /**
+     * Exact byte size of this candidate's file when the source stated
+     * one (extension `sizeBytes`/`sizeHint`, a probed Content-Length).
+     * Carried so playback telemetry can derive the real compressed
+     * bitrate (size × 8 / duration) for the exact stream being
+     * played instead of reporting Unknown while the format picker —
+     * which probes the same URL — already knows it. Null = unstated,
+     * never estimated.
+     */
+    val sizeBytes: Long? = null,
 ) {
     /**
      * Whether this is a bit-exact copy of the master the source holds.

@@ -3015,7 +3015,10 @@ internal fun NerdStats.Snapshot.describe(): String? {
         if (encodedKbps != null) {
             add("$encodedKbps kbps")
         } else if (isLossless) {
-            add("Bitrate unknown")
+            // Briefly, while Content-Length / the live byte
+            // measurement is still landing; "unknown" only when
+            // every source genuinely had nothing.
+            add(if (bitrateMeasuring) "Measuring\u2026" else "Bitrate unknown")
         }
         sourceName?.trim()
             ?.removePrefix("via ")

@@ -20,6 +20,7 @@ import com.music.bitchord.data.sources.StreamRequest
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.extensions.ExtensionManager
 import com.music.bitchord.playback.QualityUpgrade
+import com.music.bitchord.playback.StreamByteTelemetry
 import com.music.bitchord.playback.StreamChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -513,6 +514,7 @@ object DownloadFormatResolver {
             val probedBytes = probeSemaphore.withPermit {
                 probeContentLength(draft.streamUrl, draft.headers)
             } ?: return
+            StreamByteTelemetry.recordKnownTotal(draft.streamUrl, probedBytes)
             stateMutex.withLock {
                 val index = collected.indexOfFirst { it.id == optionId }
                 if (index >= 0) {
@@ -524,10 +526,18 @@ object DownloadFormatResolver {
                     } else {
                         val isActiveOption = draft.id.contains("_active")
                         val resolvedKbps = when {
-                            isActiveOption && draft.bitrateKbps > 0 -> draft.bitrateKbps
+                            isActiveOption && draft.bitrateKbps > 0 &&
+                                !draft.isLossless ->
+                                NerdStats.honestKbps(
+                                    draft.bitrateKbps, probedBytes,
+                                    durationSec * 1000L,
+                                )
                             draft.isLossless || draft.bitrateKbps <= 0 ->
                                 FormatSizeEstimator.kbpsFromBytes(probedBytes, durationSec)
-                            else -> collected[index].bitrateKbps
+                            else -> NerdStats.honestKbps(
+                                collected[index].bitrateKbps, probedBytes,
+                                durationSec * 1000L,
+                            )
                         }
                         collected[index] = collected[index].copy(
                             bitrateKbps = resolvedKbps,
@@ -579,13 +589,32 @@ object DownloadFormatResolver {
                         durationSec = durationSec,
                         streamUrl = draft.streamUrl,
                     )
-                    val bytes = localBytes ?: initial.bytes
-                    val isEst = localBytes == null && initial.isEstimated
+                    val statedBytes = draft.sizeBytes?.takeIf { it > 0L }
+                    val bytes = localBytes ?: statedBytes ?: initial.bytes
+                    val isEst = localBytes == null && statedBytes == null &&
+                        initial.isEstimated
+                    // Exact size over duration outranks a declared
+                    // kbps it contradicts (the 320 kbps label over a
+                    // 2.4 MB / ~128 kbps AAC file), and fills in a
+                    // kbps nobody stated. Estimated sizes never do:
+                    // they were derived from the declared kbps.
+                    val honestKbps = NerdStats.honestKbps(
+                        declaredKbps = draft.bitrateKbps.takeIf { it > 0 },
+                        exactSizeBytes = bytes.takeIf { !isEst },
+                        durationMs = durationSec * 1000L,
+                    )
+                    if (!isEst) {
+                        // Share the exact size with playback telemetry
+                        // under this exact stream URL, so the pill
+                        // knows what the picker knows if this stream
+                        // is the one playing.
+                        StreamByteTelemetry.recordKnownTotal(draft.streamUrl, bytes)
+                    }
                     val opt = DownloadFormatOption(
                         id = draft.id,
                         label = draft.label,
                         codec = draft.codec,
-                        bitrateKbps = draft.bitrateKbps.takeIf { it > 0 },
+                        bitrateKbps = honestKbps,
                         sampleRateHz = draft.sampleRateHz,
                         bitDepth = draft.bitDepth,
                         sizeBytes = bytes,
@@ -741,11 +770,18 @@ object DownloadFormatResolver {
                     }.getOrNull()
 
                     val drafts = if (stream != null) {
-                        val kbps = stream.format.kbps ?: 320
+                        // Stated kbps only; 0 = unknown, measured from
+                        // exact size in finalize/probe, never stamped
+                        // as a fabricated 320.
+                        val kbps = stream.format.kbps ?: 0
                         listOf(
                             OptionDraft(
                                 id = "jiosaavn_m4a_$kbps",
-                                label = "M4A / AAC • $kbps kbps (JioSaavn)",
+                                label = if (kbps > 0) {
+                                    "M4A / AAC • $kbps kbps (JioSaavn)"
+                                } else {
+                                    "M4A / AAC (JioSaavn)"
+                                },
                                 codec = "aac",
                                 bitrateKbps = kbps,
                                 sampleRateHz = 44100,
@@ -897,7 +933,7 @@ object DownloadFormatResolver {
 
         return when {
             stream.format.isDolbyAtmos -> {
-                val kbps = stream.format.kbps ?: 768
+                val kbps = stream.format.kbps ?: 0
                 OptionDraft(
                     id = "${pSlug}_atmos_$idSuffix",
                     label = "Dolby Atmos • E-AC-3 ($srcName)",
@@ -912,6 +948,7 @@ object DownloadFormatResolver {
                     headers = headers,
                     sourceName = srcName,
                     sourceConfigId = stream.sourceConfigId,
+                    sizeBytes = stream.format.sizeBytes,
                 )
             }
             !isKnownLossyCodec &&
@@ -956,6 +993,7 @@ object DownloadFormatResolver {
                     headers = headers,
                     sourceName = srcName,
                     sourceConfigId = stream.sourceConfigId,
+                    sizeBytes = stream.format.sizeBytes,
                 )
             }
             codecLower.contains("opus") || codecLower.contains("vorbis") -> {
@@ -978,6 +1016,7 @@ object DownloadFormatResolver {
                     headers = headers,
                     sourceName = srcName,
                     sourceConfigId = stream.sourceConfigId,
+                    sizeBytes = stream.format.sizeBytes,
                 )
             }
             codecLower.contains("mp3") -> {
@@ -1000,6 +1039,7 @@ object DownloadFormatResolver {
                     headers = headers,
                     sourceName = srcName,
                     sourceConfigId = stream.sourceConfigId,
+                    sizeBytes = stream.format.sizeBytes,
                 )
             }
             else -> {
@@ -1031,6 +1071,7 @@ object DownloadFormatResolver {
                     headers = headers,
                     sourceName = srcName,
                     sourceConfigId = stream.sourceConfigId,
+                    sizeBytes = stream.format.sizeBytes,
                 )
             }
         }
@@ -1156,6 +1197,8 @@ object DownloadFormatResolver {
         val headers: Map<String, String> = emptyMap(),
         val sourceName: String? = null,
         val sourceConfigId: String? = null,
+        /** Exact stated size of this candidate's file, when known. */
+        val sizeBytes: Long? = null,
     )
 
     /** Exact size of a local file URL, or null for remote/inline URLs. */

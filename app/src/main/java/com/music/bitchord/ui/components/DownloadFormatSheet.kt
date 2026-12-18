@@ -438,9 +438,14 @@ private fun FormatOptionRow(
                     option.isLossless && (bitDepth > 16 || (option.sampleRateHz ?: 44100) > 48000) ->
                         "FLAC • $bitDepth-bit Hi-Res"
                     option.isLossless -> "FLAC • $bitDepth-bit Lossless"
+                    // No fabricated tier defaults: a kbps nobody
+                    // measured is omitted, never stamped 160/320
+                    // over a file whose size says ~128.
                     option.codec.equals("opus", ignoreCase = true) ->
-                        "Opus • ${option.bitrateKbps ?: 160} kbps"
-                    else -> "M4A / AAC • ${option.bitrateKbps ?: 320} kbps"
+                        option.bitrateKbps?.takeIf { it > 0 }
+                            ?.let { "Opus • $it kbps" } ?: "Opus"
+                    else -> option.bitrateKbps?.takeIf { it > 0 }
+                        ?.let { "M4A / AAC • $it kbps" } ?: "M4A / AAC"
                 }
                 Text(
                     text = qualityTitle,

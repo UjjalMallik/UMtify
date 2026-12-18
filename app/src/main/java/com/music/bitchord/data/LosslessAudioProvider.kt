@@ -36,6 +36,10 @@ data class LosslessStreamResult(
     val fileExtension: String = "flac",
     val sourceName: String = "Hi-Res FLAC",
     val durationSec: Int = 0,
+    /** Exact file size when stated or read from a probe's Content-Range. */
+    val sizeBytes: Long? = null,
+    /** Stated compressed bitrate only; never the PCM rate dressed as one. */
+    val bitrateKbps: Int? = null,
 )
 
 object LosslessAudioProvider {
@@ -1083,6 +1087,12 @@ object LosslessAudioProvider {
                                 sampleRate = sampleRate.takeIf { it in 8000..384000 },
                                 fileExtension = "flac",
                                 sourceName = label,
+                                // The Range probe's 206 already states
+                                // the exact total; keep it instead of
+                                // making playback rediscover it.
+                                sizeBytes = NerdStats.parseContentRangeTotal(
+                                    resp.header("Content-Range"),
+                                ),
                             )
                         }
                         null
@@ -1252,6 +1262,15 @@ object LosslessAudioProvider {
                     sampleRate = sampleRate,
                     fileExtension = "flac",
                     sourceName = sourceName,
+                    sizeBytes = listOf(
+                        "sizeBytes", "size", "fileSize", "contentLength",
+                    ).firstNotNullOfOrNull { key ->
+                        dataObj.optLong(key, 0L).takeIf { it > 0L }
+                    },
+                    // A stated rate at/above the lossless floor only;
+                    // PCM-rate claims are filtered downstream where
+                    // depth/rate are measured.
+                    bitrateKbps = statedBitrateRaw.takeIf { it >= 450 },
                 )
             } else null
         }.getOrNull()
