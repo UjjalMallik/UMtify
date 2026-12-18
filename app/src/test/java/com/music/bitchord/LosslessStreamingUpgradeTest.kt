@@ -661,7 +661,9 @@ class LosslessStreamingUpgradeTest {
         assertTrue(
             downloads[0].headers.keys.any { it.equals("User-Agent", true) },
         )
-        assertEquals(320, downloads[1].format.kbps)
+        // No stated bitrate stays unknown on the download hook too —
+        // the same shape as the playback hook — never a stamped 320.
+        assertNull(downloads[1].format.kbps)
     }
 
     @Test
