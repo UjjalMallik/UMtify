@@ -190,7 +190,7 @@ object DownloadFormatResolver {
     internal fun codecFamily(codec: String): String {
         val c = codec.lowercase(Locale.ROOT)
         return when {
-            c.contains("mp4a") || c == "m4a" || c.contains("aac") -> "aac"
+            c.contains("mp4a") || c == "m4a" || c == "mp4" || c.contains("aac") -> "aac"
             c.contains("flac") -> "flac"
             c.contains("alac") -> "alac"
             c.contains("opus") -> "opus"
@@ -297,10 +297,10 @@ object DownloadFormatResolver {
         }
         val compressedKbps = compressedRow.bitrateKbps ?: return false
         val pcmKbps = pcmRateKbps(pcmRow) ?: return false
-        // A real FLAC compresses to roughly half to nine-tenths of
-        // PCM; a "twin" at a lossy-looking rate is a different file
-        // wearing the same size by coincidence.
-        if (compressedKbps < 450 || compressedKbps >= pcmKbps) return false
+        // The identical size below is the proof these are one
+        // file; a quiet FLAC legitimately compresses under
+        // 450 kbps, so no bitrate floor may veto the twin.
+        if (compressedKbps <= 0 || compressedKbps >= pcmKbps) return false
         val sizeA = a.sizeBytes ?: return false
         val sizeB = b.sizeBytes ?: return false
         if (sizeA <= 0L || sizeB <= 0L) return false
@@ -584,7 +584,7 @@ object DownloadFormatResolver {
                 val index = collected.indexOfFirst { it.id == optionId }
                 if (index >= 0) {
                     if (FormatSizeEstimator.isMislabeledLossless(
-                            draft.isLossless, probedBytes, durationSec,
+                            draft.isLossless, probedBytes, durationSec, draft.codec,
                         )
                     ) {
                         collected.removeAt(index)
@@ -986,15 +986,23 @@ object DownloadFormatResolver {
         }
 
         val codecLower = stream.format.codec?.lowercase(Locale.ROOT).orEmpty()
+        // mp4/m4a containers hold AAC here (JioSaavn's _320.mp4);
+        // without them a stated-mp4 row escaped the lossy check.
         val isKnownLossyCodec = codecLower.contains("opus") ||
             codecLower.contains("vorbis") ||
             codecLower.contains("aac") ||
             codecLower.contains("mp4a") ||
+            codecLower == "mp4" || codecLower == "m4a" ||
             codecLower.contains("mp3")
-        val looksLikeFlacUrl = safeUrl.substringBefore('?').endsWith(".flac", ignoreCase = true) ||
+        val urlPathLower = safeUrl.substringBefore('?').lowercase(Locale.ROOT)
+        val looksLikeFlacUrl = urlPathLower.endsWith(".flac") ||
+            urlPathLower.endsWith(".alac") ||
+            urlPathLower.endsWith(".wav") ||
+            urlPathLower.endsWith(".aiff") ||
             codecLower.contains("flac") ||
             codecLower.contains("alac") ||
-            codecLower.contains("wav")
+            codecLower.contains("wav") ||
+            codecLower.contains("aiff")
 
         // The row's own classification decides its source label: a
         // lossy rendition from an extension named "Lossless FLAC"
@@ -1005,18 +1013,17 @@ object DownloadFormatResolver {
             !isKnownLossyCodec &&
             (stream.format.isLossless == true || looksLikeFlacUrl ||
                 safeUrl.startsWith("data:application/dash+xml", ignoreCase = true))
-        val sanitizedSrcName = SourceLabels.displaySourceName(
-            rawSrcName, draftIsLossless, fallback = "Extension",
+        // Resolved from the row's own metadata, URL host
+        // included: a saavncdn AAC row is "JioSaavn (Ext)" from
+        // an extension/addon even when the hook named no
+        // upstream, and never "Unknown"/"Lossless FLAC".
+        val srcName = SourceLabels.resolveDisplaySourceName(
+            raw = rawSrcName,
+            isLossless = draftIsLossless,
+            url = safeUrl,
+            fromExtension = stream.sourceConfigId != null,
+            fallback = "Extension",
         ) ?: "Extension"
-        val srcName = if (!draftIsLossless &&
-            sanitizedSrcName != rawSrcName &&
-            stream.sourceConfigId != null &&
-            !sanitizedSrcName.endsWith("(Ext)")
-        ) {
-            "$sanitizedSrcName (Ext)"
-        } else {
-            sanitizedSrcName
-        }
 
         return when {
             stream.format.isDolbyAtmos -> {
@@ -1045,23 +1052,17 @@ object DownloadFormatResolver {
                 val sr = stream.format.sampleRateHz ?: if (bd > 16) 96000 else 44100
                 val khz = String.format(Locale.US, "%.1f", sr / 1000.0)
                 val statedKbps = stream.format.kbps ?: 0
-                val isAlac = codecLower.contains("alac")
-                val isWav = codecLower.contains("wav")
-                val fmtBadge = when {
-                    isAlac -> "ALAC"
-                    isWav -> "WAV"
-                    else -> "FLAC"
-                }
+                // The stated codec, else the URL's own extension:
+                // an ALAC/WAV/AIFF row is never relabelled FLAC
+                // just because its codec field was blank.
                 val fmtCodec = when {
-                    isAlac -> "alac"
-                    isWav -> "wav"
+                    codecLower.contains("alac") || urlPathLower.endsWith(".alac") -> "alac"
+                    codecLower.contains("wav") || urlPathLower.endsWith(".wav") -> "wav"
+                    codecLower.contains("aiff") || urlPathLower.endsWith(".aiff") -> "aiff"
                     else -> "flac"
                 }
-                val fmtExt = when {
-                    isAlac -> "m4a"
-                    isWav -> "wav"
-                    else -> "flac"
-                }
+                val fmtBadge = fmtCodec.uppercase(Locale.ROOT)
+                val fmtExt = if (fmtCodec == "alac") "m4a" else fmtCodec
                 OptionDraft(
                     id = "${pSlug}_${fmtCodec}_${bd}_$idSuffix",
                     label = if (statedKbps > 0) {
@@ -1221,23 +1222,30 @@ object DownloadFormatResolver {
             return null
         }
 
-        val knownKbps = candidate.format.kbps ?: measured?.kbps ?: declared?.kbps
         val isAtmos = candidate.format.isDolbyAtmos || declared?.isDolbyAtmos == true
         val isGenuinelyLossless = candidate.format.isLossless == true ||
             declared?.isLossless == true ||
             measured?.isLossless == true ||
-            urlLower.endsWith(".flac") ||
+            urlLower.endsWith(".flac") || urlLower.endsWith(".alac") ||
+            urlLower.endsWith(".wav") || urlLower.endsWith(".aiff") ||
             effectiveCodec.contains("flac") ||
             effectiveCodec.contains("alac") ||
-            effectiveCodec.contains("wav")
+            effectiveCodec.contains("wav") ||
+            effectiveCodec.contains("aiff")
         if (!isAtmos && !isGenuinelyLossless) return null
-        if (!isAtmos && knownKbps != null && knownKbps < 450) return null
+        // No 450 kbps floor on a codec-proven lossless stream:
+        // a quiet FLAC/ALAC under it is still lossless. (The
+        // candidate kbps figure itself stays a claim until measured.)
 
         val inferredCodec = candidate.format.codec
             ?: measured?.codec
             ?: declared?.codec
             ?: when {
                 isAtmos -> "eac3-joc"
+                // The URL's named codec before any generic FLAC.
+                urlLower.endsWith(".alac") -> "alac"
+                urlLower.endsWith(".wav") -> "wav"
+                urlLower.endsWith(".aiff") -> "aiff"
                 urlLower.endsWith(".flac") || isGenuinelyLossless -> "flac"
                 else -> null
             }

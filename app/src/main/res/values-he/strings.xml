@@ -132,8 +132,11 @@
     <string name="download_quality">איכות הורדה</string>
     <string name="download_wifi_only">הורדה ב-Wi-Fi בלבד</string>
     <string name="spatial_audio">אודיו מרחבי</string>
-    <string name="spatial_audio_subtitle">מרחיב רצועות סטריאו לתחושה סוחפת יותר</string>
+    <string name="spatial_audio_subtitle">מרחיב רצועות סטריאו לתחושה סוחפת יותר. מושהה כש־3D Surround פעיל.</string>
     <string name="spatial_audio_atmos_subtitle">מושהה עבור הרצועה הזו — Dolby Atmos כבר מרחבי</string>
+    <string name="spatial_audio_surround_subtitle">מושהה כש־3D Surround פעיל</string>
+    <string name="spatial_audio_speaker_subtitle">מושהה ברמקול הטלפון</string>
+    <string name="spatial_audio_mono_subtitle">מושהה לרצועת המונו הזו</string>
     <string name="animated_cover_cellular">הפעלת עטיפה מונפשת ברשת הסלולרית</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">השירים, האמנים, האלבומים והז\'אנרים המובילים שלך</string>
@@ -1174,6 +1177,21 @@
     <string name="pipeline_peq_label_modified">PEQ · %1$s · שונה</string>
 
     <string name="pipeline_stereo_expand">Stereo Expand</string>
+    <string name="pipeline_surround_3d">3D Surround</string>
+    <string name="pipeline_surround_3d_active_anchor_on">%1$s · %2$d%% · Center Anchor פעיל</string>
+    <string name="pipeline_surround_3d_active_anchor_off">%1$s · %2$d%% · Center Anchor כבוי</string>
+    <string name="pipeline_bypassed_with_reason">מעקף (%1$s)</string>
+    <string name="pipeline_paused_with_reason">מושהה (%1$s)</string>
+    <string name="pipeline_bypass_reason_speaker">רמקול</string>
+    <string name="pipeline_bypass_reason_mono">מונו</string>
+    <string name="pipeline_bypass_reason_bit_perfect">Bit-Perfect</string>
+    <string name="pipeline_bypass_reason_offload">Offload</string>
+    <string name="pipeline_bypass_reason_atmos">Dolby Atmos</string>
+    <string name="pipeline_bypass_reason_surround">3D Surround</string>
+    <string name="pipeline_eq_off">כבוי</string>
+    <string name="pipeline_eq_dynamic">Dynamic (לוח גוון)</string>
+    <string name="pipeline_eq_manual">Manual · %1$s</string>
+    <string name="pipeline_codec_le_audio">LE Audio (Android לא מדווח קודק)</string>
 
     <string name="pipeline_buffers">Buffers</string>
 
@@ -1373,10 +1391,21 @@
     <string name="eq_preset_vocal_clarity">בהירות קולית</string>
     <string name="eq_preset_electronic_panning">פאנינג אלקטרוני</string>
     <string name="equalizer_3d_surround">סראונד 3D</string>
-    <string name="equalizer_3d_surround_subtitle">הדהוד מרחבי הולוגרפי</string>
-    <string name="equalizer_3d_surround_on">הדהוד מרחבי תלת־ממדי פעיל (%d%%)</string>
-    <string name="equalizer_3d_surround_off">המרחביות התלת־ממדית כבויה</string>
-    <string name="equalizer_3d_surround_footer">משתמש ב־Environmental Reverb וב־Dynamics Processing המובנים של Android ליצירת במה קולית הולוגרפית של 360 מעלות.</string>
+    <string name="equalizer_3d_surround_subtitle">עוצמה</string>
+    <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
+    <string name="equalizer_3d_surround_off">כבוי — עצמאי ממתג האקולייזר</string>
+    <string name="equalizer_3d_surround_footer">DSP Float32 ב־UMtify: הרחבת סטריאו עם בס מעוגן, crossfeed והחזרי חדר. Studio, Concert, Cinema ו־Late Night מכוונים את אותה שרשרת אחרת; Center Anchor מחזיק שירה ודיאלוג במרכז. מושהה ברמקול הטלפון (כשעקיפת DSP של הרמקול פעילה), רצועות מונו, Dolby Atmos, Bit-Perfect והשמעת offload.</string>
+    <string name="equalizer_3d_surround_mode_studio">Studio</string>
+    <string name="equalizer_3d_surround_mode_concert">Concert</string>
+    <string name="equalizer_3d_surround_mode_cinema">Cinema</string>
+    <string name="equalizer_3d_surround_mode_late_night">Late Night</string>
+    <string name="equalizer_3d_surround_center_anchor">Center Anchor</string>
+    <string name="equalizer_3d_surround_center_anchor_subtitle">מחזיק שירה ודיאלוג במרכז בזמן שהתמונה מתרחבת</string>
+    <string name="equalizer_3d_surround_paused_speaker">מושהה ברמקול הטלפון</string>
+    <string name="equalizer_3d_surround_paused_mono">מושהה לרצועת המונו הזו</string>
+    <string name="equalizer_3d_surround_paused_bit_perfect">מושהה כש־Bit-Perfect פעיל</string>
+    <string name="equalizer_3d_surround_paused_atmos">מושהה לרצועה הזו — Dolby Atmos כבר מרחבי</string>
+    <string name="equalizer_3d_surround_paused_offload">מושהה — הזרם הזה מתנגן ב־offload/passthrough</string>
     <string name="equalizer_bypassed">עוקף</string>
     <string name="equalizer_custom_curve_saved">העקומה המותאמת נשמרה</string>
     <string name="equalizer_frequency_response">תגובת תדר</string>

@@ -76,10 +76,11 @@ object LosslessOutput {
         val manager = app.getSystemService(AudioManager::class.java) ?: return
         audioManager = manager
         manager.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
-        // Its own tracker rather than the playback service's: the gate has to
-        // be right on the sources screen with nothing playing, when that one
-        // is not running.
-        val bluetooth = BluetoothAudioTracker(app).also { it.start() }
+        // The shared tracker, reference-counted: the gate has to be
+        // right on the sources screen with nothing playing, and a
+        // second private instance meant a second receiver/proxy that
+        // could disagree with the playback service's reading.
+        val bluetooth = BluetoothAudioTracker.shared(app).also { it.start() }
         tracker = bluetooth
         // Made here, not as a field: plain-JVM tests read [capable] through
         // the source registry, and have no main dispatcher to build one on.
@@ -95,12 +96,23 @@ object LosslessOutput {
     }
 
     private fun recompute() {
-        val outputs = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
+        val devices = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
             .filter { it.isSink }
-            .map { it.type }
-            .toSet()
-        val telemetry = tracker?.telemetry?.value
-        val named = telemetry?.takeIf { it.hasNamedCodec }
+        val outputs = devices.map { it.type }.toSet()
+        // Only an A2DP codec reading for the A2DP device actually
+        // connected may qualify: an LE Audio route (or a multipoint
+        // second device) must never inherit another connection's
+        // LDAC reading and report lossless output it cannot carry.
+        val a2dpDevice = devices.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+        }
+        val named = a2dpDevice?.let { device ->
+            tracker?.telemetry?.value?.forRoutedDevice(
+                device.type,
+                BluetoothAudioTracker.audioDeviceAddress(device),
+                device.productName?.toString(),
+            )
+        }?.takeIf { it.isA2dpCodec }
         val next = decide(outputs, named?.codecName, named?.sampleRateHz)
         if (next != _state.value) {
             // The rate is here for codecs we have never seen a phone name —

@@ -275,6 +275,28 @@ class DownloadFormatResolverTest {
         assertFalse(
             FormatSizeEstimator.isMislabeledLossless(false, 4_200_000, 210),
         )
+        // Codec-aware: a stated lossless codec is never dropped for
+        // size alone — a quiet/sparse genuine FLAC compresses under
+        // 450 kbps. The guard only fires when no lossless codec was
+        // stated (label-only claim, or a stated lossy codec).
+        assertFalse(
+            FormatSizeEstimator.isMislabeledLossless(
+                isLossless = true, probedBytes = 4_200_000, durationSec = 210,
+                codec = "flac",
+            ),
+        )
+        assertFalse(
+            FormatSizeEstimator.isMislabeledLossless(
+                isLossless = true, probedBytes = 4_200_000, durationSec = 210,
+                codec = "audio/alac",
+            ),
+        )
+        assertTrue(
+            FormatSizeEstimator.isMislabeledLossless(
+                isLossless = true, probedBytes = 4_200_000, durationSec = 210,
+                codec = "aac",
+            ),
+        )
     }
 
     @Test

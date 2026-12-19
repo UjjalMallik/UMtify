@@ -138,8 +138,11 @@
     <string name="converting_to_audio">กำลังแปลงเป็นเสียง…</string>
     <string name="revert_to_original">กลับไปใช้ต้นฉบับ</string>
     <string name="spatial_audio">เสียงเชิงพื้นที่</string>
-    <string name="spatial_audio_subtitle">ขยายแทร็กสเตอริโอให้ดื่มด่ำยิ่งขึ้น</string>
+    <string name="spatial_audio_subtitle">ขยายเพลงสเตอริโอให้รู้สึกดื่มด่ำยิ่งขึ้น หยุดชั่วคราวขณะที่ 3D Surround เปิดอยู่</string>
     <string name="spatial_audio_atmos_subtitle">หยุดไว้สำหรับแทร็กนี้ — Dolby Atmos เป็นเสียงรอบทิศทางอยู่แล้ว</string>
+    <string name="spatial_audio_surround_subtitle">หยุดชั่วคราวขณะที่ 3D Surround เปิดอยู่</string>
+    <string name="spatial_audio_speaker_subtitle">หยุดชั่วคราวบนลำโพงโทรศัพท์</string>
+    <string name="spatial_audio_mono_subtitle">หยุดชั่วคราวสำหรับเพลงโมโนนี้</string>
     <string name="animated_cover_cellular">เล่นปกเคลื่อนไหวผ่านเน็ตมือถือ</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">เพลง ศิลปิน อัลบั้ม และแนวเพลงยอดนิยมของคุณ</string>
@@ -979,6 +982,21 @@
     <string name="pipeline_peq_label_modified">PEQ · %1$s · แก้ไขแล้ว</string>
 
     <string name="pipeline_stereo_expand">Stereo Expand</string>
+    <string name="pipeline_surround_3d">3D Surround</string>
+    <string name="pipeline_surround_3d_active_anchor_on">%1$s · %2$d%% · Center Anchor เปิด</string>
+    <string name="pipeline_surround_3d_active_anchor_off">%1$s · %2$d%% · Center Anchor ปิด</string>
+    <string name="pipeline_bypassed_with_reason">บายพาส (%1$s)</string>
+    <string name="pipeline_paused_with_reason">หยุดชั่วคราว (%1$s)</string>
+    <string name="pipeline_bypass_reason_speaker">ลำโพง</string>
+    <string name="pipeline_bypass_reason_mono">โมโน</string>
+    <string name="pipeline_bypass_reason_bit_perfect">Bit-Perfect</string>
+    <string name="pipeline_bypass_reason_offload">Offload</string>
+    <string name="pipeline_bypass_reason_atmos">Dolby Atmos</string>
+    <string name="pipeline_bypass_reason_surround">3D Surround</string>
+    <string name="pipeline_eq_off">ปิด</string>
+    <string name="pipeline_eq_dynamic">Dynamic (แผงโทน)</string>
+    <string name="pipeline_eq_manual">Manual · %1$s</string>
+    <string name="pipeline_codec_le_audio">LE Audio (Android ไม่รายงานโคเดก)</string>
 
     <string name="pipeline_buffers">Buffers</string>
 
@@ -1303,10 +1321,21 @@
     <string name="eq_preset_vocal_clarity">ความชัดเจนของเสียงร้อง</string>
     <string name="eq_preset_electronic_panning">แพนนิ่งอิเล็กทรอนิกส์</string>
     <string name="equalizer_3d_surround">เซอร์ราวด์ 3D</string>
-    <string name="equalizer_3d_surround_subtitle">รีเวิร์บเชิงพื้นที่โฮโลกราฟิก</string>
-    <string name="equalizer_3d_surround_on">รีเวิร์บเชิงพื้นที่ 3D เปิดอยู่ (%d%%)</string>
-    <string name="equalizer_3d_surround_off">ปิดตัวสร้างมิติเสียง 3D แล้ว</string>
-    <string name="equalizer_3d_surround_footer">ใช้ Environmental Reverb และ Dynamics Processing ในตัวของ Android เพื่อสร้างเวทีเสียงโฮโลกราฟิก 360 องศา</string>
+    <string name="equalizer_3d_surround_subtitle">ความเข้ม</string>
+    <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
+    <string name="equalizer_3d_surround_off">ปิด — เป็นอิสระจากสวิตช์อีควอไลเซอร์</string>
+    <string name="equalizer_3d_surround_footer">DSP Float32 ใน UMtify: ขยายสเตอริโอพร้อมเบสที่ยึดไว้ ครอสฟีด และการสะท้อนของห้อง Studio, Concert, Cinema และ Late Night ปรับเชนเดียวกันต่างกัน Center Anchor เก็บเสียงร้องและบทสนทนาไว้ตรงกลาง หยุดชั่วคราวบนลำโพงโทรศัพท์ (เมื่อเปิดบายพาส DSP ลำโพง) เพลงโมโน Dolby Atmos Bit-Perfect และการเล่นแบบ offload</string>
+    <string name="equalizer_3d_surround_mode_studio">Studio</string>
+    <string name="equalizer_3d_surround_mode_concert">Concert</string>
+    <string name="equalizer_3d_surround_mode_cinema">Cinema</string>
+    <string name="equalizer_3d_surround_mode_late_night">Late Night</string>
+    <string name="equalizer_3d_surround_center_anchor">Center Anchor</string>
+    <string name="equalizer_3d_surround_center_anchor_subtitle">เก็บเสียงร้องและบทสนทนาไว้ตรงกลางขณะที่ภาพขยาย</string>
+    <string name="equalizer_3d_surround_paused_speaker">หยุดชั่วคราวบนลำโพงโทรศัพท์</string>
+    <string name="equalizer_3d_surround_paused_mono">หยุดชั่วคราวสำหรับเพลงโมโนนี้</string>
+    <string name="equalizer_3d_surround_paused_bit_perfect">หยุดชั่วคราวขณะที่ Bit-Perfect เปิดอยู่</string>
+    <string name="equalizer_3d_surround_paused_atmos">หยุดชั่วคราวสำหรับเพลงนี้ — Dolby Atmos มีมิติอยู่แล้ว</string>
+    <string name="equalizer_3d_surround_paused_offload">หยุดชั่วคราว — สตรีมนี้กำลังเล่นผ่าน offload/passthrough</string>
     <string name="equalizer_bypassed">ข้ามอยู่</string>
     <string name="equalizer_custom_curve_saved">บันทึกเส้นโค้งกำหนดเองแล้ว</string>
     <string name="equalizer_frequency_response">การตอบสนองความถี่</string>

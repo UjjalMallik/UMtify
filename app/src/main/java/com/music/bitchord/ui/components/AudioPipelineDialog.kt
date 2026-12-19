@@ -77,8 +77,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.EqualizerMode
+import com.music.bitchord.data.sources.DeviceCodecs
+import com.music.bitchord.data.sources.SourceLabels
 import com.music.bitchord.playback.AudioOutputStatus
+import com.music.bitchord.playback.AudioRouting
 import com.music.bitchord.playback.SpatialAudioProcessor
+import com.music.bitchord.playback.Surround3dMode
+import com.music.bitchord.playback.audio.bluetooth.BluetoothTransport
 import com.music.bitchord.playback.audio.BitExactVerdict
 import com.music.bitchord.playback.audio.BitPerfectLabels
 import com.music.bitchord.playback.audio.BitPerfectMode
@@ -90,6 +96,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 private val PIPELINE_ICON_TINT = Color.White.copy(alpha = 0.6f)
 
@@ -128,6 +135,9 @@ fun AudioPipelineDialog(
     val peqProfileDirty by AppSettings.peqProfileDirty.collectAsStateWithLifecycle()
     val spatialAudio by AppSettings.spatialAudio.collectAsStateWithLifecycle()
     val surround3d by AppSettings.surround3d.collectAsStateWithLifecycle()
+    val surround3dMode by AppSettings.surround3dMode.collectAsStateWithLifecycle()
+    val surround3dStrength by AppSettings.surround3dStrength.collectAsStateWithLifecycle()
+    val surround3dCenterAnchor by AppSettings.surround3dCenterAnchor.collectAsStateWithLifecycle()
     val loudnessNormalization by AppSettings.loudnessNormalization.collectAsStateWithLifecycle()
     val bitPerfectMode by AppSettings.bitPerfectMode.collectAsStateWithLifecycle()
     val studioMasterClarity by AppSettings.studioMasterClarity.collectAsStateWithLifecycle()
@@ -217,7 +227,11 @@ fun AudioPipelineDialog(
         modifier = modifier,
         fullHeight = true,
         badgeText = when {
-            !bitPerfectMode && !speakerBypass && (
+            // effectiveDspActive already excludes Bit-Perfect, the
+            // speaker bypass and offload/passthrough (dspAvailable
+            // false): no DSP ACTIVE badge over a stream no DSP can
+            // touch.
+            effectiveDspActive && (
                 loudnessNormalization || eqEnabled || spatialAudio ||
                     surround3d || studioMasterClarity
             ) -> "DSP ACTIVE"
@@ -249,7 +263,12 @@ fun AudioPipelineDialog(
             }
             Spacer(Modifier.height(14.dp))
             // 1. Track Info Stage
-            val sourceName = nerdStats?.sourceName?.takeIf { it.isNotBlank() }
+            val sourceName = nerdStats?.sourceName
+                ?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+                // The URL host positively identifies some providers
+                // (a saavncdn URL is JioSaavn whatever the label said);
+                // that fact outranks blanking to Unknown.
+                ?: SourceLabels.providerFromUrl(nerdStats?.locationUri)
                 ?: if (nerdStats?.locationUri?.startsWith("file:", ignoreCase = true) == true ||
                     nerdStats?.locationUri?.startsWith("content:", ignoreCase = true) == true ||
                     nerdStats?.locationUri?.startsWith("umtify://local", ignoreCase = true) == true
@@ -388,8 +407,11 @@ fun AudioPipelineDialog(
             // Downstream of the AudioTrack: a pinned USB mixer, the Bluetooth
             // codec, or the system mixer can still resample. Passthrough is
             // only claimed when a known downstream rate also matches.
-            val downstreamRate = usbDac.activeMixerFormat?.sampleRateHz
-                ?: outputStatus.bluetoothTelemetry?.sampleRateHz
+            val downstreamRate = (if (outputStatus.routeKind == AudioRouting.Kind.USB) {
+                usbDac.activeMixerFormat?.sampleRateHz
+            } else {
+                null
+            }) ?: outputStatus.bluetoothTelemetry?.sampleRateHz
                 ?: outputStatus.systemMixerRateHz
             val trackPassthrough = inRate != null && outRate != null && inRate == outRate
             val isPassthrough = trackPassthrough && downstreamRate != null && downstreamRate == inRate
@@ -453,9 +475,71 @@ fun AudioPipelineDialog(
             }
             val dspRate = outputStatus.actualSampleRateHz ?: pcmRateHz
             val dspRateText = dspRate?.let(::rateText) ?: "Not reported"
+            // Why a spatial stage that is switched on is not shaping
+            // this track, in the order the holds apply. Null = it is
+            // shaping. Mono/Atmos are properties of the playing
+            // track's measured format; Atmos only holds where Dolby's
+            // own decoder renders it.
+            val spatialHoldReason: String? = when {
+                bitPerfectEffective ->
+                    stringResource(R.string.pipeline_bypass_reason_bit_perfect)
+                speakerBypass -> stringResource(R.string.pipeline_bypass_reason_speaker)
+                !outputStatus.dspAvailable ->
+                    stringResource(R.string.pipeline_bypass_reason_offload)
+                nerdStats?.channels == 1 ->
+                    stringResource(R.string.pipeline_bypass_reason_mono)
+                nerdStats?.isDolbyAtmos == true && DeviceCodecs.playsDolbyAtmos ->
+                    stringResource(R.string.pipeline_bypass_reason_atmos)
+                else -> null
+            }
+            val surroundShaping = surround3d && spatialHoldReason == null
+            val surround3dText = when {
+                !surround3d -> stringResource(R.string.off)
+                spatialHoldReason != null -> stringResource(
+                    R.string.pipeline_bypassed_with_reason,
+                    spatialHoldReason,
+                )
+                surround3dCenterAnchor -> stringResource(
+                    R.string.pipeline_surround_3d_active_anchor_on,
+                    surround3dMode.pipelineLabel(),
+                    (surround3dStrength / 10f).roundToInt(),
+                )
+                else -> stringResource(
+                    R.string.pipeline_surround_3d_active_anchor_off,
+                    surround3dMode.pipelineLabel(),
+                    (surround3dStrength / 10f).roundToInt(),
+                )
+            }
+            // Actual runtime, not the switch: while 3D Surround is
+            // shaping the image, widening is held so the two do not
+            // double; the other holds name themselves the same way.
+            val stereoExpandText = when {
+                !spatialAudio -> "100%"
+                surroundShaping -> stringResource(
+                    R.string.pipeline_paused_with_reason,
+                    stringResource(R.string.pipeline_bypass_reason_surround),
+                )
+                spatialHoldReason != null -> stringResource(
+                    R.string.pipeline_paused_with_reason,
+                    spatialHoldReason,
+                )
+                else -> "Wide (${SpatialAudioProcessor.WIDTH_GAIN}x)"
+            }
+            // What is actually driving the EQ stage. Dynamic is the
+            // tone pad, never whichever manual preset the bands happen
+            // to match; off is Off, not Flat; offload bypasses the
+            // whole chain whatever the switches say.
             val eqPresetText = when {
-                !eqEnabled -> stringResource(R.string.pipeline_eq_flat)
-                eqMode == com.music.bitchord.data.settings.EqualizerMode.PEQ -> {
+                bitPerfectEffective || speakerBypass ->
+                    stringResource(R.string.pipeline_eq_bypassed)
+                !outputStatus.dspAvailable -> stringResource(
+                    R.string.pipeline_bypassed_with_reason,
+                    stringResource(R.string.pipeline_bypass_reason_offload),
+                )
+                studioMasterClarity ->
+                    stringResource(R.string.pipeline_eq_clarity_active)
+                !eqEnabled -> stringResource(R.string.pipeline_eq_off)
+                eqMode == EqualizerMode.PEQ -> {
                     val activeBands = peqBands.count { it.enabled }
                     val totalBands = peqBands.size
                     val bandText = when {
@@ -483,10 +567,14 @@ fun AudioPipelineDialog(
                         stringResource(R.string.pipeline_peq_named, displayName, bandText)
                     }
                 }
-                else -> eqPreset.name.lowercase().replace('_', ' ')
-                    .replaceFirstChar { it.uppercase() }
+                eqMode == EqualizerMode.DYNAMIC ->
+                    stringResource(R.string.pipeline_eq_dynamic)
+                else -> stringResource(
+                    R.string.pipeline_eq_manual,
+                    eqPreset.name.lowercase().replace('_', ' ')
+                        .replaceFirstChar { it.uppercase() },
+                )
             }
-            val stereoExpandText = if (spatialAudio) "Wide (${SpatialAudioProcessor.WIDTH_GAIN}x)" else "100%"
             val buffersText = outputStatus.bufferSize?.let { size ->
                 val rate = outputStatus.actualSampleRateHz
                 val bytesPerSample = when (outputStatus.actualEncoding) {
@@ -510,7 +598,8 @@ fun AudioPipelineDialog(
             // [DspChain] on why the level correction goes first.
             val loudnessGainText = when {
                 speakerBypass -> "Temporarily bypassed on phone speaker"
-                bitPerfectMode -> "Bypassed (0.0 dB)"
+                bitPerfectEffective -> "Bypassed (0.0 dB)"
+                !outputStatus.dspAvailable -> "Bypassed (offload/passthrough)"
                 !loudnessNormalization -> stringResource(R.string.off)
                 outputStatus.loudnessGainDb == null -> "Not reported for this track"
                 else -> stringResource(
@@ -523,7 +612,8 @@ fun AudioPipelineDialog(
             } ?: "Not reported"
             val runtimeDspText: String = when {
                 speakerBypass -> "Bypassed on built-in speaker; saved preferences retained"
-                bitPerfectMode -> "Bit-Perfect bypass active"
+                bitPerfectEffective -> "Bit-Perfect bypass active"
+                !outputStatus.dspAvailable -> "Bypassed (offload/passthrough)"
                 effectiveDspActive -> "Active"
                 else -> "Idle"
             }
@@ -542,8 +632,9 @@ fun AudioPipelineDialog(
                 PipelineRow("Runtime DSP", runtimeDspText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_gain), loudnessGainText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_measured), loudnessMeasuredText)
-                PipelineRow(stringResource(R.string.pipeline_eq_preset), if (bitPerfectMode || speakerBypass) stringResource(R.string.pipeline_eq_bypassed) else if (studioMasterClarity) stringResource(R.string.pipeline_eq_clarity_active) else eqPresetText)
-                PipelineRow(stringResource(R.string.pipeline_stereo_expand), if (bitPerfectMode || speakerBypass) stringResource(R.string.pipeline_eq_bypassed) else stereoExpandText)
+                PipelineRow(stringResource(R.string.pipeline_eq_preset), eqPresetText)
+                PipelineRow(stringResource(R.string.pipeline_stereo_expand), stereoExpandText)
+                PipelineRow(stringResource(R.string.pipeline_surround_3d), surround3dText)
                 PipelineRow(stringResource(R.string.pipeline_buffers), buffersText)
                 PipelineRow(stringResource(R.string.pipeline_output_api), outputStatus.sink)
                 // The verdict, rather than the settings. Names whichever
@@ -561,7 +652,8 @@ fun AudioPipelineDialog(
                             loudnessActive = effectiveDspActive && loudnessNormalization &&
                                 outputStatus.loudnessGainDb != null,
                             eqActive = effectiveDspActive && (eqEnabled || studioMasterClarity),
-                            spatialActive = effectiveDspActive && (spatialAudio || surround3d),
+                            spatialActive = surroundShaping ||
+                                (spatialAudio && spatialHoldReason == null),
                             crossfadeActive = outputStatus.crossfadeActive,
                             skipSilenceActive = skipSilence && !bitPerfectEffective,
                             playbackSpeed = outputStatus.playbackSpeed,
@@ -674,13 +766,22 @@ fun AudioPipelineDialog(
                 )
                 PipelineRow("Hi-Fi Mode", hiFiModeText)
 
-                val directStatusText = outputStatus.directPathDetail
-                    ?: outputStatus.directPlaybackDetail
-                    ?: if (outputStatus.directPlaybackSupported) {
-                        "Direct-capable profile reported; actual path not verified"
-                    } else {
-                        "Not Supported (Mixed Path)"
-                    }
+                // On Bluetooth there is no direct/USB downstream to
+                // verdict on; a detail string left over from a USB
+                // route must not be presented as this route's.
+                val directStatusText = if (
+                    outputStatus.routeKind == AudioRouting.Kind.BLUETOOTH
+                ) {
+                    "Not Supported (Mixed Path)"
+                } else {
+                    outputStatus.directPathDetail
+                        ?: outputStatus.directPlaybackDetail
+                        ?: if (outputStatus.directPlaybackSupported) {
+                            "Direct-capable profile reported; actual path not verified"
+                        } else {
+                            "Not Supported (Mixed Path)"
+                        }
+                }
                 PipelineRow("Direct", directStatusText)
                 if (outputStatus.directPathActive) {
                     PipelineRow(
@@ -707,8 +808,13 @@ fun AudioPipelineDialog(
 
                 // Hardware DAC Capability — only facts Android actually
                 // reports. A DAC that advertises nothing shows "Not reported"
-                // rather than an assumed 24-bit/384 kHz.
-                if (usbDac.isConnected) {
+                // rather than an assumed 24-bit/384 kHz. Only on the USB
+                // route: on Bluetooth (or any other route) a plugged-in
+                // DAC is not downstream of this playback, and its rows
+                // would read as if it were.
+                if (usbDac.isConnected &&
+                    outputStatus.routeKind == AudioRouting.Kind.USB
+                ) {
                     val dacRates = usbDac.supportedSampleRatesHz
                     val dacDepths = usbDac.supportedBitDepths
                     val capabilityText = buildString {
@@ -758,8 +864,10 @@ fun AudioPipelineDialog(
                     PipelineRow("Hardware Capability", capability)
                 }
 
-                outputStatus.mixerPinDetail?.let {
-                    PipelineRow("Mixer Pin", it)
+                if (outputStatus.routeKind == AudioRouting.Kind.USB) {
+                    outputStatus.mixerPinDetail?.let {
+                        PipelineRow("Mixer Pin", it)
+                    }
                 }
                 val mixerText = when {
                     outputStatus.systemMixerRateHz != null -> {
@@ -777,27 +885,47 @@ fun AudioPipelineDialog(
                     PipelineRow("System", it)
                 }
 
-                outputStatus.usbEndpointFormat?.let {
+                outputStatus.usbEndpointFormat?.takeIf {
+                    outputStatus.routeKind == AudioRouting.Kind.USB
+                }?.let {
                     PipelineRow("USB Device Capability", formatUsbCapability(it))
                     PipelineNote("Reported by Android for the connected USB device. This describes device capabilities and may differ from the active playback format.")
                 }
 
-                if (outputStatus.routeKind == com.music.bitchord.playback.AudioRouting.Kind.BLUETOOTH) {
+                if (outputStatus.routeKind == AudioRouting.Kind.BLUETOOTH) {
                     val bt = outputStatus.bluetoothTelemetry
+                    val isLeAudio = outputStatus.bluetoothProfile == "LE Audio" ||
+                        bt?.transport == BluetoothTransport.LE_AUDIO
                     outputStatus.bluetoothProfile?.let { PipelineRow("Bluetooth", it) }
-                    if (bt != null && bt.isConnected) {
-                        PipelineRow("Codec", if (bt.hasNamedCodec) bt.codecName else "System Managed")
-                        bt.bitDepth?.let { PipelineRow("Codec Bits", "$it-bit") }
-                        bt.sampleRateHz?.let { PipelineRow("Codec Sample Rate", rateText(it)) }
-                        PipelineRow("Codec Bitrate", bt.bitrateLabel)
-                        bt.mode?.let { PipelineRow("Codec Mode", it) }
-                    } else {
-                        PipelineRow("Codec", "System Managed")
+                    when {
+                        isLeAudio -> PipelineRow(
+                            "Codec",
+                            stringResource(R.string.pipeline_codec_le_audio),
+                        )
+                        bt != null && bt.isConnected && bt.isA2dpCodec -> {
+                            PipelineRow("Codec", bt.codecName)
+                            bt.bitDepth?.let { PipelineRow("Codec Bits", "$it-bit") }
+                            bt.sampleRateHz?.let {
+                                PipelineRow("Codec Sample Rate", rateText(it))
+                            }
+                            PipelineRow("Codec Bitrate", bt.bitrateLabel)
+                            bt.mode?.let { PipelineRow("Codec Mode", it) }
+                        }
+                        else -> PipelineRow("Codec", "System Managed")
                     }
                 }
 
                 if (outputStatus.fallbackReason != com.music.bitchord.playback.audio.FallbackReason.NONE) {
-                    val fallbackText = outputStatus.fallbackDetail ?: outputStatus.fallbackReason.label
+                    val isLeAudioRoute =
+                        outputStatus.routeKind == AudioRouting.Kind.BLUETOOTH &&
+                            (outputStatus.bluetoothProfile == "LE Audio" ||
+                                outputStatus.bluetoothTelemetry?.transport ==
+                                BluetoothTransport.LE_AUDIO)
+                    val fallbackText = if (isLeAudioRoute) {
+                        outputStatus.fallbackReason.label
+                    } else {
+                        outputStatus.fallbackDetail ?: outputStatus.fallbackReason.label
+                    }
                     PipelineRow("Fallback", fallbackText)
                 }
             }
@@ -1296,3 +1424,14 @@ internal fun formatUsbCapability(raw: String): String {
     }
     return formatted
 }
+
+/** Mode names are proper nouns, shared with the equaliser screen. */
+@Composable
+private fun Surround3dMode.pipelineLabel(): String = stringResource(
+    when (this) {
+        Surround3dMode.STUDIO -> R.string.equalizer_3d_surround_mode_studio
+        Surround3dMode.CONCERT -> R.string.equalizer_3d_surround_mode_concert
+        Surround3dMode.CINEMA -> R.string.equalizer_3d_surround_mode_cinema
+        Surround3dMode.LATE_NIGHT -> R.string.equalizer_3d_surround_mode_late_night
+    },
+)

@@ -40,6 +40,13 @@ data class LosslessStreamResult(
     val sizeBytes: Long? = null,
     /** Stated compressed bitrate only; never the PCM rate dressed as one. */
     val bitrateKbps: Int? = null,
+    /**
+     * The lossless codec as stated/probed (`flac`, `alac`, `wav`,
+     * `aiff`) — never a hardcoded `flac` stamped over an ALAC/WAV
+     * answer. Defaults to FLAC only for the direct-binary probe
+     * that verified the `fLaC` magic itself.
+     */
+    val codec: String = "flac",
 )
 
 object LosslessAudioProvider {
@@ -1246,31 +1253,62 @@ object LosslessAudioProvider {
                     statedCodec.contains("mp4a") ||
                     statedCodec.contains("opus") ||
                     statedCodec.contains("vorbis")
+                // Codec truth, stated or in the path: ALAC/WAV/AIFF
+                // are lossless exactly as FLAC is, and a genuine
+                // quiet lossless file can state under 450 kbps.
+                // The old gate exempted only FLAC, so a low-bitrate
+                // ALAC/WAV answer was rejected as lossy — and one
+                // that survived was relabelled FLAC below.
+                val losslessCodec = when {
+                    statedCodec.contains("alac") || pathLower.endsWith(".alac") -> "alac"
+                    statedCodec.contains("wav") || pathLower.endsWith(".wav") -> "wav"
+                    statedCodec.contains("aiff") || pathLower.endsWith(".aiff") -> "aiff"
+                    statedCodec.contains("flac") || pathLower.endsWith(".flac") -> "flac"
+                    else -> null
+                }
                 val explicitlyLossyQuality = (statedQuality in setOf("LOW", "MEDIUM", "NORMAL", "HIGH", "320", "256", "192", "128", "96") ||
                     statedBitrateRaw in 1..449) &&
-                    !pathLower.endsWith(".flac") && !statedCodec.contains("flac")
+                    losslessCodec == null
                 if (explicitlyLossyExt || explicitlyLossyCodec || explicitlyLossyQuality) {
                     return@runCatching null
                 }
 
+                val codec = losslessCodec ?: "flac"
+                val hiRes = (bitDepth ?: 0) > 16 || (sampleRate ?: 0) > 48000
                 val sourceName = sourceLabel?.takeIf { it.isNotBlank() }
-                    ?: if ((bitDepth ?: 0) > 16 || (sampleRate ?: 0) > 48000) "Hi-Res FLAC" else "FLAC Lossless"
+                    ?: when (codec) {
+                        "alac" -> if (hiRes) "Hi-Res ALAC" else "ALAC Lossless"
+                        "wav" -> if (hiRes) "Hi-Res WAV" else "WAV Lossless"
+                        "aiff" -> if (hiRes) "Hi-Res AIFF" else "AIFF Lossless"
+                        else -> if (hiRes) "Hi-Res FLAC" else "FLAC Lossless"
+                    }
                 LosslessStreamResult(
                     streamUrl = streamUrl,
-                    mimeType = "audio/flac",
+                    mimeType = when (codec) {
+                        "alac" -> "audio/alac"
+                        "wav" -> "audio/wav"
+                        "aiff" -> "audio/aiff"
+                        else -> "audio/flac"
+                    },
                     bitDepth = bitDepth,
                     sampleRate = sampleRate,
-                    fileExtension = "flac",
+                    fileExtension = if (codec == "alac") "m4a" else codec,
                     sourceName = sourceName,
+                    codec = codec,
                     sizeBytes = listOf(
                         "sizeBytes", "size", "fileSize", "contentLength",
                     ).firstNotNullOfOrNull { key ->
                         dataObj.optLong(key, 0L).takeIf { it > 0L }
                     },
-                    // A stated rate at/above the lossless floor only;
+                    // The stated rate as a candidate claim, kept
+                    // even under 450 kbps when a lossless codec was
+                    // stated (a quiet FLAC/ALAC compresses there);
                     // PCM-rate claims are filtered downstream where
-                    // depth/rate are measured.
-                    bitrateKbps = statedBitrateRaw.takeIf { it >= 450 },
+                    // depth/rate are measured, and provenance stays
+                    // "unverified" until bytes corroborate it.
+                    bitrateKbps = statedBitrateRaw.takeIf {
+                        it > 0 && (it >= 450 || losslessCodec != null)
+                    },
                 )
             } else null
         }.getOrNull()

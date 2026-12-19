@@ -448,7 +448,13 @@ object SourceResolver {
                         // every other pinned stream obeys the tier cap.
                         (picked || tierAllowsNow(it.format))
                 }
-                ?.let { return it.copy(sourceConfigId = pinned.configId) }
+                ?.let {
+                    return it.copy(sourceConfigId = pinned.configId)
+                        .withTruthfulLabel(
+                            pinned.displayName,
+                            fromExtension = pinned.isExternalSource(),
+                        )
+                }
         }
 
         // Last resort. A track whose own source is down is still a track the
@@ -961,6 +967,72 @@ object SourceResolver {
         )
     }
 
+    /**
+     * One candidate with its truthful display label and codec,
+     * resolved from the metadata it already carries. Every wrap
+     * site that hands a candidate to playback/the picker goes
+     * through here so the pill, pipeline and sheet can never
+     * disagree — and never blank to "Unknown" while a provider
+     * is named by the source, the stated upstream, or the URL
+     * host:
+     *
+     *  - built-in JioSaavn reads "JioSaavn", an extension/addon
+     *    handing over the same saavncdn rendition reads
+     *    "JioSaavn (Ext)", and its `mp4` container is named the
+     *    AAC codec actually inside it (the decoder measures AAC;
+     *    a candidate claiming `mp4` failed the pill's codec-match
+     *    check and its name was discarded as "Unknown");
+     *  - a lossy rendition never carries "Lossless FLAC"/"Hi-Res"
+     *    format words, and a genuine lossless one keeps its name.
+     */
+    /** Addons/modules/extensions are external: their JioSaavn is "(Ext)". */
+    private fun MusicSource.isExternalSource(): Boolean = kind in setOf(
+        SourceKind.ADDON, SourceKind.EXTENSION,
+        SourceKind.MODULE, SourceKind.CUSTOM_MODULE,
+    )
+
+    internal fun SourceStream.withTruthfulLabel(
+        fallbackName: String?,
+        fromExtension: Boolean = false,
+    ): SourceStream {
+        val provider = SourceLabels.providerFromUrl(url)
+        val truthfulFormat = if (provider == "JioSaavn" &&
+            format.normalizedCodec in setOf("mp4", "m4a", "mp4a", "mp4a-latm", null)
+        ) {
+            format.copy(codec = "aac")
+        } else {
+            format
+        }
+        return copy(
+            format = truthfulFormat,
+            sourceName = SourceLabels.resolveDisplaySourceName(
+                raw = sourceName?.takeIf { it.isNotBlank() } ?: fallbackName,
+                isLossless = truthfulFormat.isLossless,
+                url = url,
+                fromExtension = fromExtension,
+                fallback = fallbackName,
+            ),
+        )
+    }
+
+    /**
+     * The lossless codec a URL path positively names, or null.
+     * An unstated-codec lossless candidate is stamped with this
+     * before any generic FLAC fallback, so an ALAC/WAV file is
+     * never relabelled `flac`.
+     */
+    internal fun losslessCodecFromUrl(url: String): String? {
+        val path = url.substringBefore('?').lowercase(java.util.Locale.ROOT)
+        return when {
+            path.endsWith(".alac") -> "alac"
+            path.endsWith(".wav") -> "wav"
+            path.endsWith(".aiff") -> "aiff"
+            path.endsWith(".flac") || path.contains("/flac") ||
+                path.contains("flac/") -> "flac"
+            else -> null
+        }
+    }
+
     /** Headers a candidate is opened with: the provider's own, plus a UA. */
     internal fun withPlaybackHeaders(headers: Map<String, String>): Map<String, String> =
         if (headers.any { it.key.equals("User-Agent", ignoreCase = true) }) {
@@ -988,21 +1060,40 @@ object SourceResolver {
         val stated = stream.codec?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
         val mime = stream.mimeType?.lowercase(java.util.Locale.ROOT).orEmpty()
         val path = url.substringBefore('?').lowercase(java.util.Locale.ROOT)
+        val mp4Container = stated.contains("mp4") || stated == "m4a" ||
+            mime.contains("mp4") || path.endsWith(".mp4") ||
+            path.endsWith(".m4a")
         return when {
-            stated.contains("flac") || stated == "lossless" -> "flac"
+            // A stated codec wins over mime/path guesses.
             stated.contains("alac") -> "alac"
             stated.contains("wav") -> "wav"
-            stated.isNotBlank() -> stated.substringAfterLast('/')
-            mime.contains("flac") -> "flac"
-            mime.contains("alac") -> "alac"
-            mime.contains("wav") -> "wav"
+            stated.contains("aiff") -> "aiff"
+            stated.contains("flac") -> "flac"
+            stated.isNotBlank() && stated != "lossless" &&
+                !stated.contains("mp4") && stated != "m4a" ->
+                stated.substringAfterLast('/')
+            // Then mime, then URL: "lossless" alone, a manifest,
+            // or a stated bit depth must not stamp `flac` over an
+            // ALAC/WAV answer whose mime or URL already named it.
+            mime.contains("alac") || path.endsWith(".alac") -> "alac"
+            mime.contains("wav") || path.endsWith(".wav") -> "wav"
+            mime.contains("aiff") || path.endsWith(".aiff") -> "aiff"
+            mime.contains("flac") || path.endsWith(".flac") ||
+                path.contains("/flac") || path.contains("flac/") -> "flac"
+            // ALAC lives in an mp4/m4a container; a lossless
+            // claim with stated depth in that container is ALAC.
+            mp4Container && (stated == "lossless" ||
+                (stream.bitDepth ?: 0) >= 16) -> "alac"
+            // The mp4/m4a container JioSaavn (and most AAC
+            // catalogues) serve: the codec inside is AAC, and
+            // naming the container instead failed the pill's
+            // codec-match check against measured AAC.
+            mp4Container -> "aac"
             stream.manifest != null -> "flac"
-            path.endsWith(".flac") || path.contains("/flac") || path.contains("flac/") -> "flac"
-            path.endsWith(".alac") -> "alac"
-            path.endsWith(".wav") -> "wav"
             // Bit depth is only ever stated for a lossless rendition;
             // a lossy stream describes itself by bitrate instead.
             stream.bitDepth != null && (stream.bitDepth ?: 0) >= 16 -> "flac"
+            stated == "lossless" -> "flac"
             else -> "aac"
         }
     }
@@ -1034,10 +1125,14 @@ object SourceResolver {
             durationSec = stream.durationMs?.let { (it / 1000L).toInt() } ?: target.durationSec,
             sourceConfigId = "ext:${ext.id}",
             // Display name only: a lossy answer from an extension
-            // named "Lossless FLAC" must not carry those words.
-            sourceName = SourceLabels.displaySourceName(
-                stream.source?.takeIf { it.isNotBlank() } ?: ext.manifest.name,
-                StreamFormat(codec = codec).isLossless,
+            // named "Lossless FLAC" must not carry those words —
+            // and a saavncdn answer is "JioSaavn (Ext)", never
+            // blank/"Unknown" while its URL names the provider.
+            sourceName = SourceLabels.resolveDisplaySourceName(
+                raw = stream.source?.takeIf { it.isNotBlank() } ?: ext.manifest.name,
+                isLossless = StreamFormat(codec = codec).isLossless,
+                url = url,
+                fromExtension = true,
                 fallback = "Extension",
             ),
         )
@@ -1052,9 +1147,13 @@ object SourceResolver {
         val lossless = file.format in setOf("flac", "dash-flac", "alac", "wav")
         // m4a/aac/mp3/opus files from a "Lossless FLAC" hook are
         // lossy rows; only its flac/alac/wav files keep the name.
-        val sourceName = SourceLabels.displaySourceName(
-            file.provider?.takeIf { it.isNotBlank() } ?: ext.manifest.name,
-            lossless,
+        // A saavncdn file is "JioSaavn (Ext)" from its URL host
+        // even when the hook named no upstream.
+        val sourceName = SourceLabels.resolveDisplaySourceName(
+            raw = file.provider?.takeIf { it.isNotBlank() } ?: ext.manifest.name,
+            isLossless = lossless,
+            url = file.url,
+            fromExtension = true,
             fallback = "Extension",
         )
         fun candidate(url: String, codec: String) = SourceStream(
@@ -1091,7 +1190,12 @@ object SourceResolver {
             // Opus/AAC files an enabled extension had returned.
             "flac", "alac", "wav", "m4a", "mp3", "opus", "aac" ->
                 file.url?.takeIf { it.isNotBlank() }?.let { url ->
-                    candidate(url, if (file.format == "aac") "aac" else file.format)
+                    // m4a is the container; the codec inside an
+                    // extension's lossy m4a file is AAC.
+                    candidate(
+                        url,
+                        if (file.format in setOf("aac", "m4a")) "aac" else file.format,
+                    )
                 }
             else -> null
         }
@@ -1188,14 +1292,11 @@ object SourceResolver {
                             val bestDeferred = async {
                                 matchAndStream(addon, target, StreamRequest.Best, waitForAll = false)
                                     ?.let { s ->
-                                        s.copy(
-                                            sourceConfigId = addon.configId,
-                                            sourceName = SourceLabels.displaySourceName(
+                                        s.copy(sourceConfigId = addon.configId)
+                                            .withTruthfulLabel(
                                                 addon.displayName,
-                                                s.format.isLossless,
-                                                fallback = "Extension",
-                                            ),
-                                        )
+                                                fromExtension = true,
+                                            )
                                     }
                             }
                         val (atmos, flac) = querySingleAddonStreams(addon, target, atmosWanted, true)
@@ -1206,7 +1307,9 @@ object SourceResolver {
                                 val normalized = if (best.format.codec == null &&
                                     !best.format.isDolbyAtmos && best.format.kbps == null
                                 ) {
-                                    best.format.copy(codec = "flac")
+                                    best.format.copy(
+                                        codec = losslessCodecFromUrl(best.url) ?: "flac",
+                                    )
                                 } else {
                                     best.format
                                 }
@@ -1219,14 +1322,11 @@ object SourceResolver {
                             val bestDeferred = async {
                                 matchAndStream(addon, target, StreamRequest.Best, waitForAll = false)
                                     ?.let { s ->
-                                        s.copy(
-                                            sourceConfigId = addon.configId,
-                                            sourceName = SourceLabels.displaySourceName(
+                                        s.copy(sourceConfigId = addon.configId)
+                                            .withTruthfulLabel(
                                                 addon.displayName,
-                                                s.format.isLossless,
-                                                fallback = "Extension",
-                                            ),
-                                        )
+                                                fromExtension = true,
+                                            )
                                     }
                             }
                             val (atmos, flac) = querySingleAddonStreams(addon, target, atmosWanted, true)
@@ -1247,7 +1347,9 @@ object SourceResolver {
                                 val normalized = if (s.format.codec == null &&
                                     !s.format.isDolbyAtmos && s.format.kbps == null
                                 ) {
-                                    s.format.copy(codec = "flac")
+                                    s.format.copy(
+                                        codec = losslessCodecFromUrl(s.url) ?: "flac",
+                                    )
                                 } else {
                                     s.format
                                 }
@@ -1255,7 +1357,9 @@ object SourceResolver {
                                     s.copy(
                                         format = normalized,
                                         sourceConfigId = addon.configId,
-                                        sourceName = s.sourceName ?: addon.displayName,
+                                    ).withTruthfulLabel(
+                                        addon.displayName,
+                                        fromExtension = true,
                                     ),
                                 )
                             }
@@ -1291,9 +1395,8 @@ object SourceResolver {
                                     ?.let { s ->
                                         s.copy(
                                             sourceConfigId = s.sourceConfigId ?: source.configId,
-                                            sourceName = s.sourceName ?: source.displayName,
                                             headers = withPlaybackHeaders(s.headers),
-                                        )
+                                        ).withTruthfulLabel(source.displayName)
                                     },
                             )
                         }
@@ -1445,7 +1548,10 @@ object SourceResolver {
                             SourceStream(
                                 url = it.streamUrl,
                                 format = StreamFormat(
-                                    codec = "flac",
+                                    // The codec the mirror stated/probed
+                                    // (ALAC/WAV included), never a
+                                    // hardcoded FLAC stamp.
+                                    codec = it.codec,
                                     kbps = it.bitrateKbps,
                                     bitDepth = it.bitDepth,
                                     sampleRateHz = it.sampleRate,
@@ -1480,9 +1586,8 @@ object SourceResolver {
                                 ?.let { s ->
                                     s.copy(
                                         sourceConfigId = s.sourceConfigId ?: source.configId,
-                                        sourceName = s.sourceName ?: source.displayName,
                                         headers = withPlaybackHeaders(s.headers),
-                                    )
+                                    ).withTruthfulLabel(source.displayName)
                                 },
                         )
                     }
@@ -1640,11 +1745,16 @@ object SourceResolver {
             if (collectAll) return true
             // An unstated codec with no lossy bitrate has said
             // nothing that rules lossless out (the sheet lists such
-            // streams; the audition measures the real codec). Only a
-            // stated lossy codec, or a bitrate under the lossless
-            // floor, rules a candidate out here.
+            // streams; the audition measures the real codec). A
+            // stated lossless codec is accepted at any bitrate —
+            // a quiet FLAC under 450 kbps is still FLAC — and an
+            // unstated codec with a stated bit depth is a lossless
+            // claim the 450 floor must not reclassify as lossy.
             val unstatedButPlausible = stream.format.isLossless == null &&
-                (stream.format.kbps == null || (stream.format.kbps ?: 0) >= 450)
+                (stream.format.kbps == null ||
+                    (stream.format.kbps ?: 0) >= 450 ||
+                    (stream.format.bitDepth ?: 0) >= 16 ||
+                    losslessCodecFromUrl(stream.url) != null)
             return stream.format.isLossless == true || stream.format.isDolbyAtmos ||
                 unstatedButPlausible ||
                 (allowLossy && stream.format.isLossless == false)
@@ -1752,7 +1862,10 @@ object SourceResolver {
                                         stream.format.kbps == null &&
                                         !stream.format.isDolbyAtmos
                                     ) {
-                                        stream.format.copy(codec = "flac")
+                                        stream.format.copy(
+                                            codec = losslessCodecFromUrl(stream.url)
+                                                ?: "flac",
+                                        )
                                     } else {
                                         stream.format
                                     },
@@ -2755,7 +2868,9 @@ object SourceResolver {
             )?.let { (source, stream) ->
                 stream.copy(
                     sourceConfigId = stream.sourceConfigId ?: source.configId,
-                    sourceName = stream.sourceName ?: source.displayName,
+                ).withTruthfulLabel(
+                    source.displayName,
+                    fromExtension = source.isExternalSource(),
                 )
             }
         }
@@ -2890,9 +3005,8 @@ object SourceResolver {
                     if (opened != null && opened.format.isDolbyAtmos) {
                         opened.copy(
                             sourceConfigId = addon.configId,
-                            sourceName = addon.displayName,
                             durationSec = TrackMatcher.secondsOf(atmosRow.durationText),
-                        )
+                        ).withTruthfulLabel(addon.displayName, fromExtension = true)
                     } else null
                 }
             } else null
@@ -2942,28 +3056,30 @@ object SourceResolver {
                         ) {
                             foundFlac = opened.copy(
                                 format = if (opened.format.codec == null) {
-                                    opened.format.copy(codec = "flac")
+                                    opened.format.copy(
+                                        codec = losslessCodecFromUrl(opened.url) ?: "flac",
+                                    )
                                 } else {
                                     opened.format
                                 },
                                 sourceConfigId = addon.configId,
-                                sourceName = addon.displayName,
                                 durationSec = TrackMatcher.secondsOf(flacRow.durationText),
-                            )
+                            ).withTruthfulLabel(addon.displayName, fromExtension = true)
                             continue
                         }
                         if (looksLossless) {
                             val normalizedFormat = if (opened.format.codec == null) {
-                                opened.format.copy(codec = "flac")
+                                opened.format.copy(
+                                    codec = losslessCodecFromUrl(opened.url) ?: "flac",
+                                )
                             } else {
                                 opened.format
                             }
                             foundFlac = opened.copy(
                                 format = normalizedFormat,
                                 sourceConfigId = addon.configId,
-                                sourceName = addon.displayName,
                                 durationSec = TrackMatcher.secondsOf(flacRow.durationText),
-                            )
+                            ).withTruthfulLabel(addon.displayName, fromExtension = true)
                             break
                         }
                     }
@@ -3007,6 +3123,9 @@ object SourceResolver {
             val stream = opened.copy(
                 durationSec = TrackMatcher.secondsOf(match.durationText),
                 sourceConfigId = source.configId,
+            ).withTruthfulLabel(
+                source.displayName,
+                fromExtension = source.isExternalSource(),
             )
             val served = stream.format
             if (wantsLossless && served.isLossless == true && !tierAllowsNow(served)) {

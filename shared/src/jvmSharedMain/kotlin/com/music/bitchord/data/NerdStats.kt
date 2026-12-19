@@ -126,7 +126,11 @@ object NerdStats {
          * said" is not.
          */
         val isLossless: Boolean
-            get() = !isDolbyAtmos && isLosslessMime(mimeType) && (bitrateKbps == null || bitrateKbps >= 450)
+            // Codec truth alone, no bitrate floor: a quiet/sparse FLAC
+            // legitimately compresses under 450 kbps, and gating on the
+            // rate reclassified that genuine lossless stream as lossy
+            // (badge, label and bit-depth row with it).
+            get() = !isDolbyAtmos && isLosslessMime(mimeType)
 
         /** Dolby Atmos decoded as E-AC-3 JOC; deliberately distinct from lossless. */
         val isDolbyAtmos: Boolean

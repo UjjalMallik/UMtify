@@ -12,14 +12,16 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
+import android.media.AudioFocusRequest
 import android.media.audiofx.AudioEffect
-import android.media.audiofx.DynamicsProcessing
-import android.media.audiofx.EnvironmentalReverb
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
 import android.os.Bundle
 import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import com.music.bitchord.data.TelemetryProvenance
 import kotlinx.coroutines.sync.Mutex
@@ -87,6 +89,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.guava.future
 import com.music.bitchord.playback.audio.DspChain
+import com.music.bitchord.playback.audio.PipelineLabels
 import com.music.bitchord.playback.audio.FadeGainProcessor
 import com.music.bitchord.data.stats.RecentPlays
 import com.music.bitchord.playback.cast.CastController
@@ -581,10 +584,15 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
-    private val bluetoothTracker by lazy { BluetoothAudioTracker(this) }
+    private val bluetoothTracker by lazy { BluetoothAudioTracker.shared(this) }
     private var currentAudioInputFormat: Format? = null
     private val outputDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) {
+            // Inputs only (a mic/headset-mic appearing, a USB interface's
+            // capture side) are not a new place to send music: forgetting
+            // the listener's manual route for one silently un-picked
+            // their output. Only a new sink moves the music.
+            if (addedDevices.none { it.isSink }) return
             // Plugging something in moves the music to it. Always — a choice
             // made an hour ago about the speaker is not a standing instruction
             // to ignore the headphones now going in, and there is no row in the
@@ -647,6 +655,17 @@ class PlaybackService : MediaLibraryService() {
      */
     private val spatialAudioProcessorA = SpatialAudioProcessor()
     private val spatialAudioProcessorB = SpatialAudioProcessor()
+
+    /**
+     * 3D Surround, one per player like every other stage: the in-chain
+     * [Surround3dProcessor] replaced the platform
+     * EnvironmentalReverb/DynamicsProcessing pair, whose voicing varied
+     * by OEM and whose peaks the final limiter could not see. Both are
+     * kept in lockstep by [applySurround3d] rather than tracked as
+     * roles — the setting is the listener's, not the track's.
+     */
+    private val surround3dProcessorA = Surround3dProcessor()
+    private val surround3dProcessorB = Surround3dProcessor()
     private val equalizerProcessorA = EqualizerProcessor()
     private val equalizerProcessorB = EqualizerProcessor()
     private val transitionFilterA = TransitionFilterProcessor()
@@ -675,12 +694,242 @@ class PlaybackService : MediaLibraryService() {
 
     private fun spareFade(): FadeGainProcessor =
         if (activeFilter === transitionFilterA) fadeB else fadeA
+
+    // ---- Audio focus, owned by the service for the player pair ----------
+    //
+    // Neither ExoPlayer handles focus itself. Media3's per-player
+    // handling could only ever cover the session owner: mid-blend the
+    // other half kept playing at full level through a duck, a call, or
+    // a headphone unplug until the crossfade ticker mirrored
+    // playWhenReady a tick later (and a duck never mirrored at all).
+    // One request here covers both players symmetrically, and because
+    // it never moves at a handoff there is no abandon/request gap for
+    // another app to take and no self-steal pausing the outgoing track.
+
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var audioFocusHeld = false
+
+    /** A transient loss (call, navigation prompt) paused us; resume on gain. */
+    private var resumeOnFocusGain = false
+
+    /** Exactly the players a focus pause stopped, so gain resumes those. */
+    private var focusPausedPlayers: List<ExoPlayer> = emptyList()
+    private var focusPauseJob: Job? = null
+
+    /** Rebuilds pause the old pair without meaning "give focus up". */
+    private var suppressFocusAbandon = false
+
+    private var ducked = false
+    private var duckReassertJob: Job? = null
+
+    /** Last crossfade/version-swap headroom trim, before the duck factor. */
+    private var lastBlendTrim = 1f
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        onAudioFocusChange(change)
+    }
+
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                // Unplugging pauses both halves of a blend, with no
+                // auto-resume: the listener chooses when it comes
+                // back. No anti-click ramp here — the audio has
+                // already rerouted to the phone speaker, and every
+                // millisecond of ramp is music blasting from it.
+                pauseBothForFocus(resumeOnGain = false, antiClick = false)
+            }
+        }
+    }
+    private var noisyReceiverRegistered = false
+
+    private fun registerBecomingNoisyReceiver() {
+        if (noisyReceiverRegistered) return
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(becomingNoisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(becomingNoisyReceiver, filter)
+        }
+        noisyReceiverRegistered = true
+    }
+
+    private fun unregisterBecomingNoisyReceiver() {
+        if (!noisyReceiverRegistered) return
+        runCatching { unregisterReceiver(becomingNoisyReceiver) }
+        noisyReceiverRegistered = false
+    }
+
+    private fun ensureAudioFocusRequest(): AudioFocusRequest =
+        audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            .setAcceptsDelayedFocusGain(true)
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(
+                audioFocusListener,
+                Handler(Looper.getMainLooper()),
+            )
+            .build()
+            .also { audioFocusRequest = it }
+
+    /** Requests focus when either player is meant to be audible. */
+    private fun requestAudioFocusIfPlaying() {
+        if (player?.playWhenReady == true || spare?.playWhenReady == true) {
+            requestAudioFocus()
+        }
+    }
+
+    private fun requestAudioFocus() {
+        if (audioFocusHeld) return
+        val manager = audioManager ?: return
+        when (manager.requestAudioFocus(ensureAudioFocusRequest())) {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                audioFocusHeld = true
+            }
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                // A call or another transient holder has it; we are
+                // queued for gain. Stay silent until it arrives.
+                pauseBothForFocus(resumeOnGain = true)
+            }
+            else -> {
+                // Denied outright: playing over whoever holds focus
+                // (a call, most likely) is not an option.
+                pauseBothForFocus(resumeOnGain = false)
+            }
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        resumeOnFocusGain = false
+        focusPausedPlayers = emptyList()
+        if (ducked) {
+            ducked = false
+            applyDuckState()
+        }
+        val request = audioFocusRequest ?: return
+        // Unconditionally: a delayed request is queued with the
+        // system even though it was never granted, and leaving it
+        // queued would resume playback the listener already paused.
+        audioManager?.abandonAudioFocusRequest(request)
+        audioFocusHeld = false
+    }
+
+    private fun onAudioFocusChange(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                audioFocusHeld = true
+                if (ducked) {
+                    ducked = false
+                    applyDuckState()
+                }
+                if (resumeOnFocusGain) {
+                    resumeOnFocusGain = false
+                    val resume = focusPausedPlayers
+                    focusPausedPlayers = emptyList()
+                    // Exactly the players the loss paused: mid-blend
+                    // that is both, so the blend resumes whole; the
+                    // idle spare of an ordinary track stays idle.
+                    resume.forEach { it.playWhenReady = true }
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                // A call is the usual cause. Both players pause; the
+                // request stays queued so gain can resume them, but
+                // it is not held — a manual play during the call must
+                // re-request (and be delayed/denied), not sail past
+                // a stale "held" flag and play over the call.
+                audioFocusHeld = false
+                pauseBothForFocus(resumeOnGain = true)
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                ducked = true
+                applyDuckState()
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                audioFocusHeld = false
+                pauseBothForFocus(resumeOnGain = false)
+                abandonAudioFocus()
+            }
+        }
+    }
+
+    /**
+     * Pauses every player that was meant to be audible, anti-click:
+     * a short volume ramp on both before playWhenReady drops, so a
+     * call interrupting a blend does not hard-cut two AudioTracks.
+     * Player volume is the ramp because the fade processors are
+     * carrying the crossfade's media-time curves mid-blend and must
+     * freeze with the playhead untouched; volumes are restored to
+     * their duck-aware level once paused, so resume is not silent.
+     * Bit-Perfect hard-cuts, as its pause does everywhere.
+     */
+    private fun pauseBothForFocus(resumeOnGain: Boolean, antiClick: Boolean = true) {
+        val targets = listOfNotNull(player, spare)
+            .distinct()
+            .filter { it.playWhenReady }
+        if (targets.isEmpty()) return
+        focusPausedPlayers = targets
+        resumeOnFocusGain = resumeOnGain
+        focusPauseJob?.cancel()
+        if (!antiClick || isBitPerfectEffective() || targets.none { it.isPlaying }) {
+            targets.forEach { it.playWhenReady = false }
+            return
+        }
+        val startVolumes = targets.map { it.volume }
+        focusPauseJob = scope.launch {
+            val steps = 12
+            for (step in 1..steps) {
+                val factor = 1f - step.toFloat() / steps
+                targets.forEachIndexed { index, target ->
+                    target.volume = startVolumes[index] * factor
+                }
+                delay(FOCUS_PAUSE_RAMP_MS / steps)
+            }
+            targets.forEach { it.playWhenReady = false }
+            applyDuckState()
+        }
+    }
+
+    /** Volume half of the duck; the trim half is [duckTrimFactor]. */
+    private fun duckVolumeFactor(): Float = if (ducked) DUCK_VOLUME_FACTOR else 1f
+
+    /**
+     * Trim half of the duck, applied through the loudness blend trim
+     * both chains already glide. Mid-blend the crossfade owns player
+     * volume (it resets it to unity every tick), so the trim is the
+     * only gain that can duck both halves there; its 0.5 floor in
+     * [LoudnessProcessor] is why the volume half exists for the
+     * ordinary single-player case (0.5 x 0.4 = 0.2, Media3's duck).
+     */
+    private fun duckTrimFactor(): Float = if (ducked) DUCK_TRIM_FACTOR else 1f
+
+    private fun applyDuckState() {
+        val trim = lastBlendTrim * duckTrimFactor()
+        loudnessA.setBlendTrim(trim)
+        loudnessB.setBlendTrim(trim)
+        if (crossfade?.isTransitioning() != true && versionSwapJob?.isActive != true) {
+            eachPlayer { it.volume = duckVolumeFactor() }
+        }
+        // A blend starting or ending under a duck changes which half
+        // of the duck can act; re-assert until the duck lifts.
+        if (ducked && duckReassertJob?.isActive != true) {
+            duckReassertJob = scope.launch {
+                while (ducked) {
+                    delay(DUCK_REASSERT_MS)
+                    if (ducked) applyDuckState()
+                }
+            }
+        }
+    }
     private var loudnessRetryJob: Job? = null
 
     /** The platform audio session currently advertised to system audio tools. */
     private var advertisedAudioEffectSessionId: Int = C.AUDIO_SESSION_ID_UNSET
-    private var nativeEnvironmentalReverb: EnvironmentalReverb? = null
-    private var nativeDynamicsProcessing: DynamicsProcessing? = null
 
     /**
      * Whether the format currently arriving at the active player's decoder
@@ -808,7 +1057,7 @@ class PlaybackService : MediaLibraryService() {
         isFadingOutToPause = false
         if (restoreVolume && crossfade?.isTransitioning() != true) {
             activeFade().snapTo(1f)
-            player?.let { if (it.volume != 1f) it.volume = 1f }
+            player?.let { it.volume = duckVolumeFactor() }
         }
     }
 
@@ -849,7 +1098,7 @@ class PlaybackService : MediaLibraryService() {
         if (pauseFadeJob?.isActive == true) return
 
         isFadingOutToPause = true
-        target.volume = 1f
+        target.volume = duckVolumeFactor()
         activeFade().setTargetGain(0f, PAUSE_FADE_MS)
         var job: Job? = null
         job = scope.launch {
@@ -900,7 +1149,7 @@ class PlaybackService : MediaLibraryService() {
             return
         }
 
-        target.volume = 1f
+        target.volume = duckVolumeFactor()
         if (wasFadingOut) {
             activeFade().setTargetGain(1f, RESUME_FADE_MS)
         } else if (!target.playWhenReady || activeFade().currentGain <= 0f) {
@@ -1312,6 +1561,20 @@ class PlaybackService : MediaLibraryService() {
          * on the audio, which is what the media notification shows too.
          */
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // Focus follows the intent to be audible, for the pair:
+            // play asks (a denial/delay pauses both players in
+            // [requestAudioFocus]), a pause that is not a transient
+            // focus loss waiting to resume gives the request up.
+            if (playWhenReady) {
+                focusPauseJob?.cancel()
+                focusPauseJob = null
+                resumeOnFocusGain = false
+                focusPausedPlayers = emptyList()
+                applyDuckState()
+                requestAudioFocus()
+            } else if (!resumeOnFocusGain && !suppressFocusAbandon) {
+                abandonAudioFocus()
+            }
             // A pause is the listener's "not now": the second look must not
             // keep searching, and must not swap a new stream in under a
             // player that is not playing. See [cancelUpgradeForStop].
@@ -2592,7 +2855,7 @@ class PlaybackService : MediaLibraryService() {
             transitionFilterA,
             loudnessA,
             fadeA,
-            ownsSession = true,
+            surround3dProcessorA,
         )
         val sparePlayer = buildPlayer(
             spatialAudioProcessorB,
@@ -2600,7 +2863,7 @@ class PlaybackService : MediaLibraryService() {
             transitionFilterB,
             loudnessB,
             fadeB,
-            ownsSession = false,
+            surround3dProcessorB,
         )
         player = exoPlayer
         spare = sparePlayer
@@ -2615,6 +2878,9 @@ class PlaybackService : MediaLibraryService() {
         AppSettings.audioSessionId.value = exoPlayer.audioSessionId
         applySettings(exoPlayer)
         applySettings(sparePlayer)
+        applySurround3d()
+        applySpatialAudioEnabled()
+        registerBecomingNoisyReceiver()
         observeSettings()
         observeDiscord()
         watchSleepTimer()
@@ -2743,8 +3009,17 @@ class PlaybackService : MediaLibraryService() {
             onHandoff = ::adoptPlayer,
             analysisFor = { item -> trackAnalyzer.analysisFor(item.mediaId) },
             requestAnalysis = { item, durationMs ->
-                item.localConfiguration?.uri?.let { uri ->
-                    trackAnalyzer.request(item.mediaId, uri, durationMs / 1000.0)
+                // Offline Mode ends analysis queueing too: a decode
+                // pass (and its source resolution) for a transition
+                // that cannot blend online rows is network/CPU spent
+                // against the switch. TrackAnalyzer has no cancel
+                // API for a pass already in flight — release() is
+                // permanent — so in-flight work finishes, but
+                // nothing new is queued while offline.
+                if (!AppSettings.isOffline) {
+                    item.localConfiguration?.uri?.let { uri ->
+                        trackAnalyzer.request(item.mediaId, uri, durationMs / 1000.0)
+                    }
                 }
             },
             // "Incoming" and "outgoing" here are session roles, not players:
@@ -2803,8 +3078,11 @@ class PlaybackService : MediaLibraryService() {
             onArmIncoming = { item, nextId -> spareLoudness().track(item.mediaId, nextId) },
             // Both sinks, not a role: the trim is about what the pair sums to.
             onBlendHeadroom = { trim ->
-                loudnessA.setBlendTrim(trim)
-                loudnessB.setBlendTrim(trim)
+                // Remembered pre-duck, so lifting a duck mid-blend
+                // restores the headroom the blend actually needs.
+                lastBlendTrim = trim
+                loudnessA.setBlendTrim(trim * duckTrimFactor())
+                loudnessB.setBlendTrim(trim * duckTrimFactor())
             },
             onSettled = {
                 if (boundedEditState.hasPendingEdits) {
@@ -3176,14 +3454,15 @@ class PlaybackService : MediaLibraryService() {
 
                     val inGain = sin(progress * (PI / 2.0)).toFloat()
                     val outGain = cos(progress * (PI / 2.0)).toFloat()
-                    standbyPlayer.volume = inGain
-                    activePlayer.volume = outGain
+                    standbyPlayer.volume = inGain * duckVolumeFactor()
+                    activePlayer.volume = outGain * duckVolumeFactor()
                     // The same headroom a crossfade takes, and for the same
                     // reason — see [LoudnessProcessor]. More so here: two
                     // versions of one song line up peak for peak.
                     val swapTrim = blendHeadroomTrim(inGain, outGain)
-                    loudnessA.setBlendTrim(swapTrim)
-                    loudnessB.setBlendTrim(swapTrim)
+                    lastBlendTrim = swapTrim
+                    loudnessA.setBlendTrim(swapTrim * duckTrimFactor())
+                    loudnessB.setBlendTrim(swapTrim * duckTrimFactor())
 
                     if (progress >= 1f) break
                     delay(16)
@@ -3193,8 +3472,9 @@ class PlaybackService : MediaLibraryService() {
                 adoptPlayerForVersionSwap(outgoing = activePlayer, incoming = standbyPlayer)
                 onSwapCommitted?.invoke()
             } finally {
-                loudnessA.setBlendTrim(1f)
-                loudnessB.setBlendTrim(1f)
+                lastBlendTrim = 1f
+                loudnessA.setBlendTrim(duckTrimFactor())
+                loudnessB.setBlendTrim(duckTrimFactor())
                 if (!smartAlignEnabled) {
                     AppSettings.smartMixInProgress.value = false
                 }
@@ -3334,8 +3614,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun adoptPlayerForVersionSwap(outgoing: ExoPlayer, incoming: ExoPlayer) {
-        setSessionOwner(outgoing, owns = false)
-        setSessionOwner(incoming, owns = true)
+        // Focus is the service's, held across the swap — see [adoptPlayer].
+        requestAudioFocusIfPlaying()
 
         outgoing.removeListener(playbackListener)
         outgoing.removeAnalyticsListener(formatListener)
@@ -4193,8 +4473,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Both players, built identically. Only [ownsSession] differs, and only at
-     * construction — it moves at every handoff, see [setSessionOwner].
+     * Both players, built identically; focus is the service's, not
+     * either player's (see [audioFocusListener]).
      *
      * They share the media source factory, so whichever one is arming reads from
      * the same on-disk cache the other is playing out of rather than
@@ -4206,7 +4486,7 @@ class PlaybackService : MediaLibraryService() {
         filter: TransitionFilterProcessor,
         loudness: LoudnessProcessor,
         fade: FadeGainProcessor,
-        ownsSession: Boolean,
+        surround3d: Surround3dProcessor,
     ): ExoPlayer {
         val trackSelector = DefaultTrackSelector(this).apply {
             val offloadEnabled = shouldEnableOffload()
@@ -4233,11 +4513,18 @@ class PlaybackService : MediaLibraryService() {
         }
         return ExoPlayer.Builder(this)
             .setTrackSelector(trackSelector)
-            .setRenderersFactory(silenceSkippingRenderers(spatial, equalizer, filter, loudness, fade))
+            .setRenderersFactory(silenceSkippingRenderers(spatial, equalizer, filter, loudness, fade, surround3d))
             .setMediaSourceFactory(requireNotNull(mediaSourceFactory))
             .setLoadControl(farBufferingLoadControl())
-            .setAudioAttributes(AUDIO_ATTRIBUTES, /* handleAudioFocus = */ ownsSession)
-            .setHandleAudioBecomingNoisy(ownsSession)
+            // Neither player handles focus/noisy itself: one
+            // service-owned focus request covers the pair (see
+            // [audioFocusListener]), so a duck/transient/call pause
+            // lands on both halves of a blend symmetrically and the
+            // handoff never has to move a focus request between
+            // players — the move that made Media3 pause the outgoing
+            // track when the incoming one asked.
+            .setAudioAttributes(AUDIO_ATTRIBUTES, /* handleAudioFocus = */ false)
+            .setHandleAudioBecomingNoisy(false)
             // Local until a track proves otherwise; [updateWakeMode]
             // promotes to NETWORK only for remote streams, so local and
             // downloaded playback never holds a Wi-Fi lock.
@@ -4253,13 +4540,17 @@ class PlaybackService : MediaLibraryService() {
      * incoming track on. This is the whole of the handoff: no seek, no
      * re-buffer, and no audio rendered twice.
      *
-     * Order matters in one place — focus is released on the outgoing player
-     * *before* the incoming one asks for it, so the app never holds two focus
-     * requests at once and never briefly holds none.
+     * Focus does not move at all: the one service-owned request (see
+     * [audioFocusListener]) covers both players for the whole blend,
+     * so there is no abandon/request pair to order — the old
+     * release-then-ask left a gap another app could take, and
+     * ask-then-release would have had the incoming player's request
+     * steal focus from the outgoing one and Media3 pause it mid-fade.
+     * The request is (re)asserted here, before the session moves, so
+     * the incoming track is never the audible one without focus held.
      */
     private fun adoptPlayer(outgoing: ExoPlayer, incoming: ExoPlayer) {
-        setSessionOwner(outgoing, owns = false)
-        setSessionOwner(incoming, owns = true)
+        requestAudioFocusIfPlaying()
 
         outgoing.removeListener(playbackListener)
         outgoing.removeAnalyticsListener(formatListener)
@@ -4301,20 +4592,6 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Only one player may handle audio focus at a time.
-     *
-     * Two focus-handling players in one process fight each other: the standby
-     * taking focus as it starts would have Media3 pause the player that lost it,
-     * cutting the outgoing track dead instead of fading it. Focus follows the
-     * session, and so does "becoming noisy" — unplugging headphones should pause
-     * the song you are listening to, which is whichever one the session is on.
-     */
-    private fun setSessionOwner(target: ExoPlayer, owns: Boolean) {
-        target.setAudioAttributes(AUDIO_ATTRIBUTES, /* handleAudioFocus = */ owns)
-        target.setHandleAudioBecomingNoisy(owns)
-    }
-
-    /**
      * Publishes the standard music-session lifecycle used by system and
      * third-party audio controllers. Keep the session open while playback is
      * preparing as well as while it is audible, so an effect can attach before
@@ -4322,10 +4599,15 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun updateAudioEffectSession(activePlayer: ExoPlayer) {
         val sessionId = activePlayer.audioSessionId
+        // Advertise only: 3D Surround is in-chain now
+        // ([Surround3dProcessor]), so nothing attaches here. The
+        // open/close lifecycle stays so the system EQ panel and other
+        // session tools can still find (and attach to) the session
+        // while music is preparing or audible — Bit-Perfect excepted,
+        // where no external effect may attach at all.
         val shouldAdvertise = activePlayer.playWhenReady &&
             (activePlayer.playbackState == Player.STATE_BUFFERING ||
                 activePlayer.playbackState == Player.STATE_READY) &&
-            AppSettings.surround3d.value &&
             !isBitPerfectEffective() &&
             sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0
 
@@ -4337,7 +4619,6 @@ class PlaybackService : MediaLibraryService() {
 
         closeAudioEffectSession()
         advertisedAudioEffectSessionId = sessionId
-        setupNative3dEffects(sessionId)
         sendBroadcast(
             Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
                 putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
@@ -4352,81 +4633,12 @@ class PlaybackService : MediaLibraryService() {
         if (sessionId == C.AUDIO_SESSION_ID_UNSET) return
 
         advertisedAudioEffectSessionId = C.AUDIO_SESSION_ID_UNSET
-        releaseNative3dEffects()
         sendBroadcast(
             Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
                 putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
                 putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
             },
         )
-    }
-
-    private fun setupNative3dEffects(sessionId: Int) {
-        releaseNative3dEffects()
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
-        // Bit-Perfect isolation: no platform effects on the session.
-        if (isBitPerfectEffective()) return
-
-        // 3D Surround is EnvironmentalReverb + DynamicsProcessing only;
-        // the platform Virtualizer is deliberately never attached.
-
-        if (!AppSettings.surround3d.value) return
-
-        try {
-            nativeEnvironmentalReverb = EnvironmentalReverb(0, sessionId).apply {
-                setDecayTime(1400)
-                setReflectionsLevel((-1000).toShort())
-                setReverbLevel(0.toShort())
-                val strength = AppSettings.surround3dStrength.value
-                val roomGain = (-2000 + (strength * 1.5f).toInt()).coerceIn(-6000, 0).toShort()
-                setRoomLevel(roomGain)
-                enabled = AppSettings.surround3d.value
-            }
-        } catch (_: Throwable) {
-            nativeEnvironmentalReverb = null
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                nativeDynamicsProcessing = DynamicsProcessing(sessionId).apply {
-                    enabled = AppSettings.surround3d.value
-                }
-            } catch (_: Throwable) {
-                nativeDynamicsProcessing = null
-            }
-        }
-    }
-
-    private fun applyNative3dEffectsState(enabled: Boolean, strength: Int) {
-        try {
-            nativeEnvironmentalReverb?.apply {
-                this.enabled = enabled
-                val roomGain = (-2000 + (strength * 1.5f).toInt()).coerceIn(-6000, 0).toShort()
-                setRoomLevel(roomGain)
-            }
-        } catch (_: Throwable) {}
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                nativeDynamicsProcessing?.enabled = enabled
-            } catch (_: Throwable) {}
-        }
-    }
-
-    private fun releaseNative3dEffects() {
-        try {
-            nativeEnvironmentalReverb?.enabled = false
-            nativeEnvironmentalReverb?.release()
-        } catch (_: Throwable) {}
-        nativeEnvironmentalReverb = null
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                nativeDynamicsProcessing?.enabled = false
-                nativeDynamicsProcessing?.release()
-            } catch (_: Throwable) {}
-            nativeDynamicsProcessing = null
-        }
     }
 
     /**
@@ -4509,9 +4721,26 @@ class PlaybackService : MediaLibraryService() {
         if (boundedContextWindow != null && !ListenTogether.state.value.inParty) {
             saveBoundedContextSnapshot(exoPlayer)
         }
-        currentAudioInputFormat = null
+        // A crossfade handoff lands on a decoder that is already
+        // running: its Format is readable off the incoming player
+        // right now, and publishing it immediately is what stops the
+        // pill blanking (or wearing the outgoing track's figures)
+        // for the whole incoming track — formatListener will not
+        // fire again for a format reported during ARMING. The stale
+        // audioFormatFor/negotiation of the outgoing track are
+        // cleared either way: with no readable Format yet, honest
+        // Unknown beats the previous track's numbers.
+        val incomingFormat = if (alreadyAudible) exoPlayer.audioFormat else null
+        currentAudioInputFormat = incomingFormat
+        audioFormatFor = mediaItem?.mediaId?.takeIf { incomingFormat != null }
         NerdStats.onTrackTransition()
         AudioOutputStatus.onTrackTransition()
+        if (incomingFormat != null) {
+            activeTrackIsDolbyAtmos =
+                NerdStats.isDolbyAtmosMime(incomingFormat.sampleMimeType)
+            publishNerdStats(incomingFormat)
+            applyOutputRoute()
+        }
         // The entry this track is read from now counts as played — the only
         // kind the Cached songs folder lists. See [AudioCache.Origin].
         mediaItem?.let { AudioCache.notePlayed(it.toSong(), it.localConfiguration?.uri) }
@@ -4527,7 +4756,10 @@ class PlaybackService : MediaLibraryService() {
         // already been reported once and won't be again. The claim from
         // source resolution stands in until the decoder itself confirms or
         // corrects it — see [formatListener]'s onAudioInputFormatChanged.
-        activeTrackIsDolbyAtmos = NerdStats.declaredFormat(mediaItem?.mediaId)?.isDolbyAtmos == true
+        if (incomingFormat == null) {
+            activeTrackIsDolbyAtmos =
+                NerdStats.declaredFormat(mediaItem?.mediaId)?.isDolbyAtmos == true
+        }
         applySpatialAudioEnabled()
 
         // A genuinely different track, so the gain is re-read for it. A
@@ -7763,16 +7995,12 @@ class PlaybackService : MediaLibraryService() {
             if (!name.isNullOrBlank()) return Triple(name, serving.format, false)
         }
 
-        // Direct stream URL detection for built-in native providers
-        val uriStr = uri?.toString() ?: id
-        if (uriStr.contains("archive.org")) {
-            return Triple("Archive.org", null, true)
-        }
-        if (uriStr.contains("jamendo.com")) {
-            return Triple("Jamendo", null, true)
-        }
-        if (uriStr.contains("soundcloud.com") || uriStr.contains("sndcdn.com")) {
-            return Triple("SoundCloud", null, true)
+        // Direct stream URL detection for built-in native providers:
+        // host-suffix matched by SourceLabels, so a saavncdn URL is
+        // JioSaavn whatever label handed it over, and a lookalike
+        // path/query cannot mint a provider.
+        SourceLabels.providerFromUrl(uri?.toString())?.let { provider ->
+            return Triple(provider, null, true)
         }
 
         // 5. Virtual bitchord://source?s=... playback URI
@@ -7998,9 +8226,10 @@ class PlaybackService : MediaLibraryService() {
             else -> null
         }
         val isDolbyAtmos = NerdStats.isDolbyAtmosMime(format?.sampleMimeType)
+        // Codec truth alone: a quiet FLAC under 450 kbps is still
+        // lossless; the rate never overrules the decoder's mime.
         val isLossless = !isDolbyAtmos &&
-            (dsd != null || NerdStats.isLosslessMime(format?.sampleMimeType)) &&
-            (rawFormatBitrate == null || rawFormatBitrate >= 450)
+            (dsd != null || NerdStats.isLosslessMime(format?.sampleMimeType))
         val isRawPcm = NerdStats.isRawPcm(format?.sampleMimeType)
         val pcmDataRate = measured?.pcmBitrateKbps
 
@@ -8065,7 +8294,6 @@ class PlaybackService : MediaLibraryService() {
         }
         val localKbps = mediaId?.let { localBitrateCache[it] }
         val candidateKbps = validClaimedKbps
-            ?.takeIf { !isLossless || it >= 450 }
         val liveKbps = if (containerKbps == null && localKbps == null &&
             sizeKbps == null && candidateKbps == null
         ) {
@@ -8073,7 +8301,7 @@ class PlaybackService : MediaLibraryService() {
                 streamKeys,
                 player.bufferedPosition.coerceAtLeast(0L),
                 durationMs,
-            )?.takeIf { !isLossless || it >= 450 }
+            )
         } else {
             null
         }
@@ -8083,12 +8311,22 @@ class PlaybackService : MediaLibraryService() {
                 Pair(containerKbps, TelemetryProvenance.AUTHORITATIVE)
             localKbps != null ->
                 Pair(localKbps, TelemetryProvenance.AUTHORITATIVE)
-            sizeKbps != null && (!isLossless || sizeKbps >= 450) ->
+            sizeKbps != null ->
                 Pair(sizeKbps, TelemetryProvenance.MEASURED)
+            // Candidate/picked figures are claims, not measurements:
+            // UNKNOWN provenance renders them "(unverified)" (see
+            // PipelineLabels.claimedBitrateText) instead of dressing
+            // a catalogue's say-so as an authoritative rate. A picked
+            // kbps may only ride when its candidate stated a codec
+            // in the family the decoder is measuring — a JioSaavn
+            // AAC pick must not describe a YouTube Opus fallback.
             candidateKbps != null ->
-                Pair(candidateKbps, TelemetryProvenance.AUTHORITATIVE)
-            !isLossless && pickedKbps != null ->
-                Pair(pickedKbps, TelemetryProvenance.AUTHORITATIVE)
+                Pair(candidateKbps, TelemetryProvenance.UNKNOWN)
+            !isLossless && pickedKbps != null &&
+                PipelineLabels.claimedKbpsMatchesMeasured(
+                    declared?.codec, measuredCodec,
+                ) ->
+                Pair(pickedKbps, TelemetryProvenance.UNKNOWN)
             liveKbps != null ->
                 Pair(liveKbps, TelemetryProvenance.MEASURED)
             // Raw PCM/WAV only: there the encoded rate really is the
@@ -8142,8 +8380,23 @@ class PlaybackService : MediaLibraryService() {
         // name: "Lossless FLAC · JioSaavn" reads "JioSaavn", a bare
         // "Lossless FLAC" / "Hi-Res FLAC" reads "Unknown" — never a
         // fabricated "YouTube". Genuine FLAC keeps its name.
-        val safeSourceName = SourceLabels.displaySourceName(
-            rawSourceName, isLossless, fallback = "Unknown",
+        // Resolved from every piece of metadata in hand — stated
+        // name, measured lossiness, and the active stream's URL
+        // host — so a JioSaavn AAC rendition reads "JioSaavn" (or
+        // "JioSaavn (Ext)" when an extension/addon handed it over)
+        // instead of blanking to Unknown because its label was only
+        // format words.
+        val safeSourceName = SourceLabels.resolveDisplaySourceName(
+            raw = rawSourceName,
+            isLossless = isLossless,
+            url = streamKeys.firstOrNull { !it.isNullOrBlank() },
+            fromExtension = candidateSourceName != null &&
+                !identitySource &&
+                SourceLabels.providerFromUrl(
+                    streamKeys.firstOrNull { !it.isNullOrBlank() },
+                ) == "JioSaavn" &&
+                !candidateSourceName.equals("JioSaavn", ignoreCase = true),
+            fallback = "Unknown",
         ) ?: "Unknown"
         val currentMediaItem = player.currentMediaItem
         val locationUri = currentMediaItem?.localConfiguration?.uri?.toString()
@@ -8183,7 +8436,10 @@ class PlaybackService : MediaLibraryService() {
         NerdStats.onMeasuredFormat(
             mediaId,
             StreamFormat(
-                codec = if (isLossless) (dsd ?: "flac") else null,
+                // The decoder's own codec, never a hardcoded "flac":
+                // an ALAC/WAV stream recorded as FLAC poisoned every
+                // later family match against this measurement.
+                codec = dsd ?: measuredCodec,
                 kbps = bitrate,
                 sampleRateHz = dsdRateHz ?: measured?.sampleRateHz,
                 bitDepth = if (dsd != null) 1 else if (isLossless) measured?.bitDepth else null,
@@ -8908,6 +9164,15 @@ class PlaybackService : MediaLibraryService() {
 
             for (nextItem in toPrefetch) {
                 if (AppSettings.isOffline) return@launch
+                // A duplicate of the playing track later in the queue
+                // is still the playing track: remembering a read-ahead
+                // substitute under its id would overwrite the current
+                // track's lossless-upgrade StreamChoice rows mid-hunt.
+                // The upgrade job starting after this one began is
+                // the same hazard for the current id, rechecked here
+                // rather than only at job start.
+                if (nextItem.videoId == player?.currentMediaItem?.mediaId) continue
+                if (upgradeJob?.isActive == true) return@launch
                 if (nextItem.videoId in Downloads.saved.value) continue
                 val target = TrackMatcher.targetOf(nextItem)
                 var prefetched = false
@@ -9017,6 +9282,7 @@ class PlaybackService : MediaLibraryService() {
         transition: TransitionFilterProcessor,
         loudness: LoudnessProcessor,
         fade: FadeGainProcessor,
+        surround3d: Surround3dProcessor,
     ) = object : DefaultRenderersFactory(this) {
         init {
             setExtensionRendererMode(EXTENSION_RENDERER_MODE_PREFER)
@@ -9140,7 +9406,7 @@ class PlaybackService : MediaLibraryService() {
             // them for the same reason: it belongs to the listener and
             // the whole session, while the transition filter belongs to
             // one handoff and has to have the last word on it.
-            val dspChain = DspChain(spatial, equalizer, transition, loudness, fade = fade)
+            val dspChain = DspChain(spatial, equalizer, transition, loudness, fade = fade, surround3d = surround3d)
             val precisionSink = PrecisionAudioSink(
                 delegate = defaultSink,
                 dspChain = dspChain,
@@ -9261,7 +9527,7 @@ class PlaybackService : MediaLibraryService() {
         } else {
             DirectAudioProbe.DirectSupport.NONE
         }
-        val btTelemetry = if (routeKind == AudioRouting.Kind.BLUETOOTH) bluetoothTracker.telemetry.value else null
+        val btTelemetry = routedBluetoothTelemetry(routeKind, activeDevice)
 
         AudioOutputStatus.publish(
             manager = manager,
@@ -9483,7 +9749,7 @@ class PlaybackService : MediaLibraryService() {
             activeDevice = activeDevice,
         )
         val directUsbProbe = if (routeKind == AudioRouting.Kind.USB) UsbDirectManager.probe(this) else null
-        val btTelemetry = if (routeKind == AudioRouting.Kind.BLUETOOTH) bluetoothTracker.telemetry.value else null
+        val btTelemetry = routedBluetoothTelemetry(routeKind, activeDevice)
 
         val advertisedEncodings = activeDevice?.encodings?.toList() ?: emptyList()
         val advertisedSampleRates = activeDevice?.sampleRates?.toList() ?: emptyList()
@@ -9557,6 +9823,9 @@ class PlaybackService : MediaLibraryService() {
         val repeatMode = oldActive.repeatMode
         val shuffleMode = oldActive.shuffleModeEnabled
 
+        // Pausing the old pair to rebuild is not the listener giving
+        // focus up; the request stays held across the swap.
+        suppressFocusAbandon = true
         oldActive.playWhenReady = false
         crossfade?.release()
         oldActive.removeListener(playbackListener)
@@ -9571,7 +9840,7 @@ class PlaybackService : MediaLibraryService() {
             transitionFilterA,
             loudnessA,
             fadeA,
-            ownsSession = true,
+            surround3dProcessorA,
         )
         val newSpare = buildPlayer(
             spatialAudioProcessorB,
@@ -9579,7 +9848,7 @@ class PlaybackService : MediaLibraryService() {
             transitionFilterB,
             loudnessB,
             fadeB,
-            ownsSession = false,
+            surround3dProcessorB,
         )
         player = newActive
         spare = newSpare
@@ -9609,6 +9878,8 @@ class PlaybackService : MediaLibraryService() {
         applyOutputRoute()
         if (items.isNotEmpty()) newActive.prepare()
         newActive.playWhenReady = playWhenReady
+        suppressFocusAbandon = false
+        requestAudioFocusIfPlaying()
 
         oldActive.release()
         oldSpare.release()
@@ -9640,6 +9911,25 @@ class PlaybackService : MediaLibraryService() {
     private fun resolveActiveRouteKind(device: AudioDeviceInfo?): AudioRouting.Kind {
         if (device == null) return AudioRouting.Kind.PHONE
         return AudioRouting.kindOf(device.type) ?: AudioRouting.Kind.PHONE
+    }
+
+    /**
+     * The Bluetooth codec reading that may describe the routed
+     * device, or null: LE Audio routes never inherit an A2DP codec,
+     * and with multipoint another device's codec is not this
+     * route's — see [com.music.bitchord.playback.audio.bluetooth.BluetoothTelemetry.forRoutedDevice].
+     */
+    private fun routedBluetoothTelemetry(
+        routeKind: AudioRouting.Kind,
+        activeDevice: AudioDeviceInfo?,
+    ) = if (routeKind == AudioRouting.Kind.BLUETOOTH && activeDevice != null) {
+        bluetoothTracker.telemetry.value.forRoutedDevice(
+            activeDevice.type,
+            BluetoothAudioTracker.audioDeviceAddress(activeDevice),
+            activeDevice.productName?.toString(),
+        )
+    } else {
+        null
     }
 
     private fun shouldEnableFloatOutput(): Boolean {
@@ -9705,6 +9995,13 @@ class PlaybackService : MediaLibraryService() {
     private var offlinePruneGeneration = 0
 
     /**
+     * The scan paused a playing current track and owes it a resume
+     * if the plan keeps it. A field, not a local: a re-plan or a
+     * toggle off/on during the IO hop must not lose the debt.
+     */
+    private var offlineScanResumePending = false
+
+    /**
      * Leaves the live queue holding only what this device can play with the
      * network put away: a file or content URI, a download still where its record
      * says it is, or a track the read-ahead cache kept the bytes of.
@@ -9759,6 +10056,14 @@ class PlaybackService : MediaLibraryService() {
         autoplaySeed = null
         versionSwapJob?.cancel()
         versionSwapJob = null
+        // A cancelled version swap can leave its morph volumes
+        // (standby at sin, active at cos) frozen on both players;
+        // reset to unity, then let any duck re-apply its half.
+        eachPlayer { it.volume = 1f }
+        lastBlendTrim = 1f
+        applyDuckState()
+        stationActionJob?.cancel()
+        stationActionJob = null
         serviceLyricsJob?.cancel()
         serviceLyricsJob = null
         serviceLyrics = null
@@ -9778,11 +10083,32 @@ class PlaybackService : MediaLibraryService() {
         // the current track's, which cancelStaleUpgradeJob keeps.
         QualityUpgrade.cancelPendingExcept(null)
         val exoPlayer = player ?: return
-        // Both surfaces own their running order; neither asks this
-        // device to decide what is playable. Their queue is left
-        // alone, but this device's network work above still ended,
-        // and the DataSource gate refuses new online opens.
-        if (ListenTogether.state.value.inParty || castPlayback.active) return
+        // Party/Cast own their running order, so their queue is not
+        // pruned here — but Offline Mode still stops what this
+        // device is sounding online: a blend in flight is bailed
+        // (its online incoming must not hand off under the switch),
+        // the standby copy is cleared, a cast session (an online
+        // stream by construction) is disconnected, and an online
+        // current track pauses instead of streaming on. A local
+        // file/content current keeps playing, as everywhere else.
+        if (ListenTogether.state.value.inParty || castPlayback.active) {
+            if (crossfade?.isTransitioning() == true) {
+                crossfade?.onSkipRequested()
+            }
+            spare?.let { standby ->
+                standby.playWhenReady = false
+                standby.stop()
+                standby.clearMediaItems()
+            }
+            if (castPlayback.active) {
+                CastController.disconnect(resumeHere = false)
+            }
+            val scheme = exoPlayer.currentMediaItem?.localConfiguration?.uri?.scheme
+            if (scheme != "file" && scheme != "content") {
+                exoPlayer.playWhenReady = false
+            }
+            return
+        }
         // A blend in flight is bailed (its online incoming ramps
         // away and finish() retires the standby); an idle standby
         // still holding a copy of the online queue is cleared, so
@@ -9799,6 +10125,21 @@ class PlaybackService : MediaLibraryService() {
         }
         val items = (0 until exoPlayer.mediaItemCount).map(exoPlayer::getMediaItemAt)
         if (items.isEmpty()) return
+        // The current track does not keep streaming while its row is
+        // judged on IO: unless it is plainly a local file/content
+        // URI, pause it for the scan and resume it below if the
+        // plan keeps it (a cached/downloaded bitchord:// row) or
+        // advances past it. Left playing, an online current spent
+        // the whole scan — and, on a slow disk, seconds after it —
+        // doing exactly what the switch was flipped to stop.
+        val currentScheme = exoPlayer.currentMediaItem?.localConfiguration?.uri?.scheme
+        if (exoPlayer.playWhenReady &&
+            currentScheme != "file" && currentScheme != "content"
+        ) {
+            exoPlayer.playWhenReady = false
+            offlineScanResumePending = true
+        }
+        val pausedForScan = offlineScanResumePending
         fun entryKey(index: Int, item: MediaItem): String =
             item.queueEntryId ?: "pos:$index:${item.mediaId}"
         val snapshotKeys = items.mapIndexed { index, item -> entryKey(index, item) }
@@ -9844,7 +10185,13 @@ class PlaybackService : MediaLibraryService() {
                 },
                 currentIndex = exoPlayer.currentMediaItemIndex,
             )
-            if (plan.action == OfflinePruneAction.NONE) return@launch
+            if (plan.action == OfflinePruneAction.NONE) {
+                if (pausedForScan) {
+                    offlineScanResumePending = false
+                    exoPlayer.playWhenReady = true
+                }
+                return@launch
+            }
             TrackLog.i(
                 "BitChord",
                 "Offline Mode on: ${plan.action}, removing ${plan.removeIndices.size} " +
@@ -9889,6 +10236,17 @@ class PlaybackService : MediaLibraryService() {
                 exoPlayer.removeMediaItem(index)
                 removed++
             }
+            // Resume what the scan paused, when the plan kept it
+            // playing (current survived, or advanced to the next
+            // offline row): pauseFirst/STOP plans stay paused.
+            if (pausedForScan) {
+                offlineScanResumePending = false
+                if (!plan.pauseFirst &&
+                    plan.action != OfflinePruneAction.STOP_AND_CLEAR
+                ) {
+                    exoPlayer.playWhenReady = true
+                }
+            }
             // Listeners mutating the queue re-entrantly can shift
             // indices so a planned removal is skipped; re-plan
             // (bounded) rather than leaving online rows to be
@@ -9932,6 +10290,10 @@ class PlaybackService : MediaLibraryService() {
                 } else {
                     // Invalidate any prune still judging on IO.
                     offlinePruneGeneration++
+                    if (offlineScanResumePending) {
+                        offlineScanResumePending = false
+                        player?.playWhenReady = true
+                    }
                 }
             }
         }
@@ -9964,12 +10326,10 @@ class PlaybackService : MediaLibraryService() {
                     closeAudioEffectSession()
                 } else {
                     // Leaving Bit-Perfect: the mixer pin goes with it, and the
-                    // effect session may reopen for surround processing.
+                    // effect session may reopen for the system EQ panel.
                     clearMixerPin()
                     AudioOutputStatus.publishMixerPinDetail(null)
-                    if (AppSettings.surround3d.value) {
-                        player?.let(::updateAudioEffectSession)
-                    }
+                    player?.let(::updateAudioEffectSession)
                     com.music.bitchord.playback.audio.StudioMasterClarityController.enabled =
                         AppSettings.studioMasterClarity.value
                     eachPlayer { it.setPlaybackSpeed(AppSettings.playbackSpeed.value) }
@@ -10034,10 +10394,21 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         scope.launch {
-            combine(AppSettings.surround3d, AppSettings.surround3dStrength) { on, strength ->
-                on to strength
-            }.collect { (on, strength) ->
-                applyNative3dEffectsState(on, strength)
+            // All four 3D controls in one collector: any of them
+            // changing re-applies the whole voicing to both chains,
+            // re-decides plain widening (3D wins while it is on), and
+            // re-evaluates offload, which is gated on surround3d in
+            // [shouldEnableOffload] — turning 3D on must rebuild the
+            // players out of offload, not just start shaping.
+            combine(
+                AppSettings.surround3d,
+                AppSettings.surround3dStrength,
+                AppSettings.surround3dMode,
+                AppSettings.surround3dCenterAnchor,
+            ) { on, strength, mode, anchor ->
+                listOf<Any>(on, strength, mode, anchor)
+            }.collect {
+                applySurround3d()
                 applySpatialAudioEnabled()
                 requestOutputReconfiguration()
             }
@@ -10147,6 +10518,38 @@ class PlaybackService : MediaLibraryService() {
             !activeTrackIsDolbyAtmos) || atmosFallback
         spatialAudioProcessorA.enabled = enabled
         spatialAudioProcessorB.enabled = enabled
+        // The Atmos verdict above is 3D's too, and this is called
+        // from every place that verdict can change (format change,
+        // track becoming current, settings), so 3D is re-applied
+        // here rather than at each of those sites separately.
+        applySurround3d()
+    }
+
+    /**
+     * Renders the 3D Surround settings onto both chains' processors.
+     *
+     * Atmos mirrors [applySpatialAudioEnabled]: on a device with the
+     * licensed Dolby decoder an Atmos track is already object-mixed,
+     * so 3D holds off for its duration (the stored setting is
+     * untouched and shaping resumes on the next non-Atmos track);
+     * without that decoder the stream arrives as an ordinary PCM bed
+     * and 3D is the spatial rendering the listener switched on, so it
+     * runs. Bit-Perfect and phone-speaker bypass are the chain's own
+     * gates ([com.music.bitchord.playback.audio.DspChain] flushes and
+     * bypasses there), not duplicated here.
+     */
+    private fun applySurround3d() {
+        val atmosHoldOff = activeTrackIsDolbyAtmos && DeviceCodecs.playsDolbyAtmos
+        val enabled = AppSettings.surround3d.value && !atmosHoldOff
+        val intensity = (AppSettings.surround3dStrength.value / 1000f).coerceIn(0f, 1f)
+        val mode = AppSettings.surround3dMode.value
+        val centerAnchor = AppSettings.surround3dCenterAnchor.value
+        for (processor in listOf(surround3dProcessorA, surround3dProcessorB)) {
+            processor.enabled = enabled
+            processor.intensity = intensity
+            processor.mode = mode
+            processor.centerAnchor = centerAnchor
+        }
     }
 
     /**
@@ -10510,6 +10913,11 @@ class PlaybackService : MediaLibraryService() {
             // Both, or a swipe-away mid-crossfade leaves the outgoing track
             // playing on its own out of a service that is on its way out.
             eachPlayer { it.stop() }
+            // The stopped players' session id is stale the moment
+            // they stop; nothing may attach to it afterwards.
+            AppSettings.audioSessionId.value = 0
+            closeAudioEffectSession()
+            abandonAudioFocus()
             stopSelf()
             return
         }
@@ -10540,6 +10948,13 @@ class PlaybackService : MediaLibraryService() {
         CastController.detach(castPlayback)
         castPlayback.release()
         closeAudioEffectSession()
+        // No stale session id may outlive the players: the system EQ
+        // panel and pipeline sheet would attach to/read a dead session.
+        AppSettings.audioSessionId.value = 0
+        focusPauseJob?.cancel()
+        duckReassertJob?.cancel()
+        abandonAudioFocus()
+        unregisterBecomingNoisyReceiver()
         // Don't leave a bit-perfect mixer pin behind for the next session.
         clearMixerPin()
         UsbDacManager.unregister(this)
@@ -12219,6 +12634,12 @@ class PlaybackService : MediaLibraryService() {
         private const val PAUSE_DRAIN_MS = 120L
         private const val RESUME_FADE_MS = 100L
         private const val COLD_RESUME_FADE_MS = 90L
+        /** Anti-click ramp before a focus pause drops playWhenReady. */
+        private const val FOCUS_PAUSE_RAMP_MS = 120L
+        /** Duck halves: trim (blend-safe) x volume (single-player). */
+        private const val DUCK_TRIM_FACTOR = 0.5f
+        private const val DUCK_VOLUME_FACTOR = 0.4f
+        private const val DUCK_REASSERT_MS = 200L
         private const val WIDGET_SEEK_STEP_MS = 10_000L
 
         fun isEffectivelyPlayingForWidget(): Boolean {

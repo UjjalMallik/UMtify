@@ -394,9 +394,29 @@ class Phase3DspTest {
                 summedPeak <= 1.0f + 0.02f,
             )
         }
-        // Both DJ faders up.
+        // Both DJ faders up. The cap assumes a side can peak at full
+        // scale (a parked limiter passes 1.0), not at the -1 dBTP
+        // ceiling: 1/(1+1), not the old 1/(CEILING*2) that let two
+        // parked sides sum to +1 dB over full scale.
         val trim = blendHeadroomTrim(1f, 1f)
-        assertTrue("both-up trim $trim", trim <= 1f / (LoudnessProcessor.CEILING * 2f) + 1e-6f)
+        assertTrue("both-up trim $trim", trim <= 0.5f + 1e-6f)
+    }
+
+    @Test
+    fun `blend trim guarantees full scale sides never sum over full scale`() {
+        for (progress in floatArrayOf(0.1f, 0.25f, 0.5f, 0.75f, 0.9f)) {
+            val rise = sin(progress * PI.toFloat() / 2f)
+            val fall = cos(progress * PI.toFloat() / 2f)
+            val trim = blendHeadroomTrim(rise, fall)
+            assertTrue(
+                "summed peak factor ${trim * (rise + fall)} at progress $progress",
+                trim * (rise + fall) <= 1f + 1e-6f,
+            )
+        }
+        // Equal-power midpoint and the no-overlap case.
+        assertEquals(0.7071f, blendHeadroomTrim(0.7071f, 0.7071f), 0.001f)
+        assertEquals(1f, blendHeadroomTrim(0.5f, 0.5f), 0f)
+        assertEquals(1f, blendHeadroomTrim(1f, 0f), 0f)
     }
 
     @Test

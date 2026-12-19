@@ -24,6 +24,7 @@ import com.music.bitchord.playback.PeqBand
 import com.music.bitchord.playback.PeqLimits
 import com.music.bitchord.playback.PeqProfile
 import com.music.bitchord.playback.PeqProfileCodec
+import com.music.bitchord.playback.Surround3dMode
 import com.music.bitchord.playback.defaultPeqBands
 import com.music.bitchord.playback.peqCurve
 import com.music.bitchord.ui.player.PlayerColorVariant
@@ -401,11 +402,34 @@ object AppSettings {
     val spatialAudio = MutableStateFlow(false)
     val studioMasterClarity = MutableStateFlow(true)
 
-    /** Master switch for 3D Surround (EnvironmentalReverb + DynamicsProcessing). */
+    /**
+     * Master switch for 3D Surround, UMtify's own Float32 DSP chain
+     * ([com.music.bitchord.playback.Surround3dProcessor]: anchored-bass
+     * widening, crossfeed, early reflections and a diffuse tail). No
+     * native Android reverb effect is involved.
+     */
     val surround3d = MutableStateFlow(false)
 
-    /** 3D Surround effect strength (0 to 1000 mB / promille, default 800). */
+    /**
+     * 3D Surround intensity, 0..1000 promille. The 800 default is the
+     * long-standing one: there is no reliable fresh-install marker to
+     * distinguish a new install from an existing user who simply never
+     * moved the slider (and has been hearing 800 whenever they switched
+     * the effect on), so the default is kept rather than silently
+     * re-voicing those users to a lower sweet spot.
+     */
     val surround3dStrength = MutableStateFlow(800)
+
+    /** Voicing for 3D Surround; independent of Clarity/Atmos exclusivity. */
+    val surround3dMode = MutableStateFlow(Surround3dMode.STUDIO)
+
+    /**
+     * Hold the centre image (vocals, dialogue) against the widening.
+     * Independent of Clarity/Atmos exclusivity, like [surround3dMode]:
+     * these describe how the effect sounds when it runs, not whether it
+     * may run.
+     */
+    val surround3dCenterAnchor = MutableStateFlow(true)
 
     /**
      * The app's own equaliser, master switch.
@@ -1154,6 +1178,18 @@ object AppSettings {
         }.getOrDefault(OutputPcmMode.FLOAT_32)
         preferUsbDac.value = prefs.getBoolean(KEY_PREFER_USB_DAC, true)
         bitPerfectMode.value = prefs.getBoolean(KEY_BIT_PERFECT_MODE, false)
+        if (bitPerfectMode.value) {
+            // Snapshot the stored DSP choices NOW, before the Clarity
+            // default migration and the Clarity exclusion below rewrite
+            // them in prefs. Taken where the Bit-Perfect block further
+            // down used to take it, the snapshot captured the already-
+            // normalised values, so a stored EQ/Spatial/Loudness choice
+            // that merely coexisted with Clarity (legacy prefs, a backup
+            // import) was lost for good instead of restored when
+            // Bit-Perfect is switched off. Read from prefs directly:
+            // several of these flows have not been loaded yet.
+            snapshotDspSettingsFromPrefsIfAbsent()
+        }
         disableDspOnPhoneSpeaker.value = prefs.getBoolean(KEY_DISABLE_DSP_ON_PHONE_SPEAKER, true)
         loudnessNormalization.value = prefs.getBoolean(KEY_LOUDNESS_NORMALIZATION, false)
         loudnessOffOnSpeaker.value = prefs.getBoolean(KEY_LOUDNESS_OFF_ON_SPEAKER, true)
@@ -1192,11 +1228,26 @@ object AppSettings {
                 .putBoolean(KEY_EQ_ENABLED, false)
                 .apply()
         }
-        // Loaded after the Clarity exclusion above: never revive it there.
+        // Loaded after the Clarity exclusion above: never revive either
+        // of them there. The EQ load was unguarded, so it relied on the
+        // exclusion's apply() having already landed in the in-memory
+        // prefs map; guard it explicitly like Surround, so Clarity and
+        // EQ can never both come up enabled from stored values.
         surround3d.value = !studioMasterClarity.value &&
             prefs.getBoolean(KEY_SURROUND_3D, false)
         surround3dStrength.value = prefs.getInt(KEY_SURROUND_3D_STRENGTH, 800).coerceIn(0, 1000)
-        equalizerEnabled.value = prefs.getBoolean(KEY_EQ_ENABLED, false)
+        // Mode and centre anchor load unguarded: they are voicing, not
+        // enablement, so Clarity/Atmos/Bit-Perfect forcing the effect
+        // off must not erase how the listener had it voiced.
+        surround3dMode.value = runCatching {
+            Surround3dMode.valueOf(
+                prefs.getString(KEY_SURROUND_3D_MODE, null) ?: Surround3dMode.STUDIO.name,
+            )
+        }.getOrDefault(Surround3dMode.STUDIO)
+        surround3dCenterAnchor.value =
+            prefs.getBoolean(KEY_SURROUND_3D_CENTER_ANCHOR, true)
+        equalizerEnabled.value = !studioMasterClarity.value &&
+            prefs.getBoolean(KEY_EQ_ENABLED, false)
         equalizerMode.value = runCatching {
             EqualizerMode.valueOf(prefs.getString(KEY_EQ_MODE, null) ?: EqualizerMode.DYNAMIC.name)
         }.getOrDefault(EqualizerMode.DYNAMIC)
@@ -1221,9 +1272,11 @@ object AppSettings {
             ?.let { PeqProfileCodec.parseProfilesJson(it) }
             ?: emptyList()
         if (bitPerfectMode.value) {
-            // Preserve the listener's DSP choices in the snapshot before
-            // forcing them off; never overwrite an existing snapshot, which
-            // holds the pre-Bit-Perfect values across process restarts.
+            // The snapshot is normally already taken at the top of the
+            // DSP load, before Clarity normalisation rewrites the stored
+            // values (see snapshotDspSettingsFromPrefsIfAbsent); this is
+            // only a fallback. Never overwrite an existing snapshot,
+            // which holds the pre-Bit-Perfect values across restarts.
             if (!prefs.getBoolean(KEY_BP_SNAPSHOT_PRESENT, false)) {
                 snapshotDspSettings()
             }
@@ -1247,7 +1300,7 @@ object AppSettings {
                 .putBoolean(KEY_SURROUND_3D, false)
                 .apply()
         }
-        // Spatial Audio (widening) and 3D Surround (native reverb) are
+        // Spatial Audio (widening) and 3D Surround (Float32 DSP) are
         // independent toggles with separate switches; load each as stored.
         // Both on is a valid state: surround wins in the processor enable
         // condition, so there is no double width.
@@ -1699,6 +1752,37 @@ object AppSettings {
         com.music.bitchord.playback.audio.StudioMasterClarityController.enabled = false
     }
 
+    /**
+     * Load-time counterpart of [snapshotDspSettings]: saves the DSP
+     * choices exactly as stored, before the Clarity default migration
+     * and Clarity exclusion in [readAll] normalise them away, so
+     * Bit-Perfect can restore what was actually stored. Defaults match
+     * the ones [readAll] loads each value with. A snapshot that already
+     * exists holds the pre-Bit-Perfect values across process restarts
+     * and is never overwritten.
+     */
+    private fun snapshotDspSettingsFromPrefsIfAbsent() {
+        if (prefs.getBoolean(KEY_BP_SNAPSHOT_PRESENT, false)) return
+        prefs.edit()
+            .putBoolean(KEY_BP_SNAPSHOT_PRESENT, true)
+            .putBoolean(KEY_BP_SNAPSHOT_EQ, prefs.getBoolean(KEY_EQ_ENABLED, false))
+            .putBoolean(
+                KEY_BP_SNAPSHOT_CLARITY,
+                prefs.getBoolean(KEY_STUDIO_MASTER_CLARITY, true),
+            )
+            .putBoolean(KEY_BP_SNAPSHOT_SPATIAL, prefs.getBoolean(KEY_SPATIAL_AUDIO, false))
+            .putBoolean(KEY_BP_SNAPSHOT_SURROUND, prefs.getBoolean(KEY_SURROUND_3D, false))
+            .putBoolean(KEY_BP_SNAPSHOT_ATMOS, prefs.getBoolean(KEY_DOLBY_ATMOS, true))
+            .putBoolean(
+                KEY_BP_SNAPSHOT_LOUDNESS,
+                prefs.getBoolean(KEY_LOUDNESS_NORMALIZATION, false),
+            )
+            .putBoolean(KEY_BP_SNAPSHOT_SKIP_SILENCE, prefs.getBoolean(KEY_SKIP_SILENCE, false))
+            .putInt(KEY_BP_SNAPSHOT_CROSSFADE, prefs.getInt(KEY_CROSSFADE, 0))
+            .putBoolean(KEY_BP_SNAPSHOT_SMART_FADE, prefs.getBoolean(KEY_SMART_FADE, false))
+            .apply()
+    }
+
     /** Saves the current DSP choices so Bit-Perfect can restore them later. */
     private fun snapshotDspSettings() {
         prefs.edit()
@@ -1796,7 +1880,7 @@ object AppSettings {
             disableClarityForProcessing()
             dolbyAtmos.value = false
         }
-        // Independent of 3D Surround: widening alone, reverb alone, or
+        // Independent of 3D Surround: widening alone, surround alone, or
         // both stored on (surround suppresses widening downstream).
         spatialAudio.value = value
         prefs.edit()
@@ -1851,10 +1935,35 @@ object AppSettings {
             .apply()
     }
 
-    fun setSurround3dStrength(value: Int) {
+    /**
+     * Sets the 3D Surround intensity. The slider calls this with
+     * [persist] false while dragging — the flow (and so the processor)
+     * follows live without a prefs write per drag frame — and once
+     * with [persist] true on release.
+     */
+    fun setSurround3dStrength(value: Int, persist: Boolean = true) {
         val clamped = value.coerceIn(0, 1000)
         surround3dStrength.value = clamped
-        prefs.edit().putInt(KEY_SURROUND_3D_STRENGTH, clamped).apply()
+        if (persist) {
+            prefs.edit().putInt(KEY_SURROUND_3D_STRENGTH, clamped).apply()
+        }
+    }
+
+    /**
+     * Voicing only: deliberately no Clarity/Atmos/Bit-Perfect
+     * exclusivity, so picking a mode never turns anything else off
+     * (and is not blocked by Clarity being on — it applies when
+     * 3D Surround next runs).
+     */
+    fun setSurround3dMode(value: Surround3dMode) {
+        surround3dMode.value = value
+        prefs.edit().putString(KEY_SURROUND_3D_MODE, value.name).apply()
+    }
+
+    /** Voicing only, like [setSurround3dMode]: no exclusivity. */
+    fun setSurround3dCenterAnchor(value: Boolean) {
+        surround3dCenterAnchor.value = value
+        prefs.edit().putBoolean(KEY_SURROUND_3D_CENTER_ANCHOR, value).apply()
     }
 
     fun setEqualizerEnabled(value: Boolean) {
@@ -3523,6 +3632,8 @@ object AppSettings {
     private const val KEY_STUDIO_MASTER_CLARITY = "studio_master_clarity"
     private const val KEY_SURROUND_3D = "surround_3d"
     private const val KEY_SURROUND_3D_STRENGTH = "surround_3d_strength"
+    private const val KEY_SURROUND_3D_MODE = "surround_3d_mode"
+    private const val KEY_SURROUND_3D_CENTER_ANCHOR = "surround_3d_center_anchor"
     private const val KEY_EQ_ENABLED = "equalizer_enabled"
     private const val KEY_EQ_MODE = "equalizer_mode"
     private const val KEY_EQ_TONE_X = "equalizer_tone_x"

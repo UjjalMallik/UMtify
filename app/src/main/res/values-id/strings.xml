@@ -126,8 +126,11 @@
     <string name="download_quality">Kualitas unduhan</string>
     <string name="download_wifi_only">Unduh hanya lewat Wi-Fi</string>
     <string name="spatial_audio">Audio spasial</string>
-    <string name="spatial_audio_subtitle">Melebarkan trek stereo untuk pengalaman yang lebih imersif</string>
+    <string name="spatial_audio_subtitle">Melebarkan trek stereo untuk rasa yang lebih imersif. Dijeda saat 3D Surround aktif.</string>
     <string name="spatial_audio_atmos_subtitle">Dijeda untuk lagu ini — Dolby Atmos sudah spasial</string>
+    <string name="spatial_audio_surround_subtitle">Dijeda saat 3D Surround aktif</string>
+    <string name="spatial_audio_speaker_subtitle">Dijeda di speaker ponsel</string>
+    <string name="spatial_audio_mono_subtitle">Dijeda untuk trek mono ini</string>
     <string name="animated_cover_cellular">Putar sampul animasi lewat data seluler</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">Lagu, artis, album, dan genre teratas Anda</string>
@@ -1149,6 +1152,21 @@
     <string name="pipeline_peq_label_modified">PEQ · %1$s · diubah</string>
 
     <string name="pipeline_stereo_expand">Stereo Expand</string>
+    <string name="pipeline_surround_3d">3D Surround</string>
+    <string name="pipeline_surround_3d_active_anchor_on">%1$s · %2$d%% · Center Anchor aktif</string>
+    <string name="pipeline_surround_3d_active_anchor_off">%1$s · %2$d%% · Center Anchor mati</string>
+    <string name="pipeline_bypassed_with_reason">Dilewati (%1$s)</string>
+    <string name="pipeline_paused_with_reason">Dijeda (%1$s)</string>
+    <string name="pipeline_bypass_reason_speaker">Speaker</string>
+    <string name="pipeline_bypass_reason_mono">Mono</string>
+    <string name="pipeline_bypass_reason_bit_perfect">Bit-Perfect</string>
+    <string name="pipeline_bypass_reason_offload">Offload</string>
+    <string name="pipeline_bypass_reason_atmos">Dolby Atmos</string>
+    <string name="pipeline_bypass_reason_surround">3D Surround</string>
+    <string name="pipeline_eq_off">Mati</string>
+    <string name="pipeline_eq_dynamic">Dynamic (panel nada)</string>
+    <string name="pipeline_eq_manual">Manual · %1$s</string>
+    <string name="pipeline_codec_le_audio">LE Audio (codec tidak dilaporkan Android)</string>
 
     <string name="pipeline_buffers">Buffers</string>
 
@@ -1346,10 +1364,21 @@
     <string name="eq_preset_vocal_clarity">Kejernihan Vokal</string>
     <string name="eq_preset_electronic_panning">Panning Elektronik</string>
     <string name="equalizer_3d_surround">Surround 3D</string>
-    <string name="equalizer_3d_surround_subtitle">Reverb spasial holografik</string>
-    <string name="equalizer_3d_surround_on">Reverb spasial 3D aktif (%d%%)</string>
-    <string name="equalizer_3d_surround_off">Spasializer 3D dimatikan</string>
-    <string name="equalizer_3d_surround_footer">Menggunakan Environmental Reverb dan Dynamics Processing bawaan Android untuk menciptakan panggung suara holografik 360 derajat.</string>
+    <string name="equalizer_3d_surround_subtitle">Intensitas</string>
+    <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
+    <string name="equalizer_3d_surround_off">Mati — independen dari sakelar equalizer</string>
+    <string name="equalizer_3d_surround_footer">DSP Float32 di UMtify: pelebaran stereo dengan bass terjangkar, crossfeed, dan pantulan ruangan. Studio, Concert, Cinema, dan Late Night menyetel rantai yang sama secara berbeda; Center Anchor menahan vokal dan dialog di tengah. Dijeda di speaker ponsel (saat bypass DSP speaker aktif), trek mono, Dolby Atmos, Bit-Perfect, dan pemutaran offload.</string>
+    <string name="equalizer_3d_surround_mode_studio">Studio</string>
+    <string name="equalizer_3d_surround_mode_concert">Concert</string>
+    <string name="equalizer_3d_surround_mode_cinema">Cinema</string>
+    <string name="equalizer_3d_surround_mode_late_night">Late Night</string>
+    <string name="equalizer_3d_surround_center_anchor">Center Anchor</string>
+    <string name="equalizer_3d_surround_center_anchor_subtitle">Menahan vokal dan dialog di tengah saat citra melebar</string>
+    <string name="equalizer_3d_surround_paused_speaker">Dijeda di speaker ponsel</string>
+    <string name="equalizer_3d_surround_paused_mono">Dijeda untuk trek mono ini</string>
+    <string name="equalizer_3d_surround_paused_bit_perfect">Dijeda saat Bit-Perfect aktif</string>
+    <string name="equalizer_3d_surround_paused_atmos">Dijeda untuk trek ini — Dolby Atmos sudah spasial</string>
+    <string name="equalizer_3d_surround_paused_offload">Dijeda — aliran ini diputar lewat offload/passthrough</string>
     <string name="equalizer_bypassed">DILEWATI</string>
     <string name="equalizer_custom_curve_saved">Kurva kustom disimpan</string>
     <string name="equalizer_frequency_response">RESPONS FREKUENSI</string>

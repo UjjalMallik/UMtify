@@ -249,18 +249,12 @@ object LosslessPolicy {
         val measured = measuredCodec?.trim()?.lowercase(Locale.ROOT)
             ?.substringAfterLast('/')?.removePrefix("x-")
             ?.ifBlank { null } ?: return true
-        fun family(codec: String): String = when {
-            codec.contains("mp4a") || codec == "m4a" || codec.contains("aac") -> "aac"
-            codec.contains("flac") -> "flac"
-            codec.contains("alac") -> "alac"
-            codec.contains("opus") -> "opus"
-            codec.contains("mpeg") || codec == "mp3" -> "mp3"
-            codec.contains("vorbis") -> "vorbis"
-            codec.contains("eac3") || codec.contains("ec3") -> "eac3"
-            codec.startsWith("dsd") || codec == "dsf" || codec == "dff" -> "dsd"
-            else -> codec
-        }
-        return family(claimedCodec) == family(measured)
+        // One family table for the whole app (SourceLabels): the local
+        // copy missed mp4/m4a-as-AAC and wav-as-PCM, so a JioSaavn
+        // candidate stating "mp4" never matched the AAC the decoder
+        // measured and its source name blanked to Unknown.
+        return SourceLabels.codecFamily(claimedCodec) ==
+            SourceLabels.codecFamily(measured)
     }
 
     /**

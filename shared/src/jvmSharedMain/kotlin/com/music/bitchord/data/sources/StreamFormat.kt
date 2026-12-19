@@ -54,8 +54,10 @@ data class StreamFormat(
      */
     val normalizedCodec: String?
         get() = codec?.trim()?.lowercase(Locale.ROOT)
+            ?.substringBefore(';')
             ?.substringAfterLast('/')
             ?.removePrefix("x-")
+            ?.replace('_', '-')
             ?.ifBlank { null }
 
     /** "24-bit · 192 kHz", "FLAC", "320 kbps" — whichever parts are known. */
@@ -97,7 +99,7 @@ object SourceLabels {
 
     private val FORMAT_WORDS = setOf(
         "lossless", "flac", "alac", "wav", "aiff", "ape", "hi", "res",
-        "hires", "hi-res", "m4a", "aac", "mp3", "opus", "ogg", "vorbis",
+        "hires", "hi-res", "m4a", "mp4", "aac", "mp3", "opus", "ogg", "vorbis",
         "16-bit", "24-bit", "16", "24", "bit", "high", "quality",
     )
 
@@ -106,7 +108,12 @@ object SourceLabels {
         isLossless: Boolean?,
         fallback: String? = null,
     ): String? {
-        val name = raw?.trim()?.takeIf { it.isNotBlank() } ?: return fallback
+        // "Unknown" is the absence of a provider, never a provider:
+        // a stale recorded "Unknown" must not outrank the fallback
+        // (or the URL-host provider [resolveDisplaySourceName] finds).
+        val name = raw?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+            ?: return fallback
         if (isLossless != false) return name
         val cleaned = name
             .split('·', '•', '|')
@@ -120,6 +127,145 @@ object SourceLabels {
         format: StreamFormat?,
         fallback: String? = null,
     ): String? = displaySourceName(raw, format?.isLossless, fallback)
+
+    /**
+     * The provider a stream URL's host positively identifies, or
+     * null when the host says nothing. This is metadata the
+     * candidate already carries: a JioSaavn CDN URL
+     * (`aac.saavncdn.com/…_320.mp4`) is a JioSaavn AAC rendition
+     * whatever the extension/addon that handed it over calls
+     * itself ("Lossless FLAC"), and blanking that to "Unknown"
+     * because the *label* was only format words threw away a fact
+     * in hand. Host-suffix matched, so a lookalike path or query
+     * parameter cannot mint a provider.
+     */
+    fun providerFromUrl(url: String?): String? {
+        val host = url?.trim()?.lowercase(Locale.ROOT)
+            ?.substringAfter("://", missingDelimiterValue = "")
+            ?.substringBefore('/')
+            ?.substringAfterLast('@')
+            ?.substringBefore(':')
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        fun isHost(domain: String) = host == domain || host.endsWith(".$domain")
+        return when {
+            isHost("saavncdn.com") || isHost("jiosaavn.com") -> "JioSaavn"
+            isHost("archive.org") -> "Archive.org"
+            isHost("jamendo.com") -> "Jamendo"
+            isHost("soundcloud.com") || isHost("sndcdn.com") -> "SoundCloud"
+            isHost("googlevideo.com") || isHost("youtube.com") -> "YouTube"
+            else -> null
+        }
+    }
+
+    /**
+     * The display name for one candidate, from every piece of
+     * metadata it carries — stated source/provider name, its
+     * codec's lossiness, and its URL host — so the name never
+     * blanks to "Unknown" while any of those names a provider.
+     *
+     * Built-in JioSaavn reads "JioSaavn"; the same rendition
+     * handed over by an extension/addon reads "JioSaavn (Ext)",
+     * the standing convention that keeps the two rows distinct.
+     * A lossy rendition's format words are stripped first (see
+     * [displaySourceName]): "Lossless FLAC · JioSaavn" from an
+     * extension is "JioSaavn (Ext)", a bare "Lossless FLAC" over
+     * a saavncdn URL is still "JioSaavn (Ext)", and only a
+     * candidate with no provider anywhere falls to [fallback].
+     * A genuine lossless rendition keeps its name verbatim.
+     */
+    fun resolveDisplaySourceName(
+        raw: String?,
+        isLossless: Boolean?,
+        url: String? = null,
+        fromExtension: Boolean = false,
+        fallback: String? = null,
+    ): String? {
+        val provider = providerFromUrl(url)
+        // A saavncdn/jiosaavn host is an AAC rendition by
+        // construction; a "Lossless FLAC" claim over it is the
+        // extension's name, not this file's quality, so the host
+        // provider wins over format words even if a stale claim
+        // called the candidate lossless.
+        if (provider == "JioSaavn") {
+            return if (fromExtension) "JioSaavn (Ext)" else "JioSaavn"
+        }
+        val sanitized = displaySourceName(raw, isLossless, fallback = null)
+            ?.takeIf { it.isNotBlank() && it != "Extension" }
+        val base = sanitized ?: provider ?: return fallback
+        val strippedFormatWords = isLossless == false &&
+            sanitized != null && sanitized != raw?.trim()
+        return if (fromExtension && strippedFormatWords &&
+            !base.endsWith("(Ext)")
+        ) {
+            "$base (Ext)"
+        } else {
+            base
+        }
+    }
+
+    /**
+     * Codec family for matching a candidate's stated codec
+     * against the decoder's measured one. Containers name their
+     * usual contents here — `mp4`/`m4a`/`mp4a-latm` are the AAC
+     * family (JioSaavn's `_320.mp4` decodes as AAC; treating
+     * `mp4` as its own family is what blanked its source name to
+     * "Unknown" in the pill), and `wav`/`aiff` decode as raw PCM.
+     * A stated ALAC/FLAC keeps its own family, so an ALAC
+     * candidate never matches an AAC measurement.
+     */
+    fun codecFamily(codec: String?): String? {
+        val c = codec?.trim()?.lowercase(Locale.ROOT)
+            ?.substringBefore(';')
+            ?.substringAfterLast('/')
+            ?.removePrefix("x-")
+            ?.replace('_', '-')
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        return when {
+            c.contains("alac") -> "alac"
+            c.contains("flac") -> "flac"
+            c == "wav" || c == "aiff" || c == "raw" || c == "pcm" -> "pcm"
+            c.contains("mp4a") || c == "m4a" || c == "mp4" ||
+                c.contains("aac") -> "aac"
+            c.contains("opus") -> "opus"
+            c.contains("mpeg") || c == "mp3" -> "mp3"
+            c.contains("vorbis") -> "vorbis"
+            c.contains("eac3") || c.contains("ec3") -> "eac3"
+            c.startsWith("dsd") || c == "dsf" || c == "dff" -> "dsd"
+            else -> c
+        }
+    }
+
+    /** Whether two codec spellings positively name the same family. */
+    fun codecFamiliesMatch(a: String?, b: String?): Boolean {
+        val familyA = codecFamily(a) ?: return false
+        val familyB = codecFamily(b) ?: return false
+        return familyA == familyB
+    }
+
+    /**
+     * Whether a codec/mime names a lossless format — codec truth
+     * alone, with no bitrate floor. A quiet, sparse FLAC can
+     * legitimately compress under 450 kbps; a `>= 450` gate on
+     * top of a stated FLAC/ALAC/WAV codec reclassifies that
+     * genuine lossless stream as lossy (and strips its source
+     * label and badge with it). Bitrate may expose a *mislabeled*
+     * claim whose codec was never stated; it never overrules a
+     * stated lossless codec or the decoder's lossless mime.
+     */
+    fun isLosslessCodecOrMime(codecOrMime: String?): Boolean {
+        val c = codecOrMime?.trim()?.lowercase(Locale.ROOT)
+            ?.substringBefore(';')
+            ?.substringAfterLast('/')
+            ?.removePrefix("x-")
+            ?.replace('_', '-')
+            ?.takeIf { it.isNotBlank() }
+            ?: return false
+        return c in setOf(
+            "flac", "alac", "wav", "aiff", "ape", "wv", "dsf", "dff", "raw",
+        ) || c.startsWith("dsd")
+    }
 
     /** One label segment with format words stripped from both ends. */
     private fun stripFormatWords(segment: String): String {

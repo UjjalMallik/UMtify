@@ -1,5 +1,7 @@
 package com.music.bitchord.playback.audio
 
+import com.music.bitchord.data.sources.SourceLabels
+
 /**
  * Wording for the Audio Pipeline sheet's stage rows, as pure
  * functions of one consistent snapshot.
@@ -115,4 +117,40 @@ object PipelineLabels {
             .joinToString(" / ")
             .ifEmpty { "Not reported" }
     }
+
+    /**
+     * Whether the decoder's mime names a lossless codec — codec
+     * truth with no bitrate floor. A genuine quiet FLAC under
+     * 450 kbps is still lossless; gating `isLossless` on
+     * `kbps >= 450` reclassified it as lossy, stripped its
+     * source label, and dropped its badge. See
+     * [SourceLabels.isLosslessCodecOrMime].
+     */
+    fun isLosslessByMime(mimeType: String?): Boolean =
+        SourceLabels.isLosslessCodecOrMime(mimeType)
+
+    /**
+     * A candidate-claimed kbps (what a source said it would
+     * serve, or the resolver's picked figure) as the pipeline
+     * may state it: a claim, never an authoritative measurement.
+     * Only container/header rates, exact size ÷ duration, and
+     * live byte slopes are measured; a claim that has not been
+     * corroborated by one of those reads "(unverified)".
+     */
+    fun claimedBitrateText(kbps: Int?): String =
+        kbps?.takeIf { it > 0 }?.let { "$it kbps (unverified)" }
+            ?: "Unknown"
+
+    /**
+     * Whether a picked/claimed kbps may describe the stream the
+     * decoder is measuring: only when the candidate positively
+     * stated a codec in the same family as the measured one.
+     * A picked 320 from a JioSaavn AAC candidate must not ride
+     * over a YouTube Opus fallback (or vice versa) just because
+     * both are lossy.
+     */
+    fun claimedKbpsMatchesMeasured(
+        claimedCodec: String?,
+        measuredCodec: String?,
+    ): Boolean = SourceLabels.codecFamiliesMatch(claimedCodec, measuredCodec)
 }

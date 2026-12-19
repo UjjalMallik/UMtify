@@ -141,8 +141,11 @@
     <string name="download_quality">Качество загрузки</string>
     <string name="download_wifi_only">Загружать только по Wi-Fi</string>
     <string name="spatial_audio">Пространственный звук</string>
-    <string name="spatial_audio_subtitle">Расширяет стереодорожки для более глубокого погружения</string>
+    <string name="spatial_audio_subtitle">Расширяет стереотреки для более объёмного звучания. Приостановлено, пока включён 3D Surround.</string>
     <string name="spatial_audio_atmos_subtitle">Приостановлено для этого трека — Dolby Atmos уже пространственный</string>
+    <string name="spatial_audio_surround_subtitle">Приостановлено, пока включён 3D Surround</string>
+    <string name="spatial_audio_speaker_subtitle">Приостановлено на динамике телефона</string>
+    <string name="spatial_audio_mono_subtitle">Приостановлено для этого монотрека</string>
     <string name="animated_cover_cellular">Воспроизводить анимированную обложку через мобильные данные</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">Ваши любимые песни, исполнители, альбомы и жанры</string>
@@ -1198,6 +1201,21 @@
     <string name="pipeline_peq_label_modified">PEQ · %1$s · изменено</string>
 
     <string name="pipeline_stereo_expand">Stereo Expand</string>
+    <string name="pipeline_surround_3d">3D Surround</string>
+    <string name="pipeline_surround_3d_active_anchor_on">%1$s · %2$d%% · Center Anchor вкл</string>
+    <string name="pipeline_surround_3d_active_anchor_off">%1$s · %2$d%% · Center Anchor выкл</string>
+    <string name="pipeline_bypassed_with_reason">Обход (%1$s)</string>
+    <string name="pipeline_paused_with_reason">Приостановлено (%1$s)</string>
+    <string name="pipeline_bypass_reason_speaker">Динамик</string>
+    <string name="pipeline_bypass_reason_mono">Моно</string>
+    <string name="pipeline_bypass_reason_bit_perfect">Bit-Perfect</string>
+    <string name="pipeline_bypass_reason_offload">Offload</string>
+    <string name="pipeline_bypass_reason_atmos">Dolby Atmos</string>
+    <string name="pipeline_bypass_reason_surround">3D Surround</string>
+    <string name="pipeline_eq_off">Выкл</string>
+    <string name="pipeline_eq_dynamic">Dynamic (тоновая панель)</string>
+    <string name="pipeline_eq_manual">Manual · %1$s</string>
+    <string name="pipeline_codec_le_audio">LE Audio (Android не сообщает кодек)</string>
 
     <string name="pipeline_buffers">Buffers</string>
 
@@ -1401,10 +1419,21 @@
     <string name="eq_preset_vocal_clarity">Чистота вокала</string>
     <string name="eq_preset_electronic_panning">Электронное панорамирование</string>
     <string name="equalizer_3d_surround">Объёмный звук 3D</string>
-    <string name="equalizer_3d_surround_subtitle">Голографическая пространственная реверберация</string>
-    <string name="equalizer_3d_surround_on">Пространственная 3D-реверберация активна (%d%%)</string>
-    <string name="equalizer_3d_surround_off">3D-пространственный звук выключен</string>
-    <string name="equalizer_3d_surround_footer">Использует встроенные Android Environmental Reverb и Dynamics Processing для полной 360-градусной голографической звуковой сцены.</string>
+    <string name="equalizer_3d_surround_subtitle">Интенсивность</string>
+    <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
+    <string name="equalizer_3d_surround_off">Выкл — независимо от переключателя эквалайзера</string>
+    <string name="equalizer_3d_surround_footer">Float32 DSP в UMtify: расширение стерео с закреплённым басом, кроссфид и отражения комнаты. Studio, Concert, Cinema и Late Night по-разному настраивают одну цепочку; Center Anchor удерживает вокал и диалоги в центре. Приостановлено на динамике телефона (при включённом обходе DSP динамика), монотреках, Dolby Atmos, Bit-Perfect и воспроизведении offload.</string>
+    <string name="equalizer_3d_surround_mode_studio">Studio</string>
+    <string name="equalizer_3d_surround_mode_concert">Concert</string>
+    <string name="equalizer_3d_surround_mode_cinema">Cinema</string>
+    <string name="equalizer_3d_surround_mode_late_night">Late Night</string>
+    <string name="equalizer_3d_surround_center_anchor">Center Anchor</string>
+    <string name="equalizer_3d_surround_center_anchor_subtitle">Удерживает вокал и диалоги в центре при расширении образа</string>
+    <string name="equalizer_3d_surround_paused_speaker">Приостановлено на динамике телефона</string>
+    <string name="equalizer_3d_surround_paused_mono">Приостановлено для этого монотрека</string>
+    <string name="equalizer_3d_surround_paused_bit_perfect">Приостановлено, пока включён Bit-Perfect</string>
+    <string name="equalizer_3d_surround_paused_atmos">Приостановлено для этого трека — Dolby Atmos уже пространственный</string>
+    <string name="equalizer_3d_surround_paused_offload">Приостановлено — этот поток играет через offload/passthrough</string>
     <string name="equalizer_bypassed">ОБХОД</string>
     <string name="equalizer_custom_curve_saved">Пользовательская кривая сохранена</string>
     <string name="equalizer_frequency_response">ЧАСТОТНАЯ ХАРАКТЕРИСТИКА</string>

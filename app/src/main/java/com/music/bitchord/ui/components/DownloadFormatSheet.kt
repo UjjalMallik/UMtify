@@ -57,7 +57,6 @@ import kotlinx.coroutines.async
 import com.music.bitchord.R
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
-import com.music.bitchord.data.sources.SourceLabels
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.download.DownloadFormatOption
 import com.music.bitchord.download.DownloadFormatResolver
@@ -468,15 +467,16 @@ private fun FormatOptionRow(
                 // Last line of defence for cached rows built before
                 // the sanitizer: a lossy row never displays
                 // "Lossless FLAC" / "Hi-Res" as its source.
-                val sourceLabel = SourceLabels.displaySourceName(
-                    option.sourceName?.takeIf { it.isNotBlank() },
-                    option.isLossless,
-                    fallback = if (option.sourceName.isNullOrBlank()) {
+                // Resolved from the row's own metadata (stated name,
+                // codec lossiness, URL host, extension identity): a
+                // JioSaavn AAC row reads "JioSaavn"/"JioSaavn (Ext)"
+                // even when its stated name was only format words.
+                val sourceLabel = option.displaySourceName
+                    ?: if (option.sourceName.isNullOrBlank()) {
                         "YouTube Music"
                     } else {
                         "Extension"
-                    },
-                ) ?: "YouTube Music"
+                    }
                 val khzPart = option.sampleRateHz?.takeIf { it > 0 }?.let { sr ->
                     val khzVal = sr / 1000.0
                     if (sr % 1000 == 0) "${sr / 1000} kHz" else java.lang.String.format(java.util.Locale.US, "%.1f kHz", khzVal)

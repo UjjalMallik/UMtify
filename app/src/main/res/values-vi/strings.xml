@@ -146,8 +146,11 @@
     <string name="dolby_atmos">Dolby Atmos</string>
     <string name="dolby_atmos_subtitle">Phát phiên bản âm thanh vòm sống động hơn khi có sẵn.</string>
     <string name="spatial_audio">Âm thanh không gian</string>
-    <string name="spatial_audio_subtitle">Mở rộng âm trường stereo cho cảm giác đắm chìm hơn</string>
+    <string name="spatial_audio_subtitle">Mở rộng bản nhạc stereo cho cảm giác đắm chìm hơn. Tạm dừng khi 3D Surround đang bật.</string>
     <string name="spatial_audio_atmos_subtitle">Tạm dừng ở bản nhạc này — Dolby Atmos vốn đã có âm thanh không gian</string>
+    <string name="spatial_audio_surround_subtitle">Tạm dừng khi 3D Surround đang bật</string>
+    <string name="spatial_audio_speaker_subtitle">Tạm dừng trên loa điện thoại</string>
+    <string name="spatial_audio_mono_subtitle">Tạm dừng cho bản mono này</string>
     <string name="animated_cover_cellular">Phát ảnh bìa động qua dữ liệu di động</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">Bài hát, nghệ sĩ, album và thể loại hàng đầu của bạn</string>
@@ -928,6 +931,21 @@
     <string name="pipeline_peq_label_modified">PEQ · %1$s · đã sửa</string>
 
     <string name="pipeline_stereo_expand">Stereo Expand</string>
+    <string name="pipeline_surround_3d">3D Surround</string>
+    <string name="pipeline_surround_3d_active_anchor_on">%1$s · %2$d%% · Center Anchor bật</string>
+    <string name="pipeline_surround_3d_active_anchor_off">%1$s · %2$d%% · Center Anchor tắt</string>
+    <string name="pipeline_bypassed_with_reason">Bỏ qua (%1$s)</string>
+    <string name="pipeline_paused_with_reason">Tạm dừng (%1$s)</string>
+    <string name="pipeline_bypass_reason_speaker">Loa</string>
+    <string name="pipeline_bypass_reason_mono">Mono</string>
+    <string name="pipeline_bypass_reason_bit_perfect">Bit-Perfect</string>
+    <string name="pipeline_bypass_reason_offload">Offload</string>
+    <string name="pipeline_bypass_reason_atmos">Dolby Atmos</string>
+    <string name="pipeline_bypass_reason_surround">3D Surround</string>
+    <string name="pipeline_eq_off">Tắt</string>
+    <string name="pipeline_eq_dynamic">Dynamic (bảng tông)</string>
+    <string name="pipeline_eq_manual">Manual · %1$s</string>
+    <string name="pipeline_codec_le_audio">LE Audio (Android không báo codec)</string>
 
     <string name="pipeline_buffers">Buffers</string>
 
@@ -1275,10 +1293,21 @@
     <string name="eq_preset_vocal_clarity">Độ rõ giọng hát</string>
     <string name="eq_preset_electronic_panning">Panning điện tử</string>
     <string name="equalizer_3d_surround">Âm thanh vòm 3D</string>
-    <string name="equalizer_3d_surround_subtitle">Reverb không gian toàn ảnh</string>
-    <string name="equalizer_3d_surround_on">Reverb không gian 3D đang bật (%d%%)</string>
-    <string name="equalizer_3d_surround_off">Đã tắt bộ tạo không gian 3D</string>
-    <string name="equalizer_3d_surround_footer">Dùng Environmental Reverb và Dynamics Processing gốc của Android để tạo sân khấu âm thanh toàn ảnh 360 độ.</string>
+    <string name="equalizer_3d_surround_subtitle">Cường độ</string>
+    <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
+    <string name="equalizer_3d_surround_off">Tắt — độc lập với công tắc bộ cân bằng</string>
+    <string name="equalizer_3d_surround_footer">DSP Float32 trong UMtify: mở rộng stereo với bass neo giữ, crossfeed và phản xạ phòng. Studio, Concert, Cinema và Late Night chỉnh cùng một chuỗi theo cách khác nhau; Center Anchor giữ giọng hát và hội thoại ở giữa. Tạm dừng trên loa điện thoại (khi bỏ qua DSP loa đang bật), bản mono, Dolby Atmos, Bit-Perfect và phát offload.</string>
+    <string name="equalizer_3d_surround_mode_studio">Studio</string>
+    <string name="equalizer_3d_surround_mode_concert">Concert</string>
+    <string name="equalizer_3d_surround_mode_cinema">Cinema</string>
+    <string name="equalizer_3d_surround_mode_late_night">Late Night</string>
+    <string name="equalizer_3d_surround_center_anchor">Center Anchor</string>
+    <string name="equalizer_3d_surround_center_anchor_subtitle">Giữ giọng hát và hội thoại ở giữa khi hình ảnh mở rộng</string>
+    <string name="equalizer_3d_surround_paused_speaker">Tạm dừng trên loa điện thoại</string>
+    <string name="equalizer_3d_surround_paused_mono">Tạm dừng cho bản mono này</string>
+    <string name="equalizer_3d_surround_paused_bit_perfect">Tạm dừng khi Bit-Perfect đang bật</string>
+    <string name="equalizer_3d_surround_paused_atmos">Tạm dừng cho bản này — Dolby Atmos đã có không gian</string>
+    <string name="equalizer_3d_surround_paused_offload">Tạm dừng — luồng này đang phát qua offload/passthrough</string>
     <string name="equalizer_bypassed">ĐANG BỎ QUA</string>
     <string name="equalizer_custom_curve_saved">Đã lưu đường cong tùy chỉnh</string>
     <string name="equalizer_frequency_response">ĐÁP ỨNG TẦN SỐ</string>

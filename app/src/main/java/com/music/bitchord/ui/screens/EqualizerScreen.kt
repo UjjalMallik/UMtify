@@ -40,7 +40,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -64,10 +66,14 @@ import androidx.compose.ui.unit.toSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.settings.EqualizerMode
+import com.music.bitchord.data.sources.DeviceCodecs
 import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.EqLayout
 import com.music.bitchord.playback.EqualizerPreset
+import com.music.bitchord.playback.Surround3dMode
+import com.music.bitchord.playback.audio.BitPerfectMode
 import com.music.bitchord.playback.manualCurve
 import com.music.bitchord.playback.peqCurve
 import com.music.bitchord.playback.responseCurveDb
@@ -283,7 +289,12 @@ fun EqualizerScreen(
     val savedPreset by AppSettings.savedEqualizerPreset.collectAsStateWithLifecycle()
     val surround3d by AppSettings.surround3d.collectAsStateWithLifecycle()
     val surround3dStrength by AppSettings.surround3dStrength.collectAsStateWithLifecycle()
+    val surround3dMode by AppSettings.surround3dMode.collectAsStateWithLifecycle()
+    val surround3dCenterAnchor by AppSettings.surround3dCenterAnchor.collectAsStateWithLifecycle()
+    val bitPerfectMode by AppSettings.bitPerfectMode.collectAsStateWithLifecycle()
+    val disableDspOnPhoneSpeaker by AppSettings.disableDspOnPhoneSpeaker.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
+    val playingFormat by NerdStats.current.collectAsStateWithLifecycle()
 
     val haptics = rememberHaptics()
     var pickingPreset by remember { mutableStateOf(false) }
@@ -467,71 +478,135 @@ fun EqualizerScreen(
                 )
             }
 
-            SettingsGroup(
-                header = stringResource(R.string.equalizer_3d_surround),
-                footer = stringResource(R.string.equalizer_3d_surround_footer),
-            ) {
-                SettingsRow(
-                    icon = Icons.Rounded.Waves,
-                    title = stringResource(R.string.equalizer_3d_surround),
-                    subtitle = stringResource(
-                        if (surround3d) R.string.equalizer_3d_surround_on else R.string.equalizer_3d_surround_off,
+        }
+
+        // 3D Surround is its own Float32 DSP stage, not part of the
+        // equaliser: it lives outside the dimmed EQ block above and
+        // every control in the group — toggle, mode, intensity, centre
+        // anchor — stays usable with the EQ master off. Mode, intensity
+        // and anchor are shown whether or not the effect is on, so it
+        // can be voiced before it is switched on.
+        //
+        // The subtitle says when the switch is on but the effect is
+        // not actually running (speaker bypass, mono, Bit-Perfect,
+        // Atmos, offload) rather than claiming the mode is active.
+        // Mono/Atmos come from the playing track's measured format;
+        // Atmos only counts where Dolby's own decoder renders it —
+        // elsewhere this chain is part of how the track is heard.
+        val surroundPausedSubtitle = when {
+            !surround3d -> null
+            BitPerfectMode.isEffective(
+                bitPerfectMode = bitPerfectMode,
+                disableDspOnPhoneSpeaker = disableDspOnPhoneSpeaker,
+                isBuiltInSpeaker = outputStatus.isBuiltInSpeaker,
+            ) -> stringResource(R.string.equalizer_3d_surround_paused_bit_perfect)
+            disableDspOnPhoneSpeaker && outputStatus.isBuiltInSpeaker ->
+                stringResource(R.string.equalizer_3d_surround_paused_speaker)
+            !outputStatus.dspAvailable ->
+                stringResource(R.string.equalizer_3d_surround_paused_offload)
+            playingFormat?.channels == 1 ->
+                stringResource(R.string.equalizer_3d_surround_paused_mono)
+            playingFormat?.isDolbyAtmos == true && DeviceCodecs.playsDolbyAtmos ->
+                stringResource(R.string.equalizer_3d_surround_paused_atmos)
+            else -> null
+        }
+        SettingsGroup(
+            header = stringResource(R.string.equalizer_3d_surround),
+            footer = stringResource(R.string.equalizer_3d_surround_footer),
+        ) {
+            SettingsRow(
+                icon = Icons.Rounded.Waves,
+                title = stringResource(R.string.equalizer_3d_surround),
+                subtitle = surroundPausedSubtitle ?: if (surround3d) {
+                    stringResource(
+                        R.string.equalizer_3d_surround_on,
+                        surround3dMode.localizedLabel(),
                         (surround3dStrength / 10f).roundToInt(),
-                    ),
-                    trailing = {
-                        Switch(
-                            checked = surround3d,
-                            onCheckedChange = {
-                                haptics.play(if (it) Haptic.ToggleOn else Haptic.ToggleOff)
-                                AppSettings.setSurround3d(it)
-                            },
-                            colors = SwitchDefaults.colors(
-                                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                checkedBorderColor = MaterialTheme.colorScheme.primary,
-                            ),
-                            enabled = enabled,
-                        )
-                    },
-                    onClick = {
-                        if (enabled) {
-                            haptics.play(if (!surround3d) Haptic.ToggleOn else Haptic.ToggleOff)
-                            AppSettings.setSurround3d(!surround3d)
-                        }
-                    },
-                    enabled = enabled,
+                    )
+                } else {
+                    stringResource(R.string.equalizer_3d_surround_off)
+                },
+                trailing = {
+                    Switch(
+                        checked = surround3d,
+                        onCheckedChange = {
+                            haptics.play(if (it) Haptic.ToggleOn else Haptic.ToggleOff)
+                            AppSettings.setSurround3d(it)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            checkedBorderColor = MaterialTheme.colorScheme.primary,
+                        ),
+                    )
+                },
+                onClick = {
+                    haptics.play(if (!surround3d) Haptic.ToggleOn else Haptic.ToggleOff)
+                    AppSettings.setSurround3d(!surround3d)
+                },
+            )
+            RowDivider()
+            SegmentedControl(
+                options = Surround3dMode.entries.map { it.localizedLabel() },
+                selectedIndex = Surround3dMode.entries.indexOf(surround3dMode),
+                onSelect = { AppSettings.setSurround3dMode(Surround3dMode.entries[it]) },
+                modifier = Modifier.padding(horizontal = ROW_INSET, vertical = 12.dp),
+            )
+            RowDivider()
+            SurroundStrengthControl(
+                strength = surround3dStrength,
+                onLiveChange = { AppSettings.setSurround3dStrength(it, persist = false) },
+                onPersist = { AppSettings.setSurround3dStrength(it) },
+            )
+            RowDivider()
+            SettingsRow(
+                icon = Icons.Rounded.Waves,
+                title = stringResource(R.string.equalizer_3d_surround_center_anchor),
+                subtitle = stringResource(
+                    R.string.equalizer_3d_surround_center_anchor_subtitle,
+                ),
+                trailing = {
+                    Switch(
+                        checked = surround3dCenterAnchor,
+                        onCheckedChange = {
+                            haptics.play(if (it) Haptic.ToggleOn else Haptic.ToggleOff)
+                            AppSettings.setSurround3dCenterAnchor(it)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            checkedBorderColor = MaterialTheme.colorScheme.primary,
+                        ),
+                    )
+                },
+                onClick = {
+                    haptics.play(
+                        if (!surround3dCenterAnchor) Haptic.ToggleOn else Haptic.ToggleOff,
+                    )
+                    AppSettings.setSurround3dCenterAnchor(!surround3dCenterAnchor)
+                },
+            )
+        }
+
+        // A stream that never gets decoded to linear PCM — a passthrough or
+        // offload bitstream — reaches the output as the bytes it arrived
+        // as, and there is no sample for a filter to touch. Said plainly
+        // here rather than left as a dead control, because the alternative
+        // is a screen that responds to every touch and changes no sound.
+        // Outside the dimmed EQ block: it silences 3D Surround too.
+        //
+        // This tested `actualEncoding == ENCODING_PCM_FLOAT` for a long
+        // while, which was true of the old pipeline and has been wrong
+        // since the DSP chain moved upstream into [PrecisionAudioSink].
+        // Float output does not affect the equaliser at all; it only drops
+        // Media3's *own* processors, which is a claim about silence
+        // skipping and belongs on that setting, not this screen.
+        if (!outputStatus.dspAvailable) {
+            SettingsGroup(footer = stringResource(R.string.equalizer_bitstream_footer)) {
+                SettingsRow(
+                    icon = Icons.Rounded.Warning,
+                    title = stringResource(R.string.equalizer_bitstream_title),
+                    subtitle = stringResource(R.string.equalizer_bitstream_subtitle),
                 )
-                if (surround3d) {
-                    RowDivider()
-                    SurroundStrengthControl(
-                        strength = surround3dStrength,
-                        onChange = { AppSettings.setSurround3dStrength(it) },
-                        enabled = enabled,
-                    )
-                }
             }
-
-            // A stream that never gets decoded to linear PCM — a passthrough or
-            // offload bitstream — reaches the output as the bytes it arrived
-            // as, and there is no sample for a filter to touch. Said plainly
-            // here rather than left as a dead control, because the alternative
-            // is a screen that responds to every touch and changes no sound.
-            //
-            // This tested `actualEncoding == ENCODING_PCM_FLOAT` for a long
-            // while, which was true of the old pipeline and has been wrong
-            // since the DSP chain moved upstream into [PrecisionAudioSink].
-            // Float output does not affect the equaliser at all; it only drops
-            // Media3's *own* processors, which is a claim about silence
-            // skipping and belongs on that setting, not this screen.
-            if (!outputStatus.dspAvailable) {
-                SettingsGroup(footer = stringResource(R.string.equalizer_bitstream_footer)) {
-                    SettingsRow(
-                        icon = Icons.Rounded.Warning,
-                        title = stringResource(R.string.equalizer_bitstream_title),
-                        subtitle = stringResource(R.string.equalizer_bitstream_subtitle),
-                    )
-                }
-            }
-
         }
 
         // Outside the dimmed block on purpose: the device's own panel works
@@ -1183,15 +1258,29 @@ private fun PresetOptionRow(label: String, selected: Boolean, onClick: () -> Uni
     }
 }
 
+/**
+ * Intensity slider. Dragging applies live through the settings flow
+ * (so the processor follows the thumb) but persists only on release —
+ * a prefs write per drag frame is disk churn for a value that is
+ * still moving.
+ */
 @Composable
 private fun SurroundStrengthControl(
     strength: Int,
-    onChange: (Int) -> Unit,
-    enabled: Boolean,
+    onLiveChange: (Int) -> Unit,
+    onPersist: (Int) -> Unit,
 ) {
     val haptics = rememberHaptics()
-    val currentOnChange by rememberUpdatedState(onChange)
-    val percentage = (strength / 10f).roundToInt()
+    val currentOnLiveChange by rememberUpdatedState(onLiveChange)
+    val currentOnPersist by rememberUpdatedState(onPersist)
+    var dragValue by remember { mutableFloatStateOf(strength.toFloat()) }
+    var dragging by remember { mutableStateOf(false) }
+    // Follow outside changes (backup restore, another screen) without
+    // fighting the thumb mid-drag.
+    LaunchedEffect(strength) {
+        if (!dragging) dragValue = strength.toFloat()
+    }
+    val percentage = (dragValue / 10f).roundToInt()
 
     Column(
         modifier = Modifier
@@ -1216,21 +1305,37 @@ private fun SurroundStrengthControl(
         }
         Spacer(Modifier.height(8.dp))
         Slider(
-            value = strength.toFloat(),
+            value = dragValue,
             onValueChange = { newVal ->
+                dragging = true
+                dragValue = newVal
+                // Live, but not per drag frame: the processor glides
+                // between steps, and each flow write recomposes the
+                // screen. Release always persists the exact value.
                 val intVal = newVal.roundToInt()
-                if (abs(intVal - strength) >= 10) {
-                    currentOnChange(intVal)
+                if (abs(intVal - strength) >= 5 || intVal == 0 || intVal == 1000) {
+                    currentOnLiveChange(intVal)
                 }
             },
             onValueChangeFinished = {
+                dragging = false
+                currentOnPersist(dragValue.roundToInt())
                 haptics.play(Haptic.Tick)
             },
             valueRange = 0f..1000f,
-            enabled = enabled,
         )
     }
 }
+
+@Composable
+private fun Surround3dMode.localizedLabel(): String = stringResource(
+    when (this) {
+        Surround3dMode.STUDIO -> R.string.equalizer_3d_surround_mode_studio
+        Surround3dMode.CONCERT -> R.string.equalizer_3d_surround_mode_concert
+        Surround3dMode.CINEMA -> R.string.equalizer_3d_surround_mode_cinema
+        Surround3dMode.LATE_NIGHT -> R.string.equalizer_3d_surround_mode_late_night
+    },
+)
 
 @Composable
 private fun EqualizerMode.localizedLabel(): String = stringResource(

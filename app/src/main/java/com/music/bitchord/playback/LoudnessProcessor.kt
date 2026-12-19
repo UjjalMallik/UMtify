@@ -1,9 +1,12 @@
 package com.music.bitchord.playback
 
 import com.music.bitchord.playback.audio.AudioBlock
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
+import kotlin.math.sin
 
 /**
  * Loudness normalization, the crossfade blend trim, and the chain's single
@@ -51,17 +54,30 @@ import kotlin.math.max
  *    (undelayed) signal; the gain envelope ramps down across the lookahead
  *    window so it has fully arrived when the peak exits the delay — no
  *    same-sample gain step, which was audible distortion on sustained overs.
- *  - **True-peak estimate**: each interval between samples is probed with
- *    Catmull-Rom interpolation at 1/4, 1/2 and 3/4, so an inter-sample
- *    peak between two legal samples still engages the limiter.
+ *  - **True-peak detection**: 4x oversampling with a polyphase FIR
+ *    interpolator (BS.1770-style), 16 taps per phase, Blackman-windowed
+ *    sinc, plus parabolic refinement of the oversampled peak and a small
+ *    detector margin. The Catmull-Rom probe this replaced read a
+ *    full-scale fs/4 sine (samples at ±0.707, true peak 1.0) as 0.81, so
+ *    it never limited it and the output ran at 0 dBTP; the FIR reads it
+ *    as 1.00. Detection of an interval completes 8 frames after it
+ *    enters the delay line, well inside the lookahead, and the attack
+ *    ramp is sized to the remaining window so the envelope still fully
+ *    arrives before the peak exits.
  *  - **Linked gain** across all channels (any channel count, not just
  *    stereo), smooth 80 ms release.
  *
  * When nothing is engaged and gain/trim are unity the stage parks and
  * returns before touching a sample, keeping the idle chain bit-exact and
- * un-delayed. Engaging inserts the 1.5 ms delay; the delay line is fed
- * even while parked (a copy, output untouched) so engagement does not
- * punch a 1.5 ms hole of silence into the stream.
+ * un-delayed. Engaging inserts the 1.5 ms delay and disengaging removes
+ * it; both are crossfaded over the lookahead window between the
+ * undelayed and delayed signal instead of switching in one sample
+ * (which repeated or skipped 1.5 ms of audio — a click). The delay line
+ * is fed even while parked (a copy, output untouched) so the delayed
+ * side of the crossfade is real audio, and during the engagement
+ * crossfade the gain is additionally capped at the instantaneously
+ * required value so the undelayed side cannot pass the ceiling before
+ * the envelope arrives.
  *
  * ## Blend trim
  *
@@ -72,11 +88,12 @@ import kotlin.math.max
  * needed. Two tracks faded
  * equal-power sum to more than either alone — up to 1.41 at the midpoint,
  * 2.0 with both DJ faders up — so headroom is taken off both while they
- * overlap. The trim now guarantees the correlated worst case: with each
- * side capped at [CEILING] by the limiter and then scaled by its fader,
- * `trim <= 1 / (CEILING * (inGain + outGain))` keeps the summed peak at
- * or under 1.0 in the OS mixer. That guarantee only became possible once
- * Clarity stopped re-boosting after the trim (audit H1). See
+ * overlap. The trim guarantees the correlated worst case assuming a
+ * side can peak at full scale — a parked limiter passes 1.0, so the old
+ * `1 / (CEILING * (inGain + outGain))` cap let two parked sides sum to
+ * +1 dB over full scale. Now `trim <= 1 / (inGain + outGain)`, and the
+ * trim glides down fast (3 ms) and up slow (40 ms) so glide lag cannot
+ * leave the summed peak over full scale while the faders rise. See
  * `blendHeadroomTrim` in CrossfadeController.
  */
 class LoudnessProcessor {
@@ -116,7 +133,16 @@ class LoudnessProcessor {
     private var currentTrim = 1f
     private var reduction = 1f
     private var glideCoef = 1f
+    private var trimAttackCoef = 1f
     private var releaseCoef = 1f
+
+    /**
+     * Delay-insertion crossfade position: 0 = undelayed (parked/scaling),
+     * 1 = fully through the lookahead delay line (limiting). Ramped over
+     * the lookahead window on engage/disengage so neither repeats nor
+     * skips 1.5 ms of audio in one sample.
+     */
+    private var delayMix = 0f
 
     /** Set by anything that breaks continuity, so the next block jumps rather than glides. */
     @Volatile
@@ -131,9 +157,28 @@ class LoudnessProcessor {
     private var delayLine = FloatArray(0)
     private var delayIndex = 0
 
-    /** Previous two scaled samples per channel, for inter-sample probing. */
-    private var prevSample = FloatArray(0)
-    private var prevPrevSample = FloatArray(0)
+    /**
+     * Ring of recent scaled input frames for the true-peak FIR, laid out
+     * as [channel][HISTORY_SIZE]. [historyHead] is the slot the most
+     * recent frame was written to; the interval being probed sits
+     * [DETECTION_DELAY_FRAMES] behind it. Fed in every path (parked and
+     * scaling included) so engagement starts from real audio.
+     */
+    private var history = FloatArray(0)
+    private var historyHead = -1
+
+    /** Last two oversampled values per channel, for parabolic peak refinement. */
+    private var prevOversampled1 = FloatArray(0)
+    private var prevOversampled2 = FloatArray(0)
+
+    /** Oversampled values fed per channel since the detector was primed. */
+    private var oversampledCounts = IntArray(0)
+
+    /** Whether the previous block ran detection; a gap re-primes the refinement. */
+    private var detectorActive = false
+
+    /** Scratch for one frame's scaled samples. */
+    private var scaledFrame = FloatArray(0)
 
     /**
      * Monotonic deque of (frame number, required gain) over the lookahead
@@ -170,6 +215,7 @@ class LoudnessProcessor {
         this.sampleRate = sampleRate
         this.channelCount = channelCount
         glideCoef = coefficient(GLIDE_SECONDS, sampleRate)
+        trimAttackCoef = coefficient(TRIM_ATTACK_SECONDS, sampleRate)
         releaseCoef = coefficient(RELEASE_SECONDS, sampleRate)
         lookaheadFrames = if (sampleRate > 0) {
             (sampleRate * LOOKAHEAD_MS / 1000).toInt().coerceIn(MIN_LOOKAHEAD_FRAMES, MAX_LOOKAHEAD_FRAMES)
@@ -178,8 +224,11 @@ class LoudnessProcessor {
         }
         if (formatChanged || delayLine.size != lookaheadFrames * channelCount) {
             delayLine = FloatArray(lookaheadFrames * channelCount)
-            prevSample = FloatArray(channelCount)
-            prevPrevSample = FloatArray(channelCount)
+            history = FloatArray(channelCount * HISTORY_SIZE)
+            prevOversampled1 = FloatArray(channelCount)
+            prevOversampled2 = FloatArray(channelCount)
+            oversampledCounts = IntArray(channelCount)
+            scaledFrame = FloatArray(channelCount)
             val dequeCapacity = lookaheadFrames + 2
             dequeFrames = LongArray(dequeCapacity)
             dequeGains = FloatArray(dequeCapacity)
@@ -198,8 +247,11 @@ class LoudnessProcessor {
         channelCount = 0
         lookaheadFrames = 0
         delayLine = FloatArray(0)
-        prevSample = FloatArray(0)
-        prevPrevSample = FloatArray(0)
+        history = FloatArray(0)
+        prevOversampled1 = FloatArray(0)
+        prevOversampled2 = FloatArray(0)
+        oversampledCounts = IntArray(0)
+        scaledFrame = FloatArray(0)
         dequeFrames = LongArray(0)
         dequeGains = FloatArray(0)
         clearLimiterState()
@@ -208,8 +260,13 @@ class LoudnessProcessor {
 
     private fun clearLimiterState() {
         delayLine.fill(0f)
-        prevSample.fill(0f)
-        prevPrevSample.fill(0f)
+        history.fill(0f)
+        historyHead = -1
+        prevOversampled1.fill(0f)
+        prevOversampled2.fill(0f)
+        oversampledCounts.fill(0)
+        detectorActive = false
+        delayMix = 0f
         delayIndex = 0
         dequeHead = 0L
         dequeTail = 0L
@@ -243,13 +300,14 @@ class LoudnessProcessor {
         // normalization is off or the track happens to need no correction.
         // The delay line is still fed (below, in the parked branch) so a
         // later engagement starts from real audio, not zeros.
-        if (!limiterOn && targetGain == 1f && targetTrim >= 1f &&
+        if (!limiterOn && delayMix == 0f && targetGain == 1f && targetTrim >= 1f &&
             abs(currentGain - 1f) < SETTLED && currentTrim >= 1f - SETTLED && reduction >= PARK_REDUCTION
         ) {
             currentGain = 1f
             currentTrim = 1f
             reduction = 1f
             gainReduction = 1f
+            detectorActive = false
             feedDelayLine(block, scale = 1f)
             return false
         }
@@ -259,14 +317,15 @@ class LoudnessProcessor {
         var trim = currentTrim
         var gr = reduction
         var index = 0
-        if (!limiterOn) {
+        if (!limiterOn && delayMix == 0f) {
             // Scaling only (attenuation and/or blend trim): no delay, no
             // limiting — a trim must stay a plain gain that never reshapes
             // the waveform. The delay line tracks the scaled signal so
             // engagement, if it comes, is seamless.
+            detectorActive = false
             for (frame in 0 until frames) {
                 gain += (targetGain - gain) * glideCoef
-                trim += (targetTrim - trim) * glideCoef
+                trim += (targetTrim - trim) * trimGlideCoef(targetTrim, trim)
                 // Delay line holds the pre-trim signal, matching the
                 // limiter path, so engagement stays seamless.
                 writeDelayFrame(samples, index, gain)
@@ -278,65 +337,94 @@ class LoudnessProcessor {
             }
             gr += (1f - gr) * releaseCoef
         } else {
-            val attackStep = 1f / lookaheadFrames.coerceAtLeast(1)
+            // Limiting, or crossfading the delay in/out. A detection gap
+            // (parked/scaling/disengaging blocks) breaks the oversampled
+            // sequence the parabolic refinement reads, so re-prime it.
+            if (limiterOn && !detectorActive) {
+                oversampledCounts.fill(0)
+            }
+            detectorActive = limiterOn
+            // Attack sized to the window left after detection delay, so
+            // the envelope has fully arrived when the peak exits.
+            val attackStep = 1f / (lookaheadFrames - DETECTION_DELAY_FRAMES).coerceAtLeast(1)
+            val mixStep = 1f / lookaheadFrames.coerceAtLeast(1)
+            val mixTarget = if (limiterOn) 1f else 0f
             for (frame in 0 until frames) {
                 gain += (targetGain - gain) * glideCoef
-                trim += (targetTrim - trim) * glideCoef
+                trim += (targetTrim - trim) * trimGlideCoef(targetTrim, trim)
                 // Normalization gain is inside the limiter's authority;
                 // blend trim is applied after it (see class doc).
                 val scale = gain
 
-                // Detect on the incoming frame, before it enters the delay.
+                historyHead = (historyHead + 1) and HISTORY_MASK
                 var peak = 0f
                 for (channel in 0 until channels) {
                     val scaled = samples[index + channel] * scale
+                    scaledFrame[channel] = scaled
+                    history[channel * HISTORY_SIZE + historyHead] = scaled
                     val magnitude = abs(scaled)
                     if (magnitude > peak) peak = magnitude
-                    // Inter-sample probe of the interval ending at this
-                    // sample: Catmull-Rom through (prevPrev, prev, scaled)
-                    // with the end point duplicated — the next sample is
-                    // not known yet, and duplicating it errs on the side
-                    // of catching the overshoot.
-                    val p0 = prevPrevSample[channel]
-                    val p1 = prevSample[channel]
-                    val p2 = scaled
-                    val p3 = scaled
-                    for (t in INTER_SAMPLE_POINTS) {
-                        val v = catmullRom(p0, p1, p2, p3, t)
-                        val m = abs(v)
-                        if (m > peak) peak = m
-                    }
-                    prevPrevSample[channel] = p1
-                    prevSample[channel] = scaled
                 }
-                val required = if (peak > CEILING) CEILING / peak else 1f
+                if (limiterOn) {
+                    peak = truePeak(channelCount = channels, currentPeak = peak)
+                }
+                val required = if (limiterOn && peak * DETECTOR_MARGIN > CEILING) {
+                    CEILING / (peak * DETECTOR_MARGIN)
+                } else {
+                    1f
+                }
                 pushRequiredGain(required)
                 val windowMin = windowMinimum()
 
                 // Smoothed attack: ramp down at a rate that reaches any
-                // required gain within the lookahead window, so the gain
-                // has arrived by the time the peak exits the delay.
-                // Release is the slow exponential.
+                // required gain within the remaining lookahead window, so
+                // the gain has arrived by the time the peak exits the
+                // delay. Release is the slow exponential.
                 gr = if (windowMin < gr) {
                     max(windowMin, gr - attackStep)
                 } else {
                     gr + (windowMin - gr) * releaseCoef
                 }
 
-                // Swap the incoming frame into the delay line and emit the
-                // frame that has waited out the lookahead, at the linked
-                // gain. All channels share one gain, any channel count.
+                // Crossfade the delay insertion/removal over the
+                // lookahead window rather than switching in one sample.
+                delayMix = if (mixTarget > delayMix) {
+                    minOf(mixTarget, delayMix + mixStep)
+                } else {
+                    maxOf(mixTarget, delayMix - mixStep)
+                }
+                // While engaging, the undelayed side of the crossfade has
+                // no lookahead, so cap both sides at the instantaneously
+                // required gain; the envelope takes over once the delay
+                // is fully in. While disengaging the undelayed side is
+                // plain (limiter-off semantics) and only the delayed
+                // side still carries the releasing gain.
+                val delayedGain = if (limiterOn && delayMix < 1f) minOf(gr, required) else gr
+                val undelayedGain = if (limiterOn) delayedGain else 1f
+
+                // Swap the incoming frame into the delay line and emit
+                // the crossfade of the undelayed frame and the frame
+                // that has waited out the lookahead. All channels share
+                // one gain, any channel count.
                 val base = delayIndex * channels
-                val outputGain = gr * trim
                 for (channel in 0 until channels) {
                     val delayed = delayLine[base + channel]
-                    delayLine[base + channel] = samples[index + channel] * scale
-                    samples[index + channel] = delayed * outputGain
+                    delayLine[base + channel] = scaledFrame[channel]
+                    samples[index + channel] = trim * (
+                        delayMix * delayed * delayedGain +
+                            (1f - delayMix) * scaledFrame[channel] * undelayedGain
+                        )
                 }
                 delayIndex++
                 if (delayIndex >= lookaheadFrames) delayIndex = 0
                 frameCounter++
                 index += channels
+            }
+            if (!limiterOn && delayMix == 0f) {
+                // Fully disengaged: the reduction is no longer applied
+                // to anything, so a later engagement attacks from unity
+                // rather than from a stale duck.
+                gr = 1f
             }
         }
         currentGain = gain
@@ -361,15 +449,89 @@ class LoudnessProcessor {
         if (lookaheadFrames <= 0) return
         val channels = channelCount
         val base = delayIndex * channels
+        historyHead = (historyHead + 1) and HISTORY_MASK
         for (channel in 0 until channels) {
             val scaled = samples[index + channel] * scale
             delayLine[base + channel] = scaled
-            prevPrevSample[channel] = prevSample[channel]
-            prevSample[channel] = scaled
+            history[channel * HISTORY_SIZE + historyHead] = scaled
         }
         delayIndex++
         if (delayIndex >= lookaheadFrames) delayIndex = 0
         frameCounter++
+    }
+
+    /**
+     * Blend trim glide: fast down, slow up. Downward lag is the unsafe
+     * direction — the faders keep rising while the trim is still on its
+     * way, and the summed peak passes full scale — so it attacks in
+     * [TRIM_ATTACK_SECONDS]; upward is only loudness recovering after a
+     * blend and keeps the gentle [GLIDE_SECONDS].
+     */
+    private fun trimGlideCoef(targetTrim: Float, trim: Float): Float =
+        if (targetTrim < trim) trimAttackCoef else glideCoef
+
+    /**
+     * True-peak estimate for the interval [DETECTION_DELAY_FRAMES] behind
+     * the frame just written to [history]: 4x polyphase FIR interpolation
+     * at 1/4, 1/2 and 3/4 through that interval, fed through parabolic
+     * refinement with the surrounding oversampled points. Returns the
+     * larger of [currentPeak] (the incoming frame's sample peak) and the
+     * interpolated peak, linked across channels.
+     */
+    private fun truePeak(channelCount: Int, currentPeak: Float): Float {
+        var peak = currentPeak
+        for (channel in 0 until channelCount) {
+            val base = channel * HISTORY_SIZE
+            // The interval's own sample first, so the oversampled
+            // sequence fed to the refinement is in time order.
+            peak = feedOversampled(
+                channel,
+                history[base + ((historyHead - DETECTION_DELAY_FRAMES) and HISTORY_MASK)],
+                peak,
+            )
+            for (phase in 0 until 3) {
+                var value = 0f
+                val coeffBase = phase * TAPS_PER_PHASE
+                for (tap in 0 until TAPS_PER_PHASE) {
+                    // Tap j covers input sample m + j - (TAPS/2 - 1) of
+                    // the interval starting at m, i.e. this offset from
+                    // the most recent frame.
+                    val offset = tap - (TAPS_PER_PHASE / 2 - 1) - DETECTION_DELAY_FRAMES
+                    value += TRUE_PEAK_COEFFS[coeffBase + tap] *
+                        history[base + ((historyHead + offset) and HISTORY_MASK)]
+                }
+                peak = feedOversampled(channel, value, peak)
+            }
+        }
+        return peak
+    }
+
+    /**
+     * One oversampled point in time order: its own magnitude, plus the
+     * parabolic peak through it and its two predecessors when the middle
+     * point is a local extremum — the true peak generally falls between
+     * oversampled points, and at fs/4 the 4x grid alone can miss it by
+     * 0.17 dB.
+     */
+    private fun feedOversampled(channel: Int, value: Float, currentPeak: Float): Float {
+        var peak = maxOf(currentPeak, abs(value))
+        if (oversampledCounts[channel] >= 2) {
+            val y0 = prevOversampled1[channel]
+            val y1 = prevOversampled2[channel]
+            val y2 = value
+            val denominator = y0 - 2f * y1 + y2
+            if (y1 >= y0 && y1 >= y2 && y1 > 0f && denominator < 0f) {
+                val delta = (0.5f * (y0 - y2) / denominator).coerceIn(-1f, 1f)
+                peak = maxOf(peak, y1 - 0.25f * (y0 - y2) * delta)
+            } else if (y1 <= y0 && y1 <= y2 && y1 < 0f && denominator > 0f) {
+                val delta = (0.5f * (y0 - y2) / denominator).coerceIn(-1f, 1f)
+                peak = maxOf(peak, -(y1 - 0.25f * (y0 - y2) * delta))
+            }
+        }
+        prevOversampled1[channel] = prevOversampled2[channel]
+        prevOversampled2[channel] = value
+        oversampledCounts[channel]++
+        return peak
     }
 
     private fun pushRequiredGain(required: Float) {
@@ -415,8 +577,15 @@ class LoudnessProcessor {
         /** Never let a trim request take more than ~6 dB off a track. */
         private const val MIN_TRIM = 0.5f
 
-        /** Time constant for gain and trim changes: long enough not to zipper. */
+        /** Time constant for gain changes and upward trim: long enough not to zipper. */
         private const val GLIDE_SECONDS = 0.04
+
+        /**
+         * Time constant for downward blend trim. Fast, because downward
+         * lag is what lets a blend's summed peak pass full scale while
+         * the faders rise; still slow enough not to step.
+         */
+        private const val TRIM_ATTACK_SECONDS = 0.003
 
         /** How quickly the limiter lets go after a peak. */
         private const val RELEASE_SECONDS = 0.08
@@ -426,18 +595,58 @@ class LoudnessProcessor {
         /** Little enough reduction left (about 0.25 dB) to drop it outright when parking. */
         private const val PARK_REDUCTION = 0.97f
 
-        private val INTER_SAMPLE_POINTS = floatArrayOf(0.25f, 0.5f, 0.75f)
+        /** FIR taps per oversampled phase (64-tap prototype at 4x). */
+        private const val TAPS_PER_PHASE = 16
 
-        /** Catmull-Rom spline value at [t] in [0,1] between [p1] and [p2]. */
-        private fun catmullRom(p0: Float, p1: Float, p2: Float, p3: Float, t: Float): Float {
-            val t2 = t * t
-            val t3 = t2 * t
-            return 0.5f * (
-                2f * p1 +
-                    (-p0 + p2) * t +
-                    (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2 +
-                    (-p0 + 3f * p1 - 3f * p2 + p3) * t3
-                )
+        /**
+         * Frames between an interval entering the delay line and its
+         * true-peak estimate completing: the FIR spans 7 samples before
+         * the interval and 8 after it. Well inside the lookahead.
+         */
+        private const val DETECTION_DELAY_FRAMES = TAPS_PER_PHASE / 2
+
+        /** History ring size per channel; a power of two above the FIR span. */
+        private const val HISTORY_SIZE = 32
+        private const val HISTORY_MASK = HISTORY_SIZE - 1
+
+        /**
+         * Detector safety margin (~0.13 dB). Covers the residual
+         * under-read of the 4x grid + parabolic refinement (simulated
+         * worst case about -0.11 dB for a sine near 0.4 fs, ~0 dB at
+         * fs/4) so the output stays under the ceiling rather than
+         * landing a hair over it.
+         */
+        private const val DETECTOR_MARGIN = 1.015f
+
+        /**
+         * Polyphase interpolation coefficients for phases 1/4, 1/2, 3/4,
+         * phase-major, tap order oldest to newest. Blackman-windowed
+         * sinc, each phase normalised to unity DC gain. Computed once
+         * rather than tabulated so the design is auditable in place.
+         */
+        private val TRUE_PEAK_COEFFS: FloatArray = buildTruePeakCoeffs()
+
+        private fun buildTruePeakCoeffs(): FloatArray {
+            val coeffs = FloatArray(3 * TAPS_PER_PHASE)
+            val half = TAPS_PER_PHASE / 2
+            for (phase in 1..3) {
+                val raw = DoubleArray(TAPS_PER_PHASE)
+                var sum = 0.0
+                for (tap in 0 until TAPS_PER_PHASE) {
+                    // Distance from the interpolation point (interval
+                    // start + phase/4) to this tap's input sample.
+                    val x = (tap - (half - 1)) - phase / 4.0
+                    val sinc = sin(PI * x) / (PI * x)
+                    val t = x / half
+                    val window = 0.42 + 0.5 * cos(PI * t) + 0.08 * cos(2.0 * PI * t)
+                    raw[tap] = sinc * window
+                    sum += raw[tap]
+                }
+                for (tap in 0 until TAPS_PER_PHASE) {
+                    coeffs[(phase - 1) * TAPS_PER_PHASE + tap] = (raw[tap] / sum).toFloat()
+                }
+            }
+            return coeffs
         }
     }
 }

@@ -118,9 +118,12 @@ class JioSaavnSource(
         return SourceStream(
             url = stream.url,
             // The rate the URL will really serve, not a flat 320 — see
-            // [JioSaavnService.bestStream]. `mp4` is the container; the codec
-            // inside is AAC, which the decoder reports for itself.
-            format = StreamFormat(codec = "mp4", kbps = stream.kbps),
+            // [JioSaavnService.bestStream]. The codec inside the mp4
+            // container is AAC — stated as such, because "mp4" as a
+            // codec matched nothing the decoder measures and blanked
+            // this stream's source name to Unknown in the pill.
+            format = StreamFormat(codec = "aac", kbps = stream.kbps),
+            sourceName = "JioSaavn",
         )
     }
 

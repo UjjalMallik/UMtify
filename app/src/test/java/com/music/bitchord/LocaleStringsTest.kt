@@ -53,6 +53,24 @@ class LocaleStringsTest(private val tag: String) {
             translatableKeys(parse(File(resDir, "values/strings.xml")))
         }
 
+        /** String key -> raw value, for format-specifier parity checks. */
+        private fun stringValues(doc: Document): Map<String, String> {
+            val values = mutableMapOf<String, String>()
+            val nodes = doc.getElementsByTagName("string")
+            for (i in 0 until nodes.length) {
+                val element = nodes.item(i) as Element
+                val name = element.getAttribute("name")
+                if (name.isNotEmpty()) values[name] = element.textContent.orEmpty()
+            }
+            return values
+        }
+
+        private val baseValues: Map<String, String> by lazy {
+            stringValues(parse(File(resDir, "values/strings.xml")))
+        }
+
+        private val FORMAT_SPECIFIER = Regex("%(?:\\d+\\$)?[dsf]|%%")
+
         /**
          * App language tags are BCP-47 (`zh-CN` / `zh-TW`) while Android
          * resource directories use `-r` regions (`values-zh`, `values-zh-rTW`).
@@ -76,6 +94,31 @@ class LocaleStringsTest(private val tag: String) {
         assertTrue(
             "values-$qualifier/strings.xml (language $tag) is missing ${missingKeys.size} keys from values/strings.xml: $missingKeys",
             missingKeys.isEmpty(),
+        )
+    }
+
+    /**
+     * The 3D Surround / Spatial / pipeline strings carry format
+     * arguments (mode, intensity, bypass reason); a translation that
+     * drops or reorders them crashes or mislabels at runtime, which
+     * key presence alone cannot catch.
+     */
+    @Test
+    fun surroundSpatialPipelineStrings_formatSpecifiersMatchBase() {
+        val qualifier = tagToQualifier(tag)
+        val localeValues = stringValues(parse(File(resDir, "values-$qualifier/strings.xml")))
+        val prefixes = listOf("equalizer_3d_surround", "spatial_audio", "pipeline_")
+        val mismatched = baseValues.entries
+            .filter { (key, _) -> prefixes.any { key.startsWith(it) } }
+            .filter { (key, base) ->
+                val locale = localeValues[key] ?: return@filter false
+                FORMAT_SPECIFIER.findAll(base).map { it.value }.toList() !=
+                    FORMAT_SPECIFIER.findAll(locale).map { it.value }.toList()
+            }
+            .map { it.key }
+        assertTrue(
+            "values-$qualifier/strings.xml format specifiers differ from base for: $mismatched",
+            mismatched.isEmpty(),
         )
     }
 }

@@ -428,6 +428,7 @@ object AudioOutputStatus {
             outputExactDetail = null,
             loudnessGainDb = null,
             loudnessLufs = null,
+            negotiationResult = null,
         )
     }
 

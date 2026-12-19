@@ -162,8 +162,11 @@
     <string name="converting_to_audio">Conversione in audio…</string>
     <string name="revert_to_original">Ripristina originale</string>
     <string name="spatial_audio">Audio spaziale</string>
-    <string name="spatial_audio_subtitle">Amplia le tracce stereo per un ascolto più immersivo</string>
+    <string name="spatial_audio_subtitle">Allarga le tracce stereo per un effetto più immersivo. In pausa mentre 3D Surround è attivo.</string>
     <string name="spatial_audio_atmos_subtitle">In pausa per questo brano: il Dolby Atmos è già spaziale</string>
+    <string name="spatial_audio_surround_subtitle">In pausa mentre 3D Surround è attivo</string>
+    <string name="spatial_audio_speaker_subtitle">In pausa sull\'altoparlante del telefono</string>
+    <string name="spatial_audio_mono_subtitle">In pausa per questa traccia mono</string>
     <string name="animated_cover_cellular">Riproduci copertina animata con dati mobili</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">I tuoi brani, artisti, album e generi più ascoltati</string>
@@ -1111,6 +1114,21 @@
     <string name="pipeline_peq_label_modified">PEQ · %1$s · modificato</string>
 
     <string name="pipeline_stereo_expand">Stereo Expand</string>
+    <string name="pipeline_surround_3d">3D Surround</string>
+    <string name="pipeline_surround_3d_active_anchor_on">%1$s · %2$d%% · Center Anchor attivo</string>
+    <string name="pipeline_surround_3d_active_anchor_off">%1$s · %2$d%% · Center Anchor disattivato</string>
+    <string name="pipeline_bypassed_with_reason">Bypass (%1$s)</string>
+    <string name="pipeline_paused_with_reason">In pausa (%1$s)</string>
+    <string name="pipeline_bypass_reason_speaker">Altoparlante</string>
+    <string name="pipeline_bypass_reason_mono">Mono</string>
+    <string name="pipeline_bypass_reason_bit_perfect">Bit-Perfect</string>
+    <string name="pipeline_bypass_reason_offload">Offload</string>
+    <string name="pipeline_bypass_reason_atmos">Dolby Atmos</string>
+    <string name="pipeline_bypass_reason_surround">3D Surround</string>
+    <string name="pipeline_eq_off">Disattivato</string>
+    <string name="pipeline_eq_dynamic">Dynamic (pad tonale)</string>
+    <string name="pipeline_eq_manual">Manual · %1$s</string>
+    <string name="pipeline_codec_le_audio">LE Audio (codec non segnalato da Android)</string>
 
     <string name="pipeline_buffers">Buffers</string>
 
@@ -1310,10 +1328,21 @@
     <string name="eq_preset_vocal_clarity">Chiarezza vocale</string>
     <string name="eq_preset_electronic_panning">Panning elettronico</string>
     <string name="equalizer_3d_surround">Surround 3D</string>
-    <string name="equalizer_3d_surround_subtitle">Riverbero spaziale olografico</string>
-    <string name="equalizer_3d_surround_on">Riverbero spaziale 3D attivo (%d%%)</string>
-    <string name="equalizer_3d_surround_off">Spazializzatore 3D disattivato</string>
-    <string name="equalizer_3d_surround_footer">Usa Environmental Reverb e Dynamics Processing nativi di Android per creare un palcoscenico sonoro olografico a 360 gradi.</string>
+    <string name="equalizer_3d_surround_subtitle">Intensità</string>
+    <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
+    <string name="equalizer_3d_surround_off">Disattivato — indipendente dall\'interruttore dell\'equalizzatore</string>
+    <string name="equalizer_3d_surround_footer">DSP Float32 in UMtify: allargamento stereo con bassi ancorati, crossfeed e riflessioni ambientali. Studio, Concert, Cinema e Late Night regolano la stessa catena in modi diversi; Center Anchor mantiene voci e dialoghi al centro. In pausa sull\'altoparlante del telefono (con bypass DSP altoparlante attivo), tracce mono, Dolby Atmos, Bit-Perfect e riproduzione offload.</string>
+    <string name="equalizer_3d_surround_mode_studio">Studio</string>
+    <string name="equalizer_3d_surround_mode_concert">Concert</string>
+    <string name="equalizer_3d_surround_mode_cinema">Cinema</string>
+    <string name="equalizer_3d_surround_mode_late_night">Late Night</string>
+    <string name="equalizer_3d_surround_center_anchor">Center Anchor</string>
+    <string name="equalizer_3d_surround_center_anchor_subtitle">Mantiene voci e dialoghi al centro mentre l\'immagine si allarga</string>
+    <string name="equalizer_3d_surround_paused_speaker">In pausa sull\'altoparlante del telefono</string>
+    <string name="equalizer_3d_surround_paused_mono">In pausa per questa traccia mono</string>
+    <string name="equalizer_3d_surround_paused_bit_perfect">In pausa mentre Bit-Perfect è attivo</string>
+    <string name="equalizer_3d_surround_paused_atmos">In pausa per questa traccia — Dolby Atmos è già spaziale</string>
+    <string name="equalizer_3d_surround_paused_offload">In pausa — questo stream è in riproduzione offload/passthrough</string>
     <string name="equalizer_bypassed">ESCLUSO</string>
     <string name="equalizer_custom_curve_saved">Curva personalizzata salvata</string>
     <string name="equalizer_frequency_response">RISPOSTA IN FREQUENZA</string>

@@ -126,8 +126,11 @@
     <string name="download_quality">下載質量</string>
     <string name="download_wifi_only">僅透過 Wi-Fi 下載</string>
     <string name="spatial_audio">空間音訊</string>
-    <string name="spatial_audio_subtitle">拓寬立體聲音軌，帶來更沉浸的體驗</string>
+    <string name="spatial_audio_subtitle">拓寬立體聲曲目，帶來更沉浸的感受。3D Surround 開啟時暫停。</string>
     <string name="spatial_audio_atmos_subtitle">此曲目已暫停 — Dolby Atmos 本身就是空間音訊</string>
+    <string name="spatial_audio_surround_subtitle">3D Surround 開啟時暫停</string>
+    <string name="spatial_audio_speaker_subtitle">在手機揚聲器上暫停</string>
+    <string name="spatial_audio_mono_subtitle">為此單聲道曲目暫停</string>
     <string name="animated_cover_cellular">在移動資料下播放動態封面</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">你的熱門歌曲、藝人、專輯和流派</string>
@@ -1149,6 +1152,21 @@
     <string name="pipeline_peq_label_modified">PEQ · %1$s · 已修改</string>
 
     <string name="pipeline_stereo_expand">Stereo Expand</string>
+    <string name="pipeline_surround_3d">3D Surround</string>
+    <string name="pipeline_surround_3d_active_anchor_on">%1$s · %2$d%% · Center Anchor 開啟</string>
+    <string name="pipeline_surround_3d_active_anchor_off">%1$s · %2$d%% · Center Anchor 關閉</string>
+    <string name="pipeline_bypassed_with_reason">旁路 (%1$s)</string>
+    <string name="pipeline_paused_with_reason">已暫停 (%1$s)</string>
+    <string name="pipeline_bypass_reason_speaker">揚聲器</string>
+    <string name="pipeline_bypass_reason_mono">單聲道</string>
+    <string name="pipeline_bypass_reason_bit_perfect">Bit-Perfect</string>
+    <string name="pipeline_bypass_reason_offload">卸載</string>
+    <string name="pipeline_bypass_reason_atmos">Dolby Atmos</string>
+    <string name="pipeline_bypass_reason_surround">3D Surround</string>
+    <string name="pipeline_eq_off">關閉</string>
+    <string name="pipeline_eq_dynamic">Dynamic（音調墊）</string>
+    <string name="pipeline_eq_manual">Manual · %1$s</string>
+    <string name="pipeline_codec_le_audio">LE Audio（Android 未報告編解碼器）</string>
 
     <string name="pipeline_buffers">Buffers</string>
 
@@ -1346,10 +1364,21 @@
     <string name="eq_preset_vocal_clarity">人聲清晰</string>
     <string name="eq_preset_electronic_panning">電子聲像</string>
     <string name="equalizer_3d_surround">3D 環繞聲</string>
-    <string name="equalizer_3d_surround_subtitle">全息空間殘響</string>
-    <string name="equalizer_3d_surround_on">空間 3D 殘響已開啟 (%d%%)</string>
-    <string name="equalizer_3d_surround_off">3D 空間化已關閉</string>
-    <string name="equalizer_3d_surround_footer">使用 Android 原生 Environmental Reverb 和 Dynamics Processing 打造完整的 360 度全息聲場。</string>
+    <string name="equalizer_3d_surround_subtitle">強度</string>
+    <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
+    <string name="equalizer_3d_surround_off">關閉 — 獨立於等化器開關</string>
+    <string name="equalizer_3d_surround_footer">UMtify 內的 Float32 DSP：低音錨定的立體聲拓寬、交叉饋送和房間反射。Studio、Concert、Cinema 和 Late Night 以不同方式調校同一鏈路；Center Anchor 將人聲和對白保持在中央。在手機揚聲器（開啟揚聲器 DSP 旁路時）、單聲道曲目、Dolby Atmos、Bit-Perfect 和卸載播放時暫停。</string>
+    <string name="equalizer_3d_surround_mode_studio">Studio</string>
+    <string name="equalizer_3d_surround_mode_concert">Concert</string>
+    <string name="equalizer_3d_surround_mode_cinema">Cinema</string>
+    <string name="equalizer_3d_surround_mode_late_night">Late Night</string>
+    <string name="equalizer_3d_surround_center_anchor">Center Anchor</string>
+    <string name="equalizer_3d_surround_center_anchor_subtitle">聲像拓寬時將人聲和對白保持在中央</string>
+    <string name="equalizer_3d_surround_paused_speaker">在手機揚聲器上暫停</string>
+    <string name="equalizer_3d_surround_paused_mono">為此單聲道曲目暫停</string>
+    <string name="equalizer_3d_surround_paused_bit_perfect">Bit-Perfect 開啟時暫停</string>
+    <string name="equalizer_3d_surround_paused_atmos">為此曲目暫停 — Dolby Atmos 已具空間感</string>
+    <string name="equalizer_3d_surround_paused_offload">已暫停 — 此串流正透過卸載/直通播放</string>
     <string name="equalizer_bypassed">已繞過</string>
     <string name="equalizer_custom_curve_saved">自訂曲線已儲存</string>
     <string name="equalizer_frequency_response">頻率響應</string>

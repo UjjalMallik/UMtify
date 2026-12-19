@@ -10,8 +10,11 @@
 
 package com.music.bitchord.playback.audio.bluetooth
 
+import android.media.AudioDeviceInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -206,5 +209,136 @@ class BluetoothAudioTrackerTest {
         assertEquals("System Managed", nonAuthoritativeHiRes.codecName)
         assertFalse(nonAuthoritativeHiRes.codecName.contains("LDAC", ignoreCase = true))
         assertEquals("Not exposed by Android", nonAuthoritativeHiRes.bitrateLabel)
+    }
+
+    @Test
+    fun transportDistinguishesLeAudioFromA2dp() {
+        assertEquals(
+            BluetoothTransport.A2DP,
+            BluetoothAudioTracker.transportForAudioDeviceType(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP),
+        )
+        assertEquals(
+            BluetoothTransport.LE_AUDIO,
+            BluetoothAudioTracker.transportForAudioDeviceType(AudioDeviceInfo.TYPE_BLE_HEADSET),
+        )
+        assertEquals(
+            BluetoothTransport.LE_AUDIO,
+            BluetoothAudioTracker.transportForAudioDeviceType(AudioDeviceInfo.TYPE_BLE_SPEAKER),
+        )
+        assertEquals(
+            BluetoothTransport.LE_AUDIO,
+            BluetoothAudioTracker.transportForAudioDeviceType(AudioDeviceInfo.TYPE_BLE_BROADCAST),
+        )
+        assertEquals(
+            BluetoothTransport.LE_AUDIO,
+            BluetoothAudioTracker.transportForAudioDeviceType(AudioDeviceInfo.TYPE_HEARING_AID),
+        )
+        assertEquals(
+            BluetoothTransport.UNKNOWN,
+            BluetoothAudioTracker.transportForAudioDeviceType(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER),
+        )
+        assertTrue(BluetoothAudioTracker.isLeAudioType(AudioDeviceInfo.TYPE_BLE_HEADSET))
+        assertFalse(BluetoothAudioTracker.isLeAudioType(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP))
+    }
+
+    @Test
+    fun deviceAddressKeyNormalisesAndHidesAddress() {
+        val key = BluetoothAudioTracker.deviceAddressKey("AA:BB:CC:DD:EE:FF")
+        assertNotNull(key)
+        // Same address, other spelling: same key.
+        assertEquals(key, BluetoothAudioTracker.deviceAddressKey("aa-bb-cc-dd-ee-ff"))
+        assertEquals(key, BluetoothAudioTracker.deviceAddressKey("aabbccddeeff"))
+        assertNotEquals(key, BluetoothAudioTracker.deviceAddressKey("AA:BB:CC:DD:EE:00"))
+        // The key itself is a truncated hash, not the address.
+        assertEquals(16, key!!.length)
+        assertNotEquals("aabbccddeeff", key)
+        assertNull(BluetoothAudioTracker.deviceAddressKey(null))
+        assertNull(BluetoothAudioTracker.deviceAddressKey(""))
+        assertNull(BluetoothAudioTracker.deviceAddressKey("00:00:00:00:00:00"))
+    }
+
+    @Test
+    fun namesMatchRejectsPlaceholders() {
+        assertTrue(BluetoothAudioTracker.namesMatch("Buds Pro", " buds pro "))
+        assertFalse(BluetoothAudioTracker.namesMatch("Buds Pro", "Other Buds"))
+        assertFalse(BluetoothAudioTracker.namesMatch("Bluetooth Device", "Bluetooth Device"))
+        assertFalse(BluetoothAudioTracker.namesMatch(null, "Buds Pro"))
+        assertFalse(BluetoothAudioTracker.namesMatch("Buds Pro", null))
+        assertFalse(BluetoothAudioTracker.namesMatch("", ""))
+    }
+
+    @Test
+    fun chooseDeviceIndexPrefersRoutedDeviceOverFirstConnected() {
+        val candidates = listOf(
+            BluetoothAudioTracker.deviceAddressKey("11:22:33:44:55:66") to "First Buds",
+            BluetoothAudioTracker.deviceAddressKey("AA:BB:CC:DD:EE:FF") to "Routed Buds",
+        )
+        // Multipoint: routed is the second connected device.
+        assertEquals(
+            1,
+            BluetoothAudioTracker.chooseDeviceIndex(candidates, "aa:bb:cc:dd:ee:ff", null),
+        )
+        // Name fallback when no address is available.
+        assertEquals(
+            1,
+            BluetoothAudioTracker.chooseDeviceIndex(candidates, null, "Routed Buds"),
+        )
+        // Unknown route: first candidate, as before.
+        assertEquals(0, BluetoothAudioTracker.chooseDeviceIndex(candidates, null, null))
+        assertEquals(-1, BluetoothAudioTracker.chooseDeviceIndex(emptyList(), null, null))
+    }
+
+    @Test
+    fun telemetryOnlyValidForMatchingA2dpRoute() {
+        val telemetry = BluetoothTelemetry(
+            isConnected = true,
+            deviceName = "Routed Buds",
+            codecName = "LDAC",
+            sampleRateHz = 96000,
+            bitDepth = 32,
+            isAuthoritative = true,
+            deviceAddressKey = BluetoothAudioTracker.deviceAddressKey("AA:BB:CC:DD:EE:FF"),
+            transport = BluetoothTransport.A2DP,
+        )
+        assertTrue(telemetry.isA2dpCodec)
+        // Matching A2DP route: valid.
+        assertNotNull(
+            telemetry.forRoutedDevice(
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                "AA:BB:CC:DD:EE:FF",
+                "Routed Buds",
+            ),
+        )
+        // LE Audio route: an A2DP codec must never label it, even for
+        // the same physical device.
+        assertNull(
+            telemetry.forRoutedDevice(
+                AudioDeviceInfo.TYPE_BLE_HEADSET,
+                "AA:BB:CC:DD:EE:FF",
+                "Routed Buds",
+            ),
+        )
+        // Different device (multipoint): not this route's codec.
+        assertNull(
+            telemetry.forRoutedDevice(
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                "11:22:33:44:55:66",
+                "Other Buds",
+            ),
+        )
+        // Address unavailable: exact name still verifies.
+        assertNotNull(
+            telemetry.forRoutedDevice(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, null, "Routed Buds"),
+        )
+        // Nothing to verify against: unverifiable is not a match.
+        assertNull(telemetry.forRoutedDevice(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, null, null))
+        // Disconnected telemetry matches nothing.
+        assertNull(
+            BluetoothTelemetry().forRoutedDevice(
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                "AA:BB:CC:DD:EE:FF",
+                "Routed Buds",
+            ),
+        )
     }
 }

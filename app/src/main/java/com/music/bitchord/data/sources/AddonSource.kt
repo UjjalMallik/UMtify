@@ -383,6 +383,19 @@ class AddonSource(
             format = format,
             headers = answer.headerMap,
             durationSec = rows[trackId]?.durationSec,
+            // Name the candidate here, from its own metadata: an
+            // addon named "Lossless FLAC" whose JioSaavn backend
+            // answered a saavncdn AAC file is "JioSaavn (Ext)",
+            // never "Lossless FLAC" and never blank/"Unknown"
+            // downstream. A genuine lossless answer keeps the
+            // addon's name verbatim.
+            sourceName = SourceLabels.resolveDisplaySourceName(
+                raw = config.displayName,
+                isLossless = format.isLossless,
+                url = url,
+                fromExtension = true,
+                fallback = config.displayName,
+            ),
         )
     }
 
@@ -401,17 +414,44 @@ class AddonSource(
      * answering "no" when it does not know is not.
      */
     private fun formatOf(answer: AddonStream, url: String, tier: String): StreamFormat {
-        val codec = answer.statedCodec?.takeIf { it in AUDIO_CODECS }
+        // A lossless tier label says "lossless", not "FLAC": an
+        // ALAC/WAV answer whose codec field was left blank (the
+        // word sitting in `format`/quality text, the container,
+        // or the URL extension) was stamped `flac`, and every
+        // label downstream then named the wrong codec. Read the
+        // specific lossless codec from wherever it was stated
+        // before falling back to the tier's generic FLAC.
+        val qualityLower = answer.qualityText.lowercase(Locale.ROOT)
+        val urlExt = url.substringBefore('?').substringAfterLast('.')
+            .lowercase(Locale.ROOT)
+        val losslessCodecHint = when {
+            "alac" in qualityLower || urlExt == "alac" -> "alac"
+            "wav" in qualityLower || urlExt == "wav" -> "wav"
+            "aiff" in qualityLower || urlExt == "aiff" -> "aiff"
+            // ALAC lives in an m4a/mp4 container; stated depth on
+            // a lossless-tier answer in that container is ALAC,
+            // not the AAC the container usually holds.
+            (answer.statedContainer in setOf("m4a", "mp4") ||
+                urlExt in setOf("m4a", "mp4")) &&
+                (answer.bits ?: 0) >= 16 &&
+                ModuleSource.qualityTier(answer.qualityText) == ModuleSource.LOSSLESS ->
+                "alac"
+            else -> null
+        }
+        val codec = answer.statedCodec
+            ?.substringAfterLast('/')?.substringBefore(';')?.trim()
+            ?.takeIf { it in AUDIO_CODECS }
             ?: answer.statedContainer?.takeIf { it in SELF_DESCRIBING_CONTAINERS }
             ?: answer.mimeType?.substringAfterLast('/')?.substringBefore(';')?.trim()
-                ?.lowercase(Locale.ROOT)?.takeIf { it in AUDIO_CODECS }
+                ?.lowercase(Locale.ROOT)?.removePrefix("x-")
+                ?.takeIf { it in AUDIO_CODECS }
+            ?: losslessCodecHint
             ?: if (answer.isDolbyAtmos) {
                 "eac3-joc"
             } else if (ModuleSource.qualityTier(answer.qualityText) == ModuleSource.LOSSLESS) {
                 "flac"
             } else {
-                url.substringBefore('?').substringAfterLast('.')
-                    .lowercase(Locale.ROOT).takeIf { it in AUDIO_CODECS }
+                urlExt.takeIf { it in AUDIO_CODECS }
             }
 
         return StreamFormat(

@@ -258,6 +258,7 @@ fun SettingsScreen(
     // which caches the codec-list walk for the life of the process.
     val dolbyAtmosSupported = DeviceCodecs.playsDolbyAtmos
     val spatialAudio by AppSettings.spatialAudio.collectAsStateWithLifecycle()
+    val surround3d by AppSettings.surround3d.collectAsStateWithLifecycle()
     val studioMasterClarity by AppSettings.studioMasterClarity.collectAsStateWithLifecycle()
     val nerdStats by AppSettings.showNerdStats.collectAsStateWithLifecycle()
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
@@ -1032,20 +1033,30 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Rounded.SurroundSound,
                     title = spatialAudioTitle,
-                    // Widening a JOC stream would fight the object-based mix
-                    // Dolby has already spatialized, so the service holds this
-                    // off for the duration of an Atmos track — see
-                    // `PlaybackService.applySpatialAudioEnabled`. Said on the
-                    // row because the switch stays where the listener left it,
-                    // and a switch reading "on" over an effect that is not
-                    // running is the same silent lie the equaliser screen used
-                    // to tell. Only where Dolby's own decoder is the one
-                    // rendering: on a device without it, this effect *is* the
-                    // Atmos playback, and it runs.
-                    subtitle = if (playingDolbyAtmos && dolbyAtmosSupported) {
-                        stringResource(R.string.spatial_audio_atmos_subtitle)
-                    } else {
-                        stringResource(R.string.spatial_audio_subtitle)
+                    // The switch stays where the listener left it while
+                    // the effect is held off, and a switch reading "on"
+                    // over an effect that is not running is a silent
+                    // lie — so the subtitle names the hold: 3D Surround
+                    // shapes the image itself while it is on (widening
+                    // on top would double it), widening a JOC stream
+                    // would fight the object-based mix Dolby has
+                    // already spatialized (only where Dolby's own
+                    // decoder renders it; elsewhere this effect *is*
+                    // the Atmos playback and it runs), and there is
+                    // nothing to widen on the phone speaker under the
+                    // speaker DSP bypass or in a mono track. Paused
+                    // wording only while the switch is actually on.
+                    subtitle = when {
+                        spatialAudio && surround3d ->
+                            stringResource(R.string.spatial_audio_surround_subtitle)
+                        spatialAudio && playingDolbyAtmos && dolbyAtmosSupported ->
+                            stringResource(R.string.spatial_audio_atmos_subtitle)
+                        spatialAudio && disableDspOnPhoneSpeaker &&
+                            outputStatus.isBuiltInSpeaker ->
+                            stringResource(R.string.spatial_audio_speaker_subtitle)
+                        spatialAudio && playingFormat?.channels == 1 ->
+                            stringResource(R.string.spatial_audio_mono_subtitle)
+                        else -> stringResource(R.string.spatial_audio_subtitle)
                     },
                     trailing = {
                         Switch(

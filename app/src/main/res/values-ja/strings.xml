@@ -126,8 +126,11 @@
     <string name="download_quality">ダウンロード品質</string>
     <string name="download_wifi_only">Wi-Fi接続時のみダウンロード</string>
     <string name="spatial_audio">空間オーディオ</string>
-    <string name="spatial_audio_subtitle">よりイマーシブな体験のためにステレオトラックを広げます</string>
+    <string name="spatial_audio_subtitle">ステレオトラックを広げて、より没入感のある音にします。3D Surround がオンの間は一時停止します。</string>
     <string name="spatial_audio_atmos_subtitle">この曲では一時停止中 — Dolby Atmosはすでに空間オーディオです</string>
+    <string name="spatial_audio_surround_subtitle">3D Surround がオンのため一時停止中</string>
+    <string name="spatial_audio_speaker_subtitle">電話のスピーカーで一時停止中</string>
+    <string name="spatial_audio_mono_subtitle">このモノラルトラックでは一時停止中</string>
     <string name="animated_cover_cellular">モバイルデータでアニメーションカバーを再生</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">よく聴いた曲、アーティスト、アルバム、ジャンル</string>
@@ -1149,6 +1152,21 @@
     <string name="pipeline_peq_label_modified">PEQ · %1$s · 変更済み</string>
 
     <string name="pipeline_stereo_expand">Stereo Expand</string>
+    <string name="pipeline_surround_3d">3D Surround</string>
+    <string name="pipeline_surround_3d_active_anchor_on">%1$s · %2$d%% · Center Anchor オン</string>
+    <string name="pipeline_surround_3d_active_anchor_off">%1$s · %2$d%% · Center Anchor オフ</string>
+    <string name="pipeline_bypassed_with_reason">バイパス (%1$s)</string>
+    <string name="pipeline_paused_with_reason">一時停止中 (%1$s)</string>
+    <string name="pipeline_bypass_reason_speaker">スピーカー</string>
+    <string name="pipeline_bypass_reason_mono">モノラル</string>
+    <string name="pipeline_bypass_reason_bit_perfect">Bit-Perfect</string>
+    <string name="pipeline_bypass_reason_offload">オフロード</string>
+    <string name="pipeline_bypass_reason_atmos">Dolby Atmos</string>
+    <string name="pipeline_bypass_reason_surround">3D Surround</string>
+    <string name="pipeline_eq_off">オフ</string>
+    <string name="pipeline_eq_dynamic">Dynamic（トーンパッド）</string>
+    <string name="pipeline_eq_manual">Manual · %1$s</string>
+    <string name="pipeline_codec_le_audio">LE Audio（Android がコーデックを報告しません）</string>
 
     <string name="pipeline_buffers">Buffers</string>
 
@@ -1346,10 +1364,21 @@
     <string name="eq_preset_vocal_clarity">ボーカルの明瞭さ</string>
     <string name="eq_preset_electronic_panning">エレクトロニック・パンニング</string>
     <string name="equalizer_3d_surround">3Dサラウンド</string>
-    <string name="equalizer_3d_surround_subtitle">ホログラフィック空間リバーブ</string>
-    <string name="equalizer_3d_surround_on">空間3Dリバーブ有効 (%d%%)</string>
-    <string name="equalizer_3d_surround_off">3Dスペーシャライザーはオフ</string>
-    <string name="equalizer_3d_surround_footer">Android標準のEnvironmental ReverbとDynamics Processingで360度のホログラフィックな音場を作ります。</string>
+    <string name="equalizer_3d_surround_subtitle">強さ</string>
+    <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
+    <string name="equalizer_3d_surround_off">オフ — イコライザースイッチとは独立</string>
+    <string name="equalizer_3d_surround_footer">UMtify 内の Float32 DSP：低音を固定したステレオ拡張、クロスフィード、部屋の反射。Studio、Concert、Cinema、Late Night は同じチェーンを異なる音色にします。Center Anchor はボーカルと台詞を中央に保ちます。電話のスピーカー（スピーカーDSPバイパス有効時）、モノラルトラック、Dolby Atmos、Bit-Perfect、オフロード再生では一時停止します。</string>
+    <string name="equalizer_3d_surround_mode_studio">Studio</string>
+    <string name="equalizer_3d_surround_mode_concert">Concert</string>
+    <string name="equalizer_3d_surround_mode_cinema">Cinema</string>
+    <string name="equalizer_3d_surround_mode_late_night">Late Night</string>
+    <string name="equalizer_3d_surround_center_anchor">Center Anchor</string>
+    <string name="equalizer_3d_surround_center_anchor_subtitle">音像が広がってもボーカルと台詞を中央に保ちます</string>
+    <string name="equalizer_3d_surround_paused_speaker">電話のスピーカーで一時停止中</string>
+    <string name="equalizer_3d_surround_paused_mono">このモノラルトラックでは一時停止中</string>
+    <string name="equalizer_3d_surround_paused_bit_perfect">Bit-Perfect がオンのため一時停止中</string>
+    <string name="equalizer_3d_surround_paused_atmos">このトラックでは一時停止中 — Dolby Atmos はすでに空間的です</string>
+    <string name="equalizer_3d_surround_paused_offload">一時停止中 — このストリームはオフロード/パススルーで再生中</string>
     <string name="equalizer_bypassed">バイパス中</string>
     <string name="equalizer_custom_curve_saved">カスタムカーブを保存しました</string>
     <string name="equalizer_frequency_response">周波数特性</string>

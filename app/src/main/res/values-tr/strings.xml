@@ -144,8 +144,11 @@
     <string name="converting_to_audio">Sese dönüştürülüyor…</string>
     <string name="revert_to_original">Orijinaline geri dön</string>
     <string name="spatial_audio">Uzamsal ses</string>
-    <string name="spatial_audio_subtitle">Daha sürükleyici bir dinleme için stereo parçaları genişletir</string>
+    <string name="spatial_audio_subtitle">Daha sürükleyici bir his için stereo parçaları genişletir. 3D Surround açıkken duraklatılır.</string>
     <string name="spatial_audio_atmos_subtitle">Bu parça için duraklatıldı — Dolby Atmos zaten uzamsal</string>
+    <string name="spatial_audio_surround_subtitle">3D Surround açıkken duraklatıldı</string>
+    <string name="spatial_audio_speaker_subtitle">Telefon hoparlöründe duraklatıldı</string>
+    <string name="spatial_audio_mono_subtitle">Bu mono parça için duraklatıldı</string>
     <string name="animated_cover_cellular">Mobil veri ile hareketli kapağı oynat</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">En çok dinlediğin şarkılar, sanatçılar, albümler ve türler</string>
@@ -1127,6 +1130,21 @@
     <string name="pipeline_peq_label_modified">PEQ · %1$s · değiştirildi</string>
 
     <string name="pipeline_stereo_expand">Stereo Genişletme</string>
+    <string name="pipeline_surround_3d">3D Surround</string>
+    <string name="pipeline_surround_3d_active_anchor_on">%1$s · %2$d%% · Center Anchor açık</string>
+    <string name="pipeline_surround_3d_active_anchor_off">%1$s · %2$d%% · Center Anchor kapalı</string>
+    <string name="pipeline_bypassed_with_reason">Atlandı (%1$s)</string>
+    <string name="pipeline_paused_with_reason">Duraklatıldı (%1$s)</string>
+    <string name="pipeline_bypass_reason_speaker">Hoparlör</string>
+    <string name="pipeline_bypass_reason_mono">Mono</string>
+    <string name="pipeline_bypass_reason_bit_perfect">Bit-Perfect</string>
+    <string name="pipeline_bypass_reason_offload">Offload</string>
+    <string name="pipeline_bypass_reason_atmos">Dolby Atmos</string>
+    <string name="pipeline_bypass_reason_surround">3D Surround</string>
+    <string name="pipeline_eq_off">Kapalı</string>
+    <string name="pipeline_eq_dynamic">Dynamic (ton paneli)</string>
+    <string name="pipeline_eq_manual">Manual · %1$s</string>
+    <string name="pipeline_codec_le_audio">LE Audio (Android codec bildirmiyor)</string>
 
     <string name="pipeline_buffers">Tamponlar</string>
 
@@ -1326,10 +1344,21 @@
     <string name="eq_preset_vocal_clarity">Vokal Netliği</string>
     <string name="eq_preset_electronic_panning">Elektronik Pan</string>
     <string name="equalizer_3d_surround">3D Çevresel Ses</string>
-    <string name="equalizer_3d_surround_subtitle">Holografik uzamsal yankı</string>
-    <string name="equalizer_3d_surround_on">Uzamsal 3D yankı etkin (%d%%)</string>
-    <string name="equalizer_3d_surround_off">3D Uzamsallaştırıcı kapatıldı</string>
-    <string name="equalizer_3d_surround_footer">360 derecelik holografik ses sahnesi için yerleşik Android Environmental Reverb ve Dynamics Processing kullanır.</string>
+    <string name="equalizer_3d_surround_subtitle">Yoğunluk</string>
+    <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
+    <string name="equalizer_3d_surround_off">Kapalı — ekolayzer anahtarından bağımsız</string>
+    <string name="equalizer_3d_surround_footer">UMtify içinde Float32 DSP: sabitlenmiş bas ile stereo genişletme, crossfeed ve oda yansımaları. Studio, Concert, Cinema ve Late Night aynı zinciri farklı ayarlar; Center Anchor vokalleri ve diyalogları ortada tutar. Telefon hoparlöründe (hoparlör DSP bypass açıkken), mono parçalarda, Dolby Atmos, Bit-Perfect ve offload oynatmada duraklatılır.</string>
+    <string name="equalizer_3d_surround_mode_studio">Studio</string>
+    <string name="equalizer_3d_surround_mode_concert">Concert</string>
+    <string name="equalizer_3d_surround_mode_cinema">Cinema</string>
+    <string name="equalizer_3d_surround_mode_late_night">Late Night</string>
+    <string name="equalizer_3d_surround_center_anchor">Center Anchor</string>
+    <string name="equalizer_3d_surround_center_anchor_subtitle">Görüntü genişlerken vokalleri ve diyalogları ortada tutar</string>
+    <string name="equalizer_3d_surround_paused_speaker">Telefon hoparlöründe duraklatıldı</string>
+    <string name="equalizer_3d_surround_paused_mono">Bu mono parça için duraklatıldı</string>
+    <string name="equalizer_3d_surround_paused_bit_perfect">Bit-Perfect açıkken duraklatıldı</string>
+    <string name="equalizer_3d_surround_paused_atmos">Bu parça için duraklatıldı — Dolby Atmos zaten uzamsal</string>
+    <string name="equalizer_3d_surround_paused_offload">Duraklatıldı — bu akış offload/passthrough ile çalıyor</string>
     <string name="equalizer_bypassed">ATLANIYOR</string>
     <string name="equalizer_custom_curve_saved">Özel eğri kaydedildi</string>
     <string name="equalizer_frequency_response">FREKANS YANITI</string>

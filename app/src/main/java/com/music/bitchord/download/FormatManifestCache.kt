@@ -1,5 +1,6 @@
 package com.music.bitchord.download
 
+import com.music.bitchord.data.sources.SourceLabels
 import java.util.Locale
 
 /**
@@ -196,11 +197,21 @@ object FormatSizeEstimator {
 
     /**
      * Guard against mislabeling a lossy fallback stream (~146–164 kbps)
-     * as FLAC lossless: a probed lossless option under 450 kbps is not
-     * lossless and must be dropped.
+     * as FLAC lossless. Codec-aware: bitrate alone never overrules a
+     * stated lossless codec — a quiet/sparse genuine FLAC compresses
+     * under 450 kbps and must not be dropped for it. The size guard
+     * only fires when no lossless codec was stated ([codec] null or
+     * not a lossless codec/mime), i.e. the lossless claim rests on
+     * the label alone and the probed size contradicts it.
      */
-    fun isMislabeledLossless(isLossless: Boolean, probedBytes: Long?, durationSec: Int): Boolean {
+    fun isMislabeledLossless(
+        isLossless: Boolean,
+        probedBytes: Long?,
+        durationSec: Int,
+        codec: String? = null,
+    ): Boolean {
         if (!isLossless || probedBytes == null) return false
+        if (SourceLabels.isLosslessCodecOrMime(codec)) return false
         return kbpsFromBytes(probedBytes, durationSec) in 1..449
     }
 

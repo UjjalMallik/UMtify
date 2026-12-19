@@ -131,8 +131,11 @@
     <string name="download_quality">डाउनलोड क्वालिटी</string>
     <string name="download_wifi_only">केवल Wi-Fi पर डाउनलोड करें</string>
     <string name="spatial_audio">स्पेशियल ऑडियो</string>
-    <string name="spatial_audio_subtitle">ज़्यादा इमर्सिव अनुभव के लिए स्टीरियो ट्रैक को चौड़ा करता है</string>
+    <string name="spatial_audio_subtitle">अधिक डूबा हुआ अनुभव देने के लिए स्टीरियो ट्रैक चौड़ा करता है। 3D Surround चालू रहने पर रुका रहता है।</string>
     <string name="spatial_audio_atmos_subtitle">इस ट्रैक के लिए रुका हुआ — Dolby Atmos पहले से ही स्पेशियल है</string>
+    <string name="spatial_audio_surround_subtitle">3D Surround चालू रहने पर रुका है</string>
+    <string name="spatial_audio_speaker_subtitle">फ़ोन स्पीकर पर रुका है</string>
+    <string name="spatial_audio_mono_subtitle">इस मोनो ट्रैक के लिए रुका है</string>
     <string name="animated_cover_cellular">मोबाइल डेटा पर एनिमेटेड कवर चलाएं</string>
     <string name="replay">Replay</string>
     <string name="replay_subtitle">आपके टॉप गाने, कलाकार, एल्बम और शैलियां</string>
@@ -1172,6 +1175,21 @@
     <string name="pipeline_peq_label_modified">PEQ · %1$s · संशोधित</string>
 
     <string name="pipeline_stereo_expand">Stereo Expand</string>
+    <string name="pipeline_surround_3d">3D Surround</string>
+    <string name="pipeline_surround_3d_active_anchor_on">%1$s · %2$d%% · Center Anchor चालू</string>
+    <string name="pipeline_surround_3d_active_anchor_off">%1$s · %2$d%% · Center Anchor बंद</string>
+    <string name="pipeline_bypassed_with_reason">बायपास (%1$s)</string>
+    <string name="pipeline_paused_with_reason">रुका (%1$s)</string>
+    <string name="pipeline_bypass_reason_speaker">स्पीकर</string>
+    <string name="pipeline_bypass_reason_mono">मोनो</string>
+    <string name="pipeline_bypass_reason_bit_perfect">Bit-Perfect</string>
+    <string name="pipeline_bypass_reason_offload">ऑफ़लोड</string>
+    <string name="pipeline_bypass_reason_atmos">Dolby Atmos</string>
+    <string name="pipeline_bypass_reason_surround">3D Surround</string>
+    <string name="pipeline_eq_off">बंद</string>
+    <string name="pipeline_eq_dynamic">Dynamic (टोन पैड)</string>
+    <string name="pipeline_eq_manual">Manual · %1$s</string>
+    <string name="pipeline_codec_le_audio">LE Audio (Android ने कोडेक नहीं बताया)</string>
 
     <string name="pipeline_buffers">Buffers</string>
 
@@ -1377,10 +1395,21 @@
     <string name="eq_preset_vocal_clarity">वोकल क्लैरिटी</string>
     <string name="eq_preset_electronic_panning">इलेक्ट्रॉनिक पैनिंग</string>
     <string name="equalizer_3d_surround">3D सराउंड</string>
-    <string name="equalizer_3d_surround_subtitle">होलोग्राफिक स्पेशियल रिवर्ब</string>
-    <string name="equalizer_3d_surround_on">स्पेशियल 3D रिवर्ब सक्रिय (%d%%)</string>
-    <string name="equalizer_3d_surround_off">3D स्पेशियलाइज़र बंद</string>
-    <string name="equalizer_3d_surround_footer">पूर्ण 360-डिग्री होलोग्राफिक साउंड स्टेज बनाने के लिए नेटिव Android Environmental Reverb और Dynamics Processing का उपयोग करता है।</string>
+    <string name="equalizer_3d_surround_subtitle">तीव्रता</string>
+    <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
+    <string name="equalizer_3d_surround_off">बंद — इक्वलाइज़र स्विच से स्वतंत्र</string>
+    <string name="equalizer_3d_surround_footer">UMtify का Float32 DSP: एंकर किए बास के साथ स्टीरियो चौड़ाई, क्रॉसफ़ीड और रूम रिफ़्लेक्शन। Studio, Concert, Cinema और Late Night एक ही चेन को अलग-अलग ढंग से सजाते हैं; Center Anchor आवाज़ और संवाद को बीच में रखता है। फ़ोन स्पीकर (स्पीकर DSP बायपास चालू होने पर), मोनो ट्रैक, Dolby Atmos, Bit-Perfect और ऑफ़लोड प्लेबैक पर रुका रहता है।</string>
+    <string name="equalizer_3d_surround_mode_studio">Studio</string>
+    <string name="equalizer_3d_surround_mode_concert">Concert</string>
+    <string name="equalizer_3d_surround_mode_cinema">Cinema</string>
+    <string name="equalizer_3d_surround_mode_late_night">Late Night</string>
+    <string name="equalizer_3d_surround_center_anchor">Center Anchor</string>
+    <string name="equalizer_3d_surround_center_anchor_subtitle">छवि चौड़ी होते हुए भी आवाज़ और संवाद बीच में रखता है</string>
+    <string name="equalizer_3d_surround_paused_speaker">फ़ोन स्पीकर पर रुका है</string>
+    <string name="equalizer_3d_surround_paused_mono">इस मोनो ट्रैक के लिए रुका है</string>
+    <string name="equalizer_3d_surround_paused_bit_perfect">Bit-Perfect चालू रहने पर रुका है</string>
+    <string name="equalizer_3d_surround_paused_atmos">इस ट्रैक के लिए रुका है — Dolby Atmos पहले से स्थानिक है</string>
+    <string name="equalizer_3d_surround_paused_offload">रुका है — यह स्ट्रीम ऑफ़लोड/पासथ्रू से चल रही है</string>
     <string name="equalizer_bypassed">बायपास</string>
     <string name="equalizer_custom_curve_saved">कस्टम कर्व सहेजा गया</string>
     <string name="equalizer_frequency_response">फ़्रीक्वेंसी रिस्पॉन्स</string>

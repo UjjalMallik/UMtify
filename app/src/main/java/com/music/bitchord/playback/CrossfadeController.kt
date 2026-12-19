@@ -179,13 +179,14 @@ class CrossfadeController(
     private val onArmIncoming: (MediaItem, String?) -> Unit = { _, _ -> },
     /**
      * A smooth headroom trim for both players while two tracks overlap:
-     * `1 / sqrt(incomingGain + outgoingGain)`, 1 otherwise.
+     * see [blendHeadroomTrim], 1 when the faders sum to no more than 1.
      *
      * Equal-power gains sum to more than 1 — up to 1.41 at the midpoint — so
      * two loud masters peaking together pass full scale in the platform mixer
-     * and are hard-clipped into a crackle. The trim holds that to 1.19 at a
-     * cost of at most 1.5 dB mid-blend. A gain rather than a limiter on
-     * purpose — see [LoudnessProcessor].
+     * and are hard-clipped into a crackle. The trim holds the correlated
+     * worst case at full scale even when a side's limiter is parked and it
+     * can peak at 1.0. A gain rather than a limiter on purpose — see
+     * [LoudnessProcessor].
      */
     private val onBlendHeadroom: (Float) -> Unit = {},
     /**
@@ -3339,20 +3340,31 @@ interface CrossfadeFades {
 /**
  * Blend headroom trim for fader gains [incomingGain] + [outgoingGain].
  *
- * The plain-gain trim `1/sqrt(sum)` keeps constant-power blends from
- * dipping, and the cap `1/(CEILING*sum)` guarantees the correlated
- * worst case: each side is limited to the -1 dBTP ceiling in its own
- * chain and then scaled by fader and trim, so the summed peak in the OS
- * mixer stays at or under 1.0 even when both tracks peak together —
- * 1.41x at the equal-power midpoint, 2x with both DJ faders up. The cap
- * only bites beyond the old trim (0.79 vs 0.84 at the midpoint); the
- * guarantee became possible when Clarity stopped re-boosting after the
- * trim (Phase 3, audit H1).
+ * The cap `1/sum` guarantees the correlated worst case in the OS mixer:
+ * each side scaled by fader and trim sums to at most 1.0 even when both
+ * tracks peak together — 1.41x at the equal-power midpoint, 2x with both
+ * DJ faders up.
+ *
+ * The cap deliberately assumes a side can peak at full scale (1.0), not
+ * at the limiter's -1 dBTP ceiling. The old cap `1/(CEILING*sum)` only
+ * held while each side's limiter was engaged; a parked chain (nothing
+ * shaping, unity gain — bit-exact passthrough) peaks at 1.0, so two
+ * parked sides summed to `1/CEILING` = +1 dB over full scale in the
+ * mixer. Assuming 1.0 makes the guarantee hold parked, gliding, or
+ * limited alike, at the cost of the extra ~1 dB the ceiling assumption
+ * used to lend the blend (0.71 rather than 0.79 at the midpoint, 0.50
+ * rather than 0.56 with both faders up). The constant-power trim
+ * `1/sqrt(sum)` is kept as the other term so the intent stays visible,
+ * but the correlated cap is the binding one whenever `sum > 1`.
+ *
+ * The trim itself is applied in [LoudnessProcessor], which glides it
+ * down fast and up slow so glide lag cannot leave the summed peak over
+ * full scale while the faders are still rising.
  */
 internal fun blendHeadroomTrim(incomingGain: Float, outgoingGain: Float): Float {
     val sum = incomingGain + outgoingGain
     if (sum <= 1f) return 1f
     val constantPower = 1f / kotlin.math.sqrt(sum)
-    val correlatedCap = 1f / (LoudnessProcessor.CEILING * sum)
+    val correlatedCap = 1f / sum
     return minOf(constantPower, correlatedCap)
 }

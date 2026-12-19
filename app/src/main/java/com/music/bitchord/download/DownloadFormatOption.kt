@@ -1,5 +1,7 @@
 package com.music.bitchord.download
 
+import com.music.bitchord.data.sources.SourceLabels
+
 /**
  * A downloadable audio format with resolved stream metadata, bitrate, and size.
  */
@@ -18,6 +20,11 @@ data class DownloadFormatOption(
     val formattedSize: String,
     val streamUrl: String,
     val fileExtension: String,
+    /**
+     * Codec truth (stated FLAC/ALAC/WAV…), never a bitrate
+     * verdict: a genuine FLAC under 450 kbps stays lossless,
+     * and an M4A/AAC row is lossy at any kbps.
+     */
     val isLossless: Boolean = false,
     val isDolbyAtmos: Boolean = false,
     val headers: Map<String, String> = emptyMap(),
@@ -30,4 +37,21 @@ data class DownloadFormatOption(
      * dedupe keyed on the label listed it twice.
      */
     val sourceConfigId: String? = null,
-)
+) {
+    /**
+     * The source label as the sheet may show it, resolved from
+     * the row's own metadata (stated name, codec lossiness, URL
+     * host, extension identity) so a JioSaavn AAC row reads
+     * "JioSaavn" / "JioSaavn (Ext)" and never "Unknown" or
+     * "Lossless FLAC". Cached rows built before the sanitizer
+     * are cleaned here too.
+     */
+    val displaySourceName: String?
+        get() = SourceLabels.resolveDisplaySourceName(
+            raw = sourceName,
+            isLossless = isLossless,
+            url = streamUrl,
+            fromExtension = sourceConfigId != null,
+            fallback = null,
+        )
+}

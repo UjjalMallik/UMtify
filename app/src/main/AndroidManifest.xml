@@ -30,6 +30,13 @@
       Everything else in the app works without it.
     -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Pre-API-31 spelling of the same access: without it the A2DP
+         codec read (LDAC/LHDC/aptX for the pipeline sheet and the
+         lossless-output gate) is refused on Android 10/11. Capped at
+         30 so API 31+ keeps using the runtime BLUETOOTH_CONNECT. -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
 
     <!-- Reading local audio files across the device -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
