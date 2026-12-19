@@ -1179,18 +1179,22 @@ object AppSettings {
             // stored values disagreed with what was playing).
             dolbyAtmos.value = false
             spatialAudio.value = false
+            surround3d.value = false
             loudnessNormalization.value = false
             skipSilence.value = false
             equalizerEnabled.value = false
             prefs.edit()
                 .putBoolean(KEY_DOLBY_ATMOS, false)
                 .putBoolean(KEY_SPATIAL_AUDIO, false)
+                .putBoolean(KEY_SURROUND_3D, false)
                 .putBoolean(KEY_LOUDNESS_NORMALIZATION, false)
                 .putBoolean(KEY_SKIP_SILENCE, false)
                 .putBoolean(KEY_EQ_ENABLED, false)
                 .apply()
         }
-        surround3d.value = prefs.getBoolean(KEY_SURROUND_3D, false)
+        // Loaded after the Clarity exclusion above: never revive it there.
+        surround3d.value = !studioMasterClarity.value &&
+            prefs.getBoolean(KEY_SURROUND_3D, false)
         surround3dStrength.value = prefs.getInt(KEY_SURROUND_3D_STRENGTH, 800).coerceIn(0, 1000)
         equalizerEnabled.value = prefs.getBoolean(KEY_EQ_ENABLED, false)
         equalizerMode.value = runCatching {
@@ -1242,15 +1246,11 @@ object AppSettings {
                 .putBoolean(KEY_SPATIAL_AUDIO, false)
                 .putBoolean(KEY_SURROUND_3D, false)
                 .apply()
-        } else if (spatialAudio.value != surround3d.value) {
-            val spatialEnabled = spatialAudio.value || surround3d.value
-            spatialAudio.value = spatialEnabled
-            surround3d.value = spatialEnabled
-            prefs.edit()
-                .putBoolean(KEY_SPATIAL_AUDIO, spatialEnabled)
-                .putBoolean(KEY_SURROUND_3D, spatialEnabled)
-                .apply()
         }
+        // Spatial Audio (widening) and 3D Surround (native reverb) are
+        // independent toggles with separate switches; load each as stored.
+        // Both on is a valid state: surround wins in the processor enable
+        // condition, so there is no double width.
         playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
         // Dark-only: purge the orphaned light-theme opt-in from older installs.
         if (prefs.contains("allow_light_theme")) {
@@ -1796,12 +1796,13 @@ object AppSettings {
             disableClarityForProcessing()
             dolbyAtmos.value = false
         }
+        // Independent of 3D Surround: widening alone, reverb alone, or
+        // both stored on (surround suppresses widening downstream).
         spatialAudio.value = value
-        surround3d.value = value
         prefs.edit()
             .putBoolean(KEY_SPATIAL_AUDIO, value)
             .putBoolean(KEY_STUDIO_MASTER_CLARITY, studioMasterClarity.value)
-            .putBoolean(KEY_SURROUND_3D, value)
+            .putBoolean(KEY_SURROUND_3D, surround3d.value)
             .putBoolean(KEY_DOLBY_ATMOS, dolbyAtmos.value)
             .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
             .apply()
@@ -1841,11 +1842,10 @@ object AppSettings {
             dolbyAtmos.value = false
         }
         surround3d.value = value
-        spatialAudio.value = value
         prefs.edit()
             .putBoolean(KEY_SURROUND_3D, value)
             .putBoolean(KEY_STUDIO_MASTER_CLARITY, studioMasterClarity.value)
-            .putBoolean(KEY_SPATIAL_AUDIO, value)
+            .putBoolean(KEY_SPATIAL_AUDIO, spatialAudio.value)
             .putBoolean(KEY_DOLBY_ATMOS, dolbyAtmos.value)
             .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
             .apply()

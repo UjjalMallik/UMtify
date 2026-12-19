@@ -1138,6 +1138,15 @@
     <string name="pipeline_pcm_format">PCM Format</string>
 
     <string name="pipeline_eq_preset">EQ Preset</string>
+    <string name="pipeline_eq_flat">フラット</string>
+    <string name="pipeline_eq_bypassed">バイパス中</string>
+    <string name="pipeline_eq_clarity_active">Studio Master Clarity（有効）</string>
+    <string name="pipeline_peq_band_one">1バンド</string>
+    <string name="pipeline_peq_bands">%1$dバンド</string>
+    <string name="pipeline_peq_bands_active">%1$d/%2$dバンド</string>
+    <string name="pipeline_peq_label">PEQ · %1$s</string>
+    <string name="pipeline_peq_named">%1$s · PEQ · %2$s</string>
+    <string name="pipeline_peq_label_modified">PEQ · %1$s · 変更済み</string>
 
     <string name="pipeline_stereo_expand">Stereo Expand</string>
 

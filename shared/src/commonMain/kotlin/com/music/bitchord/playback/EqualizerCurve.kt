@@ -128,11 +128,21 @@ data class PeqBand(
     )
 }
 
-/** A named PEQ tuning: its explicit preamp plus its bands. */
+/**
+ * A named PEQ tuning: its explicit preamp plus its bands.
+ *
+ * [userPreampDb]/[autoMakeUpEnabled] are the lossless pair UMtify itself
+ * saves: when both are present they are applied separately (user preamp in
+ * the processor, make-up from the curve) so a round-trip never loses
+ * attenuation to the folded [preampDb] clamp. Null means the profile came
+ * from an external/legacy source carrying only the explicit [preampDb].
+ */
 data class PeqProfile(
     val name: String,
     val preampDb: Float = 0f,
     val bands: List<PeqBand> = defaultPeqBands(),
+    val userPreampDb: Float? = null,
+    val autoMakeUpEnabled: Boolean? = null,
 ) {
     fun clamped(): PeqProfile = copy(
         name = name.trim().ifBlank { "PEQ" },
@@ -140,6 +150,9 @@ data class PeqProfile(
             ?.coerceIn(PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB) ?: 0f,
         bands = bands.take(PeqLimits.MAX_BANDS).map { it.clamped() }
             .ifEmpty { defaultPeqBands() },
+        userPreampDb = userPreampDb?.takeIf { it.isFinite() }
+            ?.coerceIn(PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB),
+        autoMakeUpEnabled = autoMakeUpEnabled,
     )
 }
 

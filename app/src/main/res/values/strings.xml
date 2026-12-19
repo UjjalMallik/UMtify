@@ -556,6 +556,15 @@
     <string name="pipeline_quality">Quality</string>
     <string name="pipeline_pcm_format">PCM Format</string>
     <string name="pipeline_eq_preset">EQ Preset</string>
+    <string name="pipeline_eq_flat">Flat</string>
+    <string name="pipeline_eq_bypassed">Bypassed</string>
+    <string name="pipeline_eq_clarity_active">Studio Master Clarity (Active)</string>
+    <string name="pipeline_peq_band_one">1 band</string>
+    <string name="pipeline_peq_bands">%1$d bands</string>
+    <string name="pipeline_peq_bands_active">%1$d/%2$d bands</string>
+    <string name="pipeline_peq_label">PEQ · %1$s</string>
+    <string name="pipeline_peq_named">%1$s · PEQ · %2$s</string>
+    <string name="pipeline_peq_label_modified">PEQ · %1$s · modified</string>
     <string name="pipeline_stereo_expand">Stereo Expand</string>
     <string name="pipeline_buffers">Buffers</string>
     <string name="pipeline_output_api">Output API</string>

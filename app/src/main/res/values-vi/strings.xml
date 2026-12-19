@@ -917,6 +917,15 @@
     <string name="pipeline_bit_exact">Bit-exact</string>
 
     <string name="pipeline_eq_preset">EQ Preset</string>
+    <string name="pipeline_eq_flat">Phẳng</string>
+    <string name="pipeline_eq_bypassed">Đã bỏ qua</string>
+    <string name="pipeline_eq_clarity_active">Studio Master Clarity (đang bật)</string>
+    <string name="pipeline_peq_band_one">1 dải</string>
+    <string name="pipeline_peq_bands">%1$d dải</string>
+    <string name="pipeline_peq_bands_active">%1$d/%2$d dải</string>
+    <string name="pipeline_peq_label">PEQ · %1$s</string>
+    <string name="pipeline_peq_named">%1$s · PEQ · %2$s</string>
+    <string name="pipeline_peq_label_modified">PEQ · %1$s · đã sửa</string>
 
     <string name="pipeline_stereo_expand">Stereo Expand</string>
 

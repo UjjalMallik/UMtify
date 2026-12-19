@@ -454,20 +454,33 @@ fun AudioPipelineDialog(
             val dspRate = outputStatus.actualSampleRateHz ?: pcmRateHz
             val dspRateText = dspRate?.let(::rateText) ?: "Not reported"
             val eqPresetText = when {
-                !eqEnabled -> "Flat"
+                !eqEnabled -> stringResource(R.string.pipeline_eq_flat)
                 eqMode == com.music.bitchord.data.settings.EqualizerMode.PEQ -> {
                     val activeBands = peqBands.count { it.enabled }
                     val totalBands = peqBands.size
                     val bandText = when {
-                        totalBands == 1 -> "1 band"
-                        activeBands == totalBands -> "$totalBands bands"
-                        else -> "$activeBands/$totalBands bands"
+                        totalBands == 1 -> stringResource(R.string.pipeline_peq_band_one)
+                        activeBands == totalBands ->
+                            stringResource(R.string.pipeline_peq_bands, totalBands)
+                        else -> stringResource(
+                            R.string.pipeline_peq_bands_active,
+                            activeBands,
+                            totalBands,
+                        )
                     }
-                    val modified = if (peqProfileDirty) " (modified)" else ""
                     if (peqProfileName.isBlank() || peqProfileName == "PEQ") {
-                        "PEQ · $bandText$modified"
+                        if (peqProfileDirty) {
+                            stringResource(R.string.pipeline_peq_label_modified, bandText)
+                        } else {
+                            stringResource(R.string.pipeline_peq_label, bandText)
+                        }
                     } else {
-                        "$peqProfileName$modified · PEQ · $bandText"
+                        val displayName = if (peqProfileDirty) {
+                            stringResource(R.string.peq_profile_modified_name, peqProfileName)
+                        } else {
+                            peqProfileName
+                        }
+                        stringResource(R.string.pipeline_peq_named, displayName, bandText)
                     }
                 }
                 else -> eqPreset.name.lowercase().replace('_', ' ')
@@ -529,8 +542,8 @@ fun AudioPipelineDialog(
                 PipelineRow("Runtime DSP", runtimeDspText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_gain), loudnessGainText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_measured), loudnessMeasuredText)
-                PipelineRow(stringResource(R.string.pipeline_eq_preset), if (bitPerfectMode || speakerBypass) "Bypassed" else if (studioMasterClarity) "Studio Master Clarity (Active)" else eqPresetText)
-                PipelineRow(stringResource(R.string.pipeline_stereo_expand), if (bitPerfectMode || speakerBypass) "Bypassed" else stereoExpandText)
+                PipelineRow(stringResource(R.string.pipeline_eq_preset), if (bitPerfectMode || speakerBypass) stringResource(R.string.pipeline_eq_bypassed) else if (studioMasterClarity) stringResource(R.string.pipeline_eq_clarity_active) else eqPresetText)
+                PipelineRow(stringResource(R.string.pipeline_stereo_expand), if (bitPerfectMode || speakerBypass) stringResource(R.string.pipeline_eq_bypassed) else stereoExpandText)
                 PipelineRow(stringResource(R.string.pipeline_buffers), buffersText)
                 PipelineRow(stringResource(R.string.pipeline_output_api), outputStatus.sink)
                 // The verdict, rather than the settings. Names whichever
