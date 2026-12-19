@@ -572,7 +572,7 @@ private fun PeqGraph(
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val grid = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-    var size by remember { mutableStateOf(IntSize.Zero) }
+    var graphSize by remember { mutableStateOf(IntSize.Zero) }
     var dragIndex by remember { mutableIntStateOf(-1) }
     val latestBands by rememberUpdatedState(bands)
     val latestDrag by rememberUpdatedState(onBandDrag)
@@ -604,17 +604,17 @@ private fun PeqGraph(
             Modifier
                 .fillMaxWidth()
                 .height(150.dp)
-                .onSizeChanged { size = it }
+                .onSizeChanged { graphSize = it }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     detectTapGestures { offset ->
                         val current = latestBands
-                        if (current.isEmpty() || size.width == 0) return@detectTapGestures
+                        if (current.isEmpty() || graphSize.width == 0) return@detectTapGestures
                         val nearest = current.indices.minByOrNull { index ->
                             val point = bandOffset(
                                 current[index],
-                                size.width.toFloat(),
-                                size.height.toFloat(),
+                                graphSize.width.toFloat(),
+                                graphSize.height.toFloat(),
                             )
                             val dx = point.x - offset.x
                             val dy = point.y - offset.y
@@ -628,12 +628,12 @@ private fun PeqGraph(
                     detectDragGestures(
                         onDragStart = { offset ->
                             val current = latestBands
-                            if (current.isNotEmpty() && size.width > 0) {
+                            if (current.isNotEmpty() && graphSize.width > 0) {
                                 val nearest = current.indices.minByOrNull { index ->
                                     val point = bandOffset(
                                         current[index],
-                                        size.width.toFloat(),
-                                        size.height.toFloat(),
+                                        graphSize.width.toFloat(),
+                                        graphSize.height.toFloat(),
                                     )
                                     val dx = point.x - offset.x
                                     val dy = point.y - offset.y
@@ -648,10 +648,10 @@ private fun PeqGraph(
                         onDrag = { change, _ ->
                             change.consume()
                             val index = dragIndex
-                            if (index >= 0 && size.width > 0 && size.height > 0) {
-                                val fractionX = (change.position.x / size.width).coerceIn(0f, 1f)
+                            if (index >= 0 && graphSize.width > 0 && graphSize.height > 0) {
+                                val fractionX = (change.position.x / graphSize.width).coerceIn(0f, 1f)
                                 val frequency = 20f * exp(ln(1_000f) * fractionX)
-                                val gain = (0.5f - change.position.y / size.height) * 30f
+                                val gain = (0.5f - change.position.y / graphSize.height) * 30f
                                 latestDrag(index, frequency, gain.coerceIn(-15f, 15f))
                             }
                         },
