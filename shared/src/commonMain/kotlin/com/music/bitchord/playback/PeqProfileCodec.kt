@@ -103,11 +103,35 @@ object PeqProfileCodec {
         return PeqParseResult(profile, warnings = warnings, hasExplicitPreamp = hasExplicitPreamp)
     }
 
+    /**
+     * The single preamp an APO `.txt` must carry: user preamp plus auto
+     * make-up folded together. Unclamped — callers check
+     * [txtPreampWouldClamp] and warn rather than silently dropping
+     * attenuation past [PeqLimits.MIN_PREAMP_DB].
+     */
+    fun foldedPreampDb(profile: PeqProfile): Float {
+        val user = profile.userPreampDb
+        val makeup = profile.autoMakeUpEnabled
+        return if (user != null && makeup != null) {
+            user + if (makeup) peqCurve(profile.bands, autoMakeup = true).preampDb else 0f
+        } else {
+            profile.preampDb
+        }
+    }
+
+    /** True when folding for `.txt` export would clamp and lose attenuation. */
+    fun txtPreampWouldClamp(profile: PeqProfile): Boolean {
+        val folded = foldedPreampDb(profile)
+        return folded < PeqLimits.MIN_PREAMP_DB || folded > PeqLimits.MAX_PREAMP_DB
+    }
+
     fun toAutoEqTxt(profile: PeqProfile): String {
         val clamped = profile.clamped()
+        val folded = foldedPreampDb(clamped)
+            .coerceIn(PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB)
         return buildString {
             appendLine("# UMtify PEQ profile: ${clamped.name}")
-            appendLine("Preamp: ${formatNumber(clamped.preampDb, 2)} dB")
+            appendLine("Preamp: ${formatNumber(folded, 2)} dB")
             clamped.bands.forEachIndexed { index, band ->
                 append("Filter ${index + 1}: ${if (band.enabled) "ON" else "OFF"} ")
                 append("${band.type.autoEqCode} Fc ${formatNumber(band.frequencyHz, 1)} Hz ")
@@ -125,6 +149,11 @@ object PeqProfileCodec {
             val profiles = parseProfilesJson(trimmed)
             val first = profiles.firstOrNull()
                 ?: return PeqParseResult(error = "No PEQ profile found in this JSON.")
+            // Bands-only array (no preamp fields) behaves like a bands-only
+            // object: no explicit preamp, so auto make-up stays in charge.
+            val firstText = splitTopLevelObjects(trimmed).firstOrNull().orEmpty()
+            val hasExplicit = first.userPreampDb == null && first.autoMakeUpEnabled == null &&
+                PREAMP_FIELD_REGEX.containsMatchIn(firstText)
             return PeqParseResult(
                 profile = first,
                 warnings = if (profiles.size > 1) {
@@ -132,7 +161,7 @@ object PeqProfileCodec {
                 } else {
                     emptyList()
                 },
-                hasExplicitPreamp = true,
+                hasExplicitPreamp = hasExplicit,
             )
         }
         val profile = profileFromJsonObject(trimmed, fallbackName)
@@ -140,7 +169,10 @@ object PeqProfileCodec {
                 error = "Could not read a PEQ profile from this JSON. Expected " +
                     "{\"name\":…, \"preampDb\":…, \"bands\":[{\"type\":\"PK\",…}]}.",
             )
-        val hasPreamp = PREAMP_FIELD_REGEX.containsMatchIn(trimmed)
+        // Lossless UMtify JSON carries userPreampDb/autoMakeUpEnabled; its
+        // preampDb is only the folded value for older readers, not explicit.
+        val hasPreamp = profile.userPreampDb == null && profile.autoMakeUpEnabled == null &&
+            PREAMP_FIELD_REGEX.containsMatchIn(trimmed)
         return PeqParseResult(profile, hasExplicitPreamp = hasPreamp)
     }
 
@@ -149,7 +181,17 @@ object PeqProfileCodec {
         return buildString {
             appendLine("{")
             appendLine("  \"name\": \"${escapeJson(clamped.name)}\",")
-            appendLine("  \"preampDb\": ${formatNumber(clamped.preampDb, 2)},")
+            // preampDb is the folded value for older readers; the lossless
+            // pair below is what current UMtify applies.
+            val folded = foldedPreampDb(clamped)
+                .coerceIn(PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB)
+            appendLine("  \"preampDb\": ${formatNumber(folded, 2)},")
+            clamped.userPreampDb?.let {
+                appendLine("  \"userPreampDb\": ${formatNumber(it, 2)},")
+            }
+            clamped.autoMakeUpEnabled?.let {
+                appendLine("  \"autoMakeUpEnabled\": $it,")
+            }
             appendLine("  \"bands\": [")
             clamped.bands.forEachIndexed { index, band ->
                 val comma = if (index == clamped.bands.lastIndex) "" else ","
@@ -199,7 +241,16 @@ object PeqProfileCodec {
         }
         val name = stringField(text, "name")?.trim()?.ifBlank { null } ?: fallbackName
         val preamp = numberField(text, "preampDb") ?: numberField(text, "preamp") ?: 0f
-        return PeqProfile(name, preamp, bands.take(PeqLimits.MAX_BANDS)).clamped()
+        val userPreamp = numberField(text, "userPreampDb")
+        val autoMakeup = booleanField(text, "autoMakeUpEnabled")
+            ?: booleanField(text, "autoMakeupEnabled")
+        return PeqProfile(
+            name = name,
+            preampDb = preamp,
+            bands = bands.take(PeqLimits.MAX_BANDS),
+            userPreampDb = userPreamp,
+            autoMakeUpEnabled = autoMakeup,
+        ).clamped()
     }
 
     /** The `[...]` following `"bands"`, bracket-matched outside strings. */

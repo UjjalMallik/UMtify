@@ -401,7 +401,7 @@ object AppSettings {
     val spatialAudio = MutableStateFlow(false)
     val studioMasterClarity = MutableStateFlow(true)
 
-    /** Master switch for 3D Holographic Surround Virtualizer & Reverb effects. */
+    /** Master switch for 3D Surround (EnvironmentalReverb + DynamicsProcessing). */
     val surround3d = MutableStateFlow(false)
 
     /** 3D Surround effect strength (0 to 1000 mB / promille, default 800). */
@@ -465,6 +465,30 @@ object AppSettings {
 
     /** Named custom PEQ presets, independent of the legacy 7-band slot. */
     val savedPeqPresets = MutableStateFlow<List<PeqProfile>>(emptyList())
+
+    /**
+     * True when the live bands/preamp/make-up no longer match the named
+     * profile in [peqProfileName] (edited after load/save, or that preset
+     * was deleted). UI and Audio Pipeline mark the name as modified.
+     */
+    val peqProfileDirty = MutableStateFlow(false)
+
+    /** Session-only band identity counter; see [PeqBand.id]. */
+    private var nextPeqBandId = 1L
+
+    /** Gives every band a unique stable id, preserving ones already set. */
+    private fun ensurePeqBandIds(bands: List<PeqBand>): List<PeqBand> {
+        val seen = HashSet<Long>()
+        return bands.map { band ->
+            if (band.id != 0L && seen.add(band.id)) {
+                band
+            } else {
+                val fresh = nextPeqBandId++
+                seen.add(fresh)
+                band.copy(id = fresh)
+            }
+        }
+    }
 
     val playbackSpeed = MutableStateFlow(1.0f)
     val themeMode = MutableStateFlow(ThemeMode.DARK)
@@ -1184,9 +1208,10 @@ object AppSettings {
         val storedPeq = prefs.getString(KEY_EQ_PEQ_PROFILE, null)
             ?.let { PeqProfileCodec.parseJson(it).profile }
         if (storedPeq != null) {
-            peqBands.value = storedPeq.bands
+            peqBands.value = ensurePeqBandIds(storedPeq.bands)
             peqProfileName.value = storedPeq.name
         }
+        peqProfileDirty.value = prefs.getBoolean(KEY_EQ_PEQ_DIRTY, false)
         peqAutoMakeup.value = prefs.getBoolean(KEY_EQ_PEQ_AUTO_MAKEUP, true)
         savedPeqPresets.value = prefs.getString(KEY_EQ_PEQ_PRESETS, null)
             ?.let { PeqProfileCodec.parseProfilesJson(it) }
@@ -1873,6 +1898,11 @@ object AppSettings {
     fun setEqualizerPreampDb(value: Float) {
         val clamped = value.coerceIn(PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB)
         if (clamped != 0f) disableBitPerfectForProcessing()
+        if (equalizerMode.value == EqualizerMode.PEQ &&
+            clamped != equalizerPreampDb.value
+        ) {
+            peqProfileDirty.value = true
+        }
         equalizerPreampDb.value = clamped
         prefs.edit()
             .putFloat(KEY_EQ_PREAMP_DB, clamped)
@@ -1920,52 +1950,79 @@ object AppSettings {
 
     // ---- Parametric EQ ------------------------------------------------------
 
-    /** The live PEQ tuning as a profile, with its effective preamp folded in. */
+    /**
+     * The live PEQ tuning as a profile. User preamp and auto make-up are
+     * stored separately (lossless round-trip at any preamp); [PeqProfile.preampDb]
+     * carries the folded value only for `.txt`/older readers.
+     */
     fun currentPeqProfile(): PeqProfile {
         val makeup = if (peqAutoMakeup.value) peqCurve(peqBands.value, autoMakeup = true).preampDb else 0f
         return PeqProfile(
             name = peqProfileName.value,
             preampDb = equalizerPreampDb.value + makeup,
             bands = peqBands.value,
+            userPreampDb = equalizerPreampDb.value,
+            autoMakeUpEnabled = peqAutoMakeup.value,
         ).clamped()
     }
 
     fun setPeqBands(bands: List<PeqBand>) {
         val clamped = bands.take(PeqLimits.MAX_BANDS).map { it.clamped() }
             .ifEmpty { defaultPeqBands() }
-        peqBands.value = clamped
+        peqBands.value = ensurePeqBandIds(clamped)
+        peqProfileDirty.value = true
         persistPeqProfile()
     }
 
     fun setPeqAutoMakeup(value: Boolean) {
+        if (value != peqAutoMakeup.value) peqProfileDirty.value = true
         peqAutoMakeup.value = value
-        prefs.edit().putBoolean(KEY_EQ_PEQ_AUTO_MAKEUP, value).apply()
+        prefs.edit()
+            .putBoolean(KEY_EQ_PEQ_AUTO_MAKEUP, value)
+            .putBoolean(KEY_EQ_PEQ_DIRTY, peqProfileDirty.value)
+            .apply()
     }
 
     /**
-     * Loads an imported or saved profile into the PEQ tab. An explicit
-     * preamp (AutoEQ) becomes the user preamp with auto make-up off, so it
-     * is applied exactly once; without one, auto make-up guards the boost.
+     * Loads an imported or saved profile into the PEQ tab and turns the EQ
+     * on (disabling Clarity/Bit-Perfect via [setEqualizerEnabled]) so the
+     * result is immediately audible. A lossless profile restores its user
+     * preamp and make-up flag separately; an explicit preamp (AutoEQ)
+     * becomes the user preamp with auto make-up off, applied exactly once;
+     * without one, auto make-up guards the boost.
      */
     fun applyPeqProfile(profile: PeqProfile, hasExplicitPreamp: Boolean) {
         val clamped = profile.clamped()
-        peqBands.value = clamped.bands
+        peqBands.value = ensurePeqBandIds(clamped.bands)
         peqProfileName.value = clamped.name
         equalizerMode.value = EqualizerMode.PEQ
-        peqAutoMakeup.value = !hasExplicitPreamp
-        setEqualizerPreampDb(if (hasExplicitPreamp) clamped.preampDb else 0f)
+        val userPreamp = clamped.userPreampDb
+        val autoMakeup = clamped.autoMakeUpEnabled
+        if (userPreamp != null && autoMakeup != null) {
+            peqAutoMakeup.value = autoMakeup
+            setEqualizerPreampDb(userPreamp)
+        } else {
+            peqAutoMakeup.value = !hasExplicitPreamp
+            setEqualizerPreampDb(if (hasExplicitPreamp) clamped.preampDb else 0f)
+        }
+        peqProfileDirty.value = false
         prefs.edit()
             .putString(KEY_EQ_MODE, EqualizerMode.PEQ.name)
             .putBoolean(KEY_EQ_PEQ_AUTO_MAKEUP, peqAutoMakeup.value)
             .apply()
         persistPeqProfile()
+        setEqualizerEnabled(true)
     }
 
+    /**
+     * Flat PEQ bands, default name, auto make-up on. The shared user preamp
+     * is deliberately left alone — it belongs to every mode, not just PEQ.
+     */
     fun resetPeqFlat() {
-        peqBands.value = defaultPeqBands()
+        peqBands.value = ensurePeqBandIds(defaultPeqBands())
         peqProfileName.value = "PEQ"
         peqAutoMakeup.value = true
-        setEqualizerPreampDb(0f)
+        peqProfileDirty.value = false
         prefs.edit().putBoolean(KEY_EQ_PEQ_AUTO_MAKEUP, true).apply()
         persistPeqProfile()
     }
@@ -1979,6 +2036,7 @@ object AppSettings {
         } + profile
         savedPeqPresets.value = updated
         peqProfileName.value = trimmed
+        peqProfileDirty.value = false
         persistPeqPresets()
         persistPeqProfile()
     }
@@ -2000,6 +2058,11 @@ object AppSettings {
         savedPeqPresets.value = savedPeqPresets.value.filterNot {
             it.name.equals(name, ignoreCase = true)
         }
+        if (peqProfileName.value.equals(name, ignoreCase = true)) {
+            // The live tuning no longer has a saved namesake.
+            peqProfileDirty.value = true
+            persistPeqProfile()
+        }
         persistPeqPresets()
     }
 
@@ -2007,15 +2070,18 @@ object AppSettings {
         val profile = savedPeqPresets.value.firstOrNull {
             it.name.equals(name, ignoreCase = true)
         } ?: return
-        // Saved presets store their effective preamp, so apply it explicitly.
-        applyPeqProfile(profile, hasExplicitPreamp = true)
+        // Lossless presets restore user preamp + make-up separately; legacy
+        // presets only carry a folded preamp, applied explicitly.
+        applyPeqProfile(profile, hasExplicitPreamp = profile.userPreampDb == null)
     }
 
     private fun persistPeqProfile() {
-        // Stored preamp is informational here; the live user preamp and
-        // auto-makeup flag persist under their own keys.
-        val profile = PeqProfile(peqProfileName.value, equalizerPreampDb.value, peqBands.value)
-        prefs.edit().putString(KEY_EQ_PEQ_PROFILE, PeqProfileCodec.toJson(profile)).apply()
+        // Lossless JSON (user preamp + make-up flag separate); the live
+        // preamp/make-up also persist under their own keys and win on load.
+        prefs.edit()
+            .putString(KEY_EQ_PEQ_PROFILE, PeqProfileCodec.toJson(currentPeqProfile()))
+            .putBoolean(KEY_EQ_PEQ_DIRTY, peqProfileDirty.value)
+            .apply()
     }
 
     private fun persistPeqPresets() {
@@ -3469,6 +3535,7 @@ object AppSettings {
     private const val KEY_EQ_PEQ_PROFILE = "equalizer_peq_profile_json"
     private const val KEY_EQ_PEQ_PRESETS = "equalizer_peq_presets_json"
     private const val KEY_EQ_PEQ_AUTO_MAKEUP = "equalizer_peq_auto_makeup"
+    private const val KEY_EQ_PEQ_DIRTY = "equalizer_peq_dirty"
     private const val KEY_DISABLE_DSP_ON_PHONE_SPEAKER = "disable_dsp_on_phone_speaker"
     private const val KEY_SPEED = "playback_speed"
     private const val KEY_THEME = "theme_mode"

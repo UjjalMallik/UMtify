@@ -329,7 +329,9 @@ fun EqualizerScreen(
         // an ancestor's consumption never reaches them. Consuming on the
         // Initial pass to force it took the page's own scrolling down too.
         val settingsAlpha by animateFloatAsState(
-            targetValue = if (enabled) 1f else 0.38f,
+            // PEQ profile management stays usable (and undimmed) with EQ
+            // off; PeqSection dims its own editing groups instead.
+            targetValue = if (enabled || mode == EqualizerMode.PEQ) 1f else 0.38f,
             animationSpec = tween(220),
             label = "equalizerEnabled",
         )
@@ -340,8 +342,12 @@ fun EqualizerScreen(
                 EqualizerMode.MANUAL -> manualCurve(bands)
                 EqualizerMode.PEQ -> peqCurve(peqBands, peqAutoMakeup)
             }
-            val responsePoints = responseCurveDb(response, preampDb)
-            FrequencyResponseCard(responsePoints, enabled)
+            // The PEQ tab has its own truthful 20 Hz-20 kHz / +-15 dB graph;
+            // this 60Hz-14kHz / +-12 dB card would only duplicate and mislead.
+            if (mode != EqualizerMode.PEQ) {
+                val responsePoints = responseCurveDb(response, preampDb)
+                FrequencyResponseCard(responsePoints, enabled)
+            }
             if (mode != EqualizerMode.PEQ) {
                 PresetQuickChips(
                     selected = preset,

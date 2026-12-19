@@ -15,7 +15,6 @@ import android.media.MediaMetadataRetriever
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.EnvironmentalReverb
-import android.media.audiofx.Virtualizer
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -680,7 +679,6 @@ class PlaybackService : MediaLibraryService() {
 
     /** The platform audio session currently advertised to system audio tools. */
     private var advertisedAudioEffectSessionId: Int = C.AUDIO_SESSION_ID_UNSET
-    private var nativeVirtualizer: Virtualizer? = null
     private var nativeEnvironmentalReverb: EnvironmentalReverb? = null
     private var nativeDynamicsProcessing: DynamicsProcessing? = null
 
@@ -4369,8 +4367,8 @@ class PlaybackService : MediaLibraryService() {
         // Bit-Perfect isolation: no platform effects on the session.
         if (isBitPerfectEffective()) return
 
-        // Legacy platform Virtualizer is intentionally not attached to avoid vocal muddiness and volume drops.
-        nativeVirtualizer = null
+        // 3D Surround is EnvironmentalReverb + DynamicsProcessing only;
+        // the platform Virtualizer is deliberately never attached.
 
         if (!AppSettings.surround3d.value) return
 
@@ -4401,15 +4399,6 @@ class PlaybackService : MediaLibraryService() {
 
     private fun applyNative3dEffectsState(enabled: Boolean, strength: Int) {
         try {
-            nativeVirtualizer?.apply {
-                if (strengthSupported) {
-                    setStrength(strength.coerceIn(0, 1000).toShort())
-                }
-                this.enabled = enabled
-            }
-        } catch (_: Throwable) {}
-
-        try {
             nativeEnvironmentalReverb?.apply {
                 this.enabled = enabled
                 val roomGain = (-2000 + (strength * 1.5f).toInt()).coerceIn(-6000, 0).toShort()
@@ -4425,12 +4414,6 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun releaseNative3dEffects() {
-        try {
-            nativeVirtualizer?.enabled = false
-            nativeVirtualizer?.release()
-        } catch (_: Throwable) {}
-        nativeVirtualizer = null
-
         try {
             nativeEnvironmentalReverb?.enabled = false
             nativeEnvironmentalReverb?.release()

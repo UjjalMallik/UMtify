@@ -1,6 +1,7 @@
 package com.music.bitchord.playback
 
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sqrt
@@ -109,6 +110,14 @@ data class PeqBand(
     val gainDb: Float = 0f,
     val q: Float = 1f,
     val type: FilterKind = FilterKind.BELL,
+    /**
+     * Stable identity for this band across edits, assigned by AppSettings
+     * (0 = unassigned, e.g. freshly parsed). The processor uses it to tell
+     * "the same band, retuned" (glide) from "a different band now sits in
+     * this slot" after a delete/import (dip and swap). Never serialised:
+     * identity only matters within one running session.
+     */
+    val id: Long = 0L,
 ) {
     fun clamped(): PeqBand = copy(
         frequencyHz = frequencyHz.takeIf { it.isFinite() }?.coerceIn(PeqLimits.MIN_HZ, PeqLimits.MAX_HZ)
@@ -173,6 +182,12 @@ class EqCurve(
         EqLayout.slots.getOrElse(index) { FilterSlot(FilterKind.BELL, 1_000f) }.kind
     },
     val enabled: BooleanArray = BooleanArray(gainsDb.size) { true },
+    /**
+     * Per-slot identity (see [PeqBand.id]). Legacy ten-slot curves use
+     * negative slot indices, PEQ bands their positive ids, so a mode switch
+     * or delete-shift reads as a content swap, not a retune.
+     */
+    val slotKeys: LongArray = LongArray(gainsDb.size) { index -> -(index + 1).toLong() },
 ) {
     /** How many sections this curve asks the processor to run. */
     val bandCount: Int get() = gainsDb.size.coerceIn(0, PeqLimits.MAX_BANDS)
@@ -198,7 +213,11 @@ class EqCurve(
             } else {
                 0f
             }
-            return EqCurve(gains, qs, makeup, frequencies, kinds, enabled)
+            val keys = LongArray(clamped.size) { index ->
+                val id = clamped[index].id
+                if (id != 0L) id else -(index + 1).toLong()
+            }
+            return EqCurve(gains, qs, makeup, frequencies, kinds, enabled, keys)
         }
     }
 }
@@ -283,8 +302,7 @@ private fun preampFor(
     enabled: BooleanArray,
 ): Float {
     var peak = 0f
-    for (point in 0 until RESPONSE_POINTS) {
-        val hz = responseFrequency(point)
+    for (hz in peakSampleFrequencies(gainsDb, qs, frequenciesHz, kinds, enabled)) {
         var sum = 0f
         for (slot in gainsDb.indices) {
             if (!enabled.getOrElse(slot) { true }) continue
@@ -299,6 +317,42 @@ private fun preampFor(
         if (sum > peak) peak = sum
     }
     return -peak * MAKEUP_FRACTION
+}
+
+/**
+ * Frequencies the peak search samples: the coarse log grid plus, around every
+ * enabled band, its exact centre and fine log neighbours scaled to its
+ * bandwidth. A fixed grid alone steps ~7.5% per point, so a narrow surgical
+ * band (+15 dB at Q=18 is ~5% wide) can fall between points and read as
+ * ~+6 dB; sampling the centre itself makes the found peak the true one.
+ */
+private fun peakSampleFrequencies(
+    gainsDb: FloatArray,
+    qs: FloatArray,
+    frequenciesHz: FloatArray,
+    kinds: Array<FilterKind>,
+    enabled: BooleanArray,
+): List<Float> {
+    val points = ArrayList<Float>(RESPONSE_POINTS + gainsDb.size * 9)
+    for (point in 0 until RESPONSE_POINTS) points += responseFrequency(point)
+    for (slot in gainsDb.indices) {
+        if (!enabled.getOrElse(slot) { true }) continue
+        val kind = kinds.getOrElse(slot) { FilterKind.BELL }
+        if (!kind.shapesAtZeroGain && abs(gainsDb[slot]) < 0.01f) continue
+        val centre = frequenciesHz.getOrElse(slot) { 1_000f }
+            .coerceIn(PeqLimits.MIN_HZ, PeqLimits.MAX_HZ)
+        val q = qs.getOrElse(slot) { 0.707f }.coerceIn(PeqLimits.MIN_Q, PeqLimits.MAX_Q)
+        // Neighbour offsets as fractions of the band's fractional bandwidth
+        // (~1/Q), in log space: exact centre, then ±1/8, ±1/4, ±1/2, ±1
+        // bandwidths. Wide bands get coarse neighbours the grid already
+        // covers; narrow bands get the dense sampling they need.
+        for (fraction in PEAK_NEIGHBOUR_FRACTIONS) {
+            val hz = centre * exp(fraction / q)
+            points += hz.coerceIn(PeqLimits.MIN_HZ, PeqLimits.MAX_HZ)
+        }
+    }
+    points.sort()
+    return points
 }
 
 /** Log-spaced across the audible band: 20 Hz to 20 kHz. */
@@ -359,5 +413,8 @@ internal fun sectionGainDb(
 /** How much of a curve's peak boost [preampFor] takes back; [PeakLimiter] covers the rest. */
 private const val MAKEUP_FRACTION = 0.75f
 
-/** Enough to find the peak of a curve this smooth without wasting time on it. */
+/** Coarse grid under the peak search; band centres/neighbours are added per band. */
 private const val RESPONSE_POINTS = 96
+
+/** Log-space neighbour offsets around a band centre, as fractions of 1/Q. */
+private val PEAK_NEIGHBOUR_FRACTIONS = floatArrayOf(0f, -0.125f, 0.125f, -0.25f, 0.25f, -0.5f, 0.5f, -1f, 1f)

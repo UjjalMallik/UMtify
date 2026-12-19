@@ -44,7 +44,6 @@ enum class EqualizerPreset(vararg val bandsDb: Float) {
     CLASSICAL(3f, 2f, 0f, 0f, 1f, 2.5f, 3f),
     SMALL_SPEAKERS(5f, 4f, 2f, 0.5f, 0f, -1f, -2f),
     LATE_NIGHT(3f, 1f, 0f, 1.5f, 1f, -1f, -3f),
-    AUDIOPHILE_FLAT(0f, 0f, 0f, 0f, 0f, 0f, 0f),
     DEEP_BASS_PUNCH(6.5f, 4.5f, 1.5f, 0f, 0.5f, 1.5f, 2f),
     LIVE_CONCERT_3D(4f, 2.5f, 0f, 1.5f, 3f, 4.5f, 5f),
     VOCAL_CLARITY(-2f, -1f, 1.5f, 4f, 3.5f, 2f, 1f),
@@ -88,7 +87,7 @@ enum class EqualizerPreset(vararg val bandsDb: Float) {
     val category: String
         get() = when (this) {
             FLAT, HARMAN_TARGET_IEM, STUDIO_MASTER, ACOUSTIC_PURE,
-            VOCAL_PODCAST_CLARITY, LATE_NIGHT_LOW_VOLUME, AUDIOPHILE_FLAT,
+            VOCAL_PODCAST_CLARITY, LATE_NIGHT_LOW_VOLUME,
             VOCAL, VOCAL_CLARITY, SPOKEN_WORD -> "Reference & Audiophile"
             POP_BOLLYWOOD, PUNJABI_HIP_HOP, EDM_CLUB_BASS, ROCK, HIP_HOP,
             ELECTRONIC, CLASSICAL, JAZZ, LO_FI_CHILL, GHAZAL_SUFI,
@@ -117,20 +116,34 @@ enum class EqualizerPreset(vararg val bandsDb: Float) {
 /** Log-spaced frequency-response samples for the Equalizer's live visualizer. */
 fun responseCurveDb(curve: EqCurve, userPreampDb: Float = 0f, points: Int = 49): List<Float> {
     require(points >= 2)
-    return List(points) { point ->
+    val frequencies = List(points) { point ->
         val fraction = point.toDouble() / (points - 1)
-        val hz = (20.0 * (1_000.0).pow(fraction)).toFloat()
-        var response = curve.preampDb + userPreampDb
-        for (slot in 0 until curve.bandCount) {
-            if (!curve.enabled.getOrElse(slot) { true }) continue
-            response += sectionGainDb(
-                curve.kinds.getOrElse(slot) { FilterKind.BELL },
-                curve.frequenciesHz.getOrElse(slot) { 1_000f },
-                curve.gainsDb[slot],
-                curve.qs.getOrElse(slot) { 0.707f },
-                hz,
-            )
-        }
-        response
+        (20.0 * (1_000.0).pow(fraction)).toFloat()
     }
+    return responseCurveDbAt(curve, userPreampDb, frequencies)
+}
+
+/**
+ * Response samples at caller-chosen frequencies. The PEQ graph passes its
+ * log grid plus every enabled band's exact centre and Q-scaled neighbours,
+ * so a narrow high-Q peak renders at its true height instead of falling
+ * between grid points.
+ */
+fun responseCurveDbAt(
+    curve: EqCurve,
+    userPreampDb: Float,
+    frequenciesHz: List<Float>,
+): List<Float> = frequenciesHz.map { hz ->
+    var response = curve.preampDb + userPreampDb
+    for (slot in 0 until curve.bandCount) {
+        if (!curve.enabled.getOrElse(slot) { true }) continue
+        response += sectionGainDb(
+            curve.kinds.getOrElse(slot) { FilterKind.BELL },
+            curve.frequenciesHz.getOrElse(slot) { 1_000f },
+            curve.gainsDb[slot],
+            curve.qs.getOrElse(slot) { 0.707f },
+            hz,
+        )
+    }
+    response
 }

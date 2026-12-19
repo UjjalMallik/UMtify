@@ -80,6 +80,21 @@ class EqualizerProcessor : BaseAudioProcessor() {
     private val currentKinds = Array(PeqLimits.MAX_BANDS) { FilterKind.BELL }
     private val currentEnabled = BooleanArray(PeqLimits.MAX_BANDS) { true }
 
+    /**
+     * Per-section wet/dry blend, 0 = dry passthrough, 1 = full section.
+     * Enable/disable, filter-type changes, band-count changes and slot
+     * content swaps (delete-shift, import) all move this instead of stepping
+     * the section in or out, so none of them click. A section keeps running
+     * while its wet is above zero (a fading tail) and starts running before
+     * its wet rises, so its state is primed when it becomes audible.
+     */
+    private val currentWet = FloatArray(PeqLimits.MAX_BANDS)
+    private val targetWet = FloatArray(PeqLimits.MAX_BANDS)
+    private val currentKeys = LongArray(PeqLimits.MAX_BANDS)
+
+    /** Slot is dipping to dry so its kind/content can swap inaudibly. */
+    private val pendingSwap = BooleanArray(PeqLimits.MAX_BANDS)
+
     /** Sections the current target asks for; the rest of the arrays are idle. */
     private var bandCount = EqLayout.SLOTS
     private var currentPreampDb = 0f
@@ -300,6 +315,11 @@ class EqualizerProcessor : BaseAudioProcessor() {
         for (slot in 0 until PeqLimits.MAX_BANDS) {
             currentKinds[slot] = tuning.curve.kinds.getOrElse(slot) { FilterKind.BELL }
             currentEnabled[slot] = tuning.curve.enabled.getOrElse(slot) { true }
+            currentKeys[slot] = tuning.curve.slotKeys.getOrElse(slot) { -(slot + 1).toLong() }
+            val wet = if (slot < bandCount && currentEnabled[slot]) 1f else 0f
+            currentWet[slot] = wet
+            targetWet[slot] = wet
+            pendingSwap[slot] = false
         }
         currentPreampDb = tuning.curve.preampDb
         currentUserPreampDb = tuning.preampDb
@@ -308,36 +328,74 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     private fun glideTowards(tuning: Tuning) {
         val targetCount = tuning.curve.bandCount
-        if (targetCount != bandCount) {
-            // Band-count change (mode switch, add/delete, import): sections
-            // beyond the old count start from the target, not from stale state.
-            for (slot in bandCount until targetCount) {
-                currentGainDb[slot] = tuning.curve.gainsDb[slot]
-                currentQ[slot] = tuning.curve.qs.getOrElse(slot) { 0.707f }
-                currentFrequencyHz[slot] = tuning.curve.frequenciesHz.getOrElse(slot) { 1_000f }
-                clearState(slot)
+        bandCount = targetCount
+        for (slot in 0 until PeqLimits.MAX_BANDS) {
+            if (slot >= targetCount) {
+                // Removed section: freeze its tuning and let it fade out as
+                // a tail instead of dropping it mid-signal.
+                pendingSwap[slot] = false
+                targetWet[slot] = 0f
+                glideWet(slot)
+                continue
             }
-            bandCount = targetCount
-        }
-        for (slot in 0 until bandCount) {
             val kind = tuning.curve.kinds.getOrElse(slot) { FilterKind.BELL }
-            if (kind != currentKinds[slot]) {
-                // A shape change cannot glide; start the section clean so the
-                // old shape's integrator state never rings through the new one.
-                currentKinds[slot] = kind
-                clearState(slot)
+            val key = tuning.curve.slotKeys.getOrElse(slot) { -(slot + 1).toLong() }
+            val enabled = tuning.curve.enabled.getOrElse(slot) { true }
+            currentEnabled[slot] = enabled
+            if (!pendingSwap[slot] && (key != currentKeys[slot] || kind != currentKinds[slot])) {
+                // A different band now sits in this slot (delete-shift,
+                // import, mode switch) or the shape changed: neither can
+                // glide. Dip to dry, swap at the bottom, ramp back — unless
+                // already dry, where the swap is inaudible right now.
+                if (currentWet[slot] <= WET_SWAP_EPSILON) {
+                    swapSlot(slot, tuning, kind, key)
+                } else {
+                    pendingSwap[slot] = true
+                }
             }
-            currentEnabled[slot] = tuning.curve.enabled.getOrElse(slot) { true }
-            currentGainDb[slot] = linearGlide(currentGainDb[slot], tuning.curve.gainsDb[slot])
-            currentQ[slot] = geometricGlide(currentQ[slot], tuning.curve.qs.getOrElse(slot) { 0.707f })
-            currentFrequencyHz[slot] = geometricGlide(
-                currentFrequencyHz[slot],
-                tuning.curve.frequenciesHz.getOrElse(slot) { 1_000f },
-            )
+            targetWet[slot] = if (pendingSwap[slot] || !enabled) 0f else 1f
+            if (!pendingSwap[slot]) {
+                currentGainDb[slot] = linearGlide(currentGainDb[slot], tuning.curve.gainsDb[slot])
+                currentQ[slot] = geometricGlide(currentQ[slot], tuning.curve.qs.getOrElse(slot) { 0.707f })
+                currentFrequencyHz[slot] = geometricGlide(
+                    currentFrequencyHz[slot],
+                    tuning.curve.frequenciesHz.getOrElse(slot) { 1_000f },
+                )
+            }
+            glideWet(slot)
+            if (pendingSwap[slot] && currentWet[slot] <= WET_SWAP_EPSILON) {
+                // At the bottom of the dip: take the target slot wholesale.
+                // Re-read kind/key — the target may have moved during the dip.
+                swapSlot(
+                    slot,
+                    tuning,
+                    tuning.curve.kinds.getOrElse(slot) { FilterKind.BELL },
+                    tuning.curve.slotKeys.getOrElse(slot) { -(slot + 1).toLong() },
+                )
+                pendingSwap[slot] = false
+                targetWet[slot] = if (enabled) 1f else 0f
+            }
         }
         currentPreampDb = linearGlide(currentPreampDb, tuning.curve.preampDb)
         currentUserPreampDb = linearGlide(currentUserPreampDb, tuning.preampDb)
         currentBalance = linearGlide(currentBalance, tuning.balance)
+    }
+
+    /** Takes the target's slot wholesale: params snapped, state cleared. */
+    private fun swapSlot(slot: Int, tuning: Tuning, kind: FilterKind, key: Long) {
+        currentKinds[slot] = kind
+        currentKeys[slot] = key
+        currentGainDb[slot] = tuning.curve.gainsDb[slot]
+        currentQ[slot] = tuning.curve.qs.getOrElse(slot) { 0.707f }
+        currentFrequencyHz[slot] = tuning.curve.frequenciesHz.getOrElse(slot) { 1_000f }
+        clearState(slot)
+    }
+
+    private fun glideWet(slot: Int) {
+        val target = targetWet[slot]
+        var wet = currentWet[slot] + (target - currentWet[slot]) * WET_GLIDE_RATE
+        if (abs(wet - target) < WET_SETTLED_EPSILON) wet = target
+        currentWet[slot] = wet
     }
 
     private fun linearGlide(current: Float, target: Float): Float =
@@ -366,8 +424,20 @@ class EqualizerProcessor : BaseAudioProcessor() {
         if (abs(currentPreampDb - tuning.curve.preampDb) >= SETTLED_DB) return false
         if (abs(currentUserPreampDb - tuning.preampDb) >= SETTLED_DB) return false
         if (bandCount != tuning.curve.bandCount) return false
+        for (slot in 0 until PeqLimits.MAX_BANDS) {
+            if (pendingSwap[slot]) return false
+            val wantedWet = if (slot < bandCount &&
+                tuning.curve.enabled.getOrElse(slot) { true }
+            ) {
+                1f
+            } else {
+                0f
+            }
+            if (abs(currentWet[slot] - wantedWet) >= WET_SETTLED_EPSILON) return false
+        }
         for (slot in 0 until bandCount) {
             if (currentKinds[slot] != tuning.curve.kinds.getOrElse(slot) { FilterKind.BELL }) return false
+            if (currentKeys[slot] != tuning.curve.slotKeys.getOrElse(slot) { -(slot + 1).toLong() }) return false
             if (currentEnabled[slot] != tuning.curve.enabled.getOrElse(slot) { true }) return false
             if (abs(currentGainDb[slot] - tuning.curve.gainsDb[slot]) >= SETTLED_DB) return false
             val targetQ = tuning.curve.qs.getOrElse(slot) { 0.707f }
@@ -386,9 +456,16 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     private fun prepareSections(): Int {
         var active = 0
-        for (slot in 0 until bandCount) {
-            val shaping = currentEnabled[slot] &&
-                (currentKinds[slot].shapesAtZeroGain || abs(currentGainDb[slot]) >= SETTLED_DB)
+        for (slot in 0 until PeqLimits.MAX_BANDS) {
+            // Run while audible (wet above zero — includes fading tails of
+            // removed/disabled sections) or about to become audible (wet
+            // rising, so state primes during the ramp). A flat bell/shelf
+            // is the identity, so it only runs while its wet is moving.
+            val audible = currentWet[slot] > WET_SETTLED_EPSILON || targetWet[slot] > 0f
+            val shaping = audible &&
+                (currentKinds[slot].shapesAtZeroGain ||
+                    abs(currentGainDb[slot]) >= SETTLED_DB ||
+                    currentWet[slot] < 1f - WET_SETTLED_EPSILON)
             if (shaping) {
                 updateCoefficients(slot)
                 activeSlots[active++] = slot
@@ -485,7 +562,9 @@ class EqualizerProcessor : BaseAudioProcessor() {
         val v2 = ic2 + coeffA2[slot] * ic1 + coeffA3[slot] * v3
         state[i] = 2f * v1 - ic1
         state[i + 1] = 2f * v2 - ic2
-        return mixInput[slot] * input + mixBand[slot] * v1 + mixLow[slot] * v2
+        val wetOut = mixInput[slot] * input + mixBand[slot] * v1 + mixLow[slot] * v2
+        val wet = currentWet[slot]
+        return if (wet >= 1f) wetOut else input + wet * (wetOut - input)
     }
 
     private fun clearState(slot: Int) {
@@ -517,6 +596,15 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
         /** Per-sub-block glide fraction. ~18 ms time constant — a fast drag still tracks. */
         private const val GLIDE_RATE = 0.08f
+
+        /** Wet/dry blend rate: a dip-and-swap completes in ~70 ms, click-free. */
+        private const val WET_GLIDE_RATE = 0.14f
+
+        /** Wet below this counts as dry; swaps happen here. */
+        private const val WET_SWAP_EPSILON = 0.02f
+
+        /** Wet within this of its target counts as arrived (and snaps exact). */
+        private const val WET_SETTLED_EPSILON = 0.001f
 
         /** Below this a band is doing nothing anyone can hear, so it counts as flat. */
         private const val SETTLED_DB = 0.01f

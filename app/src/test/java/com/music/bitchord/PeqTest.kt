@@ -1,5 +1,6 @@
 package com.music.bitchord
 
+import com.music.bitchord.playback.EqualizerPreset
 import com.music.bitchord.playback.EqualizerProcessor
 import com.music.bitchord.playback.FilterKind
 import com.music.bitchord.playback.LoudnessProcessor
@@ -243,6 +244,140 @@ class PeqTest {
         assertEquals(PeqLimits.MAX_Q, profile.bands[0].q, 0f)
         assertEquals(PeqLimits.MIN_PREAMP_DB, profile.preampDb, 0f)
         assertTrue(result.warnings.isNotEmpty())
+    }
+
+
+    // ---- P0/P1 batch: peak finding, lossless preamp, transitions -----------
+
+    @Test
+    fun `auto makeup finds a narrow high-q peak`() {
+        // +15 dB at Q=18 is ~5% wide; the old 96-point grid read it as
+        // ~+6 dB. Sampling the band centre must report the true peak.
+        val bands = listOf(PeqBand(frequencyHz = 1_050f, gainDb = 15f, q = 18f))
+        assertEquals(-11.25f, peqCurve(bands, autoMakeup = true).preampDb, 0.3f)
+    }
+
+    @Test
+    fun `json preset round-trip keeps user preamp and makeup separate`() {
+        val original = PeqProfile(
+            name = "Deep Cut",
+            preampDb = -24f,
+            bands = listOf(PeqBand(frequencyHz = 100f, gainDb = 15f, q = 2f)),
+            userPreampDb = -20f,
+            autoMakeUpEnabled = true,
+        )
+        val parsed = PeqProfileCodec.parseJson(PeqProfileCodec.toJson(original))
+        assertTrue(parsed.error ?: "", parsed.isSuccess)
+        assertFalse("lossless JSON is not an explicit preamp", parsed.hasExplicitPreamp)
+        assertEquals(-20f, parsed.profile!!.userPreampDb!!, 0.01f)
+        assertEquals(true, parsed.profile!!.autoMakeUpEnabled)
+
+        val list = PeqProfileCodec.parseProfilesJson(
+            PeqProfileCodec.profilesToJson(listOf(original)),
+        )
+        assertEquals(-20f, list[0].userPreampDb!!, 0.01f)
+        assertEquals(true, list[0].autoMakeUpEnabled)
+
+        // Folding for .txt would clamp (-20 + -11.25 makeup), and says so.
+        assertTrue(PeqProfileCodec.txtPreampWouldClamp(original))
+        assertTrue(PeqProfileCodec.foldedPreampDb(original) < -30f)
+        assertTrue(PeqProfileCodec.toAutoEqTxt(original).contains("Preamp: -24"))
+    }
+
+    @Test
+    fun `bands-only json array defaults to auto makeup like an object`() {
+        val array = """[{"name":"A","bands":[{"type":"PK","frequencyHz":1000,"gainDb":3,"q":1}]}]"""
+        val fromArray = PeqProfileCodec.parse(array)
+        assertTrue(fromArray.error ?: "", fromArray.isSuccess)
+        assertFalse(fromArray.hasExplicitPreamp)
+
+        val withPreamp = """[{"name":"A","preampDb":-5,"bands":[{"type":"PK","frequencyHz":1000,"gainDb":3,"q":1}]}]"""
+        assertTrue(PeqProfileCodec.parse(withPreamp).hasExplicitPreamp)
+    }
+
+    @Test
+    fun `band disable and delete transitions do not click`() {
+        val processor = EqualizerProcessor()
+        processor.configure(sampleRate, 2)
+        val boosted = PeqBand(frequencyHz = 1_000f, gainDb = 12f, q = 1f, id = 1L)
+        processor.setTuning(true, peqCurve(listOf(boosted), autoMakeup = false), 0f, 0f)
+        processor.flush()
+        val phase = longArrayOf(0L)
+        runSineBlocks(processor, 1_000.0, 10, phase)
+
+        // Disable: wet glides to dry instead of stepping the section out.
+        processor.setTuning(
+            true,
+            peqCurve(listOf(boosted.copy(enabled = false)), autoMakeup = false),
+            0f,
+            0f,
+        )
+        val disableOut = runSineBlocks(processor, 1_000.0, 20, phase)
+        assertTrue(disableOut.all { it.isFinite() })
+        assertTrue(
+            "disable must not click (max delta ${maxDelta(disableOut)})",
+            maxDelta(disableOut) < 0.25f,
+        )
+
+        // Delete-shift: a different band (id 2) lands in slot 0; it must
+        // dip-and-swap, not morph from the previous occupant.
+        val other = PeqBand(frequencyHz = 4_000f, gainDb = 12f, q = 1f, id = 2L)
+        processor.setTuning(
+            true,
+            peqCurve(listOf(boosted, other), autoMakeup = false),
+            0f,
+            0f,
+        )
+        runSineBlocks(processor, 1_000.0, 20, phase)
+        processor.setTuning(true, peqCurve(listOf(other), autoMakeup = false), 0f, 0f)
+        val deleteOut = runSineBlocks(processor, 1_000.0, 20, phase)
+        assertTrue(deleteOut.all { it.isFinite() })
+        assertTrue(
+            "delete must not click (max delta ${maxDelta(deleteOut)})",
+            maxDelta(deleteOut) < 0.25f,
+        )
+    }
+
+    @Test
+    fun `no duplicate preset gain arrays remain`() {
+        assertTrue(EqualizerPreset.entries.none { it.name == "AUDIOPHILE_FLAT" })
+        val curves = EqualizerPreset.entries
+            .filter { it != EqualizerPreset.CUSTOM }
+            .map { it.bandsDb.toList() }
+        assertEquals(curves.size, curves.distinct().size)
+    }
+
+    /** Runs [blocks] of a 0.25-amplitude sine; returns left-channel samples. */
+    private fun runSineBlocks(
+        processor: EqualizerProcessor,
+        hz: Double,
+        blocks: Int,
+        phase: LongArray,
+    ): List<Float> {
+        val frames = 1_024
+        val block = AudioBlock(channelCount = 2, capacityFrames = frames)
+        val out = ArrayList<Float>(blocks * frames)
+        repeat(blocks) {
+            for (f in 0 until frames) {
+                val sample = 0.25f * sin(2.0 * PI * hz * phase[0] / sampleRate).toFloat()
+                phase[0]++
+                block.samples[f * 2] = sample
+                block.samples[f * 2 + 1] = sample
+            }
+            block.reset(frames)
+            processor.process(block)
+            for (f in 0 until frames) out += block.samples[f * 2]
+        }
+        return out
+    }
+
+    private fun maxDelta(samples: List<Float>): Float {
+        var max = 0f
+        for (i in 1 until samples.size) {
+            val delta = abs(samples[i] - samples[i - 1])
+            if (delta > max) max = delta
+        }
+        return max
     }
 
     // ---- Helpers -------------------------------------------------------------

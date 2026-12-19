@@ -125,6 +125,7 @@ fun AudioPipelineDialog(
     val eqMode by AppSettings.equalizerMode.collectAsStateWithLifecycle()
     val peqProfileName by AppSettings.peqProfileName.collectAsStateWithLifecycle()
     val peqBands by AppSettings.peqBands.collectAsStateWithLifecycle()
+    val peqProfileDirty by AppSettings.peqProfileDirty.collectAsStateWithLifecycle()
     val spatialAudio by AppSettings.spatialAudio.collectAsStateWithLifecycle()
     val surround3d by AppSettings.surround3d.collectAsStateWithLifecycle()
     val loudnessNormalization by AppSettings.loudnessNormalization.collectAsStateWithLifecycle()
@@ -456,10 +457,17 @@ fun AudioPipelineDialog(
                 !eqEnabled -> "Flat"
                 eqMode == com.music.bitchord.data.settings.EqualizerMode.PEQ -> {
                     val activeBands = peqBands.count { it.enabled }
+                    val totalBands = peqBands.size
+                    val bandText = when {
+                        totalBands == 1 -> "1 band"
+                        activeBands == totalBands -> "$totalBands bands"
+                        else -> "$activeBands/$totalBands bands"
+                    }
+                    val modified = if (peqProfileDirty) " (modified)" else ""
                     if (peqProfileName.isBlank() || peqProfileName == "PEQ") {
-                        "PEQ · $activeBands bands"
+                        "PEQ · $bandText$modified"
                     } else {
-                        "$peqProfileName · PEQ · $activeBands bands"
+                        "$peqProfileName$modified · PEQ · $bandText"
                     }
                 }
                 else -> eqPreset.name.lowercase().replace('_', ' ')

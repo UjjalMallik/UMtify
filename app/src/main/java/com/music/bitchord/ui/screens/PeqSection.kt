@@ -7,8 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,14 +55,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
@@ -72,7 +73,7 @@ import com.music.bitchord.playback.PeqLimits
 import com.music.bitchord.playback.PeqProfileCodec
 import com.music.bitchord.playback.autoEqCode
 import com.music.bitchord.playback.peqCurve
-import com.music.bitchord.playback.responseCurveDb
+import com.music.bitchord.playback.responseCurveDbAt
 import com.music.bitchord.playback.shapesAtZeroGain
 import java.util.Locale
 import kotlin.math.exp
@@ -91,6 +92,8 @@ private sealed interface PeqDialog {
     data class DeleteProfile(val name: String) : PeqDialog
     data class EditValue(val bandIndex: Int, val field: PeqField) : PeqDialog
     data class TypePicker(val bandIndex: Int) : PeqDialog
+    data class ConfirmOverwrite(val name: String) : PeqDialog
+    data class ConfirmRenameOverwrite(val oldName: String, val newName: String) : PeqDialog
 }
 
 /**
@@ -108,13 +111,26 @@ internal fun PeqSection(enabled: Boolean) {
     val savedPresets by AppSettings.savedPeqPresets.collectAsStateWithLifecycle()
     val autoMakeup by AppSettings.peqAutoMakeup.collectAsStateWithLifecycle()
     val preampDb by AppSettings.equalizerPreampDb.collectAsStateWithLifecycle()
+    val profileDirty by AppSettings.peqProfileDirty.collectAsStateWithLifecycle()
 
     var selectedBand by remember { mutableIntStateOf(0) }
     var dialog by remember { mutableStateOf<PeqDialog?>(null) }
-    var pendingExport by remember { mutableStateOf<String?>(null) }
+    // Saveable so rotation while the SAF picker is open keeps the content.
+    var pendingExport by rememberSaveable { mutableStateOf<String?>(null) }
 
-    fun toast(message: String) {
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    fun toast(message: String, long: Boolean = false) {
+        Toast.makeText(
+            context,
+            message,
+            if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    /** `.txt` folds user preamp + make-up; warn if that fold would clamp. */
+    fun warnIfTxtPreampClamps() {
+        if (PeqProfileCodec.txtPreampWouldClamp(AppSettings.currentPeqProfile())) {
+            toast(context.getString(R.string.peq_txt_preamp_clamped), long = true)
+        }
     }
 
     fun applyImport(text: String, fallbackName: String) {
@@ -131,14 +147,11 @@ internal fun PeqSection(enabled: Boolean) {
         }
         AppSettings.applyPeqProfile(profile, result.hasExplicitPreamp)
         selectedBand = 0
-        val warning = result.warnings.firstOrNull()
-        toast(
-            if (warning != null) {
-                warning
-            } else {
-                context.getString(R.string.peq_imported, profile.name)
-            },
-        )
+        if (result.warnings.isEmpty()) {
+            toast(context.getString(R.string.peq_imported, profile.name))
+        } else {
+            toast(result.warnings.joinToString("\n"), long = true)
+        }
     }
 
     val importPicker = rememberLauncherForActivityResult(
@@ -159,7 +172,12 @@ internal fun PeqSection(enabled: Boolean) {
                 content to displayName?.substringBeforeLast('.')?.ifBlank { null }
             }
             if (text.isNullOrBlank()) {
-                toast(context.getString(R.string.peq_import_failed, context.getString(R.string.unknown_error)))
+                toast(
+                    context.getString(
+                        R.string.peq_import_failed,
+                        context.getString(R.string.peq_import_blank_file),
+                    ),
+                )
             } else {
                 applyImport(text, name ?: "Imported PEQ")
             }
@@ -171,7 +189,11 @@ internal fun PeqSection(enabled: Boolean) {
     ) { uri ->
         val content = pendingExport
         pendingExport = null
-        if (uri == null || content == null) return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (content == null) {
+            toast(context.getString(R.string.peq_export_failed))
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
@@ -180,7 +202,11 @@ internal fun PeqSection(enabled: Boolean) {
                     }
                 }.isSuccess
             }
-            if (ok) toast(context.getString(R.string.peq_exported))
+            toast(
+                context.getString(
+                    if (ok) R.string.peq_exported else R.string.peq_export_failed,
+                ),
+            )
         }
     }
     val exportJsonPicker = rememberLauncherForActivityResult(
@@ -188,7 +214,11 @@ internal fun PeqSection(enabled: Boolean) {
     ) { uri ->
         val content = pendingExport
         pendingExport = null
-        if (uri == null || content == null) return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (content == null) {
+            toast(context.getString(R.string.peq_export_failed))
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
@@ -197,7 +227,11 @@ internal fun PeqSection(enabled: Boolean) {
                     }
                 }.isSuccess
             }
-            if (ok) toast(context.getString(R.string.peq_exported))
+            toast(
+                context.getString(
+                    if (ok) R.string.peq_exported else R.string.peq_export_failed,
+                ),
+            )
         }
     }
 
@@ -206,10 +240,28 @@ internal fun PeqSection(enabled: Boolean) {
         AppSettings.setPeqBands(bands.toMutableList().also { it[index] = band.clamped() })
     }
 
+    // Log grid plus every enabled band's exact centre and Q-scaled
+    // neighbours, so narrow high-Q peaks render at their true height.
     val response = remember(bands, autoMakeup, preampDb) {
-        responseCurveDb(peqCurve(bands, autoMakeup), preampDb, points = 97)
+        val frequencies = ArrayList<Float>(97 + bands.size * 9)
+        for (point in 0 until 97) {
+            frequencies += 20f * exp(ln(1_000f) * point / 96f)
+        }
+        for (band in bands) {
+            if (!band.enabled) continue
+            for (fraction in floatArrayOf(0f, -0.125f, 0.125f, -0.25f, 0.25f, -0.5f, 0.5f, -1f, 1f)) {
+                frequencies += (band.frequencyHz * exp(fraction / band.q))
+                    .coerceIn(PeqLimits.MIN_HZ, PeqLimits.MAX_HZ)
+            }
+        }
+        frequencies.sort()
+        val values = responseCurveDbAt(peqCurve(bands, autoMakeup), preampDb, frequencies)
+        frequencies.zip(values)
     }
 
+    // Editing groups dim with the master switch; profile management and
+    // import/export below stay fully usable while EQ is off.
+    Column(Modifier.graphicsLayer { alpha = if (enabled) 1f else 0.38f }) {
     SettingsGroup(
         header = stringResource(R.string.equalizer_peq),
         footer = stringResource(R.string.equalizer_peq_footer),
@@ -265,7 +317,12 @@ internal fun PeqSection(enabled: Boolean) {
                 onChange = { updateBand(index, it) },
                 onDelete = {
                     AppSettings.setPeqBands(bands.filterIndexed { i, _ -> i != index })
-                    selectedBand = (selectedBand - 1).coerceAtLeast(0)
+                    selectedBand = when {
+                        index < selectedBand -> selectedBand - 1
+                        index == selectedBand ->
+                            selectedBand.coerceAtMost((bands.size - 2).coerceAtLeast(0))
+                        else -> selectedBand
+                    }
                 },
                 onEditValue = { field -> dialog = PeqDialog.EditValue(index, field) },
                 onPickType = { dialog = PeqDialog.TypePicker(index) },
@@ -291,20 +348,25 @@ internal fun PeqSection(enabled: Boolean) {
             selectedBand = 0
         }
     }
+    }
 
     SettingsGroup(header = stringResource(R.string.peq_profiles)) {
         SettingsRow(
             icon = Icons.Rounded.Tune,
-            title = profileName,
+            title = if (profileDirty && profileName != "PEQ") {
+                stringResource(R.string.peq_profile_modified_name, profileName)
+            } else {
+                profileName
+            },
             subtitle = stringResource(R.string.peq_current_profile, bands.count { it.enabled }),
-            enabled = enabled,
+            enabled = true,
         )
         savedPresets.forEach { preset ->
             RowDivider()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = enabled) {
+                    .clickable {
                         AppSettings.applySavedPeqPreset(preset.name)
                         selectedBand = 0
                     }
@@ -322,7 +384,7 @@ internal fun PeqSection(enabled: Boolean) {
                         stringResource(
                             R.string.peq_preset_subtitle,
                             preset.bands.count { it.enabled },
-                            formatSignedDb(preset.preampDb),
+                            formatSignedDb(preset.userPreampDb ?: preset.preampDb),
                         ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -330,7 +392,6 @@ internal fun PeqSection(enabled: Boolean) {
                 }
                 IconButton(
                     onClick = { dialog = PeqDialog.RenameProfile(preset.name) },
-                    enabled = enabled,
                 ) {
                     Icon(
                         Icons.Rounded.Edit,
@@ -340,7 +401,6 @@ internal fun PeqSection(enabled: Boolean) {
                 }
                 IconButton(
                     onClick = { dialog = PeqDialog.DeleteProfile(preset.name) },
-                    enabled = enabled,
                 ) {
                     Icon(
                         Icons.Rounded.DeleteOutline,
@@ -356,7 +416,7 @@ internal fun PeqSection(enabled: Boolean) {
             title = stringResource(R.string.peq_save_profile),
             subtitle = stringResource(R.string.peq_save_profile_subtitle),
             onClick = { dialog = PeqDialog.SaveProfile },
-            enabled = enabled,
+            enabled = true,
         )
     }
 
@@ -370,26 +430,27 @@ internal fun PeqSection(enabled: Boolean) {
                     arrayOf("text/plain", "application/json", "application/octet-stream", "*/*"),
                 )
             },
-            enabled = enabled,
+            enabled = true,
         )
         RowDivider()
         SettingsRow(
             icon = Icons.AutoMirrored.Rounded.Notes,
             title = stringResource(R.string.peq_import_paste),
             onClick = { dialog = PeqDialog.PasteImport },
-            enabled = enabled,
+            enabled = true,
         )
         RowDivider()
         SettingsRow(
             icon = Icons.Rounded.ContentCopy,
             title = stringResource(R.string.peq_export_copy_txt),
             onClick = {
+                warnIfTxtPreampClamps()
                 clipboard.setText(
                     AnnotatedString(PeqProfileCodec.toAutoEqTxt(AppSettings.currentPeqProfile())),
                 )
                 toast(context.getString(R.string.peq_copied))
             },
-            enabled = enabled,
+            enabled = true,
         )
         RowDivider()
         SettingsRow(
@@ -401,17 +462,18 @@ internal fun PeqSection(enabled: Boolean) {
                 )
                 toast(context.getString(R.string.peq_copied))
             },
-            enabled = enabled,
+            enabled = true,
         )
         RowDivider()
         SettingsRow(
             icon = Icons.Rounded.FileDownload,
             title = stringResource(R.string.peq_export_file_txt),
             onClick = {
+                warnIfTxtPreampClamps()
                 pendingExport = PeqProfileCodec.toAutoEqTxt(AppSettings.currentPeqProfile())
                 exportTxtPicker.launch("${profileName.ifBlank { "PEQ" }}.txt")
             },
-            enabled = enabled,
+            enabled = true,
         )
         RowDivider()
         SettingsRow(
@@ -421,7 +483,7 @@ internal fun PeqSection(enabled: Boolean) {
                 pendingExport = PeqProfileCodec.toJson(AppSettings.currentPeqProfile())
                 exportJsonPicker.launch("${profileName.ifBlank { "PEQ" }}.json")
             },
-            enabled = enabled,
+            enabled = true,
         )
     }
 
@@ -447,8 +509,16 @@ internal fun PeqSection(enabled: Boolean) {
             singleLine = true,
             onDismiss = { dialog = null },
             onConfirm = { name ->
-                dialog = null
-                if (name.isNotBlank()) AppSettings.savePeqPreset(name)
+                when {
+                    name.isBlank() ->
+                        toast(context.getString(R.string.peq_profile_name_blank))
+                    savedPresets.any { it.name.equals(name, ignoreCase = true) } ->
+                        dialog = PeqDialog.ConfirmOverwrite(name)
+                    else -> {
+                        dialog = null
+                        AppSettings.savePeqPreset(name)
+                    }
+                }
             },
         )
         is PeqDialog.RenameProfile -> PeqTextDialog(
@@ -459,8 +529,54 @@ internal fun PeqSection(enabled: Boolean) {
             singleLine = true,
             onDismiss = { dialog = null },
             onConfirm = { name ->
-                dialog = null
-                if (name.isNotBlank()) AppSettings.renamePeqPreset(current.name, name)
+                when {
+                    name.isBlank() ->
+                        toast(context.getString(R.string.peq_profile_name_blank))
+                    savedPresets.any {
+                        it.name.equals(name, ignoreCase = true) &&
+                            !it.name.equals(current.name, ignoreCase = true)
+                    } -> dialog = PeqDialog.ConfirmRenameOverwrite(current.name, name)
+                    else -> {
+                        dialog = null
+                        AppSettings.renamePeqPreset(current.name, name)
+                    }
+                }
+            },
+        )
+        is PeqDialog.ConfirmOverwrite -> AlertDialog(
+            onDismissRequest = { dialog = null },
+            title = { Text(stringResource(R.string.peq_save_profile)) },
+            text = {
+                Text(stringResource(R.string.peq_overwrite_profile_confirm, current.name))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    dialog = null
+                    AppSettings.savePeqPreset(current.name)
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { dialog = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+        is PeqDialog.ConfirmRenameOverwrite -> AlertDialog(
+            onDismissRequest = { dialog = null },
+            title = { Text(stringResource(R.string.rename)) },
+            text = {
+                Text(stringResource(R.string.peq_overwrite_profile_confirm, current.newName))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    dialog = null
+                    AppSettings.renamePeqPreset(current.oldName, current.newName)
+                }) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { dialog = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
             },
         )
         is PeqDialog.DeleteProfile -> AlertDialog(
@@ -497,9 +613,11 @@ internal fun PeqSection(enabled: Boolean) {
                     numeric = true,
                     onDismiss = { dialog = null },
                     onConfirm = { text ->
-                        dialog = null
                         val value = text.replace(',', '.').toFloatOrNull()
-                        if (value != null) {
+                        if (value == null || !value.isFinite()) {
+                            toast(context.getString(R.string.peq_invalid_value))
+                        } else {
+                            dialog = null
                             updateBand(
                                 current.bandIndex,
                                 when (current.field) {
@@ -563,7 +681,7 @@ internal fun PeqSection(enabled: Boolean) {
 
 @Composable
 private fun PeqGraph(
-    response: List<Float>,
+    response: List<Pair<Float, Float>>,
     bands: List<PeqBand>,
     selectedBand: Int,
     enabled: Boolean,
@@ -572,8 +690,6 @@ private fun PeqGraph(
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val grid = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-    var graphSize by remember { mutableStateOf(IntSize.Zero) }
-    var dragIndex by remember { mutableIntStateOf(-1) }
     val latestBands by rememberUpdatedState(bands)
     val latestDrag by rememberUpdatedState(onBandDrag)
     val latestSelect by rememberUpdatedState(onSelectBand)
@@ -604,59 +720,57 @@ private fun PeqGraph(
             Modifier
                 .fillMaxWidth()
                 .height(150.dp)
-                .onSizeChanged { graphSize = it }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
-                    detectTapGestures { offset ->
+                    // Claim the gesture on down like TonePad, but only when
+                    // the touch actually lands on an enabled band point:
+                    // empty-space touches stay unconsumed so the parent
+                    // verticalScroll can take them, and disabled bands are
+                    // never grabbable.
+                    val grabRadiusPx = 44.dp.toPx()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
                         val current = latestBands
-                        if (current.isEmpty() || graphSize.width == 0) return@detectTapGestures
-                        val nearest = current.indices.minByOrNull { index ->
+                        if (current.isEmpty() || size.width == 0) return@awaitEachGesture
+                        var hit = -1
+                        var hitDistanceSq = grabRadiusPx * grabRadiusPx
+                        for (index in current.indices) {
+                            if (!current[index].enabled) continue
                             val point = bandOffset(
                                 current[index],
-                                graphSize.width.toFloat(),
-                                graphSize.height.toFloat(),
+                                size.width.toFloat(),
+                                size.height.toFloat(),
                             )
-                            val dx = point.x - offset.x
-                            val dy = point.y - offset.y
-                            dx * dx + dy * dy
+                            val dx = point.x - down.position.x
+                            val dy = point.y - down.position.y
+                            val distanceSq = dx * dx + dy * dy
+                            if (distanceSq <= hitDistanceSq) {
+                                hitDistanceSq = distanceSq
+                                hit = index
+                            }
                         }
-                        if (nearest != null) latestSelect(nearest)
+                        if (hit < 0) return@awaitEachGesture
+                        down.consume()
+                        latestSelect(hit)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            if (change.positionChanged()) {
+                                change.consume()
+                                val fractionX = (change.position.x / size.width)
+                                    .coerceIn(0f, 1f)
+                                val frequency = 20f * exp(ln(1_000f) * fractionX)
+                                val gain = (0.5f - change.position.y / size.height) * 30f
+                                latestDrag(hit, frequency, gain.coerceIn(-15f, 15f))
+                            }
+                        }
                     }
                 }
-                .pointerInput(enabled) {
-                    if (!enabled) return@pointerInput
-                    detectDragGestures(
-                        onDragStart = { offset ->
-                            val current = latestBands
-                            if (current.isNotEmpty() && graphSize.width > 0) {
-                                val nearest = current.indices.minByOrNull { index ->
-                                    val point = bandOffset(
-                                        current[index],
-                                        graphSize.width.toFloat(),
-                                        graphSize.height.toFloat(),
-                                    )
-                                    val dx = point.x - offset.x
-                                    val dy = point.y - offset.y
-                                    dx * dx + dy * dy
-                                } ?: -1
-                                dragIndex = nearest
-                                if (nearest >= 0) latestSelect(nearest)
-                            }
-                        },
-                        onDragEnd = { dragIndex = -1 },
-                        onDragCancel = { dragIndex = -1 },
-                        onDrag = { change, _ ->
-                            change.consume()
-                            val index = dragIndex
-                            if (index >= 0 && graphSize.width > 0 && graphSize.height > 0) {
-                                val fractionX = (change.position.x / graphSize.width).coerceIn(0f, 1f)
-                                val frequency = 20f * exp(ln(1_000f) * fractionX)
-                                val gain = (0.5f - change.position.y / graphSize.height) * 30f
-                                latestDrag(index, frequency, gain.coerceIn(-15f, 15f))
-                            }
-                        },
-                    )
-                },
         ) {
             Canvas(Modifier.fillMaxWidth().height(150.dp)) {
                 for (line in 0..4) {
@@ -669,9 +783,9 @@ private fun PeqGraph(
                     drawLine(grid, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
                 }
                 if (response.size >= 2) {
-                    val points = response.mapIndexed { index, value ->
+                    val points = response.map { (hz, value) ->
                         Offset(
-                            x = size.width * index / (response.size - 1),
+                            x = (ln(hz / 20f) / ln(1_000f)).coerceIn(0f, 1f) * size.width,
                             y = (0.5f - value.coerceIn(-15f, 15f) / 30f) * size.height,
                         )
                     }
