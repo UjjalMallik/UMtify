@@ -10095,6 +10095,8 @@ class PlaybackService : MediaLibraryService() {
                 AppSettings.equalizerBalance,
                 AppSettings.equalizerPreampDb,
                 AppSettings.equalizerBands,
+                AppSettings.peqBands,
+                AppSettings.peqAutoMakeup,
             ) { }.collect {
                 applyEqualizer()
                 requestOutputReconfiguration()
@@ -10129,6 +10131,10 @@ class PlaybackService : MediaLibraryService() {
                 focused = AppSettings.equalizerFocused.value,
             )
             EqualizerMode.MANUAL -> manualCurve(AppSettings.equalizerBands.value)
+            EqualizerMode.PEQ -> peqCurve(
+                bands = AppSettings.peqBands.value,
+                autoMakeup = AppSettings.peqAutoMakeup.value,
+            )
         }
         val balance = AppSettings.equalizerBalance.value
         val preampDb = AppSettings.equalizerPreampDb.value

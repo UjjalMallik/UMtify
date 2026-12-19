@@ -69,6 +69,7 @@ import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.EqLayout
 import com.music.bitchord.playback.EqualizerPreset
 import com.music.bitchord.playback.manualCurve
+import com.music.bitchord.playback.peqCurve
 import com.music.bitchord.playback.responseCurveDb
 import com.music.bitchord.playback.toneCurve
 import com.music.bitchord.ui.haptics.Haptic
@@ -99,13 +100,13 @@ private fun FrequencyResponseCard(response: List<Float>, enabled: Boolean) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "FREQUENCY RESPONSE",
+                stringResource(R.string.equalizer_frequency_response),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
             Text(
-                if (enabled) "LIVE · FLOAT DSP" else "BYPASSED",
+                if (enabled) stringResource(R.string.equalizer_live_float_dsp) else stringResource(R.string.equalizer_bypassed),
                 style = MaterialTheme.typography.labelSmall,
                 color = primary.copy(alpha = if (enabled) 1f else 0.55f),
             )
@@ -229,15 +230,15 @@ private fun PresetQuickChips(
 private fun PreampControl(value: Float, enabled: Boolean, onChange: (Float) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = ROW_INSET, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Preamp / Headroom", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.weight(1f))
+            Text(stringResource(R.string.equalizer_preamp_headroom), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.weight(1f))
             Text(
                 "${if (value > 0f) "+" else ""}${"%.1f".format(Locale.ROOT, value)} dB",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        Text("AUTO ANTI-CLIP · soft ceiling −0.3 dBFS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Slider(value = value, onValueChange = onChange, valueRange = -12f..12f, enabled = enabled)
+        Text(stringResource(R.string.equalizer_preamp_ceiling), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Slider(value = value, onValueChange = onChange, valueRange = -24f..12f, enabled = enabled)
     }
 }
 
@@ -252,6 +253,9 @@ private fun PreampControl(value: Float, enabled: Boolean, onChange: (Float) -> U
  * which decibel went where.
  *
  * **Manual** is the seven-band graphic equaliser, with a preset list over it.
+ *
+ * **PEQ** is full parametric EQ: 1-20 free bands, named profiles, and
+ * AutoEQ/JSON import-export (see [PeqSection]).
  *
  * Both drive the same filters — see [EqLayout] — so the tab is a way of
  * describing a curve rather than a different piece of audio machinery, and
@@ -273,6 +277,8 @@ fun EqualizerScreen(
     val balance by AppSettings.equalizerBalance.collectAsStateWithLifecycle()
     val preampDb by AppSettings.equalizerPreampDb.collectAsStateWithLifecycle()
     val bands by AppSettings.equalizerBands.collectAsStateWithLifecycle()
+    val peqBands by AppSettings.peqBands.collectAsStateWithLifecycle()
+    val peqAutoMakeup by AppSettings.peqAutoMakeup.collectAsStateWithLifecycle()
     val preset by AppSettings.equalizerPreset.collectAsStateWithLifecycle()
     val savedPreset by AppSettings.savedEqualizerPreset.collectAsStateWithLifecycle()
     val surround3d by AppSettings.surround3d.collectAsStateWithLifecycle()
@@ -332,14 +338,17 @@ fun EqualizerScreen(
             val response = when (mode) {
                 EqualizerMode.DYNAMIC -> toneCurve(toneX, toneY, focused)
                 EqualizerMode.MANUAL -> manualCurve(bands)
+                EqualizerMode.PEQ -> peqCurve(peqBands, peqAutoMakeup)
             }
             val responsePoints = responseCurveDb(response, preampDb)
             FrequencyResponseCard(responsePoints, enabled)
-            PresetQuickChips(
-                selected = preset,
-                onSelect = { AppSettings.setEqualizerPreset(it) },
-                enabled = enabled,
-            )
+            if (mode != EqualizerMode.PEQ) {
+                PresetQuickChips(
+                    selected = preset,
+                    onSelect = { AppSettings.setEqualizerPreset(it) },
+                    enabled = enabled,
+                )
+            }
             SegmentedControl(
                 options = EqualizerMode.entries.map { it.localizedLabel() },
                 selectedIndex = EqualizerMode.entries.indexOf(mode),
@@ -402,8 +411,12 @@ fun EqualizerScreen(
                         RowDivider()
                         SettingsRow(
                             icon = Icons.Rounded.Check,
-                            title = "Save Custom Preset",
-                            subtitle = if (savedPreset != null) "Custom curve saved" else "Store the current seven-band curve",
+                            title = stringResource(R.string.equalizer_save_custom_preset),
+                            subtitle = if (savedPreset != null) {
+                                stringResource(R.string.equalizer_custom_curve_saved)
+                            } else {
+                                stringResource(R.string.equalizer_save_custom_subtitle)
+                            },
                             onClick = {
                                 AppSettings.saveEqualizerCustomPreset()
                                 haptics.play(Haptic.Select)
@@ -420,11 +433,15 @@ fun EqualizerScreen(
                         }
                     }
                 }
+
+                EqualizerMode.PEQ -> {
+                    PeqSection(enabled = enabled)
+                }
             }
 
             SettingsGroup(
-                header = "Preamp / Headroom",
-                footer = "Automatic anti-clip protection keeps output below −0.3 dBFS.",
+                header = stringResource(R.string.equalizer_preamp_headroom),
+                footer = stringResource(R.string.equalizer_preamp_footer),
             ) {
                 PreampControl(
                     value = preampDb,
@@ -1102,7 +1119,7 @@ private fun PresetSheet(
                 .verticalScroll(rememberScrollState()),
         ) {
             PresetOptionRow(
-                label = "Save Custom Preset",
+                label = stringResource(R.string.equalizer_save_custom_preset),
                 selected = false,
                 onClick = {
                     haptics.play(Haptic.Select)
@@ -1112,7 +1129,7 @@ private fun PresetSheet(
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
             if (hasSavedCustom) {
                 PresetOptionRow(
-                    label = "Saved Custom Preset",
+                    label = stringResource(R.string.equalizer_saved_custom_preset),
                     selected = selected == EqualizerPreset.CUSTOM,
                     onClick = {
                         haptics.play(Haptic.Select)
@@ -1214,6 +1231,7 @@ private fun EqualizerMode.localizedLabel(): String = stringResource(
     when (this) {
         EqualizerMode.DYNAMIC -> R.string.equalizer_dynamic
         EqualizerMode.MANUAL -> R.string.equalizer_manual
+        EqualizerMode.PEQ -> R.string.equalizer_peq
     },
 )
 

@@ -121,11 +121,13 @@ fun responseCurveDb(curve: EqCurve, userPreampDb: Float = 0f, points: Int = 49):
         val fraction = point.toDouble() / (points - 1)
         val hz = (20.0 * (1_000.0).pow(fraction)).toFloat()
         var response = curve.preampDb + userPreampDb
-        for (slot in 0 until EqLayout.SLOTS) {
+        for (slot in 0 until curve.bandCount) {
+            if (!curve.enabled.getOrElse(slot) { true }) continue
             response += sectionGainDb(
-                EqLayout.slots[slot],
+                curve.kinds.getOrElse(slot) { FilterKind.BELL },
+                curve.frequenciesHz.getOrElse(slot) { 1_000f },
                 curve.gainsDb[slot],
-                curve.qs[slot],
+                curve.qs.getOrElse(slot) { 0.707f },
                 hz,
             )
         }

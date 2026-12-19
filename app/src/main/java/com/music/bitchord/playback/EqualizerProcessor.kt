@@ -19,14 +19,17 @@ import kotlin.math.sqrt
 import kotlin.math.tan
 
 /**
- * 10-band parametric equaliser, tone controls, pre-amp and left/right balance.
+ * UMtify's equaliser: Dynamic tone pad, Manual 7-band graphic EQ, and full
+ * parametric EQ (PEQ, 1–20 free bands), plus pre-amp and left/right balance.
+ * The three modes are mutually exclusive ways of describing one curve.
  *
  * ## The layout
  *
- * [EqLayout] fixes the layout of sections. Bands 0 and 9 are shelves (cornered
- * at 60 Hz and 14 kHz); the eight between them are peaking bells. The tone
- * controls (Bass / Treble) share the two shelf sections rather than sitting in
- * series with them, so a curve that touches both adds the two gains together.
+ * Dynamic and Manual render into the fixed ten [EqLayout] slots (seven manual
+ * bands, 60 Hz low-shelf to 14 kHz high-shelf, plus the tone pad's three
+ * sections); PEQ renders its own variable band list. Either way the curve
+ * arrives as parallel gain/Q/frequency/kind/enabled arrays ([EqCurve]) and
+ * this processor runs one cascade of at most [PeqLimits.MAX_BANDS] sections.
  *
  * Balance is an output trim rather than an extra section, and does not run at
  * all for mono files — see [onConfigure].
@@ -71,22 +74,28 @@ class EqualizerProcessor : BaseAudioProcessor() {
     private var channelCount = 0
     private var sampleRate = 0
 
-    private val currentGainDb = FloatArray(EqLayout.SLOTS)
-    private val currentQ = FloatArray(EqLayout.SLOTS) { 0.707f }
+    private val currentGainDb = FloatArray(PeqLimits.MAX_BANDS)
+    private val currentQ = FloatArray(PeqLimits.MAX_BANDS) { 0.707f }
+    private val currentFrequencyHz = FloatArray(PeqLimits.MAX_BANDS) { 1_000f }
+    private val currentKinds = Array(PeqLimits.MAX_BANDS) { FilterKind.BELL }
+    private val currentEnabled = BooleanArray(PeqLimits.MAX_BANDS) { true }
+
+    /** Sections the current target asks for; the rest of the arrays are idle. */
+    private var bandCount = EqLayout.SLOTS
     private var currentPreampDb = 0f
     private var currentUserPreampDb = 0f
     private var currentBalance = 0f
 
-    private val coeffA1 = FloatArray(EqLayout.SLOTS)
-    private val coeffA2 = FloatArray(EqLayout.SLOTS)
-    private val coeffA3 = FloatArray(EqLayout.SLOTS)
-    private val mixInput = FloatArray(EqLayout.SLOTS)
-    private val mixBand = FloatArray(EqLayout.SLOTS)
-    private val mixLow = FloatArray(EqLayout.SLOTS)
+    private val coeffA1 = FloatArray(PeqLimits.MAX_BANDS)
+    private val coeffA2 = FloatArray(PeqLimits.MAX_BANDS)
+    private val coeffA3 = FloatArray(PeqLimits.MAX_BANDS)
+    private val mixInput = FloatArray(PeqLimits.MAX_BANDS)
+    private val mixBand = FloatArray(PeqLimits.MAX_BANDS)
+    private val mixLow = FloatArray(PeqLimits.MAX_BANDS)
 
     /** Which sections are worth running this sub-block, and how many. */
-    private val activeSlots = IntArray(EqLayout.SLOTS)
-    private val running = BooleanArray(EqLayout.SLOTS)
+    private val activeSlots = IntArray(PeqLimits.MAX_BANDS)
+    private val running = BooleanArray(PeqLimits.MAX_BANDS)
 
     /** Two integrator states per section, per channel. */
     private var state = FloatArray(0)
@@ -118,7 +127,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
      */
     fun setTuning(enabled: Boolean, curve: EqCurve, balance: Float, preampDb: Float = 0f) {
         target = if (enabled) {
-            Tuning(curve, balance.coerceIn(-1f, 1f), preampDb.coerceIn(-12f, 12f))
+            Tuning(curve, balance.coerceIn(-1f, 1f), preampDb.coerceIn(PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB))
         } else {
             Tuning.OFF
         }
@@ -133,7 +142,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
     fun configure(sampleRate: Int, channelCount: Int) {
         this.sampleRate = sampleRate
         this.channelCount = channelCount
-        val requiredSize = channelCount * EqLayout.SLOTS * 2
+        val requiredSize = channelCount * PeqLimits.MAX_BANDS * 2
         if (state.size != requiredSize) {
             state = FloatArray(requiredSize)
         }
@@ -280,17 +289,51 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     private fun snapToTarget() {
         val tuning = target
-        tuning.curve.gainsDb.copyInto(currentGainDb)
-        tuning.curve.qs.copyInto(currentQ)
+        bandCount = tuning.curve.bandCount
+        currentGainDb.fill(0f)
+        tuning.curve.gainsDb.copyInto(currentGainDb, endIndex = bandCount)
+        tuning.curve.qs.copyInto(currentQ, endIndex = min(bandCount, tuning.curve.qs.size))
+        tuning.curve.frequenciesHz.copyInto(
+            currentFrequencyHz,
+            endIndex = min(bandCount, tuning.curve.frequenciesHz.size),
+        )
+        for (slot in 0 until PeqLimits.MAX_BANDS) {
+            currentKinds[slot] = tuning.curve.kinds.getOrElse(slot) { FilterKind.BELL }
+            currentEnabled[slot] = tuning.curve.enabled.getOrElse(slot) { true }
+        }
         currentPreampDb = tuning.curve.preampDb
         currentUserPreampDb = tuning.preampDb
         currentBalance = tuning.balance
     }
 
     private fun glideTowards(tuning: Tuning) {
-        for (slot in 0 until EqLayout.SLOTS) {
+        val targetCount = tuning.curve.bandCount
+        if (targetCount != bandCount) {
+            // Band-count change (mode switch, add/delete, import): sections
+            // beyond the old count start from the target, not from stale state.
+            for (slot in bandCount until targetCount) {
+                currentGainDb[slot] = tuning.curve.gainsDb[slot]
+                currentQ[slot] = tuning.curve.qs.getOrElse(slot) { 0.707f }
+                currentFrequencyHz[slot] = tuning.curve.frequenciesHz.getOrElse(slot) { 1_000f }
+                clearState(slot)
+            }
+            bandCount = targetCount
+        }
+        for (slot in 0 until bandCount) {
+            val kind = tuning.curve.kinds.getOrElse(slot) { FilterKind.BELL }
+            if (kind != currentKinds[slot]) {
+                // A shape change cannot glide; start the section clean so the
+                // old shape's integrator state never rings through the new one.
+                currentKinds[slot] = kind
+                clearState(slot)
+            }
+            currentEnabled[slot] = tuning.curve.enabled.getOrElse(slot) { true }
             currentGainDb[slot] = linearGlide(currentGainDb[slot], tuning.curve.gainsDb[slot])
-            currentQ[slot] = geometricGlide(currentQ[slot], tuning.curve.qs[slot])
+            currentQ[slot] = geometricGlide(currentQ[slot], tuning.curve.qs.getOrElse(slot) { 0.707f })
+            currentFrequencyHz[slot] = geometricGlide(
+                currentFrequencyHz[slot],
+                tuning.curve.frequenciesHz.getOrElse(slot) { 1_000f },
+            )
         }
         currentPreampDb = linearGlide(currentPreampDb, tuning.curve.preampDb)
         currentUserPreampDb = linearGlide(currentUserPreampDb, tuning.preampDb)
@@ -306,17 +349,35 @@ class EqualizerProcessor : BaseAudioProcessor() {
         return exp(from + (to - from) * GLIDE_RATE)
     }
 
-    private fun isFlat(tuning: Tuning): Boolean =
-        abs(tuning.balance) < SETTLED_BALANCE &&
-        abs(tuning.curve.preampDb + tuning.preampDb) < SETTLED_DB &&
-            tuning.curve.gainsDb.all { abs(it) < SETTLED_DB }
+    private fun isFlat(tuning: Tuning): Boolean {
+        if (abs(tuning.balance) >= SETTLED_BALANCE) return false
+        if (abs(tuning.curve.preampDb + tuning.preampDb) >= SETTLED_DB) return false
+        for (slot in 0 until tuning.curve.bandCount) {
+            if (!tuning.curve.enabled.getOrElse(slot) { true }) continue
+            val kind = tuning.curve.kinds.getOrElse(slot) { FilterKind.BELL }
+            if (kind.shapesAtZeroGain) return false
+            if (abs(tuning.curve.gainsDb[slot]) >= SETTLED_DB) return false
+        }
+        return true
+    }
 
     private fun isSettled(tuning: Tuning): Boolean {
         if (abs(currentBalance - tuning.balance) >= SETTLED_BALANCE) return false
         if (abs(currentPreampDb - tuning.curve.preampDb) >= SETTLED_DB) return false
         if (abs(currentUserPreampDb - tuning.preampDb) >= SETTLED_DB) return false
-        for (slot in 0 until EqLayout.SLOTS) {
+        if (bandCount != tuning.curve.bandCount) return false
+        for (slot in 0 until bandCount) {
+            if (currentKinds[slot] != tuning.curve.kinds.getOrElse(slot) { FilterKind.BELL }) return false
+            if (currentEnabled[slot] != tuning.curve.enabled.getOrElse(slot) { true }) return false
             if (abs(currentGainDb[slot] - tuning.curve.gainsDb[slot]) >= SETTLED_DB) return false
+            val targetQ = tuning.curve.qs.getOrElse(slot) { 0.707f }
+            if (abs(ln(currentQ[slot].coerceAtLeast(MIN_Q)) - ln(targetQ.coerceAtLeast(MIN_Q))) >= SETTLED_RATIO) {
+                return false
+            }
+            val targetHz = tuning.curve.frequenciesHz.getOrElse(slot) { 1_000f }
+            if (abs(ln(currentFrequencyHz[slot].coerceAtLeast(MIN_HZ)) - ln(targetHz.coerceAtLeast(MIN_HZ))) >= SETTLED_RATIO) {
+                return false
+            }
         }
         return true
     }
@@ -325,8 +386,10 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     private fun prepareSections(): Int {
         var active = 0
-        for (slot in 0 until EqLayout.SLOTS) {
-            if (abs(currentGainDb[slot]) >= SETTLED_DB) {
+        for (slot in 0 until bandCount) {
+            val shaping = currentEnabled[slot] &&
+                (currentKinds[slot].shapesAtZeroGain || abs(currentGainDb[slot]) >= SETTLED_DB)
+            if (shaping) {
                 updateCoefficients(slot)
                 activeSlots[active++] = slot
                 running[slot] = true
@@ -340,13 +403,12 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     private fun updateCoefficients(slot: Int) {
         if (sampleRate <= 0) return
-        val spec = EqLayout.slots[slot]
         val a = 10f.pow(currentGainDb[slot] / 40f)
         val q = currentQ[slot].coerceAtLeast(MIN_Q)
-        val base = tan(Math.PI * usableFrequency(spec.frequencyHz) / sampleRate).toFloat()
+        val base = tan(Math.PI * usableFrequency(currentFrequencyHz[slot]) / sampleRate).toFloat()
         val g: Float
         val k: Float
-        when (spec.kind) {
+        when (currentKinds[slot]) {
             FilterKind.BELL -> {
                 g = base
                 k = 1f / (q * a)
@@ -367,6 +429,30 @@ class EqualizerProcessor : BaseAudioProcessor() {
                 mixInput[slot] = a * a
                 mixBand[slot] = k * (1f - a) * a
                 mixLow[slot] = 1f - a * a
+            }
+            // The SVF's three outputs are low = v2, band = v1 and
+            // high = input - k*v1 - v2; LP/HP/notch are plain mixes of them.
+            // Gain is ignored, matching Equalizer APO semantics.
+            FilterKind.LOW_PASS -> {
+                g = base
+                k = 1f / q
+                mixInput[slot] = 0f
+                mixBand[slot] = 0f
+                mixLow[slot] = 1f
+            }
+            FilterKind.HIGH_PASS -> {
+                g = base
+                k = 1f / q
+                mixInput[slot] = 1f
+                mixBand[slot] = -k
+                mixLow[slot] = -1f
+            }
+            FilterKind.NOTCH -> {
+                g = base
+                k = 1f / q
+                mixInput[slot] = 1f
+                mixBand[slot] = -k
+                mixLow[slot] = 0f
             }
         }
         val d = 1f / (1f + g * (g + k))
@@ -391,7 +477,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
     // ---- Filter ------------------------------------------------------------
 
     private fun section(slot: Int, channel: Int, input: Float): Float {
-        val i = (channel * EqLayout.SLOTS + slot) * 2
+        val i = (channel * PeqLimits.MAX_BANDS + slot) * 2
         val ic1 = state[i]
         val ic2 = state[i + 1]
         val v3 = input - ic2
@@ -404,7 +490,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     private fun clearState(slot: Int) {
         for (channel in 0 until channelCount) {
-            val i = (channel * EqLayout.SLOTS + slot) * 2
+            val i = (channel * PeqLimits.MAX_BANDS + slot) * 2
             state[i] = 0f
             state[i + 1] = 0f
         }
@@ -414,7 +500,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
         for (index in 0 until active) {
             val slot = activeSlots[index]
             for (channel in 0 until channelCount) {
-                val i = (channel * EqLayout.SLOTS + slot) * 2
+                val i = (channel * PeqLimits.MAX_BANDS + slot) * 2
                 if (abs(state[i]) < DENORMAL_FLOOR) state[i] = 0f
                 if (abs(state[i + 1]) < DENORMAL_FLOOR) state[i + 1] = 0f
             }
@@ -437,6 +523,9 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
         /** Same idea for the balance trim, where the scale is -1 to 1. */
         private const val SETTLED_BALANCE = 0.0005f
+
+        /** Log-ratio below which a gliding Q/frequency counts as arrived. */
+        private const val SETTLED_RATIO = 0.001f
 
         private const val MIN_Q = 0.05f
         private const val MIN_HZ = 10f

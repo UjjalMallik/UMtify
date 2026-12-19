@@ -122,6 +122,9 @@ fun AudioPipelineDialog(
 
     val eqEnabled by AppSettings.equalizerEnabled.collectAsStateWithLifecycle()
     val eqPreset by AppSettings.equalizerPreset.collectAsStateWithLifecycle()
+    val eqMode by AppSettings.equalizerMode.collectAsStateWithLifecycle()
+    val peqProfileName by AppSettings.peqProfileName.collectAsStateWithLifecycle()
+    val peqBands by AppSettings.peqBands.collectAsStateWithLifecycle()
     val spatialAudio by AppSettings.spatialAudio.collectAsStateWithLifecycle()
     val surround3d by AppSettings.surround3d.collectAsStateWithLifecycle()
     val loudnessNormalization by AppSettings.loudnessNormalization.collectAsStateWithLifecycle()
@@ -449,10 +452,18 @@ fun AudioPipelineDialog(
             }
             val dspRate = outputStatus.actualSampleRateHz ?: pcmRateHz
             val dspRateText = dspRate?.let(::rateText) ?: "Not reported"
-            val eqPresetText = if (eqEnabled) {
-                eqPreset.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
-            } else {
-                "Flat"
+            val eqPresetText = when {
+                !eqEnabled -> "Flat"
+                eqMode == com.music.bitchord.data.settings.EqualizerMode.PEQ -> {
+                    val activeBands = peqBands.count { it.enabled }
+                    if (peqProfileName.isBlank() || peqProfileName == "PEQ") {
+                        "PEQ · $activeBands bands"
+                    } else {
+                        "$peqProfileName · PEQ · $activeBands bands"
+                    }
+                }
+                else -> eqPreset.name.lowercase().replace('_', ' ')
+                    .replaceFirstChar { it.uppercase() }
             }
             val stereoExpandText = if (spatialAudio) "Wide (${SpatialAudioProcessor.WIDTH_GAIN}x)" else "100%"
             val buffersText = outputStatus.bufferSize?.let { size ->

@@ -14,7 +14,11 @@ import kotlin.math.sqrt
  * which is what the bottom slider is asked for, and the same argument upside
  * down applies to 14 kHz.
  */
-enum class FilterKind { BELL, LOW_SHELF, HIGH_SHELF }
+enum class FilterKind { BELL, LOW_SHELF, HIGH_SHELF, LOW_PASS, HIGH_PASS, NOTCH }
+
+/** True for shapes that shape the signal even at 0 dB gain (LP/HP/notch). */
+val FilterKind.shapesAtZeroGain: Boolean
+    get() = this == FilterKind.LOW_PASS || this == FilterKind.HIGH_PASS || this == FilterKind.NOTCH
 
 /** A slot's fixed identity: its shape and where on the spectrum it sits. */
 class FilterSlot(val kind: FilterKind, val frequencyHz: Float)
@@ -80,8 +84,68 @@ object EqLayout {
     val TONE_TILT_HZ = floatArrayOf(250f, 4_000f)
 }
 
+/** Bounds every PEQ band is clamped to, wherever it came from (UI, file, backup). */
+object PeqLimits {
+    const val MIN_BANDS = 1
+    const val MAX_BANDS = 20
+    const val DEFAULT_BANDS = 10
+    const val MIN_HZ = 20f
+    const val MAX_HZ = 20_000f
+    const val MAX_GAIN_DB = 15f
+    const val MIN_Q = 0.1f
+    const val MAX_Q = 18f
+    const val MIN_PREAMP_DB = -24f
+    const val MAX_PREAMP_DB = 12f
+}
+
 /**
- * A tuning, rendered: what every slot in [EqLayout] is set to right now.
+ * One user-facing parametric band. Unlike the fixed [EqLayout] slots, every
+ * field here is the listener's (or an imported AutoEQ profile's) to choose.
+ * Gain is ignored by LP/HP/notch sections, matching Equalizer APO semantics.
+ */
+data class PeqBand(
+    val enabled: Boolean = true,
+    val frequencyHz: Float = 1_000f,
+    val gainDb: Float = 0f,
+    val q: Float = 1f,
+    val type: FilterKind = FilterKind.BELL,
+) {
+    fun clamped(): PeqBand = copy(
+        frequencyHz = frequencyHz.takeIf { it.isFinite() }?.coerceIn(PeqLimits.MIN_HZ, PeqLimits.MAX_HZ)
+            ?: 1_000f,
+        gainDb = gainDb.takeIf { it.isFinite() }?.coerceIn(-PeqLimits.MAX_GAIN_DB, PeqLimits.MAX_GAIN_DB)
+            ?: 0f,
+        q = q.takeIf { it.isFinite() }?.coerceIn(PeqLimits.MIN_Q, PeqLimits.MAX_Q) ?: 1f,
+    )
+}
+
+/** A named PEQ tuning: its explicit preamp plus its bands. */
+data class PeqProfile(
+    val name: String,
+    val preampDb: Float = 0f,
+    val bands: List<PeqBand> = defaultPeqBands(),
+) {
+    fun clamped(): PeqProfile = copy(
+        name = name.trim().ifBlank { "PEQ" },
+        preampDb = preampDb.takeIf { it.isFinite() }
+            ?.coerceIn(PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB) ?: 0f,
+        bands = bands.take(PeqLimits.MAX_BANDS).map { it.clamped() }
+            .ifEmpty { defaultPeqBands() },
+    )
+}
+
+/** The flat 10-band starting point a fresh PEQ tab opens with. */
+fun defaultPeqBands(): List<PeqBand> =
+    listOf(31f, 62f, 125f, 250f, 500f, 1_000f, 2_000f, 4_000f, 8_000f, 16_000f)
+        .map { PeqBand(frequencyHz = it) }
+
+/**
+ * A tuning, rendered: what every section is set to right now.
+ *
+ * The Dynamic/Manual tabs render into the fixed ten [EqLayout] slots; the PEQ
+ * tab renders 1–20 free bands. Both arrive here as parallel arrays so the
+ * processor runs one cascade either way. [frequenciesHz], [kinds] and
+ * [enabled] default to the [EqLayout] identity for the legacy ten-slot curves.
  *
  * Gains and Qs both, because Broad/Focused moves Q while the pad stays put —
  * see [toneCurve].
@@ -102,15 +166,50 @@ class EqCurve(
      * them instead.
      */
     val preampDb: Float,
+    val frequenciesHz: FloatArray = FloatArray(gainsDb.size) { index ->
+        EqLayout.slots.getOrElse(index) { FilterSlot(FilterKind.BELL, 1_000f) }.frequencyHz
+    },
+    val kinds: Array<FilterKind> = Array(gainsDb.size) { index ->
+        EqLayout.slots.getOrElse(index) { FilterSlot(FilterKind.BELL, 1_000f) }.kind
+    },
+    val enabled: BooleanArray = BooleanArray(gainsDb.size) { true },
 ) {
+    /** How many sections this curve asks the processor to run. */
+    val bandCount: Int get() = gainsDb.size.coerceIn(0, PeqLimits.MAX_BANDS)
+
     companion object {
         val FLAT = of(FloatArray(EqLayout.SLOTS), FloatArray(EqLayout.SLOTS) { 0.707f })
 
-        /** Builds a curve and works out the attenuation it needs. */
+        /** Builds a legacy ten-slot curve and works out the attenuation it needs. */
         fun of(gainsDb: FloatArray, qs: FloatArray): EqCurve =
             EqCurve(gainsDb, qs, preampFor(gainsDb, qs))
+
+        /** Builds a free-band curve; [autoMakeup] off leaves preamp to the caller. */
+        fun ofBands(bands: List<PeqBand>, autoMakeup: Boolean): EqCurve {
+            val clamped = bands.take(PeqLimits.MAX_BANDS).map { it.clamped() }
+                .ifEmpty { defaultPeqBands() }
+            val gains = FloatArray(clamped.size) { clamped[it].gainDb }
+            val qs = FloatArray(clamped.size) { clamped[it].q }
+            val frequencies = FloatArray(clamped.size) { clamped[it].frequencyHz }
+            val kinds = Array(clamped.size) { clamped[it].type }
+            val enabled = BooleanArray(clamped.size) { clamped[it].enabled }
+            val makeup = if (autoMakeup) {
+                preampFor(gains, qs, frequencies, kinds, enabled)
+            } else {
+                0f
+            }
+            return EqCurve(gains, qs, makeup, frequencies, kinds, enabled)
+        }
     }
 }
+
+/**
+ * The PEQ tab's bands, as a curve. With [autoMakeup] the curve carries the
+ * usual three-quarter make-up; without it an explicit (e.g. AutoEQ-supplied)
+ * preamp is applied by the caller alone, never double-penalised.
+ */
+fun peqCurve(bands: List<PeqBand>, autoMakeup: Boolean = true): EqCurve =
+    EqCurve.ofBands(bands, autoMakeup)
 
 /** The seven sliders, as a curve. Slots the tone pad owns stay flat. */
 fun manualCurve(bandsDb: List<Float>): EqCurve {
@@ -167,12 +266,35 @@ fun toneCurve(x: Int, y: Int, focused: Boolean): EqCurve {
  * setting, never on the audio thread.
  */
 private fun preampFor(gainsDb: FloatArray, qs: FloatArray): Float {
+    val frequencies = FloatArray(gainsDb.size) { index ->
+        EqLayout.slots.getOrElse(index) { FilterSlot(FilterKind.BELL, 1_000f) }.frequencyHz
+    }
+    val kinds = Array(gainsDb.size) { index ->
+        EqLayout.slots.getOrElse(index) { FilterSlot(FilterKind.BELL, 1_000f) }.kind
+    }
+    return preampFor(gainsDb, qs, frequencies, kinds, BooleanArray(gainsDb.size) { true })
+}
+
+private fun preampFor(
+    gainsDb: FloatArray,
+    qs: FloatArray,
+    frequenciesHz: FloatArray,
+    kinds: Array<FilterKind>,
+    enabled: BooleanArray,
+): Float {
     var peak = 0f
     for (point in 0 until RESPONSE_POINTS) {
         val hz = responseFrequency(point)
         var sum = 0f
-        for (slot in 0 until EqLayout.SLOTS) {
-            sum += sectionGainDb(EqLayout.slots[slot], gainsDb[slot], qs[slot], hz)
+        for (slot in gainsDb.indices) {
+            if (!enabled.getOrElse(slot) { true }) continue
+            sum += sectionGainDb(
+                kinds.getOrElse(slot) { FilterKind.BELL },
+                frequenciesHz.getOrElse(slot) { 1_000f },
+                gainsDb[slot],
+                qs.getOrElse(slot) { 0.707f },
+                hz,
+            )
         }
         if (sum > peak) peak = sum
     }
@@ -193,14 +315,25 @@ private fun responseFrequency(point: Int): Float {
  * only bends the frequency axis near Nyquist, which is nowhere near where a
  * peak worth attenuating for lands.
  */
-internal fun sectionGainDb(slot: FilterSlot, gainDb: Float, q: Float, hz: Float): Float {
-    if (abs(gainDb) < 0.01f) return 0f
+internal fun sectionGainDb(slot: FilterSlot, gainDb: Float, q: Float, hz: Float): Float =
+    sectionGainDb(slot.kind, slot.frequencyHz, gainDb, q, hz)
+
+internal fun sectionGainDb(
+    kind: FilterKind,
+    frequencyHz: Float,
+    gainDb: Float,
+    q: Float,
+    hz: Float,
+): Float {
+    if (!kind.shapesAtZeroGain && abs(gainDb) < 0.01f) return 0f
+    if (frequencyHz <= 0f || hz <= 0f) return 0f
     val a = 10.0.pow(gainDb / 40.0)
     val a2 = a * a
-    val x = (hz / slot.frequencyHz).toDouble()
+    val x = (hz / frequencyHz).toDouble()
     val x2 = x * x
-    val qq = (q * q).toDouble()
-    val magnitude = when (slot.kind) {
+    val safeQ = q.coerceAtLeast(0.05f)
+    val qq = (safeQ * safeQ).toDouble()
+    val magnitude = when (kind) {
         FilterKind.BELL -> {
             val flat = (1 - x2) * (1 - x2)
             sqrt((flat + x2 * a2 / qq) / (flat + x2 / (a2 * qq)))
@@ -213,8 +346,14 @@ internal fun sectionGainDb(slot: FilterSlot, gainDb: Float, q: Float, hz: Float)
             val common = x2 * a / qq
             a * sqrt(((1 - a * x2) * (1 - a * x2) + common) / ((a - x2) * (a - x2) + common))
         }
+        // Second-order Butterworth-style prototypes the SVF mixes realise:
+        // low = v2, high = input - k*v1 - v2, notch = low + high.
+        FilterKind.LOW_PASS -> 1.0 / sqrt((1 - x2) * (1 - x2) + x2 / qq)
+        FilterKind.HIGH_PASS -> x2 / sqrt((1 - x2) * (1 - x2) + x2 / qq)
+        FilterKind.NOTCH -> abs(1 - x2) / sqrt((1 - x2) * (1 - x2) + x2 / qq)
     }
-    return (20.0 * log10(magnitude)).toFloat()
+    if (magnitude <= 0.0 || !magnitude.isFinite()) return -120f
+    return (20.0 * log10(magnitude)).toFloat().coerceAtLeast(-120f)
 }
 
 /** How much of a curve's peak boost [preampFor] takes back; [PeakLimiter] covers the rest. */
