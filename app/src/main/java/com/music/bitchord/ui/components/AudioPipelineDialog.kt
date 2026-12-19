@@ -138,6 +138,8 @@ fun AudioPipelineDialog(
     val surround3dMode by AppSettings.surround3dMode.collectAsStateWithLifecycle()
     val surround3dStrength by AppSettings.surround3dStrength.collectAsStateWithLifecycle()
     val surround3dCenterAnchor by AppSettings.surround3dCenterAnchor.collectAsStateWithLifecycle()
+    val surround3dSpeedSeconds by AppSettings.surround3dSpeedSeconds.collectAsStateWithLifecycle()
+    val dolbyAtmos by AppSettings.dolbyAtmos.collectAsStateWithLifecycle()
     val loudnessNormalization by AppSettings.loudnessNormalization.collectAsStateWithLifecycle()
     val bitPerfectMode by AppSettings.bitPerfectMode.collectAsStateWithLifecycle()
     val studioMasterClarity by AppSettings.studioMasterClarity.collectAsStateWithLifecycle()
@@ -172,6 +174,7 @@ fun AudioPipelineDialog(
     )
     val effectiveDspActive = !bitPerfectEffective && !speakerBypass && outputStatus.dspAvailable && (
         eqEnabled || spatialAudio || surround3d || loudnessNormalization || studioMasterClarity ||
+            (dolbyAtmos && nerdStats?.isDolbyAtmos == true && !DeviceCodecs.playsDolbyAtmos) ||
             skipSilence || smartFade || crossfadeSeconds > 0
         )
     val flowAlpha by animateFloatAsState(
@@ -492,12 +495,36 @@ fun AudioPipelineDialog(
                     stringResource(R.string.pipeline_bypass_reason_atmos)
                 else -> null
             }
-            val surroundShaping = surround3d && spatialHoldReason == null
+            val surroundShaping = surround3d && surround3dStrength > 0 &&
+                spatialHoldReason == null
+            val atmosTrack = nerdStats?.isDolbyAtmos == true
+            val atmosNative = atmosTrack && DeviceCodecs.playsDolbyAtmos
+            val atmosBinaural = atmosTrack && !DeviceCodecs.playsDolbyAtmos &&
+                dolbyAtmos && !surroundShaping && spatialHoldReason == null
+            val dolbyAtmosText = when {
+                atmosNative -> stringResource(R.string.pipeline_dolby_atmos_native)
+                atmosBinaural -> stringResource(R.string.pipeline_dolby_atmos_binaural)
+                atmosTrack -> stringResource(R.string.pipeline_dolby_atmos_bed)
+                dolbyAtmos -> stringResource(R.string.pipeline_dolby_atmos_no_track)
+                else -> stringResource(R.string.off)
+            }
             val surround3dText = when {
                 !surround3d -> stringResource(R.string.off)
                 spatialHoldReason != null -> stringResource(
                     R.string.pipeline_bypassed_with_reason,
                     spatialHoldReason,
+                )
+                surround3dMode.isMoving && surround3dCenterAnchor -> stringResource(
+                    R.string.pipeline_surround_3d_active_speed_anchor_on,
+                    surround3dMode.pipelineLabel(),
+                    (surround3dStrength / 10f).roundToInt(),
+                    surround3dSpeedSeconds,
+                )
+                surround3dMode.isMoving -> stringResource(
+                    R.string.pipeline_surround_3d_active_speed_anchor_off,
+                    surround3dMode.pipelineLabel(),
+                    (surround3dStrength / 10f).roundToInt(),
+                    surround3dSpeedSeconds,
                 )
                 surround3dCenterAnchor -> stringResource(
                     R.string.pipeline_surround_3d_active_anchor_on,
@@ -514,7 +541,12 @@ fun AudioPipelineDialog(
             // shaping the image, widening is held so the two do not
             // double; the other holds name themselves the same way.
             val stereoExpandText = when {
+                atmosBinaural -> stringResource(R.string.pipeline_dolby_atmos_binaural)
                 !spatialAudio -> "100%"
+                (nerdStats?.channels ?: 2) > 2 && !atmosTrack -> stringResource(
+                    R.string.pipeline_paused_with_reason,
+                    stringResource(R.string.pipeline_bypass_reason_multichannel),
+                )
                 surroundShaping -> stringResource(
                     R.string.pipeline_paused_with_reason,
                     stringResource(R.string.pipeline_bypass_reason_surround),
@@ -635,6 +667,7 @@ fun AudioPipelineDialog(
                 PipelineRow(stringResource(R.string.pipeline_eq_preset), eqPresetText)
                 PipelineRow(stringResource(R.string.pipeline_stereo_expand), stereoExpandText)
                 PipelineRow(stringResource(R.string.pipeline_surround_3d), surround3dText)
+                PipelineRow(stringResource(R.string.pipeline_dolby_atmos), dolbyAtmosText)
                 PipelineRow(stringResource(R.string.pipeline_buffers), buffersText)
                 PipelineRow(stringResource(R.string.pipeline_output_api), outputStatus.sink)
                 // The verdict, rather than the settings. Names whichever
@@ -1430,6 +1463,9 @@ internal fun formatUsbCapability(raw: String): String {
 private fun Surround3dMode.pipelineLabel(): String = stringResource(
     when (this) {
         Surround3dMode.STUDIO -> R.string.equalizer_3d_surround_mode_studio
+        Surround3dMode.ORBIT_8D -> R.string.equalizer_3d_surround_mode_orbit_8d
+        Surround3dMode.WAVE_DRIFT -> R.string.equalizer_3d_surround_mode_wave_drift
+        Surround3dMode.TWIN_WAVE -> R.string.equalizer_3d_surround_mode_twin_wave
         Surround3dMode.CONCERT -> R.string.equalizer_3d_surround_mode_concert
         Surround3dMode.CINEMA -> R.string.equalizer_3d_surround_mode_cinema
         Surround3dMode.LATE_NIGHT -> R.string.equalizer_3d_surround_mode_late_night

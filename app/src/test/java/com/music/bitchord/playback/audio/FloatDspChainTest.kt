@@ -230,8 +230,9 @@ class FloatDspChainTest {
         spatial.configure(sampleRate, 2)
         spatial.enabled = true
 
-        // 15ms delay at 44.1kHz is ~661 frames
-        val frames = 1000
+        // 0.30ms crossfeed delay; the ~60ms enable ramp needs ~2,646
+        // frames at 44.1kHz to settle, so run well past both.
+        val frames = 8000
         val block = AudioBlock(channelCount = 2, capacityFrames = frames)
         // Feed only Left channel with a 500 Hz sine
         for (f in 0 until frames) {
@@ -242,12 +243,125 @@ class FloatDspChainTest {
 
         spatial.process(block)
 
-        // After the delay buffer fills (>700 frames), the right channel must have crossfeed signal
+        // After the ramp settles, the right channel must have crossfeed signal
         var rightEnergy = 0.0
-        for (f in 700 until frames) {
+        for (f in 4000 until frames) {
             rightEnergy += abs(block.samples[f * 2 + 1].toDouble())
         }
         assertTrue("Crossfeed must produce non-zero signal on right channel", rightEnergy > 1.0)
+    }
+
+    @Test
+    fun `spatial enable ramps in instead of stepping`() {
+        val spatial = SpatialAudioProcessor()
+        spatial.configure(sampleRate, 2)
+        spatial.enabled = true
+
+        // Constant hard-left signal: fully wet it lands on both channels
+        // at a fixed level, so the first frames must sit near the dry
+        // value and only approach the wet value as the ramp progresses.
+        val frames = 8000
+        val block = AudioBlock(channelCount = 2, capacityFrames = frames)
+        for (f in 0 until frames) {
+            block.samples[f * 2] = 0.5f
+            block.samples[f * 2 + 1] = 0.0f
+        }
+        block.reset(frames)
+        assertTrue(spatial.process(block))
+
+        val first = block.samples[0]
+        val settled = block.samples[(frames - 1) * 2]
+        assertTrue("first frame near dry: $first", abs(first - 0.5f) < 0.01f)
+        assertTrue(
+            "settled frame moved toward wet: first=$first settled=$settled",
+            abs(settled - 0.5f) > 0.05f,
+        )
+        // Monotone approach, no step: consecutive deltas stay tiny.
+        var maxDelta = 0f
+        for (f in 1 until frames) {
+            val d = abs(block.samples[f * 2] - block.samples[(f - 1) * 2])
+            if (d > maxDelta) maxDelta = d
+        }
+        assertTrue("no click step, maxDelta=$maxDelta", maxDelta < 0.01f)
+    }
+
+    @Test
+    fun `spatial disable ramps out and then bypasses untouched`() {
+        val spatial = SpatialAudioProcessor()
+        spatial.configure(sampleRate, 2)
+        spatial.enabled = true
+        val frames = 8000
+        fun constantBlock(): AudioBlock {
+            val block = AudioBlock(channelCount = 2, capacityFrames = frames)
+            for (f in 0 until frames) {
+                block.samples[f * 2] = 0.5f
+                block.samples[f * 2 + 1] = 0.0f
+            }
+            block.reset(frames)
+            return block
+        }
+        spatial.process(constantBlock()) // settle fully wet
+        spatial.enabled = false
+        val rampOut = constantBlock()
+        assertTrue("ramp-out still shapes", spatial.process(rampOut))
+        val last = rampOut.samples[(frames - 1) * 2]
+        assertEquals("ramp-out lands back on dry", 0.5f, last, 0.001f)
+        assertEquals(0.0f, rampOut.samples[(frames - 1) * 2 + 1], 0.001f)
+
+        val settled = constantBlock()
+        assertFalse("settled off is bypass", spatial.process(settled))
+        assertEquals(0.5f, settled.samples[0], 0.0f)
+    }
+
+    @Test
+    fun `spatial multichannel downmixes to binaural pair and zeroes the rest`() {
+        val spatial = SpatialAudioProcessor()
+        spatial.configure(48_000, 6)
+        spatial.enabled = true
+        assertTrue(spatial.isShapingActive)
+
+        val frames = 8000 // past the 60ms ramp at 48kHz
+        val block = AudioBlock(channelCount = 6, capacityFrames = frames)
+        for (f in 0 until frames) {
+            val base = f * 6
+            block.samples[base] = 0.4f     // FL
+            block.samples[base + 1] = 0.2f // FR
+            block.samples[base + 2] = 0.3f // FC
+            block.samples[base + 3] = 0.1f // LFE
+            block.samples[base + 4] = 0.2f // SL
+            block.samples[base + 5] = 0.2f // SR
+        }
+        block.reset(frames)
+        assertTrue(spatial.process(block))
+
+        val base = (frames - 1) * 6
+        // (FL + 0.707*FC + 0.5*SL + 0.3*LFE) * 0.92, shadow settled.
+        val expectedLeft = (0.4f + 0.707f * 0.3f + 0.5f * 0.2f + 0.3f * 0.1f) * 0.92f
+        val expectedRight = (0.2f + 0.707f * 0.3f + 0.5f * 0.2f + 0.3f * 0.1f) * 0.92f
+        assertEquals(expectedLeft, block.samples[base], 0.01f)
+        assertEquals(expectedRight, block.samples[base + 1], 0.01f)
+        for (ch in 2 until 6) {
+            assertEquals("channel $ch zeroed", 0.0f, block.samples[base + ch], 0.001f)
+        }
+    }
+
+    @Test
+    fun `spatial multichannel NaN input does not poison the downmix`() {
+        val spatial = SpatialAudioProcessor()
+        spatial.configure(48_000, 8)
+        spatial.enabled = true
+        val frames = 8000
+        val block = AudioBlock(channelCount = 8, capacityFrames = frames)
+        for (f in 0 until frames) {
+            val base = f * 8
+            block.samples[base] = Float.NaN
+            block.samples[base + 2] = 0.3f
+        }
+        block.reset(frames)
+        assertTrue(spatial.process(block))
+        val base = (frames - 1) * 8
+        assertTrue(block.samples[base].isFinite())
+        assertTrue(block.samples[base] > 0f) // centre still lands
     }
 
     @Test

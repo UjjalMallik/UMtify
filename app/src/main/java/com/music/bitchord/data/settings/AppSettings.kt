@@ -411,14 +411,19 @@ object AppSettings {
     val surround3d = MutableStateFlow(false)
 
     /**
-     * 3D Surround intensity, 0..1000 promille. The 800 default is the
-     * long-standing one: there is no reliable fresh-install marker to
-     * distinguish a new install from an existing user who simply never
-     * moved the slider (and has been hearing 800 whenever they switched
-     * the effect on), so the default is kept rather than silently
-     * re-voicing those users to a lower sweet spot.
+     * 3D Surround intensity, 0..1000 promille. The spec default is
+     * 600 (60%); a stored value is always preserved, so this only
+     * decides what a listener who never moved the slider hears.
      */
-    val surround3dStrength = MutableStateFlow(800)
+    val surround3dStrength = MutableStateFlow(600)
+
+    /**
+     * Seconds per full LFO cycle for the moving 3D Surround modes
+     * (Orbit 8D / Wave Drift / Twin Wave), 6..20. Voicing only, like
+     * [surround3dMode]: the static modes ignore it, and changing it
+     * never turns anything else off.
+     */
+    val surround3dSpeedSeconds = MutableStateFlow(12)
 
     /** Voicing for 3D Surround; independent of Clarity/Atmos exclusivity. */
     val surround3dMode = MutableStateFlow(Surround3dMode.STUDIO)
@@ -1235,7 +1240,9 @@ object AppSettings {
         // EQ can never both come up enabled from stored values.
         surround3d.value = !studioMasterClarity.value &&
             prefs.getBoolean(KEY_SURROUND_3D, false)
-        surround3dStrength.value = prefs.getInt(KEY_SURROUND_3D_STRENGTH, 800).coerceIn(0, 1000)
+        surround3dStrength.value = prefs.getInt(KEY_SURROUND_3D_STRENGTH, 600).coerceIn(0, 1000)
+        surround3dSpeedSeconds.value =
+            prefs.getInt(KEY_SURROUND_3D_SPEED_SECONDS, 12).coerceIn(6, 20)
         // Mode and centre anchor load unguarded: they are voicing, not
         // enablement, so Clarity/Atmos/Bit-Perfect forcing the effect
         // off must not erase how the listener had it voiced.
@@ -1827,6 +1834,12 @@ object AppSettings {
             dolbyAtmos.value = false
             loudnessNormalization.value = false
             skipSilence.value = false
+        } else if (dolbyAtmos.value && (spatialAudio.value || surround3d.value)) {
+            // Mirror the load-time normalisation: Atmos is exclusive
+            // with Spatial and 3D Surround. The prefs write below
+            // persists the normalised values, not the snapshot's.
+            spatialAudio.value = false
+            surround3d.value = false
         }
         prefs.edit()
             .putBoolean(KEY_BP_SNAPSHOT_PRESENT, false)
@@ -1946,6 +1959,20 @@ object AppSettings {
         surround3dStrength.value = clamped
         if (persist) {
             prefs.edit().putInt(KEY_SURROUND_3D_STRENGTH, clamped).apply()
+        }
+    }
+
+    /**
+     * Sets the moving-mode LFO period, mirroring
+     * [setSurround3dStrength]: [persist] false while the slider drags
+     * (the flow, and so the processors, follow live), true on release.
+     * Voicing only — no Clarity/Atmos/Bit-Perfect exclusivity.
+     */
+    fun setSurround3dSpeedSeconds(value: Int, persist: Boolean = true) {
+        val clamped = value.coerceIn(6, 20)
+        surround3dSpeedSeconds.value = clamped
+        if (persist) {
+            prefs.edit().putInt(KEY_SURROUND_3D_SPEED_SECONDS, clamped).apply()
         }
     }
 
@@ -3550,6 +3577,25 @@ object AppSettings {
         KEY_LOCAL_MUSIC_EXCLUDED_FOLDERS,
         KEY_REMOVED_AUDIO_FOLDERS,
         KEY_LAST_VERSION_CODE,
+        // One-shot migration marker for THIS install: importing a
+        // backup without it (or clearing it on import) would retrigger
+        // the Clarity-default migration and rewrite the restored
+        // Atmos/Spatial/EQ choices on the next load.
+        "studio_master_clarity_default_v1_applied",
+        // The Bit-Perfect DSP snapshot describes this device's
+        // pre-Bit-Perfect choices; a foreign snapshot restored from a
+        // backup would be "restored" over this device's settings when
+        // Bit-Perfect is switched off.
+        KEY_BP_SNAPSHOT_PRESENT,
+        KEY_BP_SNAPSHOT_EQ,
+        KEY_BP_SNAPSHOT_CLARITY,
+        KEY_BP_SNAPSHOT_SPATIAL,
+        KEY_BP_SNAPSHOT_SURROUND,
+        KEY_BP_SNAPSHOT_ATMOS,
+        KEY_BP_SNAPSHOT_LOUDNESS,
+        KEY_BP_SNAPSHOT_SKIP_SILENCE,
+        KEY_BP_SNAPSHOT_CROSSFADE,
+        KEY_BP_SNAPSHOT_SMART_FADE,
         // The name is only ever the label of the file the listener imported
         // here; the file itself is not in the backup, so restoring the name
         // would leave a row promising a face the new device does not have.
@@ -3634,6 +3680,7 @@ object AppSettings {
     private const val KEY_SURROUND_3D_STRENGTH = "surround_3d_strength"
     private const val KEY_SURROUND_3D_MODE = "surround_3d_mode"
     private const val KEY_SURROUND_3D_CENTER_ANCHOR = "surround_3d_center_anchor"
+    private const val KEY_SURROUND_3D_SPEED_SECONDS = "surround_3d_speed_seconds"
     private const val KEY_EQ_ENABLED = "equalizer_enabled"
     private const val KEY_EQ_MODE = "equalizer_mode"
     private const val KEY_EQ_TONE_X = "equalizer_tone_x"

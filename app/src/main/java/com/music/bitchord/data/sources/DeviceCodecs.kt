@@ -51,12 +51,15 @@ import java.util.Locale
  * per-device workarounds and its blocklists for decoders that are advertised
  * and don't work.
  *
- * Both mime types are asked for. A decoder that declares plain `audio/eac3` can
- * carry a JOC stream — the height objects are dropped and what comes out is the
- * 5.1 core downmixed, which is a lesser render but not a failure — and Media3
- * will fall back to one for exactly that reason. Asking for only the JOC mime
- * would report no Dolby decoder on every device that ships the ordinary E-AC-3
- * one.
+ * The probe distinguishes the object layer from the bed. [playsDolbyAtmos]
+ * asks only for the Atmos mimes (`audio/eac3-joc`, `audio/ac4`): a decoder
+ * that declares plain `audio/eac3` can carry a JOC stream — the height
+ * objects are dropped and what comes out is the 5.1 core — but that is a
+ * Dolby Digital Plus render, not Dolby's Atmos render, and counting it as
+ * Atmos held the spatializer off for a bed that wants widening and told
+ * Settings the native path was in use when it was not. Plain E-AC-3
+ * capability is reported separately as [playsDolbyDigitalPlus] for label
+ * sites that need it.
  *
  * [MediaCodecList] is then a backstop rather than the primary answer, for the
  * case where the Media3 query throws (`DecoderQueryException` is a real
@@ -82,15 +85,21 @@ object DeviceCodecs {
     private const val TAG = "BitChord"
 
     /**
-     * E-AC-3 JOC, and the plain E-AC-3 core it degrades to. Either decoder is
-     * enough to say yes — see the note on fallback above. Spelt out rather
-     * than taken from Media3's `MimeTypes`, so that everything outside
-     * [media3Decoders] stays clear of the unstable API surface.
+     * The Atmos mimes: E-AC-3 JOC and AC-4. Only a decoder declaring one of
+     * these renders the object layer. Spelt out rather than taken from
+     * Media3's `MimeTypes`, so that everything outside [media3Decoders]
+     * stays clear of the unstable API surface.
      */
-    private val DOLBY_MIMES = listOf("audio/eac3-joc", "audio/eac3")
+    private val ATMOS_MIMES = listOf("audio/eac3-joc", "audio/ac4")
+
+    /** Plain E-AC-3 (Dolby Digital Plus) — the bed, without objects. */
+    private val DOLBY_DIGITAL_PLUS_MIMES = listOf("audio/eac3")
 
     @Volatile
-    private var probed: Boolean? = null
+    private var probedAtmos: Boolean? = null
+
+    @Volatile
+    private var probedDigitalPlus: Boolean? = null
 
     /**
      * Test seam, and the field override of last resort. Exists so a caller can
@@ -121,14 +130,36 @@ object DeviceCodecs {
         get() = AppSettings.dolbyAtmos.value
 
     /**
-     * Whether an E-AC-3 (JOC) stream would find a decoder on this device.
+     * Whether an Atmos stream (E-AC-3 JOC or AC-4) would find a decoder
+     * that renders its object layer on this device.
+     *
+     * **Semantics narrowed:** this used to also answer yes for a plain
+     * `audio/eac3` (Dolby Digital Plus) decoder. It no longer does — a
+     * DD+-only device now reads as "no native Atmos", so the spatializer
+     * stands in over the 5.1 bed and Settings describes the software path.
+     * Callers that genuinely mean "any Dolby bed decoder" want
+     * [playsDolbyDigitalPlus] (or the disjunction).
      *
      * Answered once per process and cached: the codec list cannot change while
      * the app is running, and the query is not free — a `MediaCodecList` walk
      * costs tens of milliseconds, on a path that is otherwise holding up audio.
      */
     val playsDolbyAtmos: Boolean
-        get() = forced ?: probed ?: probe().also { probed = it }
+        get() = forced ?: probedAtmos ?: probe(ATMOS_MIMES, "Dolby Atmos")
+            .also { probedAtmos = it }
+
+    /** Alias naming the strict JOC/AC-4 reading of [playsDolbyAtmos]. */
+    val playsDolbyAtmosJoc: Boolean
+        get() = playsDolbyAtmos
+
+    /**
+     * Whether a plain E-AC-3 (Dolby Digital Plus) decoder exists. Not
+     * covered by the [forced] test seam, which stands in for the Atmos
+     * verdict only.
+     */
+    val playsDolbyDigitalPlus: Boolean
+        get() = probedDigitalPlus ?: probe(DOLBY_DIGITAL_PLUS_MIMES, "Dolby Digital Plus")
+            .also { probedDigitalPlus = it }
 
     /**
      * Yes on anything that cannot be established.
@@ -140,24 +171,24 @@ object DeviceCodecs {
      * the track the way every device without the decoder now plays it. So the
      * uncertain case keeps the native path.
      */
-    private fun probe(): Boolean {
-        val viaMedia3 = media3Decoders()
+    private fun probe(mimes: List<String>, label: String): Boolean {
+        val viaMedia3 = media3Decoders(mimes)
         if (viaMedia3 != null) {
-            TrackLog.d(TAG, "Dolby Atmos decoders (Media3): ${viaMedia3.ifEmpty { "none" }}")
+            TrackLog.d(TAG, "$label decoders (Media3): ${viaMedia3.ifEmpty { "none" }}")
             return viaMedia3.isNotEmpty()
         }
         return runCatching {
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
                 !info.isEncoder && info.supportedTypes.any {
-                    it.lowercase(Locale.ROOT) in DOLBY_MIMES
+                    it.lowercase(Locale.ROOT) in mimes
                 }
             }.map { it.name }
         }.onSuccess {
-            TrackLog.d(TAG, "Dolby Atmos decoders (platform): ${it.ifEmpty { "none" }}")
+            TrackLog.d(TAG, "$label decoders (platform): ${it.ifEmpty { "none" }}")
         }.map {
             it.isNotEmpty()
         }.getOrElse {
-            TrackLog.w(TAG, "could not read the codec list; assuming Dolby Atmos plays — ${it.message}")
+            TrackLog.w(TAG, "could not read the codec list; assuming $label plays — ${it.message}")
             true
         }
     }
@@ -170,8 +201,8 @@ object DeviceCodecs {
      * Isolated so the unstable-API surface is one function wide.
      */
     @UnstableApi
-    private fun media3Decoders(): List<String>? = runCatching {
-        DOLBY_MIMES.flatMap { MediaCodecUtil.getDecoderInfos(it, false, false) }
+    private fun media3Decoders(mimes: List<String>): List<String>? = runCatching {
+        mimes.flatMap { MediaCodecUtil.getDecoderInfos(it, false, false) }
             .map { it.name }
             .distinct()
     }.getOrElse {

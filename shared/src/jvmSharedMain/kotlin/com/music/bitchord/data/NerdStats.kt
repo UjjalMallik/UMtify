@@ -132,9 +132,13 @@ object NerdStats {
             // (badge, label and bit-depth row with it).
             get() = !isDolbyAtmos && isLosslessMime(mimeType)
 
-        /** Dolby Atmos decoded as E-AC-3 JOC; deliberately distinct from lossless. */
+        /** Dolby Atmos (E-AC-3 JOC or AC-4); deliberately distinct from lossless. */
         val isDolbyAtmos: Boolean
             get() = isDolbyAtmosMime(mimeType)
+
+        /** Plain E-AC-3 (Dolby Digital Plus) — a bed, not Atmos. */
+        val isDolbyDigitalPlus: Boolean
+            get() = isDolbyDigitalPlusMime(mimeType)
 
         /**
          * Whether this is better than CD quality — the line Tidal, Qobuz and
@@ -433,8 +437,25 @@ object NerdStats {
         if (hz < 1_000_000) null
         else java.math.BigDecimal(hz).movePointLeft(6).stripTrailingZeros().toPlainString() + " MHz"
 
+    /**
+     * Whether [mimeType] carries Dolby Atmos objects: E-AC-3 JOC
+     * (`audio/eac3-joc`) or AC-4 (`audio/ac4`). Plain `audio/eac3` is
+     * Dolby Digital Plus and deliberately does *not* qualify — it used
+     * to, which badged every DD+ bed as Atmos and held the spatializer
+     * off for a mix with no object layer to protect.
+     */
     fun isDolbyAtmosMime(mimeType: String?): Boolean =
-        mimeType != null && (mimeType.endsWith("eac3-joc") || mimeType.endsWith("eac3"))
+        mimeType != null && (
+            mimeType.endsWith("eac3-joc", ignoreCase = true) ||
+                mimeType.endsWith("ec3-joc", ignoreCase = true) ||
+                mimeType.endsWith("ac4", ignoreCase = true)
+            )
+
+    /** Whether [mimeType] is plain E-AC-3 (Dolby Digital Plus), not Atmos. */
+    fun isDolbyDigitalPlusMime(mimeType: String?): Boolean =
+        mimeType != null && !isDolbyAtmosMime(mimeType) &&
+            (mimeType.endsWith("eac3", ignoreCase = true) ||
+                mimeType.endsWith("ec-3", ignoreCase = true))
 
     fun isRawPcm(mimeType: String?): Boolean =
         mimeType != null && (mimeType == "audio/raw" || mimeType.endsWith("wav", ignoreCase = true) || mimeType == "audio/x-wav")
@@ -465,7 +486,9 @@ object NerdStats {
             mimeType.startsWith("audio/dsd", ignoreCase = true) -> mimeType.substringAfter('/').uppercase()
             mimeType.endsWith("vorbis", ignoreCase = true) -> "Vorbis"
             mimeType.endsWith("eac3-joc", ignoreCase = true) -> "E-AC-3 JOC"
-            mimeType.endsWith("eac3", ignoreCase = true) -> "E-AC-3"
+            mimeType.endsWith("ac4", ignoreCase = true) -> "AC-4"
+            mimeType.endsWith("eac3", ignoreCase = true) ||
+                mimeType.endsWith("ec-3", ignoreCase = true) -> "Dolby Digital Plus"
             mimeType.contains("/") -> mimeType.substringAfterLast("/").uppercase()
             else -> mimeType.uppercase()
         }

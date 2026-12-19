@@ -146,7 +146,8 @@ class AudioPipelineTest {
         assertEquals("PCM", NerdStats.codecLabel("audio/raw"))
         assertEquals("Vorbis", NerdStats.codecLabel("audio/vorbis"))
         assertEquals("E-AC-3 JOC", NerdStats.codecLabel("audio/eac3-joc"))
-        assertEquals("E-AC-3", NerdStats.codecLabel("audio/eac3"))
+        assertEquals("Dolby Digital Plus", NerdStats.codecLabel("audio/eac3"))
+        assertEquals("AC-4", NerdStats.codecLabel("audio/ac4"))
         assertNull(NerdStats.codecLabel(null))
     }
 

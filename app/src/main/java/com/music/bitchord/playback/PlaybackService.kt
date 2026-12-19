@@ -2260,23 +2260,30 @@ class PlaybackService : MediaLibraryService() {
             // the end of the cached bytes. Deciding afresh each time is how
             // the middle of an MP4 ended up appended to a WebM. See
             // [StreamChoice].
-            // Strict network-aware gating: lossless (and Atmos addon)
-            // searches run only when the active network's ceiling is
-            // Lossless and Lossless streaming is on. On mobile data =
-            // High every lossless source is bypassed and playback is
-            // JioSaavn / YouTube Music exclusively.
+            // Strict network-aware gating: lossless searches run only
+            // when the active network's ceiling is Lossless and
+            // Lossless streaming is on. On mobile data = High every
+            // lossless source is bypassed. Atmos is decoupled from
+            // that gate: it is a lossy E-AC-3 rendition the listener
+            // explicitly switched on, so the switch alone decides —
+            // mobile data = High still gets Atmos.
             val losslessAllowed = SourceResolver.losslessAllowedNow() &&
                 !StreamChoice.substitutesRefused(videoId)
             val wantsLossless = losslessAllowed
-            val wantsDolbyAtmos = AppSettings.dolbyAtmos.value && losslessAllowed
+            val wantsDolbyAtmos = AppSettings.dolbyAtmos.value
             val existingServing = StreamChoice.of(videoId)?.takeIf { stream ->
                 // A lossless pin from Wi-Fi is not served for a fresh
                 // play on capped mobile data; the race below re-resolves
-                // lossy. Continuation fetches (position > 0) keep the
-                // pin so one cache entry never mixes two files.
+                // lossy. An Atmos pin is not network-gated (see
+                // wantsDolbyAtmos above) and is only dropped when the
+                // Atmos switch itself is off. Continuation fetches
+                // (position > 0) keep the pin so one cache entry never
+                // mixes two files.
                 if (dataSpec.position == 0L &&
-                    (stream.format.isLossless == true || stream.format.isDolbyAtmos) &&
-                    !SourceResolver.losslessAllowedNow()
+                    ((stream.format.isLossless == true &&
+                        !SourceResolver.losslessAllowedNow()) ||
+                        (stream.format.isDolbyAtmos &&
+                            !AppSettings.dolbyAtmos.value))
                 ) {
                     StreamChoice.forget(videoId)
                     return@takeIf false
@@ -6040,10 +6047,14 @@ class PlaybackService : MediaLibraryService() {
         val shelved = QualityUpgrade.shelvedFor(mediaId)
         // A shelved lossless copy proved on Wi-Fi is not swapped in
         // after a switch to capped mobile data; it stays shelved for
-        // the next lossless connection instead of looping here.
+        // the next lossless connection instead of looping here. A
+        // shelved Atmos copy is not network-gated — only the Atmos
+        // switch holds it back.
         if (shelved != null && !alreadyPending &&
-            (shelved.format.isLossless == true || shelved.format.isDolbyAtmos) &&
-            !SourceResolver.losslessAllowedNow()
+            ((shelved.format.isLossless == true &&
+                !SourceResolver.losslessAllowedNow()) ||
+                (shelved.format.isDolbyAtmos &&
+                    !AppSettings.dolbyAtmos.value))
         ) {
             NerdStats.setLosslessUpgradeStatus(
                 mediaId,
@@ -6509,9 +6520,14 @@ class PlaybackService : MediaLibraryService() {
             return QualityUpgrade.CandidateOutcome.STOPPED to
                 "hi-res gate closed (metered or non-lossless connection)"
         }
+        // Atmos is decoupled from the lossless network gate (only
+        // the Atmos switch gates it); lossless still shelves here
+        // when the gate has closed mid-search.
         if (!hiResStage3 &&
-            (stream.format.isLossless == true || stream.format.isDolbyAtmos) &&
-            !SourceResolver.losslessAllowedNow()
+            ((stream.format.isLossless == true &&
+                !SourceResolver.losslessAllowedNow()) ||
+                (stream.format.isDolbyAtmos &&
+                    !AppSettings.dolbyAtmos.value))
         ) {
             QualityUpgrade.shelve(mediaId, stream)
             NerdStats.setLosslessUpgradeStatus(
@@ -9159,8 +9175,10 @@ class PlaybackService : MediaLibraryService() {
             if (upgradeJob?.isActive == true) return@launch
             // Strict gating applies to prefetch too: on mobile data =
             // High no lossless source is searched for the next track.
+            // Atmos prefetch follows the Atmos switch alone, matching
+            // playback — it is not held by the lossless gate.
             val wantsLossless = SourceResolver.losslessAllowedNow()
-            val wantsAtmos = AppSettings.dolbyAtmos.value && wantsLossless
+            val wantsAtmos = AppSettings.dolbyAtmos.value
 
             for (nextItem in toPrefetch) {
                 if (AppSettings.isOffline) return@launch
@@ -10394,7 +10412,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         scope.launch {
-            // All four 3D controls in one collector: any of them
+            // All five 3D controls in one collector: any of them
             // changing re-applies the whole voicing to both chains,
             // re-decides plain widening (3D wins while it is on), and
             // re-evaluates offload, which is gated on surround3d in
@@ -10405,8 +10423,9 @@ class PlaybackService : MediaLibraryService() {
                 AppSettings.surround3dStrength,
                 AppSettings.surround3dMode,
                 AppSettings.surround3dCenterAnchor,
-            ) { on, strength, mode, anchor ->
-                listOf<Any>(on, strength, mode, anchor)
+                AppSettings.surround3dSpeedSeconds,
+            ) { on, strength, mode, anchor, speedSeconds ->
+                listOf<Any>(on, strength, mode, anchor, speedSeconds)
             }.collect {
                 applySurround3d()
                 applySpatialAudioEnabled()
@@ -10511,11 +10530,22 @@ class PlaybackService : MediaLibraryService() {
      * Both processors are kept in lockstep rather than tracking a role swap.
      */
     private fun applySpatialAudioEnabled() {
+        // 3D only suppresses plain widening while it is actually
+        // shaping: switched on at 0% intensity it shapes nothing, so
+        // widening (and the Atmos binaural fallback below) must not
+        // be held for it. Strength changes reach here via the
+        // surround combine collector, so crossing 0 re-decides this.
+        val surroundShaping = AppSettings.surround3d.value &&
+            AppSettings.surround3dStrength.value > 0
         val atmosFallback = activeTrackIsDolbyAtmos &&
             !DeviceCodecs.playsDolbyAtmos &&
             AppSettings.dolbyAtmos.value
-        val enabled = ((AppSettings.spatialAudio.value && !AppSettings.surround3d.value) &&
-            !activeTrackIsDolbyAtmos) || atmosFallback
+        // The fallback term respects surround shaping too: while 3D
+        // is shaping an Atmos bed, widening on top would double the
+        // image — the same no-double-width rule as plain spatial.
+        val enabled = !surroundShaping &&
+            ((AppSettings.spatialAudio.value && !activeTrackIsDolbyAtmos) ||
+                atmosFallback)
         spatialAudioProcessorA.enabled = enabled
         spatialAudioProcessorB.enabled = enabled
         // The Atmos verdict above is 3D's too, and this is called
@@ -10544,11 +10574,13 @@ class PlaybackService : MediaLibraryService() {
         val intensity = (AppSettings.surround3dStrength.value / 1000f).coerceIn(0f, 1f)
         val mode = AppSettings.surround3dMode.value
         val centerAnchor = AppSettings.surround3dCenterAnchor.value
+        val speedSeconds = AppSettings.surround3dSpeedSeconds.value.toFloat()
         for (processor in listOf(surround3dProcessorA, surround3dProcessorB)) {
             processor.enabled = enabled
             processor.intensity = intensity
             processor.mode = mode
             processor.centerAnchor = centerAnchor
+            processor.speedSeconds = speedSeconds
         }
     }
 

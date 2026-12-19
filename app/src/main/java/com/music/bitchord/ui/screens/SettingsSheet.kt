@@ -259,6 +259,7 @@ fun SettingsScreen(
     val dolbyAtmosSupported = DeviceCodecs.playsDolbyAtmos
     val spatialAudio by AppSettings.spatialAudio.collectAsStateWithLifecycle()
     val surround3d by AppSettings.surround3d.collectAsStateWithLifecycle()
+    val surround3dStrength by AppSettings.surround3dStrength.collectAsStateWithLifecycle()
     val studioMasterClarity by AppSettings.studioMasterClarity.collectAsStateWithLifecycle()
     val nerdStats by AppSettings.showNerdStats.collectAsStateWithLifecycle()
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
@@ -657,10 +658,14 @@ fun SettingsScreen(
                     iconPainter = painterResource(R.drawable.ic_dolby_atmos),
                     title = dolbyAtmosTitle,
                     subtitle = stringResource(
-                        if (dolbyAtmosSupported) {
-                            R.string.dolby_atmos_subtitle
-                        } else {
-                            R.string.dolby_atmos_fallback_subtitle
+                        when {
+                            dolbyAtmos && playingDolbyAtmos && dolbyAtmosSupported ->
+                                R.string.dolby_atmos_active_native
+                            dolbyAtmos && playingDolbyAtmos ->
+                                R.string.dolby_atmos_active_binaural
+                            dolbyAtmos -> R.string.dolby_atmos_no_track
+                            dolbyAtmosSupported -> R.string.dolby_atmos_subtitle
+                            else -> R.string.dolby_atmos_fallback_subtitle
                         },
                     ),
                     trailing = {
@@ -914,14 +919,16 @@ fun SettingsScreen(
                     title = loudnessSpeakerTitle,
                     checked = loudnessOffOnSpeaker,
                     onCheckedChange = AppSettings::setLoudnessOffOnSpeaker,
+                    subtitle = stringResource(R.string.loudness_off_on_speaker_subtitle),
                 )
             }
-            row("Disable DSP on Phone Speaker", "speaker", "dsp", "bypass") {
+            val disableDspSpeakerTitle = stringResource(R.string.disable_dsp_on_phone_speaker)
+            row(disableDspSpeakerTitle, "speaker", "dsp", "bypass") {
                 SettingsSubRow(
-                    title = "Disable DSP on Phone Speaker",
+                    title = disableDspSpeakerTitle,
                     checked = disableDspOnPhoneSpeaker,
                     onCheckedChange = AppSettings::setDisableDspOnPhoneSpeaker,
-                    subtitle = "Temporarily bypass processing on the built-in speaker; settings return on other routes",
+                    subtitle = stringResource(R.string.disable_dsp_on_phone_speaker_subtitle),
                 )
             }
             // Automix decides its own length from each pair of tracks —
@@ -1005,15 +1012,20 @@ fun SettingsScreen(
                     onClick = { AppSettings.setSkipSilence(!skipSilence) },
                 )
             }
-            val studioClarityTitle = "Studio Master Clarity"
+            val studioClarityTitle = stringResource(R.string.studio_master_clarity)
             row(studioClarityTitle, "clarity", "airy", "master", "dsp") {
                 SettingsRow(
                     icon = Icons.Rounded.AutoAwesome,
                     title = studioClarityTitle,
-                    subtitle = if (bitPerfectMode) {
-                        "Bypassed while Bit-Perfect Mode is active"
-                    } else {
-                        "Crystal-clear open sound · airy detail & natural separation"
+                    subtitle = when {
+                        studioMasterClarity && bitPerfectMode ->
+                            stringResource(R.string.studio_master_clarity_paused_bit_perfect)
+                        studioMasterClarity && disableDspOnPhoneSpeaker &&
+                            outputStatus.isBuiltInSpeaker ->
+                            stringResource(R.string.studio_master_clarity_paused_speaker)
+                        studioMasterClarity && !outputStatus.dspAvailable ->
+                            stringResource(R.string.studio_master_clarity_paused_offload)
+                        else -> stringResource(R.string.studio_master_clarity_subtitle)
                     },
                     trailing = {
                         Switch(
@@ -1047,15 +1059,22 @@ fun SettingsScreen(
                     // speaker DSP bypass or in a mono track. Paused
                     // wording only while the switch is actually on.
                     subtitle = when {
-                        spatialAudio && surround3d ->
+                        spatialAudio && bitPerfectMode ->
+                            stringResource(R.string.spatial_audio_bit_perfect_subtitle)
+                        spatialAudio && surround3d && surround3dStrength > 0 ->
                             stringResource(R.string.spatial_audio_surround_subtitle)
                         spatialAudio && playingDolbyAtmos && dolbyAtmosSupported ->
                             stringResource(R.string.spatial_audio_atmos_subtitle)
                         spatialAudio && disableDspOnPhoneSpeaker &&
                             outputStatus.isBuiltInSpeaker ->
                             stringResource(R.string.spatial_audio_speaker_subtitle)
+                        spatialAudio && !outputStatus.dspAvailable ->
+                            stringResource(R.string.spatial_audio_offload_subtitle)
                         spatialAudio && playingFormat?.channels == 1 ->
                             stringResource(R.string.spatial_audio_mono_subtitle)
+                        spatialAudio && (playingFormat?.channels ?: 2) > 2 &&
+                            !playingDolbyAtmos ->
+                            stringResource(R.string.spatial_audio_multichannel_subtitle)
                         else -> stringResource(R.string.spatial_audio_subtitle)
                     },
                     trailing = {

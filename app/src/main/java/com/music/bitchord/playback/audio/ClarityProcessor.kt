@@ -31,10 +31,10 @@ object StudioMasterClarityController {
  *
  * Signal chain (when enabled — strictly matched channels, no Mid/Side):
  *  1. 26 Hz 12 dB/oct high-pass (Q = 0.707) — tightens subsonic rumble.
- *  2. 210 Hz bell cut (-1.8 dB, Q = 1.1) — removes boominess and low-mid mud.
+ *  2. 210 Hz bell cut (-0.9 dB, Q = 1.1) — eases boominess and low-mid mud.
  *  3. 235 Hz bell cut (-2.2 dB, Q = 1.2) — clears boxy veil.
- *  4. 3.2 kHz bell lift (+2.2 dB, Q = 1.0) — vocal & instrument presence.
- *  5. 6.5 kHz bell lift (+1.9 dB, Q = 1.0) — crisp micro-detail.
+ *  4. 3.2 kHz bell lift (+1.2 dB, Q = 1.0) — vocal & instrument presence.
+ *  5. 6.5 kHz bell lift (+1.2 dB, Q = 1.0) — crisp micro-detail.
  *  6. 9.5 kHz high-shelf (+2.0 dB, Q = 0.7) — open studio air.
  *  7. -1.0 dB trim (see [MAKEUP_GAIN]).
  *
@@ -60,9 +60,25 @@ object StudioMasterClarityController {
  * There is deliberately no limiter or soft clipper here any more; peaks
  * above the ceiling are the final stage's job, once, with lookahead.
  *
+ * The voicing above is deliberately gentler than the first cut (halved
+ * 210 Hz cut, presence/detail at +1.2 dB): the original stacked cuts and
+ * lifts thinned low-mids and pushed presence hard enough to sound
+ * processed on already-bright masters.
+ *
  * When disabled and the wet/dry crossfade has settled, samples are left
- * untouched (bit-transparent bypass). Pause/resume fades are not here
- * any more either — they live in the per-player [FadeGainProcessor].
+ * untouched (bit-transparent bypass) — but the biquads are still fed the
+ * dry signal (output discarded) so their state tracks the programme.
+ * Without that, re-enabling after a long bypass faded in against filter
+ * state from whenever Clarity last ran, which thumped. The cost is the
+ * six biquads per channel running while bypassed; the bit-perfect path
+ * never reaches here (it taps telemetry only), so nothing bit-exact pays
+ * it. In 5.1/7.1 blocks the LFE channel (index 3, standard layout) is
+ * never tone-shaped: presence/air bells on a channel that only carries
+ * sub-bass are wasted work and the 26 Hz high-pass would eat intended
+ * LFE content.
+ *
+ * Pause/resume fades are not here any more either — they live in the
+ * per-player [FadeGainProcessor].
  */
 class ClarityProcessor : FloatAudioProcessor {
 
@@ -123,6 +139,18 @@ class ClarityProcessor : FloatAudioProcessor {
         // when Clarity is off.
         if (!liveEnabled && wetMix <= 0f) {
             wetMix = 0f
+            // Keep the biquad state warm on the dry signal (output
+            // discarded, samples untouched) so re-enabling crossfades
+            // against current programme instead of stale state.
+            var warmIndex = 0
+            repeat(frames) {
+                for (ch in 0 until channels) {
+                    if (!isLfeChannel(ch, block.channelCount)) {
+                        processChannelSample(samples[warmIndex + ch].toDouble(), ch)
+                    }
+                }
+                warmIndex += block.channelCount
+            }
             tapTelemetryOnly(block)
             return false
         }
@@ -141,6 +169,7 @@ class ClarityProcessor : FloatAudioProcessor {
             if (mix > 0.0) {
                 modified = true
                 for (ch in 0 until channels) {
+                    if (isLfeChannel(ch, block.channelCount)) continue
                     val dry = samples[index + ch].toDouble()
                     val wet = processChannelSample(dry, ch) * MAKEUP_GAIN
                     samples[index + ch] = (dry + (wet - dry) * mix).toFloat()
@@ -178,6 +207,10 @@ class ClarityProcessor : FloatAudioProcessor {
         }
     }
 
+    /** LFE sits at index 3 in the standard 5.1/7.1 layouts (FL FR FC LFE …). */
+    private fun isLfeChannel(ch: Int, blockChannels: Int): Boolean =
+        ch == 3 && (blockChannels == 6 || blockChannels == 8)
+
     private fun processChannelSample(sample: Double, ch: Int): Double {
         var s = hpf[ch].process(sample)
         s = antiBoom[ch].process(s)
@@ -197,10 +230,10 @@ class ClarityProcessor : FloatAudioProcessor {
         val cap = 0.45 * sr
         fun corner(hz: Double): Double = hz.coerceAtMost(cap)
         hpf = Array(channelCount) { Biquad().apply { setHighPass(sr, corner(26.0), 0.707) } }
-        antiBoom = Array(channelCount) { Biquad().apply { setPeaking(sr, corner(210.0), 1.1, -1.8) } }
+        antiBoom = Array(channelCount) { Biquad().apply { setPeaking(sr, corner(210.0), 1.1, -0.9) } }
         deBox = Array(channelCount) { Biquad().apply { setPeaking(sr, corner(235.0), 1.2, -2.2) } }
-        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, corner(3_200.0), 1.0, 2.2) } }
-        detail = Array(channelCount) { Biquad().apply { setPeaking(sr, corner(6_500.0), 1.0, 1.9) } }
+        presence = Array(channelCount) { Biquad().apply { setPeaking(sr, corner(3_200.0), 1.0, 1.2) } }
+        detail = Array(channelCount) { Biquad().apply { setPeaking(sr, corner(6_500.0), 1.0, 1.2) } }
         airShelf = Array(channelCount) { Biquad().apply { setHighShelf(sr, corner(9_500.0), 0.7, 2.0) } }
     }
 

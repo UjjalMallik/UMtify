@@ -235,14 +235,23 @@ object SourceResolver {
 
     /**
      * Whether [format] may serve playback under the gate as it stands.
-     * On a High/non-lossless connection a lossless or Atmos stream is
-     * refused however it was found — a module asked for its "best"
-     * rendition answers FLAC on a High ceiling too (`HIGH` has no
-     * kbps cap), so the request alone never enforced the gate.
-     * Downloads are exempt: they read [requestForDownload], not this.
+     * On a High/non-lossless connection a lossless stream is refused
+     * however it was found — a module asked for its "best" rendition
+     * answers FLAC on a High ceiling too (`HIGH` has no kbps cap), so
+     * the request alone never enforced the gate. Atmos is the exception:
+     * it is lossy, and the listener's Dolby Atmos switch is its own
+     * gate, so an Atmos candidate is allowed whenever that switch is on
+     * regardless of the lossless ceiling. Downloads are exempt: they
+     * read [requestForDownload], not this.
      */
-    internal fun gateAllows(format: StreamFormat, losslessAllowed: Boolean): Boolean =
-        losslessAllowed || (format.isLossless != true && !format.isDolbyAtmos)
+    internal fun gateAllows(
+        format: StreamFormat,
+        losslessAllowed: Boolean,
+        atmosAllowed: Boolean = AppSettings.dolbyAtmos.value,
+    ): Boolean = when {
+        format.isDolbyAtmos -> losslessAllowed || atmosAllowed
+        else -> losslessAllowed || format.isLossless != true
+    }
 
     /** Whether the Hi-Res tier is selected right now. */
     fun prefersHiResNow(): Boolean =
@@ -1254,7 +1263,7 @@ object SourceResolver {
         val playback = purpose == LosslessPurpose.PLAYBACK
         val losslessAllowed = !playback || losslessAllowedNow()
         val wantsLossless = losslessAllowed
-        val atmosWanted = wantsAtmos && losslessAllowed
+        val atmosWanted = wantsAtmos // Atmos is lossy; not gated by lossless ceiling
         val order = SourceRegistry.orderedKeysFor()
             .withIndex().associate { it.value to it.index }
         fun rankOf(key: String, fallback: Int) = order[key] ?: fallback
@@ -1267,7 +1276,7 @@ object SourceResolver {
             LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value),
         )
 
-        if (losslessAllowed) {
+        if (losslessAllowed || atmosWanted) {
             // Addons (Lossless FLAC / Qobuz / Deezer style catalogues).
             val addons = if (playback) {
                 SourceRegistry.activeAddonSources()
@@ -1666,7 +1675,7 @@ object SourceResolver {
         onProviderDiagnostics: ((List<String>) -> Unit)? = null,
     ): List<LosslessPolicy.Candidate> {
         if (target.title.isBlank() || target.isVideo) return emptyList()
-        if (purpose == LosslessPurpose.PLAYBACK && !losslessAllowedNow() && !allowLossy) {
+        if (purpose == LosslessPurpose.PLAYBACK && !losslessAllowedNow() && !allowLossy && !wantsAtmos) {
             return emptyList()
         }
         // Per-provider diagnostics state, keyed by job label. Written
@@ -1706,8 +1715,7 @@ object SourceResolver {
         synchronized(diagLock) { diagOrder = jobs.map { it.label } }
         emitDiagnostics()
         val prefersHiRes = LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value)
-        val atmosWanted = wantsAtmos &&
-            (purpose == LosslessPurpose.DOWNLOAD || losslessAllowedNow())
+        val atmosWanted = wantsAtmos
         val deadlineMs = System.currentTimeMillis() + timeoutMs
         val rejectedUrls = HashSet<String>()
         var tierRejected = 0

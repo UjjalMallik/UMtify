@@ -42,9 +42,17 @@ data class StreamFormat(
     val isLossless: Boolean?
         get() = normalizedCodec?.let { it in LOSSLESS_CODECS }
 
-    /** Dolby Atmos carried in E-AC-3 JOC. This is immersive, but not lossless. */
+    /**
+     * Dolby Atmos: E-AC-3 JOC or AC-4. This is immersive, but not lossless.
+     * Plain E-AC-3 is *not* Atmos — it is Dolby Digital Plus, a channel bed
+     * with no object layer — and must never be badged or gated as Atmos.
+     */
     val isDolbyAtmos: Boolean
         get() = normalizedCodec in DOLBY_ATMOS_CODECS
+
+    /** Plain E-AC-3 (Dolby Digital Plus): immersive-adjacent, not Atmos. */
+    val isDolbyDigitalPlus: Boolean
+        get() = normalizedCodec in DOLBY_DIGITAL_PLUS_CODECS
 
     /**
      * The codec as comparisons see it: providers spell it `FLAC`,
@@ -63,7 +71,8 @@ data class StreamFormat(
     /** "24-bit · 192 kHz", "FLAC", "320 kbps" — whichever parts are known. */
     val summary: String
         get() = if (isDolbyAtmos) "Dolby Atmos" else listOfNotNull(
-            codec?.uppercase(Locale.ROOT),
+            if (isDolbyDigitalPlus) "Dolby Digital Plus" else null,
+            codec?.uppercase(Locale.ROOT)?.takeUnless { isDolbyDigitalPlus },
             bitDepth?.let { "$it-bit" },
             sampleRateHz?.let { "${"%.1f".format(Locale.ROOT, it / 1000f).removeSuffix(".0")} kHz" },
             kbps?.takeIf { isLossless != true }?.let { "$it kbps" },
@@ -71,7 +80,8 @@ data class StreamFormat(
 
     private companion object {
         val LOSSLESS_CODECS = setOf("flac", "alac", "wav", "aiff", "ape", "wv", "dsf", "dff")
-        val DOLBY_ATMOS_CODECS = setOf("eac3-joc", "ec3-joc", "dolby-atmos")
+        val DOLBY_ATMOS_CODECS = setOf("eac3-joc", "ec3-joc", "dolby-atmos", "ac4", "ac-4")
+        val DOLBY_DIGITAL_PLUS_CODECS = setOf("eac3", "ec-3", "ec3")
     }
 }
 
@@ -231,6 +241,7 @@ object SourceLabels {
             c.contains("opus") -> "opus"
             c.contains("mpeg") || c == "mp3" -> "mp3"
             c.contains("vorbis") -> "vorbis"
+            c == "ac4" || c == "ac-4" -> "ac4"
             c.contains("eac3") || c.contains("ec3") -> "eac3"
             c.startsWith("dsd") || c == "dsf" || c == "dff" -> "dsd"
             else -> c

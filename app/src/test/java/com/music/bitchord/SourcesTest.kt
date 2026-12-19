@@ -18,6 +18,7 @@ import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.data.sources.StreamRequest
 import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.data.sources.addon.AddonStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -95,6 +96,56 @@ class SourcesTest {
         assertEquals(false, atmos.isLossless)
         assertEquals("Dolby Atmos", atmos.summary)
         assertTrue(SourceResolver.worthSwapping(atmos, StreamFormat(codec = "aac", kbps = 332)))
+    }
+
+    @Test
+    fun `AC-4 is Atmos and plain E-AC-3 is Dolby Digital Plus, not Atmos`() {
+        val ac4 = StreamFormat(codec = "ac4")
+        assertTrue(ac4.isDolbyAtmos)
+        assertFalse(ac4.isDolbyDigitalPlus)
+        assertEquals(false, ac4.isLossless)
+        assertEquals("Dolby Atmos", ac4.summary)
+        assertTrue(StreamFormat(codec = "audio/ac4").isDolbyAtmos)
+
+        val ddPlus = StreamFormat(codec = "eac3", kbps = 768)
+        assertFalse(ddPlus.isDolbyAtmos)
+        assertTrue(ddPlus.isDolbyDigitalPlus)
+        assertEquals("Dolby Digital Plus · 768 kbps", ddPlus.summary)
+        assertTrue(StreamFormat(codec = "ec-3").isDolbyDigitalPlus)
+        assertFalse(StreamFormat(codec = "ec-3").isDolbyAtmos)
+
+        // The decoder-mime reading agrees with the codec reading.
+        assertTrue(NerdStats.isDolbyAtmosMime("audio/eac3-joc"))
+        assertTrue(NerdStats.isDolbyAtmosMime("audio/ac4"))
+        assertFalse(NerdStats.isDolbyAtmosMime("audio/eac3"))
+        assertTrue(NerdStats.isDolbyDigitalPlusMime("audio/eac3"))
+        assertFalse(NerdStats.isDolbyDigitalPlusMime("audio/eac3-joc"))
+        assertFalse(NerdStats.isDolbyDigitalPlusMime("audio/ac4"))
+
+        // Addon free-text hints: AC-4 counts, Dolby Digital Plus doesn't.
+        assertTrue(AddonStream(format = "ac4").isDolbyAtmos)
+        assertTrue(AddonStream(quality = "Dolby Atmos AC-4").isDolbyAtmos)
+        assertFalse(
+            AddonStream(quality = "Dolby Digital Plus", codec = "eac3").isDolbyAtmos,
+        )
+        assertFalse(AddonStream(format = "ec-3").isDolbyAtmos)
+    }
+
+    @Test
+    fun `gate allows Atmos on a non-lossless ceiling when the Atmos switch is on`() {
+        val atmos = StreamFormat(codec = "eac3-joc")
+        val ac4 = StreamFormat(codec = "ac4")
+        // High/mobile ceiling (lossless refused) + Atmos switch on: allowed.
+        assertTrue(SourceResolver.gateAllows(atmos, losslessAllowed = false, atmosAllowed = true))
+        assertTrue(SourceResolver.gateAllows(ac4, losslessAllowed = false, atmosAllowed = true))
+        // Switch off and no lossless ceiling: refused.
+        assertFalse(SourceResolver.gateAllows(atmos, losslessAllowed = false, atmosAllowed = false))
+        // Lossless itself stays refused on the High ceiling either way.
+        assertFalse(
+            SourceResolver.gateAllows(
+                StreamFormat(codec = "flac"), losslessAllowed = false, atmosAllowed = true,
+            ),
+        )
     }
 
     /**

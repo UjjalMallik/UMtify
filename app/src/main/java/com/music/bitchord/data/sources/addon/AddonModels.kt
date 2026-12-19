@@ -220,7 +220,13 @@ private val HI_RES_HINT = Regex("""hi[-_ ]?res|24[-_ ]?bit""", RegexOption.IGNOR
  * the same vocabulary, and a row recognised as Atmos whose stream is not (or
  * the reverse) is the inconsistency that costs a track its immersive mix.
  */
-private val ATMOS_HINT = Regex("""atmos|dolby|eac3[_-]?joc|ec-?3""", RegexOption.IGNORE_CASE)
+// Plain "ec-3"/"eac3" is Dolby Digital Plus, not Atmos, and "Dolby
+// Digital …" must not match on the bare word Dolby — only JOC, AC-4, or
+// an actual Atmos/Dolby-Atmos mention counts.
+private val ATMOS_HINT = Regex(
+    """atmos|dolby(?![\s_-]*digital)|eac3[_-]?joc|ec3[_-]?joc|ac-?4""",
+    RegexOption.IGNORE_CASE,
+)
 
 // ── Stream ───────────────────────────────────────────────────────────────
 

@@ -11,6 +11,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -291,6 +294,7 @@ fun EqualizerScreen(
     val surround3dStrength by AppSettings.surround3dStrength.collectAsStateWithLifecycle()
     val surround3dMode by AppSettings.surround3dMode.collectAsStateWithLifecycle()
     val surround3dCenterAnchor by AppSettings.surround3dCenterAnchor.collectAsStateWithLifecycle()
+    val surround3dSpeedSeconds by AppSettings.surround3dSpeedSeconds.collectAsStateWithLifecycle()
     val bitPerfectMode by AppSettings.bitPerfectMode.collectAsStateWithLifecycle()
     val disableDspOnPhoneSpeaker by AppSettings.disableDspOnPhoneSpeaker.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
@@ -545,11 +549,15 @@ fun EqualizerScreen(
                 },
             )
             RowDivider()
-            SegmentedControl(
-                options = Surround3dMode.entries.map { it.localizedLabel() },
-                selectedIndex = Surround3dMode.entries.indexOf(surround3dMode),
-                onSelect = { AppSettings.setSurround3dMode(Surround3dMode.entries[it]) },
-                modifier = Modifier.padding(horizontal = ROW_INSET, vertical = 12.dp),
+            SurroundModeChips(
+                selected = surround3dMode,
+                onSelect = { AppSettings.setSurround3dMode(it) },
+            )
+            Text(
+                text = surround3dMode.localizedDescription(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = ROW_INSET, vertical = 4.dp),
             )
             RowDivider()
             SurroundStrengthControl(
@@ -557,6 +565,14 @@ fun EqualizerScreen(
                 onLiveChange = { AppSettings.setSurround3dStrength(it, persist = false) },
                 onPersist = { AppSettings.setSurround3dStrength(it) },
             )
+            if (surround3dMode.isMoving) {
+                RowDivider()
+                SurroundSpeedControl(
+                    speedSeconds = surround3dSpeedSeconds,
+                    onLiveChange = { AppSettings.setSurround3dSpeedSeconds(it, persist = false) },
+                    onPersist = { AppSettings.setSurround3dSpeedSeconds(it) },
+                )
+            }
             RowDivider()
             SettingsRow(
                 icon = Icons.Rounded.Waves,
@@ -1327,13 +1343,110 @@ private fun SurroundStrengthControl(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SurroundModeChips(
+    selected: Surround3dMode,
+    onSelect: (Surround3dMode) -> Unit,
+) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = ROW_INSET, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Surround3dMode.entries.forEach { mode ->
+            FilterChip(
+                selected = mode == selected,
+                onClick = { onSelect(mode) },
+                label = { Text(mode.localizedLabel()) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SurroundSpeedControl(
+    speedSeconds: Int,
+    onLiveChange: (Int) -> Unit,
+    onPersist: (Int) -> Unit,
+) {
+    val haptics = rememberHaptics()
+    val currentOnLiveChange by rememberUpdatedState(onLiveChange)
+    val currentOnPersist by rememberUpdatedState(onPersist)
+    var dragValue by remember { mutableFloatStateOf(speedSeconds.toFloat()) }
+    var dragging by remember { mutableStateOf(false) }
+    LaunchedEffect(speedSeconds) {
+        if (!dragging) dragValue = speedSeconds.toFloat()
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.equalizer_3d_surround_speed),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = stringResource(
+                    R.string.equalizer_3d_surround_speed_value,
+                    dragValue.roundToInt(),
+                ),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Slider(
+            value = dragValue,
+            onValueChange = { newVal ->
+                dragging = true
+                dragValue = newVal
+                val intVal = newVal.roundToInt()
+                if (intVal != speedSeconds) currentOnLiveChange(intVal)
+            },
+            onValueChangeFinished = {
+                dragging = false
+                currentOnPersist(dragValue.roundToInt())
+                haptics.play(Haptic.Tick)
+            },
+            valueRange = 6f..20f,
+            steps = 13,
+        )
+    }
+}
+
 @Composable
 private fun Surround3dMode.localizedLabel(): String = stringResource(
     when (this) {
         Surround3dMode.STUDIO -> R.string.equalizer_3d_surround_mode_studio
+        Surround3dMode.ORBIT_8D -> R.string.equalizer_3d_surround_mode_orbit_8d
+        Surround3dMode.WAVE_DRIFT -> R.string.equalizer_3d_surround_mode_wave_drift
+        Surround3dMode.TWIN_WAVE -> R.string.equalizer_3d_surround_mode_twin_wave
         Surround3dMode.CONCERT -> R.string.equalizer_3d_surround_mode_concert
         Surround3dMode.CINEMA -> R.string.equalizer_3d_surround_mode_cinema
         Surround3dMode.LATE_NIGHT -> R.string.equalizer_3d_surround_mode_late_night
+    },
+)
+
+@Composable
+private fun Surround3dMode.localizedDescription(): String = stringResource(
+    when (this) {
+        Surround3dMode.STUDIO -> R.string.equalizer_3d_surround_desc_studio
+        Surround3dMode.ORBIT_8D -> R.string.equalizer_3d_surround_desc_orbit_8d
+        Surround3dMode.WAVE_DRIFT -> R.string.equalizer_3d_surround_desc_wave_drift
+        Surround3dMode.TWIN_WAVE -> R.string.equalizer_3d_surround_desc_twin_wave
+        Surround3dMode.CONCERT -> R.string.equalizer_3d_surround_desc_concert
+        Surround3dMode.CINEMA -> R.string.equalizer_3d_surround_desc_cinema
+        Surround3dMode.LATE_NIGHT -> R.string.equalizer_3d_surround_desc_late_night
     },
 )
 

@@ -118,5 +118,5 @@ data class ModuleStreamTrack(
             .firstOrNull { !it.isNullOrBlank() }
             ?.substringAfterLast('/')?.substringBefore(';')
             ?.trim()?.lowercase()
-            ?.takeIf { it in setOf("flac","alac","wav","aac","mp4a","m4a","mp3","opus","ogg","vorbis","eac3","eac3-joc","ec-3") }
+            ?.takeIf { it in setOf("flac","alac","wav","aac","mp4a","m4a","mp3","opus","ogg","vorbis","eac3","eac3-joc","ec-3","ac4","ac-4") }
 }

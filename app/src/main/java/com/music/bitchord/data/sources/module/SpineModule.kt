@@ -52,7 +52,10 @@ data class SpineModule(
 
     val isDolbyAtmos: Boolean
         get() = tags.any {
-            it.uppercase(Locale.ROOT).contains("ATMOS") || it.uppercase(Locale.ROOT).contains("DOLBY")
+            val tag = it.uppercase(Locale.ROOT)
+            // "Dolby Digital Plus" is a bed, not Atmos; AC-4 is Atmos.
+            tag.contains("ATMOS") || tag.contains("AC-4") || tag.contains("AC4") ||
+                (tag.contains("DOLBY") && !tag.contains("DIGITAL"))
         }
 }
 
