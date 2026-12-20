@@ -4825,7 +4825,7 @@ private fun BitChordApp(
                 when (
                     settingsSubScreen.takeUnless {
                         showDiscord || showSpotify || (showEqualizer && equalizerFromPlayer)
-                    },
+                    }
                 ) {
                     "account_scrobbling" -> {
                         Surface(

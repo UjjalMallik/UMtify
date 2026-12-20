@@ -734,9 +734,10 @@ fun EqualizerScreen(
             PresetSheet(
                 selected = displayedPreset,
                 hasSavedCustom = savedPreset != null,
-                savedCustomSelected = savedPreset != null &&
-                    savedPreset.size == bands.size &&
-                    savedPreset.indices.all { abs(savedPreset[it] - bands[it]) < 0.05f },
+                savedCustomSelected = savedPreset?.let { saved ->
+                    saved.size == bands.size &&
+                        saved.indices.all { abs(saved[it] - bands[it]) < 0.05f }
+                } == true,
                 onSaveCustom = {
                     AppSettings.saveEqualizerCustomPreset()
                     pickingPreset = false
