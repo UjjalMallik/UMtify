@@ -1,24 +1,39 @@
 <div align="center">
 
-<img src="docs/assets/readme-banner.svg" alt="UMtify — lossless streaming, Float32 DSP and Liquid Glass for Android" width="100%" />
-
-<br />
+# UMtify
 
 **An ad-free Android music player with lossless & Hi-Res streaming, a Float32 DSP engine, and a Liquid Glass interface.**
 
-<br />
-
-[![Latest release](https://img.shields.io/github/v/release/UjjalMallik/UMtify?display_name=tag&style=flat-square&label=release&color=b91c3a)](https://github.com/UjjalMallik/UMtify/releases/latest)
-[![Build](https://img.shields.io/github/actions/workflow/status/UjjalMallik/UMtify/android-build.yml?branch=main&style=flat-square&label=build)](https://github.com/UjjalMallik/UMtify/actions/workflows/android-build.yml)
-[![Android](https://img.shields.io/badge/Android-8.0%2B%20(arm64--v8a)-3a3f4a?style=flat-square)](https://github.com/UjjalMallik/UMtify/releases/latest)
+[![Latest version](https://img.shields.io/github/v/release/UjjalMallik/UMtify?label=latest+version&style=flat-square&color=e53935)](https://github.com/UjjalMallik/UMtify/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/UjjalMallik/UMtify/total?label=downloads&style=flat-square&color=546e7a)](https://github.com/UjjalMallik/UMtify/releases)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20(arm64--v8a)-3a3f4a?style=flat-square)](#install)
 [![Languages](https://img.shields.io/badge/languages-18-3a3f4a?style=flat-square)](#themes-backup--localization)
 [![License](https://img.shields.io/badge/license-GPLv3-3a3f4a?style=flat-square)](LICENSE)
 
-[Features](#features) · [Screenshots](#screenshots) · [Audio Engine](#audio-engine) · [Install](#install) · [Build](#build) · [License](#license)
+[Screenshots](#screenshots) · [Features](#features) · [Audio Engine](#audio-engine) · [Install](#install) · [Build](#build) · [License](#license)
 
 </div>
 
-<img src="docs/assets/readme-divider.svg" alt="" width="100%" />
+## Screenshots
+
+<div align="center">
+
+<table>
+  <tr>
+    <td align="center"><img src="assets/Screenshot_Home.jpg" alt="UMtify Home — Listen Now, Recents, Evening Chill Smart Mix and Top Artists" width="240" /><br /><b>Home</b><br /><sub>Recents &amp; Smart Mixes</sub></td>
+    <td align="center"><img src="assets/Screenshot_Explore.jpg" alt="UMtify Explore — mood, genre and vibe cards" width="240" /><br /><b>Explore</b><br /><sub>Moods, genres &amp; charts</sub></td>
+    <td align="center"><img src="assets/Screenshot_Library.jpg" alt="UMtify Library — listening stats, Downloads, Local Music, Cached songs and playlists" width="240" /><br /><b>Library</b><br /><sub>Stats, downloads &amp; playlists</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/Screenshot_Player.jpg" alt="UMtify Now Playing — square cover art, Stats for nerds pill, synced lyric line and wavy seekbar" width="240" /><br /><b>Now Playing</b><br /><sub>Quality pill &amp; synced lyrics</sub></td>
+    <td align="center"><img src="assets/Screenshot_Settings.jpg" alt="UMtify Settings — Account, Listen Together, Audio quality, Downloads, Playback, Appearance" width="240" /><br /><b>Settings</b><br /><sub>Grouped, searchable settings</sub></td>
+    <td align="center"><img src="assets/Screenshot_Widgets.jpg" alt="UMtify home-screen widgets — Crystal Vinyl, 2x2 card and 4x1 capsule on a launcher" width="240" /><br /><b>Widgets</b><br /><sub>Crystal Vinyl &amp; capsules</sub></td>
+  </tr>
+</table>
+
+</div>
+
+---
 
 ## At a glance
 
@@ -31,28 +46,7 @@
 | **Lyrics that keep up** | 15 selectable providers, word/syllable-synced and multicolor lyrics, translation and romanization, floating lyrics and shareable lyric cards. |
 | **Dark, glassy, personal** | Dark / AMOLED / Dynamic Material 3 themes with 9 curated seeds or cover-art colour, Liquid Glass surfaces, custom fonts, font & display scaling, widgets and Android Auto. |
 
-<img src="docs/assets/readme-divider.svg" alt="" width="100%" />
-
-## Screenshots
-
-<div align="center">
-
-<table>
-  <tr>
-    <td align="center"><img src="assets/Screenshot_Home.jpg" alt="UMtify Home — Listen Now, Recents, Evening Chill Smart Mix and Top Artists" width="240" /><br /><sub><b>Home</b> — recents, time-of-day Smart Mixes, top artists</sub></td>
-    <td align="center"><img src="assets/Screenshot_Explore.jpg" alt="UMtify Explore — mood, genre and vibe cards" width="240" /><br /><sub><b>Explore</b> — moods, genres, charts &amp; vibes</sub></td>
-    <td align="center"><img src="assets/Screenshot_Library.jpg" alt="UMtify Library — listening stats, Downloads, Local Music, Cached songs and playlists" width="240" /><br /><sub><b>Library</b> — stats, downloads, local music, playlists</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="assets/Screenshot_Player.jpg" alt="UMtify Now Playing — square cover art, Stats for nerds pill, synced lyric line and wavy seekbar" width="240" /><br /><sub><b>Now Playing</b> — quality pill, synced lyrics, glass controls</sub></td>
-    <td align="center"><img src="assets/Screenshot_Settings.jpg" alt="UMtify Settings — Account, Listen Together, Audio quality, Downloads, Playback, Appearance" width="240" /><br /><sub><b>Settings</b> — searchable, grouped by what it changes</sub></td>
-    <td align="center"><img src="assets/Screenshot_Widgets.jpg" alt="UMtify home-screen widgets — Crystal Vinyl, 2x2 card and 4x1 capsule on a launcher" width="240" /><br /><sub><b>Widgets</b> — Crystal Vinyl, 2×2 card, 4×1 capsule</sub></td>
-  </tr>
-</table>
-
-</div>
-
-<img src="docs/assets/readme-divider.svg" alt="" width="100%" />
+---
 
 ## Features
 
@@ -149,17 +143,28 @@ English · বাংলা (Bengali) · हिन्दी (Hindi) · Español (
 
 > **Desktop status:** UMtify ships for Android. The `:shared` and `:sharedUi` modules already carry JVM targets and desktop host interfaces as groundwork, but there is no desktop app or `.exe` release yet.
 
-<img src="docs/assets/readme-divider.svg" alt="" width="100%" />
+---
 
 ## Install
 
-Download the latest APK from [**GitHub Releases**](https://github.com/UjjalMallik/UMtify/releases/latest) and install it — UMtify can also check for updates from inside Settings.
+Download from [**GitHub Releases**](https://github.com/UjjalMallik/UMtify/releases/latest) — every release publishes **two APKs** with identical features; pick the one for your phone. UMtify can also check for updates from inside Settings, and each package updates itself from its matching release asset.
+
+### Choose your APK
+
+| | Standard | Vivo / iQOO (OriginOS) |
+| :--- | :--- | :--- |
+| **For** | All Android phones | Vivo / iQOO phones running OriginOS |
+| **APK file** | `UMtify-v<version>-arm64-v8a.apk` | `UMtify-Vivo-Iqoo-OriginOS-arm64v8a.apk` |
+| **Package ID** | `com.music.umtify` | `com.tencent.qqmusic` |
+| **Architecture** | arm64-v8a (64-bit ARM) | arm64-v8a (64-bit ARM) |
+| **Why** | The regular UMtify package. | Same app under the package identity OriginOS recognises, so the native **Atomic Island** media capsule works on the lock screen and status bar. |
+
+> The two packages install side by side — switching does not overwrite or migrate the other app. Back up first (Settings → Backup & restore) if you move between them.
 
 | Requirement | |
 | :--- | :--- |
 | **Android** | 8.0 or newer (minSdk 26, targetSdk 36) |
-| **Architecture** | arm64-v8a (64-bit ARM) — the only published APK variant |
-| **Package** | `com.music.umtify` |
+| **Architecture** | arm64-v8a (64-bit ARM), both packages |
 
 <details>
 <summary><b>Permissions, and why</b></summary>
@@ -185,14 +190,14 @@ Download the latest APK from [**GitHub Releases**](https://github.com/UjjalMalli
 git clone https://github.com/UjjalMallik/UMtify.git
 cd UMtify
 
-# Release APK (arm64-v8a)
-./gradlew assembleProdRelease
+# Release APKs (arm64-v8a): Standard + Vivo/iQOO OriginOS
+./gradlew assembleProdRelease assembleOriginosRelease
 
 # Unit tests (what CI runs on every push and PR)
 ./gradlew testProdDebugUnitTest
 ```
 
-The APK is written to `app/build/outputs/apk/prod/release/app-prod-arm64-v8a-release.apk`. CI ([`android-build.yml`](.github/workflows/android-build.yml)) runs the unit tests first, then builds the release APK on every push to `main`; a GitHub Release is published only from a manual run or a `v*` tag.
+APKs are written to `app/build/outputs/apk/prod/release/app-prod-arm64-v8a-release.apk` and `app/build/outputs/apk/originos/release/app-originos-arm64-v8a-release.apk`. CI ([`android-build.yml`](.github/workflows/android-build.yml)) runs the unit tests first, then builds both release APKs on every push to `main`; a GitHub Release is published only from a manual run or a `v*` tag.
 
 ## Community
 
@@ -201,14 +206,22 @@ The APK is written to `app/build/outputs/apk/prod/release/app-prod-arm64-v8a-rel
 
 Contributions are welcome — please open an issue first for anything larger than a small fix, so the change can be discussed before you invest in it.
 
-<img src="docs/assets/readme-divider.svg" alt="" width="100%" />
+---
 
 ## Credits & disclaimer
 
-UMtify is developed by [Ujjal Mallik](https://github.com/UjjalMallik) and is a fork of the open-source [BitChord](https://github.com/kushagrasinghx/BitChord) project by Kushagra Singh and its contributors — sincere thanks to the upstream project for the foundation. The extension system was ported from [Orpheon](https://github.com/kota-zo/Orpheon) (GPL-3.0). Plus Jakarta Sans is included under the SIL Open Font License.
+UMtify is developed by [Ujjal Mallik](https://github.com/UjjalMallik) and is a fork of the open-source [BitChord](https://github.com/kushagrasinghx/BitChord) project by Kushagra Singh and its contributors — sincere thanks to the upstream project for the foundation. The sandboxed extension runner — the engine that installs and runs third-party audio/download extensions — was ported from [Orpheon](https://github.com/kota-zo/Orpheon) (GPL-3.0); Orpheon is that upstream engine, not a music source itself. Plus Jakarta Sans is included under the SIL Open Font License.
 
-UMtify is an unofficial, personal music client. It is not affiliated with YouTube, Google, Spotify, SoundCloud, JioSaavn, Dolby, or any other service it can connect to; all trademarks belong to their owners. Streams and lyrics come from the sources and providers you enable, on your own connection.
+UMtify is an unofficial, personal music client. It is not affiliated with YouTube, Google, Spotify, SoundCloud, JioSaavn, Dolby, Vivo, Tencent, or any other service it can connect to; all trademarks belong to their owners. Streams and lyrics come from the sources and providers you enable, on your own connection.
 
 ## License
 
 Released under the **[GNU General Public License v3.0](LICENSE)**.
+
+---
+
+<div align="center">
+
+![Page Visitors](https://komarev.com/ghpvc/?username=UjjalMallik-UMtify&label=Page%20Visitors&color=2b2d38&style=flat-square)
+
+</div>
