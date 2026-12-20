@@ -218,7 +218,7 @@ class DownloadService : Service() {
         // Stop by startId unless forced: if a newer start request is
         // already in flight (an enqueue racing this shutdown), stopSelf
         // refuses and that request's onStartCommand promotes and drains.
-        val stopping = if (forceStop) {
+        val stopping: Boolean = if (forceStop) {
             stopSelf()
             true
         } else {
