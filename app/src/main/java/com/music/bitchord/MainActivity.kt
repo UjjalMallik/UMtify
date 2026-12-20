@@ -6474,6 +6474,7 @@ private fun BitChordRootSheets(
                                     playlist = target.type == BrowseType.PLAYLIST,
                                 )
                             },
+                        emptyMap(),
                     )
                 }.takeIf {
                     remote || synthetic ||
