@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-label="UMtify — lossless streaming, Float32 DSP and Liquid Glass for Android">
+  <title>UMtify</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#171a21"/>
+      <stop offset="0.55" stop-color="#101218"/>
+      <stop offset="1" stop-color="#1c1216"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#fb5c74"/>
+      <stop offset="1" stop-color="#fa233b"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.02"/>
+    </linearGradient>
+    <clipPath id="card"><rect x="2" y="2" width="1196" height="336" rx="28"/></clipPath>
+  </defs>
+  <style>
+    .word { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 92px; font-weight: 700; letter-spacing: -2px; fill: #f5f6f8; }
+    .tag  { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 27px; font-weight: 400; fill: #b9bec9; }
+    .chip { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 19px; font-weight: 600; letter-spacing: 1.5px; fill: #e8eaef; }
+    .bar  { fill: url(#accent); }
+    .wave { fill: none; stroke: #fb5c74; stroke-width: 3; stroke-linecap: round; opacity: 0.55; }
+    .wave2{ fill: none; stroke: #8b93a5; stroke-width: 2; stroke-linecap: round; opacity: 0.35; }
+  </style>
+  <rect x="2" y="2" width="1196" height="336" rx="28" fill="url(#bg)" stroke="#2c3038" stroke-width="2"/>
+  <g clip-path="url(#card)">
+    <rect x="2" y="2" width="1196" height="150" fill="url(#glass)"/>
+    <path class="wave2" d="M-20 286 C 180 246, 340 322, 540 286 S 940 246, 1220 292"/>
+    <path class="wave"  d="M-20 306 C 200 262, 380 340, 580 304 S 960 264, 1220 310"/>
+  </g>
+  <!-- logo mark: three stacked waves in a rounded tile, echoing the app icon -->
+  <g transform="translate(84,74)">
+    <rect width="150" height="150" rx="34" fill="url(#accent)"/>
+    <path d="M22 98 C 48 82, 102 82, 128 98" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round"/>
+    <path d="M22 74 C 48 58, 102 58, 128 74" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" opacity="0.85"/>
+    <path d="M22 50 C 48 34, 102 34, 128 50" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" opacity="0.65"/>
+  </g>
+  <text class="word" x="278" y="162">UMtify</text>
+  <text class="tag" x="282" y="208">Lossless streaming, Float32 DSP and Liquid Glass — for Android.</text>
+  <g transform="translate(282,238)">
+    <rect width="196" height="40" rx="20" fill="#ffffff" fill-opacity="0.06" stroke="#3a3f4a"/>
+    <text class="chip" x="98" y="27" text-anchor="middle">HI-RES FLAC</text>
+    <rect x="212" width="150" height="40" rx="20" fill="#ffffff" fill-opacity="0.06" stroke="#3a3f4a"/>
+    <text class="chip" x="287" y="27" text-anchor="middle">PEQ + 3D</text>
+    <rect x="378" width="196" height="40" rx="20" fill="#ffffff" fill-opacity="0.06" stroke="#3a3f4a"/>
+    <text class="chip" x="476" y="27" text-anchor="middle">AD-FREE</text>
+    <rect x="590" width="196" height="40" rx="20" fill="#ffffff" fill-opacity="0.06" stroke="#3a3f4a"/>
+    <text class="chip" x="688" y="27" text-anchor="middle">OPEN SOURCE</text>
+  </g>
+  <!-- equalizer bars, right side -->
+  <g class="bar" opacity="0.9">
+    <rect x="1018" y="118" width="12" height="52" rx="6"/>
+    <rect x="1044" y="92"  width="12" height="104" rx="6"/>
+    <rect x="1070" y="70"  width="12" height="148" rx="6"/>
+    <rect x="1096" y="100" width="12" height="88" rx="6"/>
+    <rect x="1122" y="128" width="12" height="32" rx="6"/>
+  </g>
+</svg>

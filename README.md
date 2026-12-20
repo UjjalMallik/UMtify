@@ -1,147 +1,214 @@
 <div align="center">
 
-| **Player** | **Home** | **Explore** |
-| :---: | :---: | :---: |
-| <img src="assets/Screenshot_Player.jpg" width="260" /> | <img src="assets/Screenshot_Home.jpg" width="260" /> | <img src="assets/Screenshot_Explore.jpg" width="260" /> |
+<img src="docs/assets/readme-banner.svg" alt="UMtify — lossless streaming, Float32 DSP and Liquid Glass for Android" width="100%" />
 
-| **Library** | **Widgets** | **Settings** |
-| :---: | :---: | :---: |
-| <img src="assets/Screenshot_Library.jpg" width="260" /> | <img src="assets/Screenshot_Widgets.jpg" width="260" /> | <img src="assets/Screenshot_Settings.jpg" width="260" /> |
+<br />
+
+**An ad-free Android music player with lossless & Hi-Res streaming, a Float32 DSP engine, and a Liquid Glass interface.**
+
+<br />
+
+[![Latest release](https://img.shields.io/github/v/release/UjjalMallik/UMtify?display_name=tag&style=flat-square&label=release&color=b91c3a)](https://github.com/UjjalMallik/UMtify/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/UjjalMallik/UMtify/android-build.yml?branch=main&style=flat-square&label=build)](https://github.com/UjjalMallik/UMtify/actions/workflows/android-build.yml)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20(arm64--v8a)-3a3f4a?style=flat-square)](https://github.com/UjjalMallik/UMtify/releases/latest)
+[![Languages](https://img.shields.io/badge/languages-18-3a3f4a?style=flat-square)](#themes-backup--localization)
+[![License](https://img.shields.io/badge/license-GPLv3-3a3f4a?style=flat-square)](LICENSE)
+
+[Features](#features) · [Screenshots](#screenshots) · [Audio Engine](#audio-engine) · [Install](#install) · [Build](#build) · [License](#license)
 
 </div>
+
+<img src="docs/assets/readme-divider.svg" alt="" width="100%" />
+
+## At a glance
+
+| | |
+| :--- | :--- |
+| **Lossless & Hi-Res streaming** | Network-gated quality ceilings per connection; 16-bit Lossless or 24-bit Hi-Res tier, with a fast lossy start that upgrades in the background at the exact playback position. |
+| **Float32 DSP engine** | Manual 7-band EQ, Dynamic Tone pad, full PEQ with AutoEQ import/export, 7-preset 3D Surround, Spatial audio, Studio Master Clarity, loudness normalization and a −1.0 dBTP true-peak limiter. |
+| **Sources & extensions** | YouTube Music and SoundCloud built in; JioSaavn, Internet Archive and Jamendo optional; addons, JS modules and bundled lossless extensions (Qobuz, Lossless FLAC, FLAC Bridge Multi, Melzo) queried in parallel. |
+| **Player, your way** | 5 player interfaces, 9 seekbar styles, 9 player colour variants, a customizable bottom action bar, and a dedicated Offline page with Offline Star. |
+| **Lyrics that keep up** | 15 selectable providers, word/syllable-synced and multicolor lyrics, translation and romanization, floating lyrics and shareable lyric cards. |
+| **Dark, glassy, personal** | Dark / AMOLED / Dynamic Material 3 themes with 9 curated seeds or cover-art colour, Liquid Glass surfaces, custom fonts, font & display scaling, widgets and Android Auto. |
+
+<img src="docs/assets/readme-divider.svg" alt="" width="100%" />
+
+## Screenshots
 
 <div align="center">
 
-# UMtify
-
-### *Your music, reimagined in Liquid Crystal Glass.*
-
-A high-performance, fluid Android music streaming & local audio player built around a sculpted Material 3 interface, translucent crystal glass surfaces, and an uncompromising listening experience.
-
-[![Platform](https://img.shields.io/badge/Platform-Android%20arm64--v8a-3ddc84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/UjjalMallik/UMtify)
-[![UI](https://img.shields.io/badge/UI-Material%203%20%2B%20Liquid%20Glass-8b5cf6?style=for-the-badge)](https://github.com/UjjalMallik/UMtify)
-[![Refresh Rate](https://img.shields.io/badge/Refresh%20Rate-120Hz%20Smooth-0ea5e9?style=for-the-badge)](https://github.com/UjjalMallik/UMtify)
-[![Build](https://img.shields.io/github/actions/workflow/status/UjjalMallik/UMtify/android-build.yml?branch=main&style=for-the-badge&label=Build)](https://github.com/UjjalMallik/UMtify/actions)
-[![Latest Release](https://img.shields.io/github/v/release/UjjalMallik/UMtify?display_name=tag&style=for-the-badge&label=RELEASE&color=0284c7)](https://github.com/UjjalMallik/UMtify/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/UjjalMallik/UMtify/total?style=for-the-badge&color=10B981&label=DOWNLOADS)](https://github.com/UjjalMallik/UMtify/releases)
-[![License](https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge)](https://github.com/UjjalMallik/UMtify/blob/main/LICENSE)
-
-</div>
-
----
-
-## 💎 Experience Highlights
-
-```
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                                   UMtify Architecture                                  │
-├──────────────────────────┬──────────────────────────┬──────────────────────────────────┤
-│ 🔮 Liquid Glass UI      │ ⚡ Instant Engine        │ 🎧 Audiophile Fidelity           │
-│ Material 3 + Frost Glass │ Cache-First Zero Shimmer │ Universal Dolby Atmos & Spatial  │
-│ 1:1 Cover Art Alignment  │ 120Hz Jitter-Free Canvas │ Lossless & Hi-Res Format Ladder  │
-│ Dynamic Wave Visualizer  │ Background Island Stream │ YouTube Podcasts & Audio Stories │
-└──────────────────────────┴──────────────────────────┴──────────────────────────────────┘
-```
-
-### 🔮 1. Aesthetics & Liquid Glass Experience
-
-| Feature | Description |
-| :--- | :--- |
-| **Adaptive Liquid Glass** | Frosted Liquid Glass cards across Home, Settings, and dialogs. Material 3 Dynamic theming with Album Cover extraction, 6 curated presets, and a custom color picker. |
-| **Crystal Glossy Player** | Crystal glossy pill Play/Pause button with internal liquid wave animation, squiggly progress scrubber, strict 1:1 square cover art, and DPI-adaptive layout scaling. |
-| **Wave Ribbon Visualizer** | Smooth, flowing liquid ribbon below transport controls that actively animates during playback and gently settles when paused. |
-| **Floating Glass MiniPlayer** | Persistent floating glass MiniPlayer with full Previous / Play-Pause / Next controls and seamless expansion gestures. |
-| **Interactive 3D Widgets** | Three home screen widgets — *Crystal Vinyl*, *Now playing 2×2*, and *Now playing 4×1* — in frosted Liquid Crystal Glass with 3D crystal bubble controls. |
-| **Dynamic Scaling & Icons** | Real-time Font (80%–135%) and Display scale sliders that take effect in the very next frame without app restarts, plus 3 swappable launcher icons. |
-
-### ⚡ 2. Instant Performance & Fluid Engine
-
-| Feature | Description |
-| :--- | :--- |
-| **Instant Cache-First Home** | Pre-hydrated local disk cache ensures the Home screen renders instantaneously on launch with **zero blank screen or shimmer delay**. |
-| **120Hz Jitter-Free Rendering** | Frame-paced for buttery 120Hz LTPO displays. Volume bar, seek sliders, and layout bounds are mathematically locked for zero frame-stepping jitter. |
-| **Persistent Background Playback** | Continuous, uninterrupted music playback in the status bar and lockscreen even when the app task is swiped away from Recents. |
-| **Smart Memory & Cache Ceiling** | User-configurable audio and media cache limit as low as **200 MB** with automatic background eviction upon reaching the ceiling. |
-| **Lightweight arm64-v8a Core** | R8-shrunk binaries, native library compression, and zero background battery drain when playback is idle. |
-
-### 🎧 3. Audiophile Fidelity & Expanded Content
-
-| Feature | Description |
-| :--- | :--- |
-| **Universal Dolby Atmos & Spatializer** | Atmos and 3D spatial playback unlocked across all devices without manufacturer whitelists, backed by a high-grade software spatializer fallback. |
-| **Smart Audio Format Ladder** | Prioritizes Lossless and Hi-Res streams through add-ons before YouTube Music, sorting formats by `itag`, codec, and bitrate. |
-| **Seamless Mid-Track Upgrade** | Automatically upgrades an in-flight stream to higher quality if network bandwidth improves without interrupting playback. |
-| **Podcasts, Audio Stories & FM Radio** | Full audio streaming for YouTube Podcast shows/episodes, audio drama stories (*Sunday Suspense*, *Golpo*), and FM radio broadcasts with smart junk filtering. |
-| **"Stats for Nerds" Glass Pill** | Real-time translucent diagnostics displaying codec, bitrate, sample frequency, active stream provider, and Automix analysis status. |
-
-### 📱 4. Ecosystem & Platform Integration
-
-| Feature | Description |
-| :--- | :--- |
-| **Vivo & iQOO OriginOS Atomic Island** | Dedicated OriginOS edition (`com.tencent.qqmusic`) unlocking the native **Atomic Island** media capsule on the punch-hole status bar and lockscreen. |
-| **Standard Android Edition** | Clean package (`com.music.umtify`) optimized for OnePlus (OxygenOS), Samsung (OneUI), Xiaomi (HyperOS), Pixel, Motorola, and all Android 8.0+ devices. |
-| **Full Android Auto Support** | Complete `MediaLibraryService` architecture for browsing and playing Downloads, Local Music, and Playlists directly on your car head unit. |
-| **Smart Offline Hub** | Automatic offline failover with local library search across Downloads, Local Files, and Audio Cache without touching network sockets. |
-
----
-
-## 📦 Downloads & APK Editions
-
-Every release builds **two optimized arm64-v8a APK editions** sharing the exact same code, features, audio engine, and signing keys:
-
-| Edition | Package ID | Target Devices | Highlights |
-| :--- | :--- | :--- | :--- |
-| **🌐 Standard Edition** | `com.music.umtify` | OnePlus, Samsung, Xiaomi, Pixel, Motorola, etc. | Clean package ID, global Android compatibility, Android Auto support |
-| **🏝️ OriginOS Edition** | `com.tencent.qqmusic` | **Exclusive for Vivo & iQOO (OriginOS)** | Unlocks native **OriginOS Atomic Island** camera punch-hole capsule & lockscreen widgets |
-
-<div align="center">
-
-[![Download Latest Release](https://img.shields.io/github/v/release/UjjalMallik/UMtify?display_name=tag&style=for-the-badge&label=DOWNLOAD%20LATEST%20RELEASE&color=0284c7)](https://github.com/UjjalMallik/UMtify/releases/latest)
+<table>
+  <tr>
+    <td align="center"><img src="assets/Screenshot_Home.jpg" alt="UMtify Home — Listen Now, Recents, Evening Chill Smart Mix and Top Artists" width="240" /><br /><sub><b>Home</b> — recents, time-of-day Smart Mixes, top artists</sub></td>
+    <td align="center"><img src="assets/Screenshot_Explore.jpg" alt="UMtify Explore — mood, genre and vibe cards" width="240" /><br /><sub><b>Explore</b> — moods, genres, charts &amp; vibes</sub></td>
+    <td align="center"><img src="assets/Screenshot_Library.jpg" alt="UMtify Library — listening stats, Downloads, Local Music, Cached songs and playlists" width="240" /><br /><sub><b>Library</b> — stats, downloads, local music, playlists</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/Screenshot_Player.jpg" alt="UMtify Now Playing — square cover art, Stats for nerds pill, synced lyric line and wavy seekbar" width="240" /><br /><sub><b>Now Playing</b> — quality pill, synced lyrics, glass controls</sub></td>
+    <td align="center"><img src="assets/Screenshot_Settings.jpg" alt="UMtify Settings — Account, Listen Together, Audio quality, Downloads, Playback, Appearance" width="240" /><br /><sub><b>Settings</b> — searchable, grouped by what it changes</sub></td>
+    <td align="center"><img src="assets/Screenshot_Widgets.jpg" alt="UMtify home-screen widgets — Crystal Vinyl, 2x2 card and 4x1 capsule on a launcher" width="240" /><br /><sub><b>Widgets</b> — Crystal Vinyl, 2×2 card, 4×1 capsule</sub></td>
+  </tr>
+</table>
 
 </div>
 
----
+<img src="docs/assets/readme-divider.svg" alt="" width="100%" />
 
-## 🛠️ Building From Source
+## Features
 
-**Prerequisites:** JDK 17+ and Android SDK with build-tools.
+### Audio Engine
+
+Everything runs through a Float32 DSP chain, so EQ, surround and limiting work on full-precision samples instead of a 16-bit bottleneck.
+
+- **Three equalizers, one at a time** — Manual 7-band EQ with presets, a Dynamic Tone pad (tilt/contour), and a full **parametric EQ**: 1–20 bands (bell, shelves, low/high-pass, notch), ±15 dB, Q 0.1–18, with named saved profiles.
+- **AutoEQ import/export** — load headphone correction profiles from `.txt` or JSON files (or paste), export your own; the profile preamp is applied exactly once and kept per mode.
+- **3D Surround** — a custom Float32 processor (not the platform reverb): bass-anchored widening, crossfeed and room reflections, Center Anchor for vocals, 0–100% intensity, and moving-image speed control. Independent of the EQ master switch.
+- **Spatial audio** — stereo widening for a more immersive feel; pauses automatically while 3D Surround or a device-rendered Dolby Atmos track is playing.
+- **Studio Master Clarity**, **loudness normalization**, **preamp & balance**, optional speaker DSP bypass, and a **−1.0 dBTP true-peak limiter** as the final stage.
+- **Bit-Perfect & USB DAC routing** — direct-sink output for USB DACs, with honest reporting of the negotiated format and sample rate.
+- **Dolby, labelled honestly** — plain E-AC-3 is Dolby Digital Plus and is never called Atmos; only true E-AC-3 JOC / AC-4 renditions count as Dolby Atmos, and they are requested only when the device can actually render them, with a built-in binaural spatializer fallback otherwise.
+- **Audio Pipeline & Stats for nerds** — a live, factual readout of the exact active stream: codec, measured bitrate, sample rate, bit depth, file size, source, DSP stages and output route. Unknowns say so instead of guessing.
+
+<details>
+<summary><b>3D Surround presets (7)</b></summary>
+
+<br />
+
+| Preset | Character |
+| :--- | :--- |
+| **Studio** | Static, controlled widening (default) |
+| **Concert Hall** | Static, larger room reflections |
+| **Cinema Sphere** | Static, widest cinematic image |
+| **Late Night** | Static, softer and closer |
+| **8D Orbit** | Image orbits around you (speed adjustable, 6–20 s) |
+| **Wave Drift** | Image drifts side to side |
+| **Twin Wave** | Two counter-moving waves |
+
+Moving presets keep the bass anchored in the centre. 3D Surround pauses on the phone speaker (with speaker bypass on), on mono tracks, during device-rendered Dolby Atmos, in Bit-Perfect mode, and on offload/passthrough playback.
+
+</details>
+
+### Streaming, sources & offline
+
+- **Per-network quality ceilings** — separate caps for Wi-Fi and mobile data (Low / Medium / High / Lossless). On a Lossless ceiling, playback instant-starts lossy and upgrades in the background to the best healthy lossless stream at the exact position; on a lower ceiling, lossless sources are bypassed completely.
+- **Strict lossless tiers** — *Lossless* means stated 16-bit FLAC only; *Hi-Res Lossless* prioritizes valid 24-bit, keeps hunting across all enabled sources after a fast 16-bit start, and hot-swaps seamlessly when a valid 24-bit file passes verification.
+- **Built-in sources** — YouTube Music and SoundCloud enabled out of the box; JioSaavn, Internet Archive and Jamendo available to switch on in Sources.
+- **Addons, extensions & modules** — point UMtify at addon servers, install audio/download extensions, or load compatible JS modules. Every enabled source is queried **in parallel** for both streaming and download format picking — a fast answer never cancels the rest — with per-source diagnostics instead of silent absence.
+- **Bundled lossless extensions** — Qobuz, Lossless FLAC, FLAC Bridge Multi and Melzo ship with the app (plus a SoundCloud extension), so Hi-Res works before you configure anything.
+- **Downloads with real tags** — pick the exact format and size per track; files land in `Music/UMtify` with embedded artwork, metadata and lyrics (FLAC/MP4/WebM taggers), at their own quality setting, with an optional Wi-Fi-only guard.
+- **Dedicated Offline page** — Downloads, Local Music, Cached songs and Offline Star in one place; turning Offline Mode on cleanly stops online playback and takes you there, while local playback keeps playing.
+- **Your own servers** — browse and stream from **WebDAV** and **SMB** shares, covers included.
+- **Cache you control** — audio cache limit from 50 MB to 10 GB (or unlimited), with background eviction at the ceiling.
+
+### Player & visual polish
+
+- **5 player interfaces** — UMtify (Default), Arch Drop, Cassette Deck, Synth Vinyl and Halo Arch, each with **9 colour variants** (Dynamic cover-art colour, Dark, Olive, Terracotta, Ocean, Midnight, Velvet, Espresso, Pine) and a live preview.
+- **9 seekbar styles** — Classic Wavy, DNA Helix, Pulse ECG, Segmented Dash, Heartbeat Monitor, Minimal Capsule, Spectrum Equalizer, Orbital Beads and Tactile Ruler.
+- **Customizable bottom action bar** — choose which actions sit under the player, including a hideable **Equalizer** button; **Offline Star** for downloaded/local tracks and **Heart** for online tracks, never both at once.
+- **Liquid Glass everywhere** — frosted glass cards, floating mini-player and bottom navigation (Home → Library → Search, profile at the thumb), with a translucent fallback for low-RAM devices, Power Saver or Reduce dynamic blur.
+- **Full-square cover art** that stays width-first on every portrait phone, animated canvas artwork where available, a wave-ribbon visualizer, and smooth 60–120 Hz rendering with snapshot-first Home/Library (no blank or flickering first frame).
+- **Home that knows the time** — Morning, Afternoon, Evening Chill and Late Night Smart Mixes built from your top songs, favourite artists and taste profile, plus Recents, Listen Again, Covers & remixes and Trending.
+- **3 launcher icons** (Default, Liquid Glass, Liquid Glass Dark) and **3 home-screen widgets** (Now playing 2×2, Now playing 4×1, Crystal Vinyl).
+
+### Library, lyrics & social
+
+- **Local Music & Local Music Manager** — your on-device files with folders, sorting and artwork, alongside Downloads, Cached songs, Liked Music, playlists and listening history.
+- **Lyrics from 15 providers** — word- and syllable-synced where the source supports it, **multicolor** synced highlighting, translation and romanization, floating lyrics over other apps, embedded-lyrics reading, and shareable lyric cards. Provider order and on/off choices are yours.
+- **Crossfade & Automix** — gapless-style transitions with beat-aware Automix, plus a **sleep timer**, queue editing, shuffle/repeat and autoplay radio.
+- **Listen Together** — share a code and play the same music, in sync, with friends.
+- **Discord Rich Presence** — show what's playing, including audio-quality details (Hi-Res / lossless / Dolby) on the presence card.
+- **Spotify import** — connect Spotify to bring your playlists in by link; **Android Auto** browsing for Downloads, Local Music and Playlists; **Chromecast** support; podcasts and radio through the catalogue.
+- **Listening stats** — minutes, plays, top songs and artists, cached and shown instantly in Library.
+
+<details>
+<summary><b>Lyrics providers (15 selectable)</b></summary>
+
+<br />
+
+lrc.red · BiniLyrics · BetterLyrics · BetterLyrics Portato · PaxSenix · PaxSenix: Spotify · PaxSenix: Musixmatch · LyricsPlus · Unison · YouTube captions · YouTube Music · KuGou · LRCLIB · Musixmatch · Genius
+
+Providers that return per-word or per-syllable timings are asked first by default; you can reorder or disable any of them in Settings. Some providers need your own API key, as noted in the app.
+
+</details>
+
+### Themes, backup & localization
+
+- **Dark-only, by design** — Dark theme with optional **AMOLED black**, or **Dynamic** Material 3 colour graded from your cover art or one of **9 curated seeds** (Pixel Blue, Indigo, Soft Violet, Teal, Sage Emerald, Rose, Coral, Warm Amber, Slate Neutral), with an optional custom colour.
+- **Typography & scaling** — Plus Jakarta Sans built in, custom font import, and independent font (80–135%) and display scale sliders that apply immediately, no restart.
+- **Backup & restore** — export settings and listening history to a file and import them on another device.
+- **18 interface languages**, switchable in-app without changing your phone's language.
+
+<details>
+<summary><b>Languages (18)</b></summary>
+
+<br />
+
+English · বাংলা (Bengali) · हिन्दी (Hindi) · Español (Spanish) · Français (French) · Deutsch (German) · Italiano (Italian) · Português (Portuguese) · Polski (Polish) · Русский (Russian) · Türkçe (Turkish) · Bahasa Indonesia (Indonesian) · 日本語 (Japanese) · ไทย (Thai) · Tiếng Việt (Vietnamese) · עברית (Hebrew) · 中文简体 (Simplified Chinese) · 中文繁體 (Traditional Chinese)
+
+</details>
+
+> **Desktop status:** UMtify ships for Android. The `:shared` and `:sharedUi` modules already carry JVM targets and desktop host interfaces as groundwork, but there is no desktop app or `.exe` release yet.
+
+<img src="docs/assets/readme-divider.svg" alt="" width="100%" />
+
+## Install
+
+Download the latest APK from [**GitHub Releases**](https://github.com/UjjalMallik/UMtify/releases/latest) and install it — UMtify can also check for updates from inside Settings.
+
+| Requirement | |
+| :--- | :--- |
+| **Android** | 8.0 or newer (minSdk 26, targetSdk 36) |
+| **Architecture** | arm64-v8a (64-bit ARM) — the only published APK variant |
+| **Package** | `com.music.umtify` |
+
+<details>
+<summary><b>Permissions, and why</b></summary>
+
+<br />
+
+| Permission | Used for |
+| :--- | :--- |
+| Internet, network/Wi-Fi state | Streaming, source lookups, per-network quality ceilings |
+| Foreground service (media playback / data sync), wake lock, notifications | Background playback, downloads and the media notification |
+| Read media audio / storage | Local Music, Downloads in `Music/UMtify`, backup import/export |
+| Modify audio settings, Bluetooth connect | Output routing, Bluetooth device handling |
+| Vibrate | Haptic feedback |
+| Install packages | In-app update installs from GitHub Releases |
+
+</details>
+
+## Build
+
+**Prerequisites:** JDK 17 for the release build (CI runs unit tests on JDK 21) and the Android SDK. The Gradle wrapper is included.
 
 ```bash
-# Clone the repository
 git clone https://github.com/UjjalMallik/UMtify.git
 cd UMtify
 
-# Build Standard Release APK (com.music.umtify)
+# Release APK (arm64-v8a)
 ./gradlew assembleProdRelease
 
-# Build Vivo / iQOO OriginOS Edition APK (com.tencent.qqmusic)
-./gradlew assembleOriginosRelease
+# Unit tests (what CI runs on every push and PR)
+./gradlew testProdDebugUnitTest
 ```
 
-Generated APKs are located at:
-- `app/build/outputs/apk/prod/release/app-prod-arm64-v8a-release.apk`
-- `app/build/outputs/apk/originos/release/app-originos-arm64-v8a-release.apk`
+The APK is written to `app/build/outputs/apk/prod/release/app-prod-arm64-v8a-release.apk`. CI ([`android-build.yml`](.github/workflows/android-build.yml)) runs the unit tests first, then builds the release APK on every push to `main`; a GitHub Release is published only from a manual run or a `v*` tag.
 
----
+## Community
 
-<div align="center">
+- **Telegram** — [Official Channel](https://t.me/umtify) for announcements, [Discussion Group](https://t.me/umtifydiscussion) for questions and feedback.
+- **GitHub** — [Issues](https://github.com/UjjalMallik/UMtify/issues) for bugs and feature requests, [Releases](https://github.com/UjjalMallik/UMtify/releases) for downloads.
 
-## 💬 Support
+Contributions are welcome — please open an issue first for anything larger than a small fix, so the change can be discussed before you invest in it.
 
-Have questions, feedback, bug reports, or feature ideas? Directly text me on Telegram:
+<img src="docs/assets/readme-divider.svg" alt="" width="100%" />
 
-[![Telegram Channel](https://img.shields.io/badge/Telegram-@ujjalmallik-229ED9?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/ujjalmallik)
+## Credits & disclaimer
 
----
+UMtify is developed by [Ujjal Mallik](https://github.com/UjjalMallik) and is a fork of the open-source [BitChord](https://github.com/kushagrasinghx/BitChord) project by Kushagra Singh and its contributors — sincere thanks to the upstream project for the foundation. The extension system was ported from [Orpheon](https://github.com/kota-zo/Orpheon) (GPL-3.0). Plus Jakarta Sans is included under the SIL Open Font License.
 
-## 📜 License & Acknowledgments
+UMtify is an unofficial, personal music client. It is not affiliated with YouTube, Google, Spotify, SoundCloud, JioSaavn, Dolby, or any other service it can connect to; all trademarks belong to their owners. Streams and lyrics come from the sources and providers you enable, on your own connection.
 
-UMtify is an independent personal project created by Ujjal Mallik, built upon the open-source [BitChord](https://github.com/kushagrasinghx/BitChord) project. Sincere credit goes to the upstream BitChord contributors for the foundational architecture.
+## License
 
-Released under the **[GNU General Public License v3.0 (GPLv3)](LICENSE)**.
-
-*UMtify is an unofficial personal music client and is not affiliated with YouTube, Google, Vivo, or Tencent.*
-
-[⬆ Back to top](#umtify)
-
-</div>
+Released under the **[GNU General Public License v3.0](LICENSE)**.
