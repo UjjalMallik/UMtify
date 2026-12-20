@@ -556,7 +556,7 @@ object Downloader {
 
     /**
      * Start offset of a `Content-Range: bytes <start>-<end>/<total>`
-     * header, or null when absent/malformed/`bytes */<total>` (the 416
+     * header, or null when absent/malformed/the star-range form (the 416
      * form, which names no start).
      */
     private fun contentRangeStart(header: String?): Long? {
