@@ -141,7 +141,16 @@ private val MEDIA_FORBIDDEN_HEADERS = setOf("host", "content-length", "connectio
 internal fun headersOf(e: kotlinx.serialization.json.JsonElement?): Map<String, String> =
     (e as? JsonObject)?.entries?.take(20)?.associate { (k, v) ->
         k to ((v as? JsonPrimitive)?.contentOrNull ?: v.toString())
-    }?.filter { (k, v) -> k.lowercase() !in MEDIA_FORBIDDEN_HEADERS && k.length <= 64 && v.length <= 2_000 && k.none { it.isISOControl() || it == ':' } && v.none { it == '\r' || it == '\n' } }.orEmpty()
+    }?.filter { (k, v) ->
+        // RFC 7230 token names only, and no control chars in values (tab
+        // excepted): anything else makes OkHttp throw when applied.
+        k.lowercase() !in MEDIA_FORBIDDEN_HEADERS && k.length <= 64 && v.length <= 2_000 &&
+            k.isNotEmpty() && k.all {
+                it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' ||
+                    it in "!#$%&'*+-.^_`|~"
+            } &&
+            v.none { it.isISOControl() && it != '\t' }
+    }.orEmpty()
 
 object DownloadQuery {
     val QUALITIES = listOf("hi-res", "cd", "small")

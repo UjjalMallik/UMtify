@@ -1275,9 +1275,14 @@ object AppSettings {
         equalizerToneX.value = prefs.getInt(KEY_EQ_TONE_X, 0).coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS)
         equalizerToneY.value = prefs.getInt(KEY_EQ_TONE_Y, 0).coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS)
         equalizerFocused.value = prefs.getBoolean(KEY_EQ_FOCUSED, false)
-        equalizerBalance.value = prefs.getFloat(KEY_EQ_BALANCE, 0f).coerceIn(-1f, 1f)
-        equalizerPreampDb.value = prefs.getFloat(KEY_EQ_PREAMP_DB, 0f)
-            .coerceIn(PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB)
+        // coerceIn passes NaN straight through (every comparison with it is
+        // false), so a corrupt/imported NaN would poison the DSP chain.
+        equalizerBalance.value = sanitizeEqValue(prefs.getFloat(KEY_EQ_BALANCE, 0f), -1f, 1f)
+        equalizerPreampDb.value = sanitizeEqValue(
+            prefs.getFloat(KEY_EQ_PREAMP_DB, 0f),
+            PeqLimits.MIN_PREAMP_DB,
+            PeqLimits.MAX_PREAMP_DB,
+        )
         equalizerBands.value = readEqualizerBands()
         equalizerPreset.value = EqualizerPreset.matching(equalizerBands.value)
         savedEqualizerPreset.value = readSavedEqualizerPreset()
@@ -1534,6 +1539,14 @@ object AppSettings {
      * an update should invalidate.
      */
     fun consumeVersionUpdate(currentVersionCode: Int): Boolean {
+        // Seed on first sight: defaulting to currentVersionCode without
+        // storing it meant a fresh install never recorded its version, so
+        // the first real update also read as "same version" and the cache
+        // wipe it gates never ran.
+        if (!prefs.contains(KEY_LAST_VERSION_CODE)) {
+            prefs.edit().putInt(KEY_LAST_VERSION_CODE, currentVersionCode).apply()
+            return false
+        }
         val last = prefs.getInt(KEY_LAST_VERSION_CODE, currentVersionCode)
         if (last != currentVersionCode) {
             prefs.edit().putInt(KEY_LAST_VERSION_CODE, currentVersionCode).apply()
@@ -2040,13 +2053,13 @@ object AppSettings {
     }
 
     fun setEqualizerBalance(value: Float) {
-        val clamped = value.coerceIn(-1f, 1f)
+        val clamped = sanitizeEqValue(value, -1f, 1f)
         equalizerBalance.value = clamped
         prefs.edit().putFloat(KEY_EQ_BALANCE, clamped).apply()
     }
 
     fun setEqualizerPreampDb(value: Float) {
-        val clamped = value.coerceIn(PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB)
+        val clamped = sanitizeEqValue(value, PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB)
         if (clamped != 0f) disableBitPerfectForProcessing()
         if (equalizerMode.value == EqualizerMode.PEQ &&
             clamped != equalizerPreampDb.value
@@ -2061,7 +2074,9 @@ object AppSettings {
     }
 
     fun saveEqualizerCustomPreset() {
-        val bands = equalizerBands.value.toList()
+        val bands = equalizerBands.value.map {
+            sanitizeEqValue(it, -EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB)
+        }
         savedEqualizerPreset.value = bands
         prefs.edit().putString(KEY_EQ_CUSTOM_BANDS, bands.joinToString(",")).apply()
     }
@@ -2083,7 +2098,11 @@ object AppSettings {
      */
     fun setEqualizerBands(values: List<Float>) {
         val clamped = List(EqLayout.MANUAL_COUNT) {
-            values.getOrElse(it) { 0f }.coerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB)
+            sanitizeEqValue(
+                values.getOrElse(it) { 0f },
+                -EqLayout.MANUAL_RANGE_DB,
+                EqLayout.MANUAL_RANGE_DB,
+            )
         }
         equalizerBands.value = clamped
         equalizerPreset.value = EqualizerPreset.matching(clamped)
@@ -2256,7 +2275,11 @@ object AppSettings {
         // Padded rather than rejected: a backup written by a build with a
         // different number of bands should restore the ones it does have.
         return List(EqLayout.MANUAL_COUNT) {
-            stored.getOrElse(it) { 0f }.coerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB)
+            sanitizeEqValue(
+                stored.getOrElse(it) { 0f },
+                -EqLayout.MANUAL_RANGE_DB,
+                EqLayout.MANUAL_RANGE_DB,
+            )
         }
     }
 
@@ -2266,8 +2289,21 @@ object AppSettings {
             ?.mapNotNull { it.trim().toFloatOrNull() }
             ?: return null
         if (stored.size != EqLayout.MANUAL_COUNT) return null
-        return stored.map { it.coerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB) }
+        return stored.map {
+            sanitizeEqValue(it, -EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB)
+        }
     }
+
+    /**
+     * Manual-EQ values (balance, preamp, band gains) clamped to
+     * [min]..[max], with any non-finite value read as flat/centred 0.
+     * `coerceIn` alone passes NaN through untouched, and a stored
+     * "NaN" band or an imported NaN float would otherwise reach the
+     * DSP chain and silence or poison every sample after it. 0 is
+     * inside every range this is used with.
+     */
+    private fun sanitizeEqValue(value: Float, min: Float, max: Float): Float =
+        if (value.isFinite()) value.coerceIn(min, max) else 0f
 
     /**
      * A stored or caller-supplied speed must be finite and in a sane
@@ -3555,10 +3591,30 @@ object AppSettings {
      */
     fun importPrefs(values: Map<String, Any?>) {
         if (!this::prefs.isInitialized) return
-        val kept = prefs.all.filterKeys { it in SECRETS || it in DEVICE_LOCAL }
+        val existing = prefs.all
+        val kept = existing.filterKeys { it in SECRETS || it in DEVICE_LOCAL }
+        // A backup file is user-supplied input: an entry whose type does
+        // not match what this install already stores under that key would
+        // otherwise land in the file and throw ClassCastException from
+        // the first typed getter that reads it (in reload() below, or
+        // weeks later in a settings screen). Drop those entries; the
+        // setting falls back to its default. Keys with nothing stored
+        // yet are accepted as-is — on a fresh install most defaults have
+        // never been written, and refusing unknown keys would refuse
+        // exactly the restore-to-a-new-phone case a backup exists for.
+        // That leaves one schema-free blind spot: a wrong-typed value
+        // for a not-yet-stored key cannot be detected here. Non-finite
+        // floats are dropped outright; no setting here means NaN/Infinity.
+        val incoming = values.filterKeys { it !in SECRETS && it !in DEVICE_LOCAL }
+            .filter { (key, value) ->
+                value != null &&
+                    !(value is Float && !value.isFinite()) &&
+                    (!existing.containsKey(key) ||
+                        existing[key] == null ||
+                        hasSamePrefType(existing[key], value))
+            }
         prefs.edit().apply {
             clear()
-            val incoming = values.filterKeys { it !in SECRETS && it !in DEVICE_LOCAL }
             (kept + incoming).forEach { (key, value) ->
                 when (value) {
                     is Boolean -> putBoolean(key, value)
@@ -3572,6 +3628,23 @@ object AppSettings {
             }
         }.apply()
         reload()
+    }
+
+    /**
+     * Whether [incoming] is the same preference type as [existing], by
+     * category rather than exact class — a stored string set comes back
+     * as whatever Set implementation SharedPreferences chose, and an
+     * imported one as a LinkedHashSet, and those are the same type here.
+     * Int and Long (and Float) stay distinct: their getters are.
+     */
+    private fun hasSamePrefType(existing: Any?, incoming: Any?): Boolean = when (existing) {
+        is Boolean -> incoming is Boolean
+        is Int -> incoming is Int
+        is Long -> incoming is Long
+        is Float -> incoming is Float
+        is String -> incoming is String
+        is Set<*> -> incoming is Set<*>
+        else -> true
     }
 
     /**

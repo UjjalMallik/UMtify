@@ -15,6 +15,7 @@ import com.music.bitchord.data.settings.MixBlend
 import com.music.bitchord.data.settings.SmartAnalysis
 import com.music.bitchord.data.settings.TrackAnalysisState
 import com.music.bitchord.data.settings.TransitionWindow
+import com.music.bitchord.playback.audio.BitPerfectMode
 import com.music.bitchord.playback.smart.CrossfadeMode
 import com.music.bitchord.playback.smart.FILTER_ECHO_AT
 import com.music.bitchord.playback.smart.FilterTransitionVariant
@@ -754,11 +755,20 @@ class CrossfadeController(
     fun release() {
         tickerJob?.cancel()
         tickerJob = null
+        // Unconditional: endEase only cancels this when an ease is still
+        // registered, but a clickless speed notch can outlive it — and a
+        // notch left running would keep writing volume to a released (or
+        // rebuilt) player. Cancelling twice is a no-op, so release stays
+        // idempotent.
+        softSpeedJob?.cancel()
+        softSpeedJob = null
         endEase(clickless = false)
         releaseHold()
         listeningTo?.removeListener(listener)
         listeningTo = null
-        active().volume = 1f
+        // Null-safe: active() requires the service's player, which may
+        // already be gone if release runs twice or late in teardown.
+        runCatching { active().volume = 1f }
         fadeTracks.incomingSnap(1f)
         fadeTracks.outgoingSnap(1f)
         AppSettings.smartMixInProgress.value = false
@@ -842,6 +852,16 @@ class CrossfadeController(
     }
 
     private fun planAutoTransition(player: ExoPlayer) {
+        // Bit-Perfect means no gain automation, no tempo stretch and no
+        // second deck: a blend is all three. Bail before planning (or
+        // analysing for) one; considerAutoTransition releases any hold
+        // because holdWanted stays false. Stale markers from a pair planned
+        // before Bit-Perfect engaged are cleared like the party case below.
+        if (BitPerfectMode.isEffective()) {
+            AppSettings.smartTransitionWindow.value = null
+            AppSettings.smartMixInProgress.value = false
+            return
+        }
         // Not while a version swap owns the standby player — see
         // [versionSwapActive]. Nothing to clean up on the way out unlike the
         // party case below: a version swap is a between-tracks affair on the
@@ -1270,6 +1290,10 @@ class CrossfadeController(
         beatMs: Long = 0L,
         renderStyle: Render = Render(),
     ): Boolean {
+        // Defence in depth for a Bit-Perfect toggle landing between
+        // planning and arming: never arm a blend under it (see
+        // planAutoTransition).
+        if (BitPerfectMode.isEffective()) return false
         val out = active()
         val into = standby()
         if (out === into) return false
@@ -2824,7 +2848,12 @@ class CrossfadeController(
                     delay(SPEED_NOTCH_STEP_MS)
                 }
             } finally {
-                if (player === active() && phase == Phase.IDLE) player.volume = level
+                // Null-safe: active() can throw once the service has let
+                // its player go, and a finally must not mask cancellation
+                // or leave the notch half-applied by dying here.
+                runCatching {
+                    if (player === active() && phase == Phase.IDLE) player.volume = level
+                }
             }
         }
     }

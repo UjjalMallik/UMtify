@@ -63,8 +63,7 @@ object DownloadStore {
             title.isEmpty() -> artist
             else -> "$artist - $title"
         }.ifEmpty { sanitise(song.videoId).ifEmpty { "track" } }
-        val cleanExt = extension.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9]"""), "").ifEmpty { "m4a" }
-        return "${truncateToUtf8Bytes(stem, MAX_STEM_BYTES).trimEnd('.', ' ')}.$cleanExt"
+        return "${truncateToUtf8Bytes(stem, MAX_STEM_BYTES).trimEnd('.', ' ')}.${cleanExtension(extension)}"
     }
 
     /**
@@ -76,20 +75,49 @@ object DownloadStore {
         val dot = trimmed.lastIndexOf('.')
         return if (dot > 0 && dot < trimmed.length - 1) {
             val stem = sanitise(trimmed.substring(0, dot)).ifEmpty { "track" }
-            val ext = trimmed.substring(dot + 1).lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9]"""), "").ifEmpty { "m4a" }
-            "${truncateToUtf8Bytes(stem, MAX_STEM_BYTES).trimEnd('.', ' ')}.$ext"
+            "${truncateToUtf8Bytes(stem, MAX_STEM_BYTES).trimEnd('.', ' ')}.${cleanExtension(trimmed.substring(dot + 1))}"
         } else {
             truncateToUtf8Bytes(sanitise(trimmed), MAX_STEM_BYTES).trimEnd('.', ' ').ifEmpty { "track" }
         }
     }
 
     private fun sanitise(raw: String): String = raw
+        .replace(FORMAT_CONTROLS, "")
         .replace(ILLEGAL, " ")
         .replace(WHITESPACE, " ")
         .trim()
         .trim('.')
 
-    private val ILLEGAL = Regex("""[\\/:*?"<>|\x00-\x1F\x7F]""")
+    /**
+     * An extension worth filing under: short, alphanumeric, and containing
+     * a letter. Anything else a provider invents (a 200-char "extension",
+     * a bare number, punctuation) becomes `m4a` rather than part of the
+     * filename — an unbounded extension could push the whole name past
+     * the filesystem ceiling the stem cap exists to respect.
+     */
+    private fun cleanExtension(raw: String): String {
+        val cleaned = raw.lowercase(Locale.ROOT)
+            .replace(Regex("""[^a-z0-9]"""), "")
+            .take(MAX_EXTENSION_CHARS)
+        return cleaned.takeIf { it.isNotEmpty() && it.any { c -> c in 'a'..'z' } } ?: "m4a"
+    }
+
+    private const val MAX_EXTENSION_CHARS = 8
+
+    /** A MediaStore metadata field: sanitised and length-capped, so a
+     *  provider's multi-kilobyte "title" is not filed verbatim. */
+    private fun metadataField(raw: String): String =
+        truncateToUtf8Bytes(sanitise(raw), MAX_METADATA_BYTES).trim()
+
+    private const val MAX_METADATA_BYTES = 512
+
+    private val ILLEGAL = Regex("""[\\/:*?"<>|\x00-\x1F\x7F-\x9F]""")
+
+    /** Bidi overrides/isolates, zero-width and other format controls:
+     *  invisible in a listing, able to disguise what a filename says. */
+    private val FORMAT_CONTROLS = Regex(
+        "[\\u00AD\\u061C\\u180E\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]",
+    )
     private val WHITESPACE = Regex("""\s+""")
 
     /**
@@ -209,13 +237,20 @@ object DownloadStore {
                 return Uri.fromFile(localTarget)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val partBytes = partFile.length()
+                if (partBytes <= 0L) {
+                    throw java.io.IOException("Could not save $name to $RELATIVE_PATH: staging file is empty")
+                }
+                val title = song?.title?.takeIf { it.isNotBlank() }?.let(::metadataField)
+                val artist = song?.artist?.takeIf { it.isNotBlank() }?.let(::metadataField)
+                val album = song?.albumName?.takeIf { it.isNotBlank() }?.let(::metadataField)
                 val values = ContentValues().apply {
                     put(MediaStore.Audio.Media.DISPLAY_NAME, name)
                     put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
                     put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/$FOLDER")
-                    song?.title?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.TITLE, sanitise(it)) }
-                    song?.artist?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.ARTIST, sanitise(it)) }
-                    song?.albumName?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.ALBUM, sanitise(it)) }
+                    title?.let { put(MediaStore.Audio.Media.TITLE, it) }
+                    artist?.let { put(MediaStore.Audio.Media.ARTIST, it) }
+                    album?.let { put(MediaStore.Audio.Media.ALBUM, it) }
                     put(MediaStore.Audio.Media.IS_MUSIC, 1)
                     put(MediaStore.Audio.Media.IS_PENDING, 1)
                 }
@@ -226,35 +261,43 @@ object DownloadStore {
                 }.getOrNull()
 
                 if (inserted != null) {
-                    val copied = runCatching {
-                        val out = context.contentResolver.openOutputStream(inserted)
+                    // Publish is all-or-nothing: the pending row is deleted
+                    // and the staging part kept on any failure, so a retry
+                    // still has the bytes and no invisible/truncated row
+                    // is left for reconciliation to trip over. The part
+                    // goes only once the row is actually published.
+                    try {
+                        val copiedBytes = context.contentResolver.openOutputStream(inserted)
+                            ?.use { sink ->
+                                partFile.inputStream().use { src -> src.copyTo(sink, 64 * 1024) }
+                                    .also { sink.flush() }
+                            }
                             ?: error("Could not open MediaStore stream for $name")
-                        out.use { sink ->
-                            partFile.inputStream().use { src -> src.copyTo(sink, 64 * 1024) }
-                            sink.flush()
+                        if (copiedBytes != partBytes) {
+                            throw java.io.IOException(
+                                "MediaStore copy of $name stopped at ${copiedBytes}B of ${partBytes}B",
+                            )
                         }
-                        true
-                    }.onFailure { err ->
-                        Log.w(TAG, "MediaStore write failed for $name: ${err.message}")
-                        runCatching { context.contentResolver.delete(inserted, null, null) }
-                    }.getOrDefault(false)
-
-                    if (copied) {
-                        partFile.delete()
                         val publishValues = ContentValues().apply {
                             put(MediaStore.Audio.Media.IS_PENDING, 0)
-                            song?.title?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.TITLE, sanitise(it)) }
-                            song?.artist?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.ARTIST, sanitise(it)) }
-                            song?.albumName?.takeIf { it.isNotBlank() }?.let { put(MediaStore.Audio.Media.ALBUM, sanitise(it)) }
+                            title?.let { put(MediaStore.Audio.Media.TITLE, it) }
+                            artist?.let { put(MediaStore.Audio.Media.ARTIST, it) }
+                            album?.let { put(MediaStore.Audio.Media.ALBUM, it) }
                             put(MediaStore.Audio.Media.IS_MUSIC, 1)
                         }
-                        runCatching {
-                            context.contentResolver.update(inserted, publishValues, null, null)
-                        }.onFailure { err ->
-                            Log.w(TAG, "MediaStore commit update failed for $name (keeping downloaded file): ${err.message}")
+                        val updated = context.contentResolver.update(inserted, publishValues, null, null)
+                        if (updated != 1) {
+                            throw java.io.IOException(
+                                "MediaStore publish of $name updated $updated rows",
+                            )
                         }
-                        return inserted
+                    } catch (err: Throwable) {
+                        Log.w(TAG, "MediaStore publish failed for $name: ${err.message}")
+                        runCatching { context.contentResolver.delete(inserted, null, null) }
+                        throw err
                     }
+                    partFile.delete()
+                    return inserted
                 }
             }
             // No private-storage fallback. Music/UMtify is the only
@@ -266,9 +309,29 @@ object DownloadStore {
 
         private fun movePartToTarget(src: File, dest: File) {
             dest.parentFile?.mkdirs()
+            val expectedBytes = src.length()
+            if (expectedBytes <= 0L) {
+                throw java.io.IOException("Could not save $name to $RELATIVE_PATH: staging file is empty")
+            }
             if (!src.renameTo(dest)) {
-                src.copyTo(dest, overwrite = true)
+                // Cross-filesystem fallback: the part is deleted only once
+                // the copy is verified whole; a short copy leaves the part
+                // for a retry and no truncated file at the destination.
+                val copiedBytes = src.inputStream().use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+                }
+                if (copiedBytes != expectedBytes || dest.length() != expectedBytes) {
+                    dest.delete()
+                    throw java.io.IOException(
+                        "Copy of $name stopped at ${copiedBytes}B of ${expectedBytes}B",
+                    )
+                }
                 src.delete()
+            }
+            if (dest.length() != expectedBytes) {
+                throw java.io.IOException(
+                    "Saved $name is ${dest.length()}B, expected ${expectedBytes}B",
+                )
             }
             runCatching {
                 MediaScannerConnection.scanFile(
@@ -414,8 +477,12 @@ object DownloadStore {
         val extension = name.substringAfterLast('.', "m4a")
         val pending = begin(context, name, mimeForExtension(extension), song)
         try {
-            pending.openStream().use { sink ->
+            val expectedBytes = source.length()
+            val copiedBytes = pending.openStream().use { sink ->
                 source.inputStream().use { it.copyTo(sink, 64 * 1024) }
+            }
+            if (copiedBytes != expectedBytes) {
+                throw java.io.IOException("Import of $name stopped at ${copiedBytes}B of ${expectedBytes}B")
             }
             return pending.commit()
         } catch (e: Throwable) {

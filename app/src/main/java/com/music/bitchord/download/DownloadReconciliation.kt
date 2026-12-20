@@ -160,7 +160,7 @@ internal object DownloadReconciliation {
         ) {
             return Location.CANONICAL
         }
-        if (segments.size >= 2 &&
+        if (segments.size >= 3 &&
             segments.last() == "playlist.m3u8" &&
             segments[segments.size - 3] == "offline-hls"
         ) {

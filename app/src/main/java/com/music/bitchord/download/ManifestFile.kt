@@ -8,6 +8,7 @@ import com.music.bitchord.download.Mp4Boxes.readU32
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
@@ -61,6 +62,14 @@ internal object ManifestFile {
     private const val MAX_MANIFEST_BYTES = 8L * 1024 * 1024
     private const val MAX_SEGMENT_BYTES = 256L * 1024 * 1024
 
+    /** A track manifest is tens to hundreds of fragments; thousands is a
+     *  hostile or broken index, and each one is a request. */
+    private const val MAX_SEGMENTS = 2_000
+
+    /** Init + media ceiling for one track. Far above a hi-res track, far
+     *  below "the manifest pointed at an archive". */
+    private const val MAX_TOTAL_BYTES = 1024L * 1024 * 1024
+
     suspend fun write(
         cacheDir: File,
         url: String,
@@ -70,9 +79,18 @@ internal object ManifestFile {
         sink: OutputStream,
         onProgress: (Long, Long) -> Unit,
     ): Unit = withContext(Dispatchers.IO) {
-        fun fetch(target: String, maxBytes: Long, what: String): ByteArray {
+        val base = url.toHttpUrlOrNull() ?: error("Invalid manifest URL")
+        fun fetch(target: HttpUrl, maxBytes: Long, what: String): ByteArray {
+            // The caller's headers (which may carry credentials) go only to
+            // the manifest's own origin. A segment reference can point at
+            // any host the index names; those get a bare request — segment
+            // URLs are normally pre-signed in the query string anyway.
+            val sameOrigin = target.scheme == base.scheme &&
+                target.host == base.host && target.port == base.port
             val request = Request.Builder().url(target).apply {
-                headers.forEach { (name, value) -> header(name, value) }
+                if (sameOrigin) {
+                    headers.forEach { (name, value) -> header(name, value) }
+                }
             }.build()
             return Http.client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) error("Segment failed (HTTP ${response.code})")
@@ -104,23 +122,35 @@ internal object ManifestFile {
             }
         }
 
-        val base = url.toHttpUrlOrNull() ?: error("Invalid manifest URL")
-        val index = String(fetch(url, MAX_MANIFEST_BYTES, "Manifest"), Charsets.UTF_8)
+        val index = String(fetch(base, MAX_MANIFEST_BYTES, "Manifest"), Charsets.UTF_8)
         val (initRef, mediaRefs) = if (dash) {
             OfflineDash.parse(index).let { it.initialization to it.media }
         } else {
             hlsSegments(index)
         }
-        fun resolve(ref: String) = base.resolve(ref)?.toString() ?: error("Invalid segment URL")
+        if (mediaRefs.size > MAX_SEGMENTS) {
+            error("Manifest has too many segments (${mediaRefs.size}, cap $MAX_SEGMENTS)")
+        }
+        fun resolve(ref: String): HttpUrl = base.resolve(ref) ?: error("Invalid segment URL")
         val total = mediaRefs.size + 1L
 
-        val init = fetch(resolve(initRef), MAX_SEGMENT_BYTES, "Segment")
+        var fetchedBytes = 0L
+        fun fetchSegment(ref: String): ByteArray {
+            val bytes = fetch(resolve(ref), MAX_SEGMENT_BYTES, "Segment")
+            fetchedBytes += bytes.size
+            if (fetchedBytes > MAX_TOTAL_BYTES) {
+                throw IOException("Manifest segments too large (over $MAX_TOTAL_BYTES bytes)")
+            }
+            return bytes
+        }
+
+        val init = fetchSegment(initRef)
         onProgress(1, total)
         // Lazy, so a hi-res track is never more than one segment in memory.
         val scope = coroutineContext
         val media = mediaRefs.asSequence().mapIndexed { i, ref ->
             scope.ensureActive()
-            fetch(resolve(ref), MAX_SEGMENT_BYTES, "Segment").also { onProgress(i + 2L, total) }
+            fetchSegment(ref).also { onProgress(i + 2L, total) }
         }
 
         assemble(cacheDir, extension, init, media, sink)
@@ -155,6 +185,9 @@ internal object ManifestFile {
             .filter { it.isNotEmpty() && !it.startsWith('#') }
             .toList()
         if (media.isEmpty()) error("HLS playlist has no fragments")
+        if (media.size > MAX_SEGMENTS) {
+            error("HLS playlist has too many fragments (${media.size}, cap $MAX_SEGMENTS)")
+        }
         return init to media
     }
 

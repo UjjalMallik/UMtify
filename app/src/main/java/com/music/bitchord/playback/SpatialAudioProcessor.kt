@@ -56,9 +56,27 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
             // (the wet path has not run since it was written), so flush
             // it before the ramp starts rather than fading old audio in.
             // Re-enabling mid-ramp-out (mix > 0) keeps the warm state.
-            if (value && !enabledState && mix <= 0f) flushCrossfeedState()
+            // Deferred via [pendingFlush]: this setter runs on the
+            // settings/main thread while the delay lines are mutated on
+            // the audio thread, so flushing here races process().
+            if (value && !enabledState && mix <= 0f) pendingFlush = true
             enabledState = value
         }
+
+    /**
+     * Set by [enabled] (any thread), consumed on the audio thread at the
+     * top of [process]/[queueInput] before any wet sample is shaped.
+     */
+    @Volatile
+    private var pendingFlush: Boolean = false
+
+    /** Audio-thread only: applies a deferred enable-flush, if one is owed. */
+    private fun consumePendingFlush() {
+        if (pendingFlush) {
+            pendingFlush = false
+            flushCrossfeedState()
+        }
+    }
 
     /**
      * Wet/dry crossfade position: 0 = dry, 1 = fully widened/downmixed.
@@ -150,6 +168,7 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
      * bit-untouched.
      */
     fun process(block: AudioBlock): Boolean {
+        consumePendingFlush()
         if (block.frameCount == 0) return false
         if (block.channelCount !in SHAPED_CHANNEL_COUNTS) return false
         if (!enabledState && mix <= 0f) return false
@@ -311,12 +330,14 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
+        pendingFlush = false
         flushCrossfeedState()
         // No continuous waveform survives a flush, so snap rather than ramp.
         mix = if (enabledState) 1f else 0f
     }
 
     override fun onReset() {
+        pendingFlush = false
         delayLeft = FloatArray(0)
         delayRight = FloatArray(0)
         delayIndex = 0
@@ -330,6 +351,10 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun queueInput(inputBuffer: java.nio.ByteBuffer) {
+        // Legacy 16-bit path is also the audio thread; consume here too so
+        // an enable-flush is not left pending forever when process() (the
+        // Float32 path) never runs.
+        consumePendingFlush()
         val frameCount = inputBuffer.remaining() / BYTES_PER_FRAME
         if (frameCount == 0) return
         val outputBuffer = replaceOutputBuffer(frameCount * BYTES_PER_FRAME)

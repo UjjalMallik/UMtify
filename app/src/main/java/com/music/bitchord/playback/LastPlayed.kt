@@ -122,24 +122,57 @@ object LastPlayed {
     }
 
     fun load(): Snapshot? {
-        val raw = prefs.getString(KEY_QUEUE, null) ?: return null
+        // Typed reads under runCatching throughout: a prefs file written
+        // by another build (or corrupted) can hold the wrong type under a
+        // key, and getString/getInt/getLong then throw ClassCastException
+        // instead of returning the default. A bad snapshot must read as
+        // "no snapshot", never crash service start.
+        val raw = runCatching { prefs.getString(KEY_QUEUE, null) }.getOrNull()
+            ?: return null
+        // Cap before decoding: saveQueue windows to at most
+        // MAX_QUEUE_HISTORY + 1 + KEEP_AHEAD tracks, so anything vastly
+        // larger is corrupt or foreign and not worth the decode.
+        if (raw.length > MAX_STORED_QUEUE_CHARS) return null
         val stored = runCatching { json.decodeFromString<StoredQueue>(raw) }.getOrNull()
             ?: return null
         if (stored.tracks.isEmpty()) return null
-        val songs = stored.tracks.map(StoredTrack::toSong)
-        val index = when {
-            progressPrefs.contains(KEY_INDEX) -> progressPrefs.getInt(KEY_INDEX, 0)
-            prefs.contains(KEY_INDEX) -> prefs.getInt(KEY_INDEX, 0)
-            else -> stored.legacyIndex ?: 0
+        val index = runCatching {
+            if (progressPrefs.contains(KEY_INDEX)) progressPrefs.getInt(KEY_INDEX, 0) else null
+        }.getOrNull() ?: runCatching {
+            if (prefs.contains(KEY_INDEX)) prefs.getInt(KEY_INDEX, 0) else null
+        }.getOrNull() ?: stored.legacyIndex ?: 0
+        val positionMs = runCatching {
+            if (progressPrefs.contains(KEY_POSITION)) {
+                progressPrefs.getLong(KEY_POSITION, 0L)
+            } else {
+                null
+            }
+        }.getOrNull() ?: runCatching {
+            if (prefs.contains(KEY_POSITION)) prefs.getLong(KEY_POSITION, 0L) else null
+        }.getOrNull() ?: stored.legacyPositionMs ?: 0L
+        // Drop blank-id rows (unplayable, and they would shift the index)
+        // and exact duplicates, keeping original positions so the stored
+        // index can be re-mapped onto what survives. Dedupe keys on the
+        // queue entry id when there is one, so a legitimately repeated
+        // song (distinct entries) survives; entry-less repeats collapse
+        // to their first occurrence.
+        val seen = HashSet<String>()
+        val cleaned = stored.tracks.withIndex().filter { (_, track) ->
+            track.id.isNotBlank() &&
+                seen.add(track.entryId?.takeIf { it.isNotBlank() } ?: track.id)
         }
-        val positionMs = when {
-            progressPrefs.contains(KEY_POSITION) -> progressPrefs.getLong(KEY_POSITION, 0L)
-            prefs.contains(KEY_POSITION) -> prefs.getLong(KEY_POSITION, 0L)
-            else -> stored.legacyPositionMs ?: 0L
-        }
+        if (cleaned.isEmpty()) return null
+        val safeStoredIndex = index.coerceIn(stored.tracks.indices)
+        val cleanedIndex = cleaned.indexOfFirst { it.index == safeStoredIndex }
+            .takeIf { it >= 0 }
+            ?: cleaned.count { it.index < safeStoredIndex }.coerceIn(cleaned.indices)
+        // Window around the current track exactly as saveQueue does, so
+        // an oversized legacy/foreign snapshot is capped on load too.
+        val bounds = window(cleaned.size, cleanedIndex)
+        val windowed = cleaned.subList(bounds.first, bounds.last + 1)
         return Snapshot(
-            songs = songs,
-            index = index.coerceIn(songs.indices),
+            songs = windowed.map { it.value.toSong() },
+            index = cleanedIndex - bounds.first,
             positionMs = positionMs.coerceAtLeast(0L),
         )
     }
@@ -240,6 +273,9 @@ object LastPlayed {
     }
 
     private const val KEEP_AHEAD = 50
+
+    /** Generous ceiling for the stored queue JSON; see [load]. */
+    private const val MAX_STORED_QUEUE_CHARS = 8_000_000
     private const val PREFS_NAME = "umtify_last_played"
     private const val PROGRESS_PREFS_NAME = "umtify_last_played_progress"
     private const val KEY_QUEUE = "queue"

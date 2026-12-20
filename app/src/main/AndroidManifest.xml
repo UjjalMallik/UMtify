@@ -5,6 +5,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Tells Wi-Fi from mobile data, so the matching quality ceiling applies. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Reading Wi-Fi transport/state (WifiManager), so Wi-Fi is told from
+         mobile data for the matching quality ceiling. Normal permission. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- ExoPlayer's wake mode (WAKE_MODE_LOCAL/NETWORK) holds its own CPU/Wi-Fi
          locks while playing; the app itself takes no manual WakeLock. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />

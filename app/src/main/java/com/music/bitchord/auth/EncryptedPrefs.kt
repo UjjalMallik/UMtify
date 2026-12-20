@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.music.bitchord.data.DebugLog as Log
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Encrypted preferences that repair themselves when their keyset stops
@@ -30,11 +31,26 @@ internal object EncryptedPrefs {
     private const val KEYSET_ENTRY = "__androidx_security_crypto_encrypted_prefs_key_keyset__"
 
     /** One store per file per process; every failed open was a Keystore round trip. */
-    private val opened = HashMap<String, SharedPreferences>()
+    private val opened = ConcurrentHashMap<String, SharedPreferences>()
 
-    @Synchronized
-    fun open(context: Context, name: String, plainName: String): SharedPreferences =
-        opened.getOrPut(name) { resolve(context.applicationContext, name, plainName) }
+    /** One lock per file name, so opening one store never blocks another. */
+    private val openLocks = ConcurrentHashMap<String, Any>()
+
+    fun open(context: Context, name: String, plainName: String): SharedPreferences {
+        // Fast path: already open, no lock at all. This is the steady
+        // state for every caller after the first.
+        opened[name]?.let { return it }
+        // Slow path: serialise only would-be openers of this same file.
+        // putIfAbsent hands every racer the one winning lock object.
+        val lock = openLocks.putIfAbsent(name, Any()) ?: openLocks.getValue(name)
+        return synchronized(lock) {
+            // Re-check under the lock: the racer ahead of us may have
+            // opened it. A failed resolve caches nothing (as before), so
+            // the next caller retries the open.
+            opened[name] ?: resolve(context.applicationContext, name, plainName)
+                .also { opened[name] = it }
+        }
+    }
 
     private fun resolve(context: Context, name: String, plainName: String): SharedPreferences {
         val encrypted = try {

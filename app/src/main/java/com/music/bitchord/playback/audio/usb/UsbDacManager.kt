@@ -93,9 +93,23 @@ object UsbDacManager {
     private var registered = false
     private var receiver: BroadcastReceiver? = null
 
+    /**
+     * The current registrant's callback. Replaced on every [register]
+     * call: the receiver itself is registered once for the process, but
+     * a recreated service must not keep notifying the dead instance that
+     * happened to register first.
+     */
+    @Volatile
+    private var deviceChangedCallback: (() -> Unit)? = null
+
     fun register(context: Context, onDeviceChanged: () -> Unit) {
-        if (registered) return
+        deviceChangedCallback = onDeviceChanged
         val appContext = context.applicationContext
+        if (registered) {
+            // Single receiver kept; only the callback above is swapped.
+            refresh(appContext)
+            return
+        }
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -109,15 +123,15 @@ object UsbDacManager {
                         if (AppSettings.preferUsbDac.value || AppSettings.bitPerfectMode.value) {
                             requestPermissionIfNeeded(appContext)
                         }
-                        onDeviceChanged()
+                        deviceChangedCallback?.invoke()
                     }
                     UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                         refresh(appContext)
-                        onDeviceChanged()
+                        deviceChangedCallback?.invoke()
                     }
                     ACTION_USB_PERMISSION -> {
                         refresh(appContext)
-                        onDeviceChanged()
+                        deviceChangedCallback?.invoke()
                     }
                 }
             }
@@ -140,6 +154,7 @@ object UsbDacManager {
         }
         receiver = null
         registered = false
+        deviceChangedCallback = null
     }
 
     fun refresh(context: Context): UsbDacState {

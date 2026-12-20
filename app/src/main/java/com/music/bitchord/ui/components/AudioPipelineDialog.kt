@@ -1442,6 +1442,8 @@ private fun PipelineNote(text: String) {
 private fun rateText(hz: Int): String =
     NerdStats.megahertzLabel(hz) ?: "${"%.1f".format(Locale.ROOT, hz / 1000f).removeSuffix(".0")} kHz"
 
+private val HZ_REGEX = Regex("""(\d+)\s*Hz""")
+
 internal fun formatUsbCapability(raw: String): String {
     var formatted = raw
         .replace("PCM32", "PCM 32-bit")
@@ -1449,8 +1451,7 @@ internal fun formatUsbCapability(raw: String): String {
         .replace("PCM16", "PCM 16-bit")
         .replace("Float32", "Float 32-bit")
 
-    val hzRegex = Regex("""(\d+)\s*Hz""")
-    formatted = hzRegex.replace(formatted) { matchResult ->
+    formatted = HZ_REGEX.replace(formatted) { matchResult ->
         val hz = matchResult.groupValues[1].toIntOrNull()
             ?: return@replace matchResult.value
         rateText(hz)

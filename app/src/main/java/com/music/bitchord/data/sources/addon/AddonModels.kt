@@ -314,11 +314,16 @@ data class AddonStream(
                 ?: return emptyMap()
             return obj.entries.mapNotNull { (key, value) ->
                 val primitive = value as? JsonPrimitive ?: return@mapNotNull null
-                if (key.isBlank() || key.any { it.isISOControl() || it == ':' }) {
-                    return@mapNotNull null
+                // RFC 7230 token names only, and no control chars in values
+                // (tab excepted): anything else makes OkHttp throw when the
+                // header is applied to a request.
+                val isTokenName = key.isNotEmpty() && key.all {
+                    it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' ||
+                        it in "!#$%&'*+-.^_`|~"
                 }
+                if (!isTokenName) return@mapNotNull null
                 val text = primitive.content
-                if (text.any { it == '\r' || it == '\n' }) null else key to text
+                if (text.any { it.isISOControl() && it != '\t' }) null else key to text
             }.toMap()
         }
     /** Whichever codec field the addon filled in, lowercased. */

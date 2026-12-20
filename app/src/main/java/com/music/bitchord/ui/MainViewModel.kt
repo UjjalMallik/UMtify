@@ -182,6 +182,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _offlineHome = MutableStateFlow<OfflineHome?>(null)
     val offlineHome: StateFlow<OfflineHome?> = _offlineHome.asStateFlow()
 
+    /** The in-flight [loadOfflineHome] read, so a newer one supersedes it. */
+    private var offlineHomeJob: Job? = null
+
     /**
      * Which offline-hub segment (All Songs / Albums / Downloads / Local
      * Folders) is selected. Lives here, not in the screen: the hub is
@@ -253,7 +256,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * the page is drawn from files, so a refresh must never blank it.
      */
     fun loadOfflineHome() {
-        viewModelScope.launch { _offlineHome.value = readOfflineHome() }
+        // Cancel the previous read: two overlapping disk scans race, and
+        // the slower (older) one landing last would overwrite the newer
+        // snapshot with stale contents. Cancellation also stops the
+        // superseded scan's result from being published at all.
+        offlineHomeJob?.cancel()
+        offlineHomeJob = viewModelScope.launch { _offlineHome.value = readOfflineHome() }
     }
 
     /**

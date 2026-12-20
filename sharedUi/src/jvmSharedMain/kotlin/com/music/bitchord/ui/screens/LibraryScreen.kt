@@ -202,6 +202,23 @@ fun LibraryScreen(
             // stay unknown until the fresh page lands.
             LibraryPage(likedSongs = emptyList(), librarySongs = emptyList(), shelves = it)
         }
+    // Podcast filtering / key derivation once per page, not per recomposition
+    // of the LazyColumn content lambda (which cannot remember). Keys are
+    // title-based (occurrence-disambiguated), never positional, so a shelf
+    // moving keeps its identity and scroll/state.
+    val libraryShelves = remember(effectivePage) {
+        effectivePage?.shelves?.mapNotNull { shelf ->
+            if (!shelf.title.equals("Podcasts", ignoreCase = true)) {
+                shelf
+            } else {
+                shelf.copy(items = shelf.items.filter { PodcastContentFilter.isPodcastShelfItem(it) })
+                    .takeIf { it.items.isNotEmpty() }
+            }
+        }.orEmpty()
+    }
+    val libraryShelfKeys = remember(libraryShelves) {
+        stableOccurrenceKeys(libraryShelves) { "shelf:" + it.title }
+    }
 
     PlayerBackHandler(showingMostPlayed) { showingMostPlayed = false }
     if (showingMostPlayed) {
@@ -365,14 +382,7 @@ fun LibraryScreen(
                     // is exactly the account most in need of the button that
                     // makes one — so the row is drawn either way, empty but
                     // for the tile that creates the first playlist.
-                    val shelves = effectivePage.shelves.mapNotNull { shelf ->
-                        if (!shelf.title.equals("Podcasts", ignoreCase = true)) {
-                            shelf
-                        } else {
-                            shelf.copy(items = shelf.items.filter { PodcastContentFilter.isPodcastShelfItem(it) })
-                                .takeIf { it.items.isNotEmpty() }
-                        }
-                    }
+                    val shelves = libraryShelves
                     if (shelves.none { it.title == PLAYLISTS }) {
                         item(key = "most_played", contentType = "most_played") {
                             MostPlayedLibrarySection(
@@ -395,16 +405,18 @@ fun LibraryScreen(
                     }
                     shelves.forEachIndexed { shelfIndex, shelf ->
                         if (shelf.title == PLAYLISTS) {
-                            item(key = "most_played:$shelfIndex", contentType = "most_played") {
+                            item(key = "most_played", contentType = "most_played") {
                                 MostPlayedLibrarySection(
                                     songs = mostPlayed,
                                     onOpen = { showingMostPlayed = true },
                                 )
                             }
                         }
-                        item(key = "shelf:$shelfIndex:${shelf.title}", contentType = "shelf") {
+                        item(key = libraryShelfKeys[shelfIndex], contentType = "shelf") {
                             if (shelf.title == PLAYLISTS) {
-                                val pinnedFirst = shelf.pinnedFirst(pinnedPlaylists)
+                                val pinnedFirst = remember(shelf, pinnedPlaylists) {
+                                    shelf.pinnedFirst(pinnedPlaylists)
+                                }
                                 PlaylistShelf(
                                     shelf = pinnedFirst,
                                     onItemClick = onShelfItemClick,

@@ -655,6 +655,14 @@ object DownloadFormatResolver {
                     pendingNames.remove(providerName)
                 }
                 drafts.forEach { draft ->
+                    // A provider row naming a local file outside the app's
+                    // own roots is not listed at all: choosing it could
+                    // only copy that file into Music/UMtify.
+                    if (Downloads.isLocalDownloadUrl(draft.streamUrl) &&
+                        Downloads.allowedLocalFile(draft.streamUrl) == null
+                    ) {
+                        return@forEach
+                    }
                     val localBytes = localFileLength(draft.streamUrl)
                     val initial = FormatSizeEstimator.initialSize(
                         isLossless = draft.isLossless,
@@ -979,7 +987,8 @@ object DownloadFormatResolver {
         stream: SourceStream,
         fallbackSourceName: String,
     ): OptionDraft? {
-        val isLocalFile = stream.url.startsWith("file://") || stream.url.startsWith("/")
+        val isLocalFile = Downloads.isLocalDownloadUrl(stream.url)
+        if (isLocalFile && Downloads.allowedLocalFile(stream.url) == null) return null
         // Keep the URL exactly as the source signed it: rewriting
         // http→https breaks http-only / scheme-signed links, and a
         // data: DASH manifest is a real downloadable row.
@@ -1312,11 +1321,15 @@ object DownloadFormatResolver {
         val sizeBytes: Long? = null,
     )
 
-    /** Exact size of a local file URL, or null for remote/inline URLs. */
+    /**
+     * Exact size of a local file URL, or null for remote/inline URLs.
+     * Only files inside the app's own roots are even stat'ed — a provider
+     * must not learn sizes of arbitrary paths through the picker.
+     */
     private fun localFileLength(url: String): Long? {
-        if (!url.startsWith("file://") && !url.startsWith("/")) return null
+        if (!Downloads.isLocalDownloadUrl(url)) return null
+        val f = Downloads.allowedLocalFile(url) ?: return null
         return runCatching {
-            val f = if (url.startsWith("file://")) java.io.File(java.net.URI(url)) else java.io.File(url)
             f.takeIf { it.isFile && it.length() > 0L }?.length()
         }.getOrNull()
     }

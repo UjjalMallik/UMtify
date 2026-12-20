@@ -224,8 +224,17 @@ object AudioCache {
      * that is where the system and the "clear cache" button expect to reclaim
      * it from. [SimpleCache] copes with files disappearing underneath it by
      * dropping the spans that named them.
+     *
+     * Opens the cache once per process. Idempotent: a second call (a
+     * retried deferred-init step, a second owner) is a no-op rather
+     * than a second [SimpleCache] over the same directory, which
+     * Media3 refuses. Synchronized so two racing callers cannot both
+     * pass the check; if the open itself throws before [cache] is
+     * assigned, nothing is latched and a later call may retry.
      */
+    @Synchronized
     fun init(context: Context) {
+        if (::cache.isInitialized) return
         evictor.maxBytes = AppSettings.audioCacheLimitBytes.value
         cache = SimpleCache(
             File(context.cacheDir, "audio"),
@@ -363,6 +372,7 @@ object AudioCache {
      * Call it off the main thread.
      */
     fun discard(uri: Uri) {
+        if (!::cache.isInitialized) return
         val exact = keyFactory.buildCacheKey(DataSpec(uri))
         val about = mediaIdIn(uri)
         val family = uri.getQueryParameter("v")?.let { videoId ->
@@ -393,6 +403,7 @@ object AudioCache {
      * Runs on the caller's thread; call it off the main one.
      */
     fun discardRendition(uri: Uri) {
+        if (!::cache.isInitialized) return
         val key = keyFactory.buildCacheKey(DataSpec(uri))
         runCatching { cache.removeResource(key) }
             .onSuccess { TrackLog.d(TAG, "discarded unused rendition $key", about = mediaIdIn(uri)) }
@@ -1200,6 +1211,7 @@ object AudioCache {
 
     /** @return true once every range of [videoId] is on disk. */
     private suspend fun cacheWholeOnce(videoId: String): Boolean {
+        if (!::cache.isInitialized) return false
         val total = runCatching { StreamResolver.contentLength(videoId) }.getOrNull()
             ?: return false
 
@@ -1253,6 +1265,7 @@ object AudioCache {
      */
     fun cachedSummary(uri: Uri): String {
         val key = keyFactory.buildCacheKey(DataSpec(uri))
+        if (!::cache.isInitialized) return "$key holds nothing (cache not initialized)"
         val spans = cache.getCachedSpans(key).filter { it.isCached }
         if (spans.isEmpty()) return "$key holds nothing"
         val total = spans.sumOf { it.length }
@@ -1590,6 +1603,7 @@ object AudioCache {
      *   cleared, in which case writing would create the very seam this avoids.
      */
     private fun clearPartialHead(videoId: String, want: Long): Boolean {
+        if (!::cache.isInitialized) return false
         val held = cache.getCachedBytes(videoId, 0, want)
         if (held <= 0L) return true
         if (held >= want) return false
@@ -1620,6 +1634,7 @@ object AudioCache {
      * resolve the stream this fetch just pulled from.
      */
     private fun recordContentLength(videoId: String, total: Long) {
+        if (!::cache.isInitialized) return
         if (ContentMetadata.getContentLength(cache.getContentMetadata(videoId)) > 0) return
         if (total <= 0) return
         runCatching {
@@ -2015,6 +2030,7 @@ object AudioCache {
         length: Long,
         pinKey: Boolean = false,
     ) {
+        if (!::cache.isInitialized) return
         if (upstreamFactory == null) return
         if (cache.getCachedBytes(cacheKey, position, length) >= length) return
 

@@ -289,7 +289,7 @@ object LosslessAudioProvider {
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
-            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }

@@ -856,7 +856,9 @@ object StreamResolver {
      * rather than a more favourable version of it.
      */
     private fun probe(url: String): Probe {
-        val length = url.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()
+        // clen<=0 is not a length; treat it as unknown rather than
+        // probing a negative/empty range.
+        val length = url.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()?.takeIf { it > 0 }
         val start = if (length != null && length > AUTH_BOUNDARY_BYTES + PROBE_READ_BYTES) AUTH_BOUNDARY_BYTES else 0L
         // A host with no range cap of its own reports Long.MAX_VALUE, which
         // must not be added to [start]: that overflowed into a negative end
@@ -1220,7 +1222,7 @@ object StreamResolver {
      * is memoised, so asking costs nothing beyond the first time.
      */
     suspend fun contentLength(videoId: String): Long? =
-        resolve(videoId).toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()
+        resolve(videoId).toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()?.takeIf { it > 0 }
 
     private class Resolved(val url: String, val at: Long)
 

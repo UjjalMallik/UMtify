@@ -57,18 +57,29 @@ internal fun decodeLocalBitmap(pathOrUri: String, maxDim: Int = NOTIFICATION_ART
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val bitmap = BitmapFactory.decodeFile(path, decodeOptions) ?: return null
-
-        if (bitmap.width > maxDim || bitmap.height > maxDim) {
-            val scale = minOf(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height)
-            val w = (bitmap.width * scale).toInt().coerceAtLeast(1)
-            val h = (bitmap.height * scale).toInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(bitmap, w, h, true).also {
-                if (it != bitmap) bitmap.recycle()
-            }
-        } else {
-            bitmap
-        }
+        scaleBitmapToMax(bitmap, maxDim)
     }.getOrNull()
+}
+
+/**
+ * Final exact scale so neither side exceeds [maxDim]. Bounds sampling
+ * alone only gets within a factor of two of the target, so every path
+ * that hands a bitmap to a system surface finishes here. The source is
+ * recycled when a scaled copy replaces it, unless [recycleSource] is
+ * false — for bitmaps the caller does not own (Coil's cache).
+ */
+internal fun scaleBitmapToMax(
+    bitmap: Bitmap,
+    maxDim: Int,
+    recycleSource: Boolean = true,
+): Bitmap {
+    if (bitmap.width <= maxDim && bitmap.height <= maxDim) return bitmap
+    val scale = minOf(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height)
+    val w = (bitmap.width * scale).toInt().coerceAtLeast(1)
+    val h = (bitmap.height * scale).toInt().coerceAtLeast(1)
+    return Bitmap.createScaledBitmap(bitmap, w, h, true).also {
+        if (recycleSource && it != bitmap) bitmap.recycle()
+    }
 }
 
 /** Encoded-art ceiling for content/session bytes read into memory. */
@@ -98,13 +109,16 @@ internal fun decodeSampledArtBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
     while (maxSide / (sampleSize * 2) >= maxDim) {
         sampleSize *= 2
     }
-    return BitmapFactory.decodeByteArray(
+    val bitmap = BitmapFactory.decodeByteArray(
         bytes, 0, bytes.size,
         BitmapFactory.Options().apply {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         },
-    )
+    ) ?: return null
+    // Sampled decode lands within 2x of maxDim, not at it; finish with
+    // the same exact scale decodeLocalBitmap applies.
+    return scaleBitmapToMax(bitmap, maxDim)
 }
 
 /**
@@ -201,8 +215,16 @@ internal class SessionArtworkLoader(
         // load into "this track has no artwork", which is the blank notification
         // this class exists to prevent. A cover that can't be reached is still a
         // track with a cover as far as every system surface is concerned.
-        (result as? SuccessResult)?.image?.toBitmap()
-            ?: DefaultCoverArt.bitmap(context, NOTIFICATION_ART_PX)
+        // Coil's size() is a request, not a guarantee — a cache entry
+        // filled at a larger size can come back oversized. Final-scale
+        // to NOTIFICATION_ART_PX like decodeLocalBitmap; the source is
+        // Coil's, so it is not recycled.
+        scaleBitmapToMax(
+            (result as? SuccessResult)?.image?.toBitmap()
+                ?: DefaultCoverArt.bitmap(context, NOTIFICATION_ART_PX),
+            NOTIFICATION_ART_PX,
+            recycleSource = false,
+        )
     }
 }
 

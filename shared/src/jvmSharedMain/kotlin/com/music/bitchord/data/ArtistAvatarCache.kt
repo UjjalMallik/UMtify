@@ -18,6 +18,8 @@ import java.io.File
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Persistent cache and background resolver for real official artist profile photos.
@@ -40,12 +42,42 @@ object ArtistAvatarCache {
      */
     private val resolveDispatcher = Dispatchers.IO.limitedParallelism(3)
     private val scope = CoroutineScope(SupervisorJob() + resolveDispatcher)
+    @Volatile
     private var cacheFile: File? = null
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    /** Written from resolve/put threads, read by the periodic saver. */
-    @Volatile
-    private var dirty = false
+    /** Guards [init]: repeat calls must not reload or spawn more savers. */
+    private val initialized = AtomicBoolean(false)
+
+    /**
+     * Dirty tracking as a generation: [save] only marks the generation it
+     * actually wrote as saved, so a put landing mid-save (or a failed
+     * write) stays dirty and is retried on the next tick.
+     */
+    private val dirtyGeneration = AtomicLong(0)
+    private val savedGeneration = AtomicLong(0)
+    private val saveLock = Any()
+
+    private fun markDirty() {
+        dirtyGeneration.incrementAndGet()
+    }
+
+    /** Hard cap so a long-lived install cannot grow the maps/file unbounded. */
+    private const val MAX_ENTRIES = 1_000
+
+    private fun trimToCap(keepKey: String? = null) {
+        fun <V> trim(map: ConcurrentHashMap<String, V>) {
+            if (map.size <= MAX_ENTRIES) return
+            val iterator = map.keys.iterator()
+            while (map.size > MAX_ENTRIES && iterator.hasNext()) {
+                val key = iterator.next()
+                if (key != keepKey) iterator.remove()
+            }
+        }
+        trim(cache)
+        trim(browseIdCache)
+        trim(canonicalNameCache)
+    }
 
     /**
      * Negative cache: normalized name -> when its resolve last came back
@@ -72,6 +104,7 @@ object ArtistAvatarCache {
     }
 
     fun init(cacheDir: File) {
+        if (!initialized.compareAndSet(false, true)) return
         cacheFile = File(cacheDir, "artist_avatar_cache.json")
         load()
         scope.launch {
@@ -125,7 +158,8 @@ object ArtistAvatarCache {
 
         if (changed) {
             failures.remove(key)
-            dirty = true
+            trimToCap(keepKey = key)
+            markDirty()
             _revision.value++
         }
     }
@@ -245,7 +279,8 @@ object ArtistAvatarCache {
                 browseIdCache[key] = browseId!!
                 candidate?.title?.let { browseIdCache[normalize(it)] = browseId!! }
             }
-            dirty = true
+            trimToCap(keepKey = key)
+            markDirty()
             _revision.value++
             photoUrl
         } else {
@@ -259,7 +294,8 @@ object ArtistAvatarCache {
             failures[key] = now
             if (!browseId.isNullOrBlank()) {
                 browseIdCache[key] = browseId!!
-                dirty = true
+                trimToCap(keepKey = key)
+                markDirty()
             }
             null
         }
@@ -270,7 +306,7 @@ object ArtistAvatarCache {
         if (!f.exists()) return
         runCatching {
             val stored = json.decodeFromString(StoredAvatarData.serializer(), f.readText())
-            stored.entries.forEach { entry ->
+            stored.entries.take(MAX_ENTRIES).forEach { entry ->
                 cache[entry.key] = entry.photoUrl
                 entry.browseId?.let { browseIdCache[entry.key] = it }
                 entry.displayName?.let { canonicalNameCache[entry.key] = it }
@@ -280,19 +316,34 @@ object ArtistAvatarCache {
 
     private fun save() {
         val f = cacheFile ?: return
-        if (!dirty) return
-        dirty = false
-        runCatching {
-            val entries = cache.entries.map { (k, v) ->
-                StoredAvatarEntry(
-                    key = k,
-                    photoUrl = v,
-                    browseId = browseIdCache[k],
-                    displayName = canonicalNameCache[k],
-                )
+        synchronized(saveLock) {
+            val generation = dirtyGeneration.get()
+            if (generation == savedGeneration.get()) return
+            runCatching {
+                val entries = cache.entries.take(MAX_ENTRIES).map { (k, v) ->
+                    StoredAvatarEntry(
+                        key = k,
+                        photoUrl = v,
+                        browseId = browseIdCache[k],
+                        displayName = canonicalNameCache[k],
+                    )
+                }
+                val stored = StoredAvatarData(entries = entries)
+                // Atomic: write a sibling temp file, then rename over the
+                // cache so a crash mid-write cannot truncate it.
+                val parent = f.parentFile
+                parent?.mkdirs()
+                val tmp = File(parent, f.name + ".tmp")
+                tmp.writeText(json.encodeToString(StoredAvatarData.serializer(), stored))
+                if (!tmp.renameTo(f)) {
+                    // Some filesystems refuse rename-over-existing.
+                    f.delete()
+                    check(tmp.renameTo(f)) { "rename of ${tmp.name} failed" }
+                }
+                // Only the generation actually written counts as saved;
+                // anything marked dirty during the write stays pending.
+                savedGeneration.set(generation)
             }
-            val stored = StoredAvatarData(entries = entries)
-            f.writeText(json.encodeToString(StoredAvatarData.serializer(), stored))
         }
     }
 

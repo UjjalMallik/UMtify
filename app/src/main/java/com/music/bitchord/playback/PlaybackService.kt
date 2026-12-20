@@ -15,6 +15,7 @@ import android.media.MediaMetadataRetriever
 import android.media.AudioFocusRequest
 import android.media.audiofx.AudioEffect
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.IntentFilter
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -1320,6 +1321,20 @@ class PlaybackService : MediaLibraryService() {
      * Never persisted — a fresh process means a fresh session.
      */
     private val sessionSongHistory = mutableListOf<Song>()
+
+    /**
+     * Caps [sessionSongHistory] at the newest
+     * [MAX_SESSION_SONG_HISTORY] entries; called at every append site so
+     * a long session cannot grow it without bound.
+     */
+    private fun trimSessionSongHistory() {
+        if (sessionSongHistory.size > MAX_SESSION_SONG_HISTORY) {
+            sessionSongHistory.subList(
+                0,
+                sessionSongHistory.size - MAX_SESSION_SONG_HISTORY,
+            ).clear()
+        }
+    }
 
     private var serviceLyricsJob: Job? = null
     private var serviceLyrics: List<LyricLine>? = null
@@ -4204,7 +4219,10 @@ class PlaybackService : MediaLibraryService() {
         // remains is what used to mix a station into a playlist in the
         // middle; only an exhausted context may hand over to AutoPlay.
         if (hasUnplayedContextAhead(exoPlayer)) return
-        if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += current
+        if (AppSettings.dontRepeatSuggestions.value) {
+            sessionSongHistory += current
+            trimSessionSongHistory()
+        }
         // In a party the server's queue is the one being topped up, and this
         // player's copy of it lags behind by however long reconcile is held off
         // — read from the copy, a batch that had already landed counted as
@@ -4277,7 +4295,10 @@ class PlaybackService : MediaLibraryService() {
                     } else {
                         latestPlayer.addMediaItems(resolved.map { it.toMediaItem() })
                     }
-                    if (AppSettings.dontRepeatSuggestions.value) sessionSongHistory += resolved
+                    if (AppSettings.dontRepeatSuggestions.value) {
+                        sessionSongHistory += resolved
+                        trimSessionSongHistory()
+                    }
                     return@launch
                 }
 
@@ -9811,17 +9832,26 @@ class PlaybackService : MediaLibraryService() {
     private fun requestOutputReconfiguration() {
         outputReconfigureJob?.cancel()
         outputReconfigureJob = scope.launch {
-            // Replacing two renderers during a blend would cut one half of it.
-            // Wait for the short transition to settle, then swap the engine.
-            while (crossfade?.isTransitioning() == true) delay(50)
-            val requestedFloat = shouldEnableFloatOutput()
-            val requestedOffload = shouldEnableOffload()
-            if (requestedFloat == configuredFloatOutput &&
-                requestedOffload == configuredOffloadEnabled
-            ) {
-                applyOutputRoute()
-            } else {
-                rebuildPlayersForOutput(requestedFloat)
+            try {
+                // Replacing two renderers during a blend would cut one half of it.
+                // Wait for the short transition to settle, then swap the engine.
+                while (crossfade?.isTransitioning() == true) delay(50)
+                val requestedFloat = shouldEnableFloatOutput()
+                val requestedOffload = shouldEnableOffload()
+                if (requestedFloat == configuredFloatOutput &&
+                    requestedOffload == configuredOffloadEnabled
+                ) {
+                    applyOutputRoute()
+                } else {
+                    rebuildPlayersForOutput(requestedFloat)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A failed rebuild must not take the service scope (and
+                // playback with it) down; the old players keep playing
+                // and the next settings/route change retries.
+                TrackLog.w("AUDIO_OUT", "output reconfiguration failed", e)
             }
         }
     }
@@ -9833,6 +9863,19 @@ class PlaybackService : MediaLibraryService() {
      * MediaSession points at the new one.
      */
     private fun rebuildPlayersForOutput(enableFloat: Boolean) {
+        // Pausing the old pair to rebuild is not the listener giving
+        // focus up; the request stays held across the swap. Restored in
+        // finally so a throw mid-rebuild cannot leave focus abandonment
+        // suppressed for the rest of the session.
+        suppressFocusAbandon = true
+        try {
+            rebuildPlayersForOutputInner(enableFloat)
+        } finally {
+            suppressFocusAbandon = false
+        }
+    }
+
+    private fun rebuildPlayersForOutputInner(enableFloat: Boolean) {
         val oldActive = player ?: return
         val oldSpare = spare ?: return
         val items = List(oldActive.mediaItemCount) { oldActive.getMediaItemAt(it) }
@@ -9842,9 +9885,6 @@ class PlaybackService : MediaLibraryService() {
         val repeatMode = oldActive.repeatMode
         val shuffleMode = oldActive.shuffleModeEnabled
 
-        // Pausing the old pair to rebuild is not the listener giving
-        // focus up; the request stays held across the swap.
-        suppressFocusAbandon = true
         oldActive.playWhenReady = false
         crossfade?.release()
         oldActive.removeListener(playbackListener)
@@ -9897,7 +9937,8 @@ class PlaybackService : MediaLibraryService() {
         applyOutputRoute()
         if (items.isNotEmpty()) newActive.prepare()
         newActive.playWhenReady = playWhenReady
-        suppressFocusAbandon = false
+        // suppressFocusAbandon is restored by the wrapper's finally,
+        // after the old pair is released below.
         requestAudioFocusIfPlaying()
 
         oldActive.release()
@@ -10963,121 +11004,202 @@ class PlaybackService : MediaLibraryService() {
     private fun isPlayingAnywhere(): Boolean =
         player?.isPlaying == true || spare?.isPlaying == true || castPlayback.isPlaying
 
-    override fun onDestroy() {
-        isServiceRunning = false
-        currentService = null
-        activeExoPlayer = null
-        MediaWidgetSnapshot.setPlaying(this, false)
-        val stoppedSnapshot = MediaWidgetSnapshot.load(this).copy(isPlaying = false)
-        MediaWidgetSnapshot.save(this, stoppedSnapshot, commitSync = true)
-        MediaWidget.pushSync(this, stoppedSnapshot)
-        artworkBytesJob?.cancel()
-        currentArtworkBytesJob?.cancel()
-        WearBridge.attachStreams(null)
-        WearBridge.releaseSpeaker()
-        // Let go of the receiver's player but leave its session alone: a
-        // service that idles out while casting is not the listener choosing to
-        // stop, and the next one picks the session up where it was.
-        CastController.detach(castPlayback)
-        castPlayback.release()
-        closeAudioEffectSession()
-        // No stale session id may outlive the players: the system EQ
-        // panel and pipeline sheet would attach to/read a dead session.
-        AppSettings.audioSessionId.value = 0
-        focusPauseJob?.cancel()
-        duckReassertJob?.cancel()
-        abandonAudioFocus()
-        unregisterBecomingNoisyReceiver()
-        // Don't leave a bit-perfect mixer pin behind for the next session.
-        clearMixerPin()
-        UsbDacManager.unregister(this)
-        bluetoothTracker.stop()
-        audioManager?.unregisterAudioDeviceCallback(outputDeviceCallback)
-        partySync?.stop()
-        partySync = null
-        player?.let {
-            saveQueueSnapshot(it)
-            savePlaybackState(it)
-        }
-        // And to leave the widgets showing a play button. Nothing else reports a
-        // swipe-away, so a widget left on the home screen would sit there with a
-        // pause glyph on a service that no longer exists.
-        publishWidgetState(playing = false)
-        lyricsTickerJob?.cancel()
-        lyricsTickerJob = null
-        serviceLyricsJob?.cancel()
-        serviceLyricsJob = null
-        serviceLyrics = null
-        cancelPrefetch()
-        trackAnalyzer.release()
-        loudnessRetryJob?.cancel()
-        // The YouTube Music history entry for whatever was playing, closed out
-        // on the same terms as the ListenBrainz submit below: a swipe-away never
-        // fires STATE_ENDED, and the tracker's own scope outlives this service,
-        // so the ping still goes out after the service scope is cancelled.
-        PlaybackTracker.onPlaybackFinished(
-            player?.currentPosition?.div(1000) ?: lastPositionSeconds,
-        )
-        // Also the last chance to close out the track that was playing — a
-        // swipe-away or stop never fires STATE_ENDED, so the session would
-        // otherwise end with an un-scrobbled song. This must not ride on the
-        // service scope: it is cancelled a few lines down, and the request
-        // should still reach ListenBrainz.
-        val lastSong = listenBrainzSong
-        if (lastSong != null && listenBrainzStartMs > 0L) {
-            val lbEnabled =
-                AppSettings.scrobblingAvailable && AppSettings.listenBrainzEnabled.value
-            val lbToken = AppSettings.listenBrainzToken.value
-            if (lbEnabled && lbToken.isNotBlank()) {
-                val lastStart = listenBrainzStartMs
-                val lastDuration = player?.duration?.takeIf { it > 0 }
-                CoroutineScope(Dispatchers.IO).launch {
-                    ListenBrainzManager.submitFinished(
-                        lbToken, lastSong, lastStart, System.currentTimeMillis(), lastDuration,
-                        AppSettings.listenBrainzPrimaryArtistOnly.value,
-                    )
-                }
-            }
-        }
-        // Last chance to get the current track's minutes onto disk: the scope is
-        // cancelled a few lines down and the sampler goes with it.
-        ListeningRecorder.onStopped()
-        // Discord, on the same terms as the ListenBrainz submit above: the
-        // service scope is cancelled a few lines down, and a presence left up
-        // would advertise a track that stopped when the process did — until
-        // Discord noticed the socket had gone, which can take minutes.
-        discordRpc?.let { rpc ->
-            discordRpc = null
-            val wasUp = discordPresenceUp
-            discordPresenceUp = false
-            CoroutineScope(Dispatchers.IO).launch {
-                withTimeoutOrNull(DISCORD_TEARDOWN_TIMEOUT_MS) {
-                    if (wasUp) runCatching { rpc.close() }
-                }
-                runCatching { rpc.closeRPC() }
-            }
-        }
-        cancelTransportFades(restoreVolume = true)
-        scope.cancel()
-        QueueShuffle.isCrossfadeTransitioning = null
-        crossfade?.release()
-        crossfade = null
-        mediaSession?.release()
-        mediaSession = null
-        player?.removeListener(playbackListener)
-        player?.removeAnalyticsListener(formatListener)
-        player?.release()
-        player = null
-        // Released too, and not conditionally: mid-crossfade it is holding a
-        // decoder and an open audio track of its own, and the service going away
-        // is not a reason to leave either behind.
-        spare?.release()
-        spare = null
-        AudioOutputStatus.reset()
-        NerdStats.forgetLastSession()
+    /**
+     * Sheds re-fetchable caches under memory pressure. Only safe clears:
+     * concurrent maps and nullable snapshot vars whose readers already
+     * treat absence as a cache miss. Playback state, the queue and the
+     * players are untouched. TRIM_MEMORY_BACKGROUND and above only —
+     * lighter trims (UI hidden etc.) are routine while playing.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level < ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) return
+        searchResults.clear()
+        searchBrowseResults.clear()
+        cachedRecents = null
+        cachedQuickPicks = null
         localBitrateCache.clear()
-        StreamByteTelemetry.clear()
-        super.onDestroy()
+        prefetchedNextTracksAtMs.clear()
+    }
+
+    override fun onDestroy() {
+        // Every step is guarded: one throwing teardown step (a widget
+        // push, a receiver unregister, a snapshot save) must not skip
+        // the rest, and the finally backstop guarantees the scope,
+        // session, both players and super.onDestroy() always run.
+        try {
+            runCatching {
+                isServiceRunning = false
+                currentService = null
+                activeExoPlayer = null
+            }
+            runCatching {
+                MediaWidgetSnapshot.setPlaying(this, false)
+                val stoppedSnapshot = MediaWidgetSnapshot.load(this).copy(isPlaying = false)
+                MediaWidgetSnapshot.save(this, stoppedSnapshot, commitSync = true)
+                MediaWidget.pushSync(this, stoppedSnapshot)
+            }
+            runCatching {
+                artworkBytesJob?.cancel()
+                currentArtworkBytesJob?.cancel()
+            }
+            runCatching {
+                WearBridge.attachStreams(null)
+                WearBridge.releaseSpeaker()
+            }
+            // Let go of the receiver's player but leave its session alone: a
+            // service that idles out while casting is not the listener choosing to
+            // stop, and the next one picks the session up where it was.
+            runCatching {
+                CastController.detach(castPlayback)
+                castPlayback.release()
+            }
+            runCatching {
+                closeAudioEffectSession()
+                // No stale session id may outlive the players: the system EQ
+                // panel and pipeline sheet would attach to/read a dead session.
+                AppSettings.audioSessionId.value = 0
+            }
+            runCatching {
+                focusPauseJob?.cancel()
+                duckReassertJob?.cancel()
+                abandonAudioFocus()
+                unregisterBecomingNoisyReceiver()
+            }
+            runCatching {
+                // Don't leave a bit-perfect mixer pin behind for the next session.
+                clearMixerPin()
+                UsbDacManager.unregister(this)
+            }
+            runCatching {
+                bluetoothTracker.stop()
+                audioManager?.unregisterAudioDeviceCallback(outputDeviceCallback)
+            }
+            runCatching { partySync?.stop() }
+            partySync = null
+            runCatching {
+                player?.let {
+                    saveQueueSnapshot(it)
+                    savePlaybackState(it)
+                }
+            }
+            // And to leave the widgets showing a play button. Nothing else reports a
+            // swipe-away, so a widget left on the home screen would sit there with a
+            // pause glyph on a service that no longer exists.
+            runCatching { publishWidgetState(playing = false) }
+            runCatching {
+                lyricsTickerJob?.cancel()
+                serviceLyricsJob?.cancel()
+            }
+            lyricsTickerJob = null
+            serviceLyricsJob = null
+            serviceLyrics = null
+            runCatching {
+                cancelPrefetch()
+                trackAnalyzer.release()
+                loudnessRetryJob?.cancel()
+            }
+            // The YouTube Music history entry for whatever was playing, closed out
+            // on the same terms as the ListenBrainz submit below: a swipe-away never
+            // fires STATE_ENDED, and the tracker's own scope outlives this service,
+            // so the ping still goes out after the service scope is cancelled.
+            runCatching {
+                PlaybackTracker.onPlaybackFinished(
+                    player?.currentPosition?.div(1000) ?: lastPositionSeconds,
+                )
+            }
+            // Also the last chance to close out the track that was playing — a
+            // swipe-away or stop never fires STATE_ENDED, so the session would
+            // otherwise end with an un-scrobbled song. This must not ride on the
+            // service scope: it is cancelled a few lines down, and the request
+            // should still reach ListenBrainz.
+            runCatching {
+                val lastSong = listenBrainzSong
+                if (lastSong != null && listenBrainzStartMs > 0L) {
+                    val lbEnabled =
+                        AppSettings.scrobblingAvailable && AppSettings.listenBrainzEnabled.value
+                    val lbToken = AppSettings.listenBrainzToken.value
+                    if (lbEnabled && lbToken.isNotBlank()) {
+                        val lastStart = listenBrainzStartMs
+                        val lastDuration = player?.duration?.takeIf { it > 0 }
+                        CoroutineScope(Dispatchers.IO).launch {
+                            ListenBrainzManager.submitFinished(
+                                lbToken, lastSong, lastStart, System.currentTimeMillis(), lastDuration,
+                                AppSettings.listenBrainzPrimaryArtistOnly.value,
+                            )
+                        }
+                    }
+                }
+            }
+            // Last chance to get the current track's minutes onto disk: the scope is
+            // cancelled a few lines down and the sampler goes with it.
+            runCatching { ListeningRecorder.onStopped() }
+            // Discord, on the same terms as the ListenBrainz submit above: the
+            // service scope is cancelled a few lines down, and a presence left up
+            // would advertise a track that stopped when the process did — until
+            // Discord noticed the socket had gone, which can take minutes.
+            runCatching {
+                discordRpc?.let { rpc ->
+                    discordRpc = null
+                    val wasUp = discordPresenceUp
+                    discordPresenceUp = false
+                    CoroutineScope(Dispatchers.IO).launch {
+                        withTimeoutOrNull(DISCORD_TEARDOWN_TIMEOUT_MS) {
+                            if (wasUp) runCatching { rpc.close() }
+                        }
+                        runCatching { rpc.closeRPC() }
+                    }
+                }
+            }
+            runCatching { cancelTransportFades(restoreVolume = true) }
+            runCatching { scope.cancel() }
+            runCatching { QueueShuffle.isCrossfadeTransitioning = null }
+            runCatching { crossfade?.release() }
+            crossfade = null
+            runCatching { mediaSession?.release() }
+            mediaSession = null
+            runCatching {
+                player?.removeListener(playbackListener)
+                player?.removeAnalyticsListener(formatListener)
+                player?.release()
+            }
+            player = null
+            // Released too, and not conditionally: mid-crossfade it is holding a
+            // decoder and an open audio track of its own, and the service going away
+            // is not a reason to leave either behind.
+            runCatching { spare?.release() }
+            spare = null
+            runCatching {
+                AudioOutputStatus.reset()
+                NerdStats.forgetLastSession()
+                localBitrateCache.clear()
+                StreamByteTelemetry.clear()
+            }
+        } finally {
+            // Backstop: normally everything above already ran and these
+            // are null/no-ops; if anything escaped a guard, the scope,
+            // crossfade, session and both players are still released
+            // exactly once (fields nulled before releasing) and
+            // super.onDestroy() always runs.
+            runCatching { scope.cancel() }
+            val dyingCrossfade = crossfade
+            crossfade = null
+            runCatching { dyingCrossfade?.release() }
+            val dyingSession = mediaSession
+            mediaSession = null
+            runCatching { dyingSession?.release() }
+            val dyingPlayer = player
+            player = null
+            runCatching {
+                dyingPlayer?.removeListener(playbackListener)
+                dyingPlayer?.removeAnalyticsListener(formatListener)
+                dyingPlayer?.release()
+            }
+            val dyingSpare = spare
+            spare = null
+            runCatching { dyingSpare?.release() }
+            super.onDestroy()
+        }
     }
 
     private fun loadLyricsForCurrentTrack() {
@@ -12870,9 +12992,16 @@ class PlaybackService : MediaLibraryService() {
 
         /**
          * A short nudge backwards, and no more: this shares the byte ceiling
-         * above with the read-ahead it would otherwise starve.
+         * above with the read-ahead it would otherwise starve. Halved from
+         * 30s to 15s: the back buffer is retained decoded/queued audio on
+         * both players, and 15s still covers a seek-back nudge (anything
+         * further is a disk read from the cache anyway) at half the
+         * resident memory under background pressure.
          */
-        const val BACK_BUFFER_MS = 30 * 1000
+        const val BACK_BUFFER_MS = 15 * 1000
+
+        /** Newest session songs kept for dont-repeat-suggestions. */
+        const val MAX_SESSION_SONG_HISTORY = 500
 
         /** Enough to cover the decoder's own latency, not seconds of dead air. */
         const val START_PLAYBACK_MS = 500

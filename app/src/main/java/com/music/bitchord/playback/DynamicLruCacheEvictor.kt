@@ -121,7 +121,14 @@ class DynamicLruCacheEvictor(
      * the next write to notice — otherwise a lowered limit only takes effect
      * whenever the listener next happens to play something.
      */
-    fun applyNow(cache: Cache) = evictCache(cache, 0)
+    fun applyNow(cache: Cache) {
+        // SimpleCache invokes the evictor callbacks while holding its own
+        // monitor, so taking the same monitor here is what keeps this
+        // settings-thread call from racing onSpanAdded/Removed/Touched
+        // over the TreeSets and size counters. Reentrant, so the
+        // removeSpan -> onSpanRemoved callback inside evictCache is fine.
+        synchronized(cache) { evictCache(cache, 0) }
+    }
 
     private fun evictCache(cache: Cache, requiredSpace: Long) {
         while (currentSize + requiredSpace > maxBytes) {

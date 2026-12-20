@@ -152,7 +152,8 @@ object Backup {
             BOOLEAN -> value?.toBooleanStrictOrNull()
             INT -> value?.toIntOrNull()
             LONG -> value?.toLongOrNull()
-            FLOAT -> value?.toFloatOrNull()
+            // "NaN"/"Infinity" parse as floats; neither is a setting.
+            FLOAT -> value?.toFloatOrNull()?.takeIf { it.isFinite() }
             STRING -> value
             STRING_SET -> values.toSet()
             else -> null

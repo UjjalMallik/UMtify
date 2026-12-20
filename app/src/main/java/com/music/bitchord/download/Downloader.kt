@@ -119,6 +119,20 @@ object Downloader {
 
             response.use {
                 if (it.code !in 200..299) error("Download failed (HTTP ${it.code})")
+                // A ranged request answered 200 is the whole file from
+                // byte 0; writing it at a nonzero position splices the
+                // opening into the middle. Likewise a 206 whose
+                // Content-Range starts elsewhere is not the slice asked
+                // for. Either is a failure, never bytes to write.
+                if (position > 0L && it.code != 206) {
+                    error("Download range at ${position}B answered HTTP ${it.code}, not 206")
+                }
+                if (it.code == 206 && contentRangeStart(it.header("Content-Range")) != position) {
+                    error(
+                        "Download range at ${position}B answered Content-Range " +
+                            "${it.header("Content-Range")}",
+                    )
+                }
                 val body = it.body ?: error("Download failed: empty response")
                 val source = body.byteStream()
                 var readForChunk = 0L
@@ -218,10 +232,21 @@ object Downloader {
                     val retryHeaders = headers + ("User-Agent" to com.music.bitchord.data.LosslessAudioProvider.BROWSER_USER_AGENT)
                     response = downloadClient.newCall(buildRequest(retryHeaders, resumeFrom = resumeOffset)).execute()
                 }
-                // Server ignored Range resume (answered 200 instead of 206): only safe if we haven't written anything yet
-                if (resumeOffset > 0L && response.code == 200) {
+                // A resume must be answered 206 starting exactly at the
+                // offset already written. A 200 is the file from byte 0
+                // and any other 206 start splices two offsets together;
+                // neither is safe to append.
+                if (resumeOffset > 0L &&
+                    (response.code != 206 ||
+                        contentRangeStart(response.header("Content-Range")) != resumeOffset)
+                ) {
+                    val code = response.code
+                    val range = response.header("Content-Range")
                     response.close()
-                    error("Stream does not support mid-download resume at ${resumeOffset}B")
+                    error(
+                        "Stream does not support mid-download resume at ${resumeOffset}B " +
+                            "(HTTP $code, Content-Range $range)",
+                    )
                 }
 
                 response.use { resp ->
@@ -230,15 +255,27 @@ object Downloader {
                     if (total == null) {
                         total = resp.header("Content-Range")
                             ?.substringAfter('/', "")
+                            ?.trim()
                             ?.toLongOrNull()
                             ?.takeIf { it > 0 }
-                            ?: resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
+                            // On a resume Content-Length is the remainder,
+                            // not the whole file.
+                            ?: resp.header("Content-Length")?.toLongOrNull()
+                                ?.takeIf { it > 0 }
+                                ?.let { resumeOffset + it }
                     }
                     val source = body.byteStream()
                     while (true) {
                         coroutineContext.ensureActive()
                         val read = source.read(buffer)
                         if (read == -1) break
+                        val expected = total
+                        if (expected != null && written + read > expected) {
+                            error(
+                                "Download sent more than the stated ${expected}B " +
+                                    "at ${written}B",
+                            )
+                        }
                         sink.write(buffer, 0, read)
                         written += read
                         total?.let { t -> onProgress(written, t) }
@@ -321,7 +358,34 @@ object Downloader {
                 throw DownloadHttpException(resp.code, "Download failed (HTTP ${resp.code})")
             } else {
                 val body = resp.body ?: throw IOException("Download failed: empty response")
-                val appending = existingBytes > 0L && resp.code == 206
+                // Resuming a part requires a 206 starting exactly where
+                // the part ends. A 200 (Range ignored) or a 206 from any
+                // other offset would splice two offsets into one file;
+                // refuse rather than append or silently restart over a
+                // part another attempt may still resume.
+                if (existingBytes > 0L &&
+                    (resp.code != 206 ||
+                        contentRangeStart(resp.header("Content-Range")) != existingBytes)
+                ) {
+                    // A 200 means Range was ignored and this server will
+                    // never resume: drop the part so the caller's retry
+                    // starts fresh and can take the whole-file answer,
+                    // instead of failing every attempt at the same offset.
+                    if (resp.code == 200) partFile.delete()
+                    throw IOException(
+                        "Stream does not support resume at ${existingBytes}B " +
+                            "(HTTP ${resp.code}, Content-Range ${resp.header("Content-Range")})",
+                    )
+                }
+                if (resp.code == 206 &&
+                    contentRangeStart(resp.header("Content-Range")) != existingBytes
+                ) {
+                    throw IOException(
+                        "Stream answered Content-Range ${resp.header("Content-Range")} " +
+                            "for offset ${existingBytes}B",
+                    )
+                }
+                val appending = existingBytes > 0L
                 if (appending) {
                     val rangeTotal = resp.header("Content-Range")
                         ?.substringAfter('/', "")
@@ -331,9 +395,17 @@ object Downloader {
                     val contentLen = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
                     expectedTotal = rangeTotal ?: contentLen?.let { existingBytes + it }
                 } else {
-                    // Fresh transfer (offset 0) or server ignored Range (HTTP 200): start cleanly from 0.
+                    // Fresh transfer from offset 0. A 206 here is a slice:
+                    // its Content-Length is the slice, so the whole-file
+                    // total must come from Content-Range when present, or
+                    // a short slice would pass as a complete file.
                     written = 0L
-                    expectedTotal = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
+                    expectedTotal = resp.header("Content-Range")
+                        ?.substringAfter('/', "")
+                        ?.trim()
+                        ?.toLongOrNull()
+                        ?.takeIf { it > 0L }
+                        ?: resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
                 }
 
                 partFile.parentFile?.mkdirs()
@@ -346,6 +418,13 @@ object Downloader {
                         coroutineContext.ensureActive()
                         val read = source.read(buffer)
                         if (read == -1) break
+                        val expected = expectedTotal
+                        if (expected != null && written + read > expected) {
+                            throw IOException(
+                                "Download sent more than the stated ${expected}B " +
+                                    "at ${written}B",
+                            )
+                        }
                         if (!verifiedStart && isFlac && written == 0L && read >= 4) {
                             if (!hasFlacMagic(buffer)) {
                                 out.close()
@@ -474,4 +553,16 @@ object Downloader {
     }
 
     private val REFUSAL_CODES = setOf(403, 404, 410)
+
+    /**
+     * Start offset of a `Content-Range: bytes <start>-<end>/<total>`
+     * header, or null when absent/malformed/`bytes */<total>` (the 416
+     * form, which names no start).
+     */
+    private fun contentRangeStart(header: String?): Long? {
+        val value = header?.trim()?.lowercase(Locale.ROOT) ?: return null
+        if (!value.startsWith("bytes ")) return null
+        val range = value.removePrefix("bytes ").substringBefore('/').trim()
+        return range.substringBefore('-').trim().toLongOrNull()
+    }
 }

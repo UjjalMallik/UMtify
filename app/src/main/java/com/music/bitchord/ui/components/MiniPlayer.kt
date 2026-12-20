@@ -451,6 +451,12 @@ fun MiniPlayer(
                 com.music.bitchord.ui.components.LocalArtworkImage(
                     url = remoteArt ?: localUri.orEmpty(),
                     localUri = localUri,
+                    // 40dp tile: decode at display size, not full cover size.
+                    maxSizePx = artworkDecodePx(
+                        40f,
+                        androidx.compose.ui.platform.LocalDensity.current.density,
+                        com.music.bitchord.ui.components.LocalLowRamDevice.current,
+                    ),
                     title = song?.title,
                     artist = song?.artist,
                     contentDescription = null,

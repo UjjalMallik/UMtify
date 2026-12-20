@@ -74,6 +74,13 @@ object StartupInit {
 
     private const val TAG = "StartupInit"
 
-    /** Generous for a slow encrypted-store open, short of the FGS deadline. */
-    private const val DEFAULT_TIMEOUT_MS = 8_000L
+    /**
+     * Generous for a slow encrypted-store open, but well short of the
+     * foreground-service start deadline: the sole caller waits on the
+     * main thread in PlaybackService.onCreate and still has the rest of
+     * that method (and its startForeground call) to get through after
+     * this returns, so the wait must leave it headroom rather than
+     * consume nearly the whole deadline itself.
+     */
+    private const val DEFAULT_TIMEOUT_MS = 3_000L
 }

@@ -468,9 +468,12 @@ class PrecisionAudioSink(
         pendingAccessUnitCount = 0
         timestampedInputTimeUs = C.TIME_UNSET
         framesEmittedForInput = 0L
-        if (isPrecisionActive) {
-            dspChain.flush()
-        }
+        // Unconditional: isPrecisionActive only says the last format took
+        // the float path. A format switch can leave DSP state (delay
+        // lines, filter state, fade curves) behind while the flag is
+        // already false, and that stale state would ring into the next
+        // track. Flushing an idle chain is a no-op.
+        dspChain.flush()
         delegate.flush()
     }
 
@@ -486,9 +489,9 @@ class PrecisionAudioSink(
         pendingAccessUnitCount = 0
         timestampedInputTimeUs = C.TIME_UNSET
         framesEmittedForInput = 0L
-        if (isPrecisionActive) {
-            dspChain.reset()
-        }
+        // Unconditional, for the same reason as flush(): reset must clear
+        // the chain even when the last format bypassed the float path.
+        dspChain.reset()
         isPrecisionActive = false
         inputPcmEncoding = null
         targetOutputEncoding = null

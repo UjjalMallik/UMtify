@@ -34,7 +34,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -166,6 +168,7 @@ object Downloads {
     private val running = LinkedHashMap<String, Job?>()
 
     fun init(context: Context) {
+        rememberLocalFileRoots(context)
         prefs = context.getSharedPreferences("umtify_settings", Context.MODE_PRIVATE)
         val rawSaved = runCatching {
             json.decodeFromString(serializer, prefs.getString(KEY_SAVED, null) ?: "{}")
@@ -860,7 +863,10 @@ object Downloads {
         val seenFileNames = mutableSetOf<String>()
         val seenVideoIds = mutableSetOf<String>()
 
-        val sorted = rawMeta.entries.sortedByDescending { score(it.value) }
+        // Score once per entry: score() probes the filesystem/MediaStore,
+        // and a comparator would re-run it O(n log n) times at startup.
+        val scores = rawMeta.mapValues { score(it.value) }
+        val sorted = rawMeta.entries.sortedByDescending { scores[it.key] ?: 0 }
 
         for ((key, meta) in sorted) {
             val uriStr = meta.uri
@@ -1817,6 +1823,7 @@ object Downloads {
         // Already there from a previous run the record lost track of — adopt it
         // rather than writing a second copy beside it.
         plan.alreadyAt?.let { uri ->
+            currentCoroutineContext().ensureActive()
             remember(song, track, uri)
             if (plan.isFromCache) {
                 AudioCache.discardMediaId(id)
@@ -1864,6 +1871,7 @@ object Downloads {
                 val alreadyThere = DownloadStore.existing(context, name)
                 if (alreadyThere != null) {
                     Log.d(TAG, "$name is already in Music; adopting it")
+                    currentCoroutineContext().ensureActive()
                     remember(song, track, alreadyThere)
                     if (plan.isFromCache) {
                         AudioCache.discardMediaId(id)
@@ -1905,18 +1913,22 @@ object Downloads {
                     }
                     Downloader.verifyAudioPartFile(destination.partFile, route.extension)
                 }
-                val words = runCatching { lyrics?.await() }.getOrNull()
-                val cover = runCatching { artwork?.await() }.getOrNull()
+                val words = bestEffort { lyrics?.await() }.getOrNull()
+                val cover = bestEffort { artwork?.await() }.getOrNull()
                 // Post-download tagging & artwork persistence are best-effort:
                 // if OEM storage or tagger fails at 95%, keep the downloaded audio file.
-                runCatching {
+                bestEffort {
                     MediaTagger.embed(context, destination.tagUri, track, route.extension, words, cover)
                 }.onFailure { err ->
                     Log.w(TAG, "post-download tagging failed for $name (keeping audio): ${err.message}")
                 }
-                val artworkUri = runCatching {
+                val artworkUri = bestEffort {
                     MediaTagger.persistArtwork(context, track.thumbnailUrl, cover, track.videoId)
                 }.getOrNull()
+                // Last cancellation point before publish: commit+record
+                // then run together, so a cancel cannot land between a
+                // published file and the record that names it.
+                currentCoroutineContext().ensureActive()
                 val savedUri = destination.commit()
                 pending = null
                 remember(song, track, savedUri, route.downloadFormat, artworkUri)
@@ -1982,10 +1994,21 @@ object Downloads {
      */
     private suspend fun routeFor(context: Context, track: Song, quality: DownloadQuality): Route {
         val sourceAnswer = fromSources(track, quality)
-        if (sourceAnswer != null && (sourceAnswer.first.format.isDolbyAtmos || sourceAnswer.first.format.isLossless == true)) {
+        // A source naming a local file outside the app's own roots is
+        // declined outright (falling through to the other routes), never
+        // copied and never handed to the HTTP fetcher as a file:// URL.
+        val sourceLocalFile = sourceAnswer?.first?.url
+            ?.takeIf { isLocalDownloadUrl(it) }
+            ?.let { allowedLocalFile(context, it) }
+        val sourceLocalRejected = sourceAnswer != null &&
+            isLocalDownloadUrl(sourceAnswer.first.url) && sourceLocalFile == null
+        if (sourceLocalRejected) {
+            Log.w(TAG, "declining local file outside app storage for ${track.videoId}")
+        }
+        if (!sourceLocalRejected && sourceAnswer != null && (sourceAnswer.first.format.isDolbyAtmos || sourceAnswer.first.format.isLossless == true)) {
             val (stream, storable) = sourceAnswer
-            if (stream.url.startsWith("file://") || stream.url.startsWith("/")) {
-                val localFile = resolveLocalFileUri(stream.url)
+            if (isLocalDownloadUrl(stream.url)) {
+                val localFile = sourceLocalFile!!
                 return Route(
                     extension = storable.extension,
                     mimeType = storable.mimeType,
@@ -2037,7 +2060,7 @@ object Downloads {
             }
         }
         if (quality.keepsLossless && SourceRegistry.isAnyAddonEnabledForDownload()) {
-            val lossless = runCatching {
+            val lossless = bestEffort {
                 withTimeoutOrNull(6000L) {
                     LosslessAudioProvider.resolveLosslessTrack(
                         title = track.title,
@@ -2057,7 +2080,22 @@ object Downloads {
                 val dash = OfflineDash.handles(lossless.streamUrl)
                 val hls = lossless.streamUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
                 val packaged = hls || dash
-                if (packaged) {
+                if (isLocalDownloadUrl(lossless.streamUrl)) {
+                    val localFile = allowedLocalFile(context, lossless.streamUrl)
+                    if (localFile != null) {
+                        return Route(
+                            extension = "flac",
+                            mimeType = "audio/flac",
+                            describe = streamFormat.summary,
+                            downloadFormat = streamFormat.downloadBadge(),
+                            taggable = true,
+                            write = { sink, onProgress ->
+                                copyLocalFile(localFile, sink, onProgress)
+                            },
+                        )
+                    }
+                    Log.w(TAG, "declining lossless local file outside app storage for ${track.videoId}")
+                } else if (packaged) {
                     return Route(
                         extension = "flac",
                         mimeType = "audio/flac",
@@ -2086,7 +2124,7 @@ object Downloads {
             }
         }
         if (quality.keepsLossless && ExtensionManager.activeDownloadExtensions().isNotEmpty()) {
-            val extStream = runCatching {
+            val extStream = bestEffort {
                 withTimeoutOrNull(6000L) {
                     val trackInfo = TrackInfo(
                         id = track.isrc ?: track.videoId,
@@ -2142,24 +2180,42 @@ object Downloads {
                     )
                 } else if (!url.isNullOrBlank()) {
                     val badge = if ((extStream.bitDepth ?: 16) > 16) "FLAC ${extStream.bitDepth}-bit" else "FLAC"
-                    return Route(
-                        extension = "flac",
-                        mimeType = "audio/flac",
-                        describe = "FLAC from extension",
-                        downloadFormat = badge,
-                        taggable = true,
-                        directUrl = url,
-                        directHeaders = extStream.headers,
-                        write = { sink, onProgress ->
-                            Downloader.fetchDirect(url, extStream.headers, sink, onProgress)
-                        },
-                    )
+                    if (isLocalDownloadUrl(url)) {
+                        val localFile = allowedLocalFile(context, url)
+                        if (localFile != null) {
+                            return Route(
+                                extension = "flac",
+                                mimeType = "audio/flac",
+                                describe = "FLAC from extension",
+                                downloadFormat = badge,
+                                taggable = true,
+                                write = { sink, onProgress ->
+                                    copyLocalFile(localFile, sink, onProgress)
+                                },
+                            )
+                        }
+                        Log.w(TAG, "declining extension local file outside app storage for ${track.videoId}")
+                    } else {
+                        return Route(
+                            extension = "flac",
+                            mimeType = "audio/flac",
+                            describe = "FLAC from extension",
+                            downloadFormat = badge,
+                            taggable = true,
+                            directUrl = url,
+                            directHeaders = extStream.headers,
+                            write = { sink, onProgress ->
+                                Downloader.fetchDirect(url, extStream.headers, sink, onProgress)
+                            },
+                        )
+                    }
                 }
             }
         }
         sourceAnswer?.let { (stream, storable) ->
-            if (stream.url.startsWith("file://") || stream.url.startsWith("/")) {
-                val localFile = resolveLocalFileUri(stream.url)
+            if (sourceLocalRejected) return@let
+            if (isLocalDownloadUrl(stream.url)) {
+                val localFile = sourceLocalFile!!
                 return Route(
                     extension = storable.extension,
                     mimeType = storable.mimeType,
@@ -2234,8 +2290,89 @@ object Downloads {
         )
     }
 
-    private fun resolveLocalFileUri(rawUrl: String): File =
-        if (rawUrl.startsWith("file://")) File(java.net.URI(rawUrl)) else File(rawUrl)
+    /**
+     * [runCatching] that does not swallow cancellation. A cancelled
+     * download whose lyrics/artwork/provider lookup was wrapped in plain
+     * runCatching carried on to commit and record a file the user had
+     * called off; only genuine failures are best-effort here.
+     */
+    private suspend inline fun <T> bestEffort(block: suspend () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+
+    /** Whether [raw] names a local file rather than a network stream. */
+    internal fun isLocalDownloadUrl(raw: String): Boolean {
+        val trimmed = raw.trim()
+        return trimmed.startsWith("file://", ignoreCase = true) || trimmed.startsWith("/")
+    }
+
+    /**
+     * Canonical roots a provider-supplied local file may live under: the
+     * app's own cache/files (internal and external) and the canonical
+     * download folder. Captured at [init] because the format resolver,
+     * which lists provider rows, has no Context of its own. Empty until
+     * then, which rejects every local file — the safe direction.
+     */
+    @Volatile
+    private var localFileRoots: List<File> = emptyList()
+
+    @Suppress("DEPRECATION")
+    private fun rememberLocalFileRoots(context: Context) {
+        val roots = mutableListOf<File>()
+        roots += context.cacheDir
+        roots += context.filesDir
+        context.externalCacheDir?.let { roots += it }
+        runCatching { context.getExternalFilesDirs(null) }
+            .getOrNull()?.filterNotNull()?.let { roots += it }
+        runCatching { context.externalMediaDirs }
+            .getOrNull()?.filterNotNull()?.let { roots += it }
+        roots += File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+            DownloadStore.FOLDER,
+        )
+        localFileRoots = roots.mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+            .distinctBy { it.path }
+    }
+
+    /**
+     * The file [rawUrl] names, only when its canonical path sits strictly
+     * inside an allowed root. An addon/extension/option URL is provider
+     * input: without this, `file:///data/data/...` (or a symlink or `..`
+     * escaping the cache) would be copied into Music/UMtify on its say-so.
+     * The internal AudioCache export never passes through here — it copies
+     * cache spans the app itself wrote.
+     */
+    internal fun allowedLocalFile(rawUrl: String): File? {
+        val trimmed = rawUrl.trim()
+        val file = when {
+            trimmed.startsWith("file://", ignoreCase = true) -> runCatching {
+                val uri = java.net.URI(trimmed)
+                val host = uri.host
+                if (!host.isNullOrEmpty() && !host.equals("localhost", ignoreCase = true)) {
+                    return null
+                }
+                File(uri)
+            }.getOrNull() ?: return null
+            trimmed.startsWith("/") -> File(trimmed)
+            else -> return null
+        }
+        val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return null
+        val roots = localFileRoots
+        if (roots.isEmpty()) return null
+        return canonical.takeIf { candidate ->
+            roots.any { root -> candidate.path.startsWith(root.path + File.separator) }
+        }
+    }
+
+    private fun allowedLocalFile(context: Context, rawUrl: String): File? {
+        rememberLocalFileRoots(context)
+        return allowedLocalFile(rawUrl)
+    }
 
     private fun copyLocalFile(file: File, sink: OutputStream, onProgress: (Long, Long) -> Unit) {
         if (!file.isFile || file.length() <= 0L) {
@@ -2370,8 +2507,9 @@ object Downloads {
             streamUrl.contains("googlevideo.com") -> StreamResolver.mediaHeadersFor(streamUrl)
             else -> mapOf("User-Agent" to com.music.bitchord.data.LosslessAudioProvider.BROWSER_USER_AGENT)
         }
-        if (streamUrl.startsWith("file://") || streamUrl.startsWith("/")) {
-            val localFile = resolveLocalFileUri(streamUrl)
+        if (isLocalDownloadUrl(streamUrl)) {
+            val localFile = allowedLocalFile(context, streamUrl)
+                ?: error("This format points at a local file outside app storage")
             return Route(
                 extension = ext,
                 mimeType = mime,

@@ -1,6 +1,7 @@
 package com.music.bitchord
 
 import android.app.Application
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import coil3.ImageLoader
@@ -197,52 +198,71 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
     private fun startDeferredInit() {
         thread(name = "startup-init") {
             try {
+                // Each step is isolated (see [deferredStep]): one store
+                // failing to open must not take every later store down
+                // with it — previously a throw from the first init left
+                // Downloads, stats and the audio cache unopened for the
+                // whole process, with only the finally below running.
                 // The slowest opens at startup — SourceRegistry's encrypted
                 // store most of all. `configs`/`installed` publish through
                 // StateFlows, so the UI tolerates them arriving late; the
                 // persist paths already guard an unopened prefs.
-                SourceRegistry.init(this)
-                ExtensionManager.init(this)
-                ExtensionManager.seedBundledExtensionsIfNeeded()
-                LocalMediaRepository.init(this)
-                com.music.bitchord.data.stats.RecentPlays.init(this)
-                AndroidStreamHooks.initInnerTubeX(this)
+                deferredStep("SourceRegistry.init") { SourceRegistry.init(this) }
+                deferredStep("ExtensionManager.init") { ExtensionManager.init(this) }
+                deferredStep("ExtensionManager.seedBundledExtensionsIfNeeded") {
+                    ExtensionManager.seedBundledExtensionsIfNeeded()
+                }
+                deferredStep("LocalMediaRepository.init") { LocalMediaRepository.init(this) }
+                deferredStep("RecentPlays.init") {
+                    com.music.bitchord.data.stats.RecentPlays.init(this)
+                }
+                deferredStep("AndroidStreamHooks.initInnerTubeX") {
+                    AndroidStreamHooks.initInnerTubeX(this)
+                }
                 // Its own directory: canvas clips are looping video, not
                 // audio, and belong in a cache AudioCache's own limit and
                 // eviction policy were never sized for. Until this opens,
                 // CanvasCache falls back to plain streaming.
-                CanvasCache.init(this)
-                SearchHistory.init(this)
+                deferredStep("CanvasCache.init") { CanvasCache.init(this) }
+                deferredStep("SearchHistory.init") { SearchHistory.init(this) }
                 // What's already saved to Downloads, so the song menu can
                 // say so without a media-store query per row. JSON decode of
                 // three maps — exactly what first frame should not wait on;
                 // the saved-set flows fill in when it lands.
-                Downloads.init(this)
+                deferredStep("Downloads.init") { Downloads.init(this) }
                 // The device's own listening record. Opened here rather than
                 // in PlaybackService because the Replay page reads it from
                 // the UI side and both live in this process — one owner, one
                 // directory.
-                ListeningStats.init(this)
-                com.music.bitchord.data.stats.UserTasteEngine.init(this)
-                com.music.bitchord.playback.smart.RecommendationEngine.init(this)
+                deferredStep("ListeningStats.init") { ListeningStats.init(this) }
+                deferredStep("UserTasteEngine.init") {
+                    com.music.bitchord.data.stats.UserTasteEngine.init(this)
+                }
+                deferredStep("RecommendationEngine.init") {
+                    com.music.bitchord.playback.smart.RecommendationEngine.init(this)
+                }
                 // After AppSettings, whose switch decides whether half of it runs.
-                ArtistFacts.init(this)
-                com.music.bitchord.data.ArtistAvatarCache.init(filesDir)
+                deferredStep("ArtistFacts.init") { ArtistFacts.init(this) }
+                deferredStep("ArtistAvatarCache.init") {
+                    com.music.bitchord.data.ArtistAvatarCache.init(filesDir)
+                }
                 // One cache directory can only be opened once per process,
                 // and PlaybackService shares this one — so it's opened here,
                 // not there. Playback waits for this via StartupInit.
-                AudioCache.init(this)
+                deferredStep("AudioCache.init") { AudioCache.init(this) }
                 // A sideloaded update is just a new APK over the old one, so
                 // app data — including whatever the old build left in these
                 // caches — survives it untouched. Wipe both on the first
                 // launch of a higher versionCode so a format or key change
                 // between builds can't serve stale or mismatched bytes from
                 // a cache the new code didn't write.
-                if (AppSettings.consumeVersionUpdate(BuildConfig.VERSION_CODE)) {
-                    AudioCache.clear()
-                    SingletonImageLoader.get(this).let { loader ->
-                        loader.memoryCache?.clear()
-                        loader.diskCache?.clear()
+                deferredStep("version-update cache wipe") {
+                    if (AppSettings.consumeVersionUpdate(BuildConfig.VERSION_CODE)) {
+                        AudioCache.clear()
+                        SingletonImageLoader.get(this).let { loader ->
+                            loader.memoryCache?.clear()
+                            loader.diskCache?.clear()
+                        }
                     }
                 }
             } finally {
@@ -253,9 +273,24 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             // actually enabled and the persisted ranking is older than the
             // TTL; the provider decides. After deferred init because it
             // warms enabled addon sources from SourceRegistry.
-            CoroutineScope(Dispatchers.IO).launch {
-                com.music.bitchord.data.LosslessAudioProvider.benchmarkTopServers("startup")
+            deferredStep("LosslessAudioProvider.benchmarkTopServers") {
+                CoroutineScope(Dispatchers.IO).launch {
+                    com.music.bitchord.data.LosslessAudioProvider.benchmarkTopServers("startup")
+                }
             }
+        }
+    }
+
+    /**
+     * One deferred-init step, isolated: a failure is logged and the
+     * remaining steps still run, in order. The stores opened here
+     * publish through StateFlows (or guard their unopened state), so a
+     * step that failed leaves its feature empty rather than crashing
+     * startup or silently disabling everything queued after it.
+     */
+    private fun deferredStep(name: String, block: () -> Unit) {
+        runCatching(block).onFailure { error ->
+            Log.e("BitChord", "Deferred startup init step failed: $name", error)
         }
     }
 

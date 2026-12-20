@@ -142,11 +142,49 @@ class EqualizerProcessor : BaseAudioProcessor() {
      */
     fun setTuning(enabled: Boolean, curve: EqCurve, balance: Float, preampDb: Float = 0f) {
         target = if (enabled) {
-            Tuning(curve, balance.coerceIn(-1f, 1f), preampDb.coerceIn(PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB))
+            // Finite-sanitize everything: coerceIn passes NaN straight
+            // through, and one NaN gain/Q/frequency/preamp/balance would
+            // poison the glide and coefficient state permanently (every
+            // later comparison and lerp stays NaN until a flush snaps to
+            // the same poisoned target).
+            Tuning(
+                sanitizeCurve(curve),
+                balance.takeIf { it.isFinite() }?.coerceIn(-1f, 1f) ?: 0f,
+                preampDb.takeIf { it.isFinite() }
+                    ?.coerceIn(PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB) ?: 0f,
+            )
         } else {
             Tuning.OFF
         }
     }
+
+    /**
+     * A copy of [curve] with every float finite and inside [PeqLimits]:
+     * non-finite gains/preamp become 0 dB, Q 0.707, frequency 1 kHz.
+     * Array sizes and the kind/enabled/slot-key arrays are preserved
+     * as-is (the processor only reads those). Runs on the caller's
+     * thread, never the audio thread; the arrays are at most
+     * [PeqLimits.MAX_BANDS] long.
+     */
+    private fun sanitizeCurve(curve: EqCurve): EqCurve = EqCurve(
+        gainsDb = FloatArray(curve.gainsDb.size) { index ->
+            curve.gainsDb[index].takeIf { it.isFinite() }
+                ?.coerceIn(-PeqLimits.MAX_GAIN_DB, PeqLimits.MAX_GAIN_DB) ?: 0f
+        },
+        qs = FloatArray(curve.qs.size) { index ->
+            curve.qs[index].takeIf { it.isFinite() }
+                ?.coerceIn(PeqLimits.MIN_Q, PeqLimits.MAX_Q) ?: 0.707f
+        },
+        preampDb = curve.preampDb.takeIf { it.isFinite() }
+            ?.coerceIn(PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB) ?: 0f,
+        frequenciesHz = FloatArray(curve.frequenciesHz.size) { index ->
+            curve.frequenciesHz[index].takeIf { it.isFinite() }
+                ?.coerceIn(PeqLimits.MIN_HZ, PeqLimits.MAX_HZ) ?: 1_000f
+        },
+        kinds = curve.kinds,
+        enabled = curve.enabled,
+        slotKeys = curve.slotKeys,
+    )
 
     val isEnabled: Boolean
         get() = target !== Tuning.OFF

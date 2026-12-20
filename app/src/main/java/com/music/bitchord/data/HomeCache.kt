@@ -70,6 +70,16 @@ object HomeCache {
     private var inMemory: Snapshot? = null
     private val writeMutex = Mutex()
 
+    /**
+     * Clear/save race guard: [clear] bumps [generation] under [stateLock];
+     * a save/load that started before the clear sees a stale generation at
+     * commit time and must not resurrect the snapshot (file or memory).
+     */
+    private val stateLock = Any()
+
+    @Volatile
+    private var generation = 0L
+
     private val _snapshotReady = MutableStateFlow(false)
 
     /**
@@ -104,6 +114,7 @@ object HomeCache {
     }
 
     fun load(context: Context, identityKey: String? = null): List<HomeShelf>? {
+        val startGeneration = generation
         inMemory?.takeIf { isUsable(it, identityKey) }?.let { return it.shelves }
         val file = File(context.filesDir, FILE_NAME)
         val backup = File(context.filesDir, "$FILE_NAME.bak")
@@ -117,19 +128,45 @@ object HomeCache {
         }.onFailure { Log.w("HomeCache", "Discarding unreadable Home snapshot", it) }
             .getOrNull()
         if (decoded == null || !isUsable(decoded, identityKey)) {
-            // Identity/version mismatch: delete so another listener's
-            // shelves cannot render on a later launch either.
-            if (decoded != null) runCatching { file.delete() }
-            inMemory = null
+            // Corrupt/blank/unreadable, or identity/version mismatch:
+            // delete (with the AtomicFile backup) so it is not re-read on
+            // every launch and another listener's shelves cannot render
+            // later either. Skip while a save holds the write mutex, so
+            // the delete cannot tear an in-flight AtomicFile write.
+            if (writeMutex.tryLock()) {
+                try {
+                    runCatching { file.delete() }
+                    runCatching { backup.delete() }
+                } finally {
+                    writeMutex.unlock()
+                }
+            }
+            synchronized(stateLock) {
+                if (generation == startGeneration) inMemory = null
+            }
             return null
         }
         val validShelves = decoded.shelves.filter { it.title.isNotBlank() && it.items.isNotEmpty() }
         if (validShelves.isEmpty()) {
-            inMemory = null
+            if (writeMutex.tryLock()) {
+                try {
+                    runCatching { file.delete() }
+                    runCatching { backup.delete() }
+                } finally {
+                    writeMutex.unlock()
+                }
+            }
+            synchronized(stateLock) {
+                if (generation == startGeneration) inMemory = null
+            }
             return null
         }
         val validSnapshot = decoded.copy(shelves = validShelves)
-        inMemory = validSnapshot
+        synchronized(stateLock) {
+            // A clear() during the decode wins: do not resurrect.
+            if (generation != startGeneration) return null
+            inMemory = validSnapshot
+        }
         return validShelves
     }
 
@@ -138,6 +175,7 @@ object HomeCache {
         shelves: List<HomeShelf>,
         identityKey: String? = null,
     ) = withContext(Dispatchers.IO) {
+        val startGeneration = generation
         val validShelves = shelves.filter { it.title.isNotBlank() && it.items.isNotEmpty() }.take(16)
         if (validShelves.isEmpty()) return@withContext
         val snapshot = Snapshot(
@@ -148,6 +186,8 @@ object HomeCache {
             savedAtMs = System.currentTimeMillis(),
         )
         writeMutex.withLock {
+            // A clear() since this save started wins; write nothing.
+            if (generation != startGeneration) return@withLock
             val atomicFile = AtomicFile(File(context.filesDir, FILE_NAME))
             var stream: FileOutputStream? = null
             runCatching {
@@ -156,8 +196,18 @@ object HomeCache {
                 output.write(json.encodeToString(snapshot).toByteArray(Charsets.UTF_8))
                 atomicFile.finishWrite(output)
                 stream = null
-                inMemory = snapshot
-                _snapshotReady.value = true
+                synchronized(stateLock) {
+                    if (generation == startGeneration) {
+                        inMemory = snapshot
+                        _snapshotReady.value = true
+                    } else {
+                        // Cleared mid-write: remove what was just written
+                        // rather than resurrecting the snapshot.
+                        runCatching { File(context.filesDir, FILE_NAME).delete() }
+                        runCatching { File(context.filesDir, "$FILE_NAME.bak").delete() }
+                        inMemory = null
+                    }
+                }
             }.onFailure {
                 stream?.let(atomicFile::failWrite)
                 Log.w("HomeCache", "Unable to save Home snapshot", it)
@@ -167,8 +217,13 @@ object HomeCache {
 
     /** Drops the snapshot (sign-out / account removal). */
     fun clear(context: Context) {
-        inMemory = null
-        runCatching { File(context.filesDir, FILE_NAME).delete() }
-        runCatching { File(context.filesDir, "$FILE_NAME.bak").delete() }
+        // Bump the generation first, under the same lock save/load commit
+        // under, so an in-flight save/load cannot resurrect afterwards.
+        synchronized(stateLock) {
+            generation++
+            inMemory = null
+            runCatching { File(context.filesDir, FILE_NAME).delete() }
+            runCatching { File(context.filesDir, "$FILE_NAME.bak").delete() }
+        }
     }
 }
