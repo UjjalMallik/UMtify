@@ -104,6 +104,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -798,7 +799,8 @@ private fun BitChordApp(
     // rather than inside the bar because the page's scroll is what drives it,
     // and the page is a sibling of the bar rather than a child.
     val navBarScroll = rememberFloatingTabBarScrollConnection()
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val selectedTabState = rememberSaveable { mutableIntStateOf(0) }
+    var selectedTab by selectedTabState
     /**
      * Whether the player's sheet is up. The player is always a full-screen
      * take-over raised over the page, on every window size — the library
@@ -858,8 +860,10 @@ private fun BitChordApp(
      * What the in-app browser is open for, or null while it is closed —
      * signing in, or picking a channel in YouTube Music's own Accounts list.
      */
-    var webSession by remember { mutableStateOf<WebSessionMode?>(null) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
+    val webSessionState = remember { mutableStateOf<WebSessionMode?>(null) }
+    var webSession by webSessionState
+    val showSettingsState = rememberSaveable { mutableStateOf(false) }
+    var showSettings by showSettingsState
     // Replay: the page, the stories over it, and the share sheet over those.
     // Three states rather than one enum because they stack — the stories are
     // opened from the page and the share sheet from either, and closing one
@@ -875,23 +879,30 @@ private fun BitChordApp(
     // Track which sub-screen was opened from Settings so AnimatedContent keeps
     // SettingsSheet mounted underneath and back navigation restores scroll.
     // null = no sub-screen overlay; non-null = that key is rendered as overlay.
-    var settingsSubScreen by rememberSaveable { mutableStateOf<String?>(null) }
-    var showAccountScrobbling by rememberSaveable { mutableStateOf(false) }
+    val settingsSubScreenState = rememberSaveable { mutableStateOf<String?>(null) }
+    var settingsSubScreen by settingsSubScreenState
+    val showAccountScrobblingState = rememberSaveable { mutableStateOf(false) }
+    var showAccountScrobbling by showAccountScrobblingState
     var showSources by rememberSaveable { mutableStateOf(false) }
     var showListenTogether by rememberSaveable { mutableStateOf(false) }
     var showWearOs by rememberSaveable { mutableStateOf(false) }
     var showEqualizer by rememberSaveable { mutableStateOf(false) }
-    var showSpotifyCanvasAuth by remember { mutableStateOf(false) }
+    val showSpotifyCanvasAuthState = remember { mutableStateOf(false) }
+    var showSpotifyCanvasAuth by showSpotifyCanvasAuthState
 
     // Hosted here rather than inside SourcesScreen so its frosted card has
     // something to blur: that screen is drawn inside the `hazeSource` subtree,
     // and a haze effect sampling the layer it is itself part of renders with no
     // background at all. Hosting it here also puts the scrim over the tab bar
     // and the mini player, like every other alert in the app.
-    var editingSource by remember { mutableStateOf<SourceConfig?>(null) }
-    var confirmJioSaavn by remember { mutableStateOf(false) }
-    var editingPartyServer by remember { mutableStateOf(false) }
-    var editingSignatureApi by remember { mutableStateOf(false) }
+    val editingSourceState = remember { mutableStateOf<SourceConfig?>(null) }
+    var editingSource by editingSourceState
+    val confirmJioSaavnState = remember { mutableStateOf(false) }
+    var confirmJioSaavn by confirmJioSaavnState
+    val editingPartyServerState = remember { mutableStateOf(false) }
+    var editingPartyServer by editingPartyServerState
+    val editingSignatureApiState = remember { mutableStateOf(false) }
+    var editingSignatureApi by editingSignatureApiState
     var showHistory by remember { mutableStateOf(false) }
     var focusErroredDownloads by remember { mutableStateOf(false) }
     val likedPlaylistIds by viewModel.likedPlaylistIds.collectAsStateWithLifecycle()
@@ -939,13 +950,20 @@ private fun BitChordApp(
     var libraryShowAll by remember { mutableStateOf<HomeShelf?>(null) }
     var detailActiveShelf by remember { mutableStateOf<HomeShelf?>(null) }
     var librarySortMenuOpen by remember { mutableStateOf(false) }
-    var showLyricsSources by remember { mutableStateOf(false) }
-    var showAppLanguage by remember { mutableStateOf(false) }
-    var showTranslationLanguage by remember { mutableStateOf(false) }
-    var showAccountSelector by remember { mutableStateOf(false) }
-    var showListenBrainzLogin by remember { mutableStateOf(false) }
-    var showWebDavEditor by remember { mutableStateOf(false) }
-    var showSmbEditor by remember { mutableStateOf(false) }
+    val showLyricsSourcesState = remember { mutableStateOf(false) }
+    var showLyricsSources by showLyricsSourcesState
+    val showAppLanguageState = remember { mutableStateOf(false) }
+    var showAppLanguage by showAppLanguageState
+    val showTranslationLanguageState = remember { mutableStateOf(false) }
+    var showTranslationLanguage by showTranslationLanguageState
+    val showAccountSelectorState = remember { mutableStateOf(false) }
+    var showAccountSelector by showAccountSelectorState
+    val showListenBrainzLoginState = remember { mutableStateOf(false) }
+    var showListenBrainzLogin by showListenBrainzLoginState
+    val showWebDavEditorState = remember { mutableStateOf(false) }
+    var showWebDavEditor by showWebDavEditorState
+    val showSmbEditorState = remember { mutableStateOf(false) }
+    var showSmbEditor by showSmbEditorState
     /**
      * Whether the download manager is open.
      *
@@ -953,16 +971,20 @@ private fun BitChordApp(
      * either (see [com.music.bitchord.download.DownloadSession]), and a sheet
      * restored over an empty one would be a manager with nothing to manage.
      */
-    var showDownloadManager by remember { mutableStateOf(false) }
+    val showDownloadManagerState = remember { mutableStateOf(false) }
+    var showDownloadManager by showDownloadManagerState
     // Discord Rich Presence: its own page under Account & integrations, its own
     // full-screen sign-in, and one slot for whichever of its alerts is open.
     // The alerts live out here rather than on the page because their scrim has
     // to cover the tab bar and mini player, which are drawn after it.
     var showDiscord by remember { mutableStateOf(false) }
     var showSpotify by remember { mutableStateOf(false) }
-    var showDiscordLogin by remember { mutableStateOf(false) }
-    var showSpotifyLogin by remember { mutableStateOf(false) }
-    var discordDialog by remember { mutableStateOf<DiscordDialog?>(null) }
+    val showDiscordLoginState = remember { mutableStateOf(false) }
+    var showDiscordLogin by showDiscordLoginState
+    val showSpotifyLoginState = remember { mutableStateOf(false) }
+    var showSpotifyLogin by showSpotifyLoginState
+    val discordDialogState = remember { mutableStateOf<DiscordDialog?>(null) }
+    var discordDialog by discordDialogState
     var songActions by remember { mutableStateOf<Song?>(null) }
     // The track whose title / artist / album / cover is being edited, or null
     // while the editor is shut. Separate from [songActions] because the menu
@@ -1011,26 +1033,36 @@ private fun BitChordApp(
     // Which track the playlist picker is adding, or null when it's closed.
     // Separate from [songActions] so the menu can close behind it — the picker
     // is the next step, not a second sheet stacked on the first.
-    var playlistTarget by remember { mutableStateOf<Song?>(null) }
+    val playlistTargetState = remember { mutableStateOf<Song?>(null) }
+    var playlistTarget by playlistTargetState
     // The picker opened from the Library tab, where there is no track and
     // creating the playlist is the whole errand.
-    var creatingPlaylist by remember { mutableStateOf(false) }
-    var showSpotifyImportDialog by remember { mutableStateOf(false) }
-    var addSongsTargetPage by remember { mutableStateOf<DetailPage?>(null) }
+    val creatingPlaylistState = remember { mutableStateOf(false) }
+    var creatingPlaylist by creatingPlaylistState
+    val showSpotifyImportDialogState = remember { mutableStateOf(false) }
+    var showSpotifyImportDialog by showSpotifyImportDialogState
+    val addSongsTargetPageState = remember { mutableStateOf<DetailPage?>(null) }
+    var addSongsTargetPage by addSongsTargetPageState
     // Which album or playlist the collection menu is open on, or null when it
     // is shut. One slot for every surface that can open it — the shelves on
     // three tabs, the search rows, the artist page's carousels, the release
     // page's own overflow — because only one of them can be held at a time.
-    var browseActions by remember { mutableStateOf<BrowseTarget?>(null) }
+    val browseActionsState = remember { mutableStateOf<BrowseTarget?>(null) }
+    var browseActions by browseActionsState
     /** The card held to open [browseActions] — see [songMenuOrigin]. */
-    var browseMenuOrigin by remember { mutableStateOf<HeldItem?>(null) }
+    val browseMenuOriginState = remember { mutableStateOf<HeldItem?>(null) }
+    var browseMenuOrigin by browseMenuOriginState
     /** Rename asked for from the popup, which hands it on to the sheet's form. */
-    var browseRenameInSheet by remember { mutableStateOf(false) }
+    val browseRenameInSheetState = remember { mutableStateOf(false) }
+    var browseRenameInSheet by browseRenameInSheetState
     /** The playlist being rearranged, or null when the reorder sheet is shut. */
-    var reorderTarget by remember { mutableStateOf<UserPlaylist?>(null) }
+    val reorderTargetState = remember { mutableStateOf<UserPlaylist?>(null) }
+    var reorderTarget by reorderTargetState
     /** Its entries as YouTube has them now — fetched fresh when the sheet opens. */
-    var reorderEntries by remember { mutableStateOf<UiState<List<Song>>>(UiState.Loading) }
-    var reorderSaving by remember { mutableStateOf(false) }
+    val reorderEntriesState = remember { mutableStateOf<UiState<List<Song>>>(UiState.Loading) }
+    var reorderEntries by reorderEntriesState
+    val reorderSavingState = remember { mutableStateOf(false) }
+    var reorderSaving by reorderSavingState
     /** Holding an album or playlist: the popup when it was a hold, else the sheet. */
     val openBrowseMenu: (BrowseTarget) -> Unit = { target ->
         browseMenuOrigin = LongPressOrigin.consume()
@@ -1327,7 +1359,8 @@ private fun BitChordApp(
     // across visits.
     val detailSongSorts by AppSettings.detailSongSorts.collectAsStateWithLifecycle()
     val songSort = detail?.browseId?.let { detailSongSorts[it] } ?: SongSort.DEFAULT
-    var songSortMenuOpen by remember { mutableStateOf(false) }
+    val songSortMenuOpenState = remember { mutableStateOf(false) }
+    var songSortMenuOpen by songSortMenuOpenState
     // A device folder's equivalents — its sort and whether it is a grid —
     // kept apart for Downloads and shared by every other folder, as they
     // always were. Up here because both the page and the top bar's menu read
@@ -1342,7 +1375,8 @@ private fun BitChordApp(
     val folderViewTypeOf: (String) -> LibraryViewType = { id ->
         if (id == "local:downloads") downloadedMusicViewType else localMusicViewType
     }
-    var folderMenuOpen by remember { mutableStateOf(false) }
+    val folderMenuOpenState = remember { mutableStateOf(false) }
+    var folderMenuOpen by folderMenuOpenState
     // Whether the open release page's filter box is up. Held out here with the
     // sort control because the button that opens it sits in the top bar beside
     // it, and reset with the page so a filter never follows you to the next one.
@@ -1653,13 +1687,15 @@ private fun BitChordApp(
     // A device folder's tab and selection, kept the same way and for the same
     // reason: an album opened from the folder replaces its page until Back.
     val localFolderStates = remember { mutableMapOf<String, LocalFolderState>() }
-    var formatPickerSong by remember { mutableStateOf<Pair<Song, Set<String>>?>(null) }
+    val formatPickerSongState = remember { mutableStateOf<Pair<Song, Set<String>>?>(null) }
+    var formatPickerSong by formatPickerSongState
     /** A playlist batch awaiting its quality choice: tracks to fetch, how
      *  many selected were already on the device, and the playlist they were
      *  picked from (for grouping in Downloads). */
-    var batchPicker by remember {
+    val batchPickerState = remember {
         mutableStateOf<Triple<List<Song>, Int, DownloadTarget?>?>(null)
     }
+    var batchPicker by batchPickerState
     // The format/batch sheets are declared after the offline
     // transition effect above, so they get their own: switching
     // Offline Mode on dismisses them, ending their provider jobs
@@ -2563,20 +2599,23 @@ private fun BitChordApp(
     // 29 on, where MediaStore grants an app its own rows; notifications are
     // only asked for from API 33. So the branches below are mutually exclusive
     // by SDK level, and nothing here can stack two dialogs on each other.
-    var downloadPending by remember { mutableStateOf<List<Song>>(emptyList()) }
+    val downloadPendingState = remember { mutableStateOf<List<Song>>(emptyList()) }
+    var downloadPending by downloadPendingState
     /**
      * What the pending batch was asked for as, held alongside it for the same
      * reason: the storage-permission dialog is a round trip through another
      * process, and the release has to survive it or a whole album granted
      * permission arrives as forty loose tracks.
      */
-    var downloadPendingFrom by remember { mutableStateOf<DownloadTarget?>(null) }
+    val downloadPendingFromState = remember { mutableStateOf<DownloadTarget?>(null) }
+    var downloadPendingFrom by downloadPendingFromState
     /** Chosen formats for the pending batch, by videoId. Held across the
      *  storage-permission round trip like the songs themselves — dropping
      *  them (the old behaviour) silently re-queued at the Settings rung. */
-    var downloadPendingOptions by remember {
+    val downloadPendingOptionsState = remember {
         mutableStateOf<Map<String, com.music.bitchord.download.DownloadFormatOption>>(emptyMap())
     }
+    var downloadPendingOptions by downloadPendingOptionsState
     val notifyPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { /* Refusing costs the progress notification, not the download. */ }
@@ -5930,6 +5969,206 @@ private fun BitChordApp(
             if (songActions == null) songMenuOrigin = null
         }
 
+        BitChordRootSheets(
+            addSongsTargetPageState = addSongsTargetPageState,
+            batchPickerState = batchPickerState,
+            browseActionsState = browseActionsState,
+            browseMenuOriginState = browseMenuOriginState,
+            browseRenameInSheetState = browseRenameInSheetState,
+            confirmJioSaavnState = confirmJioSaavnState,
+            creatingPlaylistState = creatingPlaylistState,
+            discordDialogState = discordDialogState,
+            downloadPendingState = downloadPendingState,
+            downloadPendingFromState = downloadPendingFromState,
+            downloadPendingOptionsState = downloadPendingOptionsState,
+            editingPartyServerState = editingPartyServerState,
+            editingSignatureApiState = editingSignatureApiState,
+            editingSourceState = editingSourceState,
+            folderMenuOpenState = folderMenuOpenState,
+            formatPickerSongState = formatPickerSongState,
+            playlistTargetState = playlistTargetState,
+            reorderEntriesState = reorderEntriesState,
+            reorderSavingState = reorderSavingState,
+            reorderTargetState = reorderTargetState,
+            settingsSubScreenState = settingsSubScreenState,
+            showAccountScrobblingState = showAccountScrobblingState,
+            showAccountSelectorState = showAccountSelectorState,
+            showAppLanguageState = showAppLanguageState,
+            showDiscordLoginState = showDiscordLoginState,
+            showDownloadManagerState = showDownloadManagerState,
+            showListenBrainzLoginState = showListenBrainzLoginState,
+            showLyricsSourcesState = showLyricsSourcesState,
+            showSettingsState = showSettingsState,
+            showSmbEditorState = showSmbEditorState,
+            showSpotifyCanvasAuthState = showSpotifyCanvasAuthState,
+            showSpotifyImportDialogState = showSpotifyImportDialogState,
+            showSpotifyLoginState = showSpotifyLoginState,
+            showTranslationLanguageState = showTranslationLanguageState,
+            showWebDavEditorState = showWebDavEditorState,
+            songSortMenuOpenState = songSortMenuOpenState,
+            webSessionState = webSessionState,
+            selectedTabState = selectedTabState,
+            account = account,
+            activeAccountId = activeAccountId,
+            activeProfileId = activeProfileId,
+            addSongsToQueue = addSongsToQueue,
+            context = context,
+            detail = detail,
+            detailStack = detailStack,
+            floatingBarMaxWidth = floatingBarMaxWidth,
+            floatingBarsHeight = floatingBarsHeight,
+            folderSortOf = folderSortOf,
+            folderViewTypeOf = folderViewTypeOf,
+            googleAccounts = googleAccounts,
+            hazeState = hazeState,
+            likedPlaylistIds = likedPlaylistIds,
+            listenBrainzToken = listenBrainzToken,
+            notifyPermission = notifyPermission,
+            onboardingShown = onboardingShown,
+            play = play,
+            playSongsNext = playSongsNext,
+            player = player,
+            playlists = playlists,
+            playlistsLoading = playlistsLoading,
+            savedPlaylists = savedPlaylists,
+            scope = scope,
+            showQueueNotice = showQueueNotice,
+            signedIn = signedIn,
+            songSort = songSort,
+            startDownload = { songs, from, options -> startDownload(songs, from, options) },
+            storagePermission = storagePermission,
+            uploadConflict = uploadConflict,
+            viewModel = viewModel,
+            withBrowseSongs = withBrowseSongs,
+        )
+
+    }
+}
+
+/**
+ * The root-level sheets and dialogs that stack over the page, the tab bar
+ * and the mini player: download manager and format/batch pickers, playlist
+ * picker and collection actions, reorder, welcome and the sign-in WebViews,
+ * and the frosted language/editor/conflict alerts.
+ *
+ * Split out of [BitChordApp] purely so that composable stays under the
+ * JVM 64KB method limit; called unconditionally at the same position,
+ * with the same state holders, so composition order, remember keys and
+ * side effects are unchanged.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BitChordRootSheets(
+    addSongsTargetPageState: MutableState<DetailPage?>,
+    batchPickerState: MutableState<Triple<List<Song>, Int, DownloadTarget?>?>,
+    browseActionsState: MutableState<BrowseTarget?>,
+    browseMenuOriginState: MutableState<HeldItem?>,
+    browseRenameInSheetState: MutableState<Boolean>,
+    confirmJioSaavnState: MutableState<Boolean>,
+    creatingPlaylistState: MutableState<Boolean>,
+    discordDialogState: MutableState<DiscordDialog?>,
+    downloadPendingState: MutableState<List<Song>>,
+    downloadPendingFromState: MutableState<DownloadTarget?>,
+    downloadPendingOptionsState: MutableState<Map<String, com.music.bitchord.download.DownloadFormatOption>>,
+    editingPartyServerState: MutableState<Boolean>,
+    editingSignatureApiState: MutableState<Boolean>,
+    editingSourceState: MutableState<SourceConfig?>,
+    folderMenuOpenState: MutableState<Boolean>,
+    formatPickerSongState: MutableState<Pair<Song, Set<String>>?>,
+    playlistTargetState: MutableState<Song?>,
+    reorderEntriesState: MutableState<UiState<List<Song>>>,
+    reorderSavingState: MutableState<Boolean>,
+    reorderTargetState: MutableState<UserPlaylist?>,
+    settingsSubScreenState: MutableState<String?>,
+    showAccountScrobblingState: MutableState<Boolean>,
+    showAccountSelectorState: MutableState<Boolean>,
+    showAppLanguageState: MutableState<Boolean>,
+    showDiscordLoginState: MutableState<Boolean>,
+    showDownloadManagerState: MutableState<Boolean>,
+    showListenBrainzLoginState: MutableState<Boolean>,
+    showLyricsSourcesState: MutableState<Boolean>,
+    showSettingsState: MutableState<Boolean>,
+    showSmbEditorState: MutableState<Boolean>,
+    showSpotifyCanvasAuthState: MutableState<Boolean>,
+    showSpotifyImportDialogState: MutableState<Boolean>,
+    showSpotifyLoginState: MutableState<Boolean>,
+    showTranslationLanguageState: MutableState<Boolean>,
+    showWebDavEditorState: MutableState<Boolean>,
+    songSortMenuOpenState: MutableState<Boolean>,
+    webSessionState: MutableState<WebSessionMode?>,
+    selectedTabState: androidx.compose.runtime.MutableIntState,
+    account: com.music.bitchord.data.model.Account?,
+    activeAccountId: String?,
+    activeProfileId: String?,
+    addSongsToQueue: (List<Song>) -> Unit,
+    context: android.content.Context,
+    detail: DetailPage?,
+    detailStack: List<DetailPage>,
+    floatingBarMaxWidth: Dp,
+    floatingBarsHeight: androidx.compose.runtime.MutableIntState,
+    folderSortOf: (String) -> LocalMusicSort,
+    folderViewTypeOf: (String) -> LibraryViewType,
+    googleAccounts: List<com.music.bitchord.auth.GoogleAccountSession>,
+    hazeState: HazeState,
+    likedPlaylistIds: Set<String>,
+    listenBrainzToken: String,
+    notifyPermission: androidx.activity.compose.ManagedActivityResultLauncher<String, Boolean>,
+    onboardingShown: MutableTransitionState<Boolean>,
+    play: (List<Song>, Int) -> Unit,
+    playSongsNext: (List<Song>) -> Unit,
+    player: PlayerState,
+    playlists: List<UserPlaylist>,
+    playlistsLoading: Boolean,
+    savedPlaylists: List<com.music.bitchord.data.settings.SavedPlaylistEntry>,
+    scope: kotlinx.coroutines.CoroutineScope,
+    showQueueNotice: (String) -> Unit,
+    signedIn: Boolean,
+    songSort: SongSort,
+    startDownload: (List<Song>, DownloadTarget?, Map<String, com.music.bitchord.download.DownloadFormatOption>) -> Unit,
+    storagePermission: androidx.activity.compose.ManagedActivityResultLauncher<String, Boolean>,
+    uploadConflict: com.music.bitchord.data.webdav.WebDavUploads.ConflictRequest?,
+    viewModel: MainViewModel,
+    withBrowseSongs: (BrowseTarget, (List<Song>) -> Unit) -> Unit,
+) {
+    var addSongsTargetPage by addSongsTargetPageState
+    var batchPicker by batchPickerState
+    var browseActions by browseActionsState
+    var browseMenuOrigin by browseMenuOriginState
+    var browseRenameInSheet by browseRenameInSheetState
+    var confirmJioSaavn by confirmJioSaavnState
+    var creatingPlaylist by creatingPlaylistState
+    var discordDialog by discordDialogState
+    var downloadPending by downloadPendingState
+    var downloadPendingFrom by downloadPendingFromState
+    var downloadPendingOptions by downloadPendingOptionsState
+    var editingPartyServer by editingPartyServerState
+    var editingSignatureApi by editingSignatureApiState
+    var editingSource by editingSourceState
+    var folderMenuOpen by folderMenuOpenState
+    var formatPickerSong by formatPickerSongState
+    var playlistTarget by playlistTargetState
+    var reorderEntries by reorderEntriesState
+    var reorderSaving by reorderSavingState
+    var reorderTarget by reorderTargetState
+    var settingsSubScreen by settingsSubScreenState
+    var showAccountScrobbling by showAccountScrobblingState
+    var showAccountSelector by showAccountSelectorState
+    var showAppLanguage by showAppLanguageState
+    var showDiscordLogin by showDiscordLoginState
+    var showDownloadManager by showDownloadManagerState
+    var showListenBrainzLogin by showListenBrainzLoginState
+    var showLyricsSources by showLyricsSourcesState
+    var showSettings by showSettingsState
+    var showSmbEditor by showSmbEditorState
+    var showSpotifyCanvasAuth by showSpotifyCanvasAuthState
+    var showSpotifyImportDialog by showSpotifyImportDialogState
+    var showSpotifyLogin by showSpotifyLoginState
+    var showTranslationLanguage by showTranslationLanguageState
+    var showWebDavEditor by showWebDavEditorState
+    var songSortMenuOpen by songSortMenuOpenState
+    var webSession by webSessionState
+    var selectedTab by selectedTabState
+
         // ---- Download manager ----
         // The batch view of what the top-bar indicator is counting. Dismissing
         // it is what marks the batch seen, and marking it on the way *out*
@@ -6891,8 +7130,6 @@ private fun BitChordApp(
                 onDismiss = { confirmJioSaavn = false },
             )
         }
-
-    }
 }
 
 /** UIKit's sheet curve: leaves at once, settles long — a sheet let go of, not pushed. */
