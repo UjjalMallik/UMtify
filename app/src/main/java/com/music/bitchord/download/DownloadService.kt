@@ -46,7 +46,7 @@ class DownloadService : Service() {
     /**
      * The most recent start request this instance has handled, so [shutdown]
      * can stop by id: an enqueue that landed after the drain decided the
-     * queue was empty carries a newer startId, and `stopSelf(lastStartId)`
+     * queue was empty carries a newer startId, and `stopSelfResult(lastStartId)`
      * then refuses to stop — the newer [onStartCommand] promotes and drains
      * instead of the stop stranding its pending track.
      */
@@ -222,7 +222,7 @@ class DownloadService : Service() {
         if (forceStop) {
             stopSelf()
         } else {
-            stopping = stopSelf(lastStartId)
+            stopping = stopSelfResult(lastStartId)
         }
         if (stopping) stopForeground(STOP_FOREGROUND_REMOVE)
     }
