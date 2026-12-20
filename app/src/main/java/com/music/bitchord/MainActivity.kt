@@ -887,6 +887,27 @@ private fun BitChordApp(
     var showListenTogether by rememberSaveable { mutableStateOf(false) }
     var showWearOs by rememberSaveable { mutableStateOf(false) }
     var showEqualizer by rememberSaveable { mutableStateOf(false) }
+    // Where the equalizer was opened from. The player's shortcut sets this
+    // and never enters Settings at all, so back can raise the player again
+    // directly; the Settings row clears it, so back lands on the preserved
+    // Settings page. Assigned at both entry points and reset on every pop
+    // (see closeEqualizer), so a stale value can never misroute a later
+    // visit. Saveable alongside showEqualizer so a restored equalizer
+    // still knows where back goes.
+    var equalizerFromPlayer by rememberSaveable { mutableStateOf(false) }
+    // The one way out of the equalizer, shared by the top-bar arrow and
+    // the system back handler so the two can never diverge. Player origin
+    // re-raises the sheet with the same open every mini-player tap uses;
+    // Settings origin just drops the overlay and reveals Settings beneath.
+    val closeEqualizer: () -> Unit = {
+        val fromPlayer = equalizerFromPlayer
+        equalizerFromPlayer = false
+        showEqualizer = false
+        if (settingsSubScreen == "equalizer") settingsSubScreen = null
+        if (fromPlayer) {
+            if (reducePlayerMotion) showNowPlaying = true else playerSheetMotion.open()
+        }
+    }
     val showSpotifyCanvasAuthState = remember { mutableStateOf(false) }
     var showSpotifyCanvasAuth by showSpotifyCanvasAuthState
 
@@ -3350,12 +3371,14 @@ private fun BitChordApp(
                 songActions = song
             },
             onOpenEqualizer = {
-                // Straight to the equalizer page, the same destination
-                // Settings opens; the player comes down first so the page
-                // is not drawn under its sheet.
-                settingsSubScreen = "equalizer"
+                // Straight to the equalizer page, but not through Settings:
+                // no settingsSubScreen and no showSettings, so back returns
+                // to the player with no Settings page in between (see
+                // closeEqualizer). Whatever page the player was raised over
+                // stays untouched underneath. The player comes down so the
+                // page is not drawn under its sheet.
+                equalizerFromPlayer = true
                 showEqualizer = true
-                showSettings = true
                 dismissPlayer()
             },
             sleepTimerActive = sleepTimerActive,
@@ -3528,10 +3551,7 @@ private fun BitChordApp(
             showWearOs = false
             if (settingsSubScreen == "wear_os") settingsSubScreen = null
         }
-        BackHandler(enabled = showEqualizer) {
-            showEqualizer = false
-            if (settingsSubScreen == "equalizer") settingsSubScreen = null
-        }
+        BackHandler(enabled = showEqualizer) { closeEqualizer() }
         // One back step out of Settings, or out of any tab but Home, lands on
         // Home rather than exiting — only Home itself hands back to the system,
         // which is what actually closes/minimizes the app.
@@ -3600,6 +3620,13 @@ private fun BitChordApp(
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 AnimatedContent(
                     targetState = when {
+                        // Player origin wins over whatever page the player
+                        // was raised over, without clearing it: back pops
+                        // the equalizer, re-raises the player, and that page
+                        // is still there when the player later comes down.
+                        // Settings origin keeps the settingsSubScreen route
+                        // below, preserving the Settings scroll beneath.
+                        showEqualizer && equalizerFromPlayer -> "equalizer"
                         showSpotify && detail == null -> "spotify"
                         showDiscord -> "discord"
                         showHistory -> "history"
@@ -3867,6 +3894,7 @@ private fun BitChordApp(
                                 showAccountScrobbling = true
                             },
                             onEqualizer = {
+                                equalizerFromPlayer = false
                                 settingsSubScreen = "equalizer"
                                 showEqualizer = true
                             },
@@ -4791,7 +4819,14 @@ private fun BitChordApp(
                 // these pages had no status-bar scrim, title or back button, and
                 // Discord (pushed over Account) was covered by the page it opened
                 // from — hence skipped while it is up.
-                when (settingsSubScreen.takeUnless { showDiscord || showSpotify }) {
+                // A player-origin equalizer is the AnimatedContent page
+                // above, so a sub-screen the player happened to be raised
+                // over must not cover it; it reappears untouched on pop.
+                when (
+                    settingsSubScreen.takeUnless {
+                        showDiscord || showSpotify || (showEqualizer && equalizerFromPlayer)
+                    },
+                ) {
                     "account_scrobbling" -> {
                         Surface(
                             modifier = Modifier.fillMaxSize(),
@@ -4945,6 +4980,9 @@ private fun BitChordApp(
 
                 FrostedTopBar(
                     title = when {
+                        // Matches the page target above: a player-origin
+                        // equalizer titles itself over the page beneath.
+                        showEqualizer && equalizerFromPlayer -> stringResource(R.string.equalizer)
                         showSpotify && detail == null -> stringResource(R.string.spotify)
                         showDiscord -> "Discord"
                         showHistory -> stringResource(R.string.history)
@@ -4987,6 +5025,8 @@ private fun BitChordApp(
                     refreshing = currentFeed != null && currentFeed in refreshing,
                     pullFraction = { currentPull?.distanceFraction ?: 0f },
                     onBack = when {
+                        // Same shared pop as the system back handler.
+                        showEqualizer && equalizerFromPlayer -> closeEqualizer
                         showSpotify && detail == null -> ({ showSpotify = false })
                         showDiscord -> ({ showDiscord = false })
                         showHistory -> ({ showHistory = false })
@@ -5007,10 +5047,7 @@ private fun BitChordApp(
                             showWearOs = false
                             if (settingsSubScreen == "wear_os") settingsSubScreen = null
                         })
-                        showEqualizer -> ({
-                            showEqualizer = false
-                            if (settingsSubScreen == "equalizer") settingsSubScreen = null
-                        })
+                        showEqualizer -> closeEqualizer
                         settingsSubScreen != null -> ({ settingsSubScreen = null })
                         showSettings -> ({ showSettings = false })
                         showReplay -> ({ showReplay = false })

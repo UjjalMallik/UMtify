@@ -11,11 +11,13 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +43,8 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -115,6 +119,16 @@ internal fun PeqSection(enabled: Boolean) {
 
     var selectedBand by remember { mutableIntStateOf(0) }
     var dialog by remember { mutableStateOf<PeqDialog?>(null) }
+
+    // Band edits persist debounced; leaving the tab/screen inside the
+    // window must land the last edit, not drop it.
+    DisposableEffect(Unit) {
+        onDispose { AppSettings.flushPeqPersist() }
+    }
+    // A profile/import/delete can shrink the list under the selection.
+    LaunchedEffect(bands.size) {
+        selectedBand = selectedBand.coerceIn(0, (bands.size - 1).coerceAtLeast(0))
+    }
     // Saveable so rotation while the SAF picker is open keeps the content.
     var pendingExport by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -240,9 +254,14 @@ internal fun PeqSection(enabled: Boolean) {
         AppSettings.setPeqBands(bands.toMutableList().also { it[index] = band.clamped() })
     }
 
+    val curve = remember(bands, autoMakeup) { peqCurve(bands, autoMakeup) }
+    // Total headroom the DSP applies on top of the bands: auto make-up
+    // (inside the curve) + the PEQ user preamp, each exactly once. The
+    // graph dots sit on this offset curve, not on raw band gain.
+    val offsetDb = curve.preampDb + preampDb
     // Log grid plus every enabled band's exact centre and Q-scaled
     // neighbours, so narrow high-Q peaks render at their true height.
-    val response = remember(bands, autoMakeup, preampDb) {
+    val response = remember(bands, curve, preampDb) {
         val frequencies = ArrayList<Float>(97 + bands.size * 9)
         for (point in 0 until 97) {
             frequencies += 20f * exp(ln(1_000f) * point / 96f)
@@ -255,7 +274,7 @@ internal fun PeqSection(enabled: Boolean) {
             }
         }
         frequencies.sort()
-        val values = responseCurveDbAt(peqCurve(bands, autoMakeup), preampDb, frequencies)
+        val values = responseCurveDbAt(curve, preampDb, frequencies)
         frequencies.zip(values)
     }
 
@@ -269,6 +288,7 @@ internal fun PeqSection(enabled: Boolean) {
         PeqGraph(
             response = response,
             bands = bands,
+            offsetDb = offsetDb,
             selectedBand = selectedBand.coerceIn(0, (bands.size - 1).coerceAtLeast(0)),
             enabled = enabled,
             onSelectBand = { selectedBand = it },
@@ -335,7 +355,9 @@ internal fun PeqSection(enabled: Boolean) {
             subtitle = stringResource(R.string.peq_band_count, bands.size, PeqLimits.MAX_BANDS),
             onClick = {
                 if (bands.size < PeqLimits.MAX_BANDS) {
-                    val anchor = bands.getOrNull(selectedBand)?.frequencyHz ?: 1_000f
+                    // Offset from the selected band so the new point is
+                    // visible/grabbable instead of stacked under it.
+                    val anchor = (bands.getOrNull(selectedBand)?.frequencyHz ?: 1_000f) * 1.5f
                     AppSettings.setPeqBands(bands + PeqBand(frequencyHz = anchor))
                     selectedBand = bands.size
                 }
@@ -683,20 +705,28 @@ internal fun PeqSection(enabled: Boolean) {
 private fun PeqGraph(
     response: List<Pair<Float, Float>>,
     bands: List<PeqBand>,
+    offsetDb: Float,
     selectedBand: Int,
     enabled: Boolean,
     onSelectBand: (Int) -> Unit,
     onBandDrag: (Int, Float, Float) -> Unit,
 ) {
     val primary = MaterialTheme.colorScheme.primary
+    val dotRing = MaterialTheme.colorScheme.background
     val grid = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
     val latestBands by rememberUpdatedState(bands)
     val latestDrag by rememberUpdatedState(onBandDrag)
     val latestSelect by rememberUpdatedState(onSelectBand)
+    // The gesture block outlives composition; the offset moves as
+    // make-up recomputes during a drag, so read it live.
+    val latestOffsetDb by rememberUpdatedState(offsetDb)
 
-    fun bandOffset(band: PeqBand, width: Float, height: Float): Offset {
+    fun bandOffset(band: PeqBand, width: Float, height: Float, offset: Float): Offset {
         val x = (ln(band.frequencyHz / 20f) / ln(1_000f)).coerceIn(0f, 1f) * width
-        val gain = if (band.type.shapesAtZeroGain) 0f else band.gainDb
+        // Dots sit on the audible curve: band gain plus the total
+        // headroom offset the response line already includes. Plotting
+        // raw gain left 0 dB dots far above a make-up-shifted curve.
+        val gain = (if (band.type.shapesAtZeroGain) 0f else band.gainDb) + offset
         val y = (0.5f - gain.coerceIn(-15f, 15f) / 30f) * height
         return Offset(x, y)
     }
@@ -709,6 +739,14 @@ private fun PeqGraph(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
+            if (kotlin.math.abs(offsetDb) >= 0.05f) {
+                Text(
+                    "${if (offsetDb > 0f) "+" else ""}${"%.1f".format(Locale.ROOT, offsetDb)} dB",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             Text(
                 "+15 / 0 / −15 dB",
                 style = MaterialTheme.typography.labelSmall,
@@ -740,6 +778,7 @@ private fun PeqGraph(
                                 current[index],
                                 size.width.toFloat(),
                                 size.height.toFloat(),
+                                latestOffsetDb,
                             )
                             val dx = point.x - down.position.x
                             val dy = point.y - down.position.y
@@ -765,7 +804,12 @@ private fun PeqGraph(
                                 val fractionX = (change.position.x / size.width)
                                     .coerceIn(0f, 1f)
                                 val frequency = 20f * exp(ln(1_000f) * fractionX)
-                                val gain = (0.5f - change.position.y / size.height) * 30f
+                                // Inverse of bandOffset: the finger is on
+                                // the offset curve, the band stores raw
+                                // gain. Without subtracting the offset a
+                                // drag jumped the band by the make-up.
+                                val gain = (0.5f - change.position.y / size.height) * 30f -
+                                    latestOffsetDb
                                 latestDrag(hit, frequency, gain.coerceIn(-15f, 15f))
                             }
                         }
@@ -775,7 +819,12 @@ private fun PeqGraph(
             Canvas(Modifier.fillMaxWidth().height(150.dp)) {
                 for (line in 0..4) {
                     val y = size.height * line / 4f
-                    drawLine(grid, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+                    drawLine(
+                        if (line == 2) grid.copy(alpha = 0.45f) else grid,
+                        Offset(0f, y),
+                        Offset(size.width, y),
+                        if (line == 2) 1.5.dp.toPx() else 1.dp.toPx(),
+                    )
                 }
                 // Log-frequency gridlines at 100 Hz, 1 kHz, 10 kHz.
                 listOf(100f, 1_000f, 10_000f).forEach { hz ->
@@ -793,10 +842,11 @@ private fun PeqGraph(
                         moveTo(points.first().x, points.first().y)
                         points.drop(1).forEach { lineTo(it.x, it.y) }
                     }
+                    // Fill to the 0 dB line: deviation from flat.
                     val fill = Path().apply {
                         addPath(curve)
-                        lineTo(points.last().x, size.height)
-                        lineTo(points.first().x, size.height)
+                        lineTo(points.last().x, size.height / 2f)
+                        lineTo(points.first().x, size.height / 2f)
                         close()
                     }
                     drawPath(
@@ -812,12 +862,30 @@ private fun PeqGraph(
                     )
                 }
                 bands.forEachIndexed { index, band ->
-                    if (!band.enabled) return@forEachIndexed
-                    val point = bandOffset(band, size.width, size.height)
+                    val point = bandOffset(band, size.width, size.height, offsetDb)
                     val selected = index == selectedBand
+                    if (!band.enabled) {
+                        // Disabled bands stay visible (dim, hollow) so
+                        // their position isn't a mystery; still not
+                        // grabbable, matching the gesture hit test.
+                        drawCircle(
+                            color = primary.copy(alpha = 0.35f),
+                            radius = 4.5.dp.toPx(),
+                            center = point,
+                            style = Stroke(width = 1.5.dp.toPx()),
+                        )
+                        return@forEachIndexed
+                    }
                     drawCircle(
                         color = primary.copy(alpha = if (selected) 0.35f else 0.18f),
                         radius = if (selected) 13.dp.toPx() else 9.dp.toPx(),
+                        center = point,
+                    )
+                    // Background ring so the dot stays readable where it
+                    // sits on the curve line itself.
+                    drawCircle(
+                        color = dotRing,
+                        radius = (if (selected) 6.dp.toPx() else 4.5.dp.toPx()) + 1.5.dp.toPx(),
                         center = point,
                     )
                     drawCircle(
@@ -828,15 +896,23 @@ private fun PeqGraph(
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            listOf("20Hz", "100Hz", "1kHz", "10kHz", "20kHz").forEach { label ->
+        // True log positions (20 Hz-20 kHz), not evenly spaced: the
+        // old row put "10kHz" at the 2 kHz position.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val plotWidth = maxWidth
+            listOf(
+                20f to "20Hz", 100f to "100Hz", 1_000f to "1kHz",
+                10_000f to "10kHz", 20_000f to "20kHz",
+            ).forEach { (hz, label) ->
+                val fraction = (ln(hz / 20f) / ln(1_000f)).coerceIn(0f, 1f)
                 Text(
                     label,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.offset(
+                        x = (plotWidth * fraction - 16.dp).coerceIn(0.dp, plotWidth - 32.dp),
+                    ),
                 )
             }
         }

@@ -351,45 +351,46 @@ private val NEUTRAL_SEED = Seed(
 )
 
 /**
- * Builds the tonal palette from the two cover seeds, colour-graded to the
- * Material 3 sweet spot.
+ * Builds the tonal palette from the seed colours — a curated swatch, a
+ * custom colour, or the cover's dominant/vibrant notes — as a Material 3
+ * dark scheme: near-neutral charcoal surfaces, rich accents.
  *
- * Two earlier constructions missed in opposite directions. The original
- * took the seed hue at 30-55% HSL saturation for every surface and up to
- * 88% for the primary, flooding the app in deep green/purple. The first
- * grading pass over-corrected: slate rungs with only 6-9% of a muted seed
- * lerped in, which read as flat neutral grey — worst for warm seeds,
- * whose orange/amber tone nearly cancels the blue slate in an sRGB lerp
- * (an orange preset's ambient top measured 4% HSL saturation: grey).
+ * Earlier constructions flooded the surfaces with the seed (30-55% HSL
+ * saturation, then an 8.5-14% OKLCH blend with a 24% ambient wash), which
+ * read as muddy maroon/olive/plum floors under warm and green seeds. This
+ * recipe reverses that direction, M3 tonal-spot style: the surfaces carry
+ * only a trace of the seed hue and the colour lives in the accents. It is
+ * built in OKLCH so chroma is perceptual and every hue family lands at
+ * the same perceived richness:
  *
- * This construction is the M3 tonal one, in OKLCH so chroma is perceptual
- * and every hue family lands at the same perceived richness:
- *
- * 1. **Tonal surfaces.** Each surface keeps the fixed Dark slate ladder's
- *    OKLCH lightness (the same rungs, mirrored below because that palette
- *    lives in the app module) but takes the seed's hue, with chroma set by
- *    a blend fraction of a reference chroma: 8.5-11.5% for surfaces/
- *    cards/chrome, 14% for hairlines, each rung a notch below Dark.
- *    Because the hue is the seed's own rather than an sRGB mix toward
- *    it, warm hues tint instead of cancelling, and every hue family
- *    reads equally alive
- *    over smoked dark glass — never flat grey, never a saturation flood.
- * 2. **Ambient falloff.** A 24% blend radial wash behind the header/hero
- *    (lightness lifted above the background rung) falling to a visibly
- *    tinted 11.5% deep-slate lower stop; see [dynamicAmbientColors].
- * 3. **Jewel accents.** Primary/secondary/tertiary at OKLCH lightness
- *    ~0.76 with chroma 0.088-0.128 — unmistakably coloured, not chalky
- *    pastel — over deep jewel containers (lightness ~0.38, chroma
- *    0.076-0.092) for active pills/toggles. OKLCH lightness is perceptual,
- *    so the dark on-colours clear 4.5:1 on every hue (asserted in tests);
- *    no per-hue HSL compensation table is needed any more.
+ * 1. **Low-chroma surfaces.** Each surface keeps the fixed Dark slate
+ *    ladder's OKLCH lightness (the same rungs, mirrored below because
+ *    that palette lives in the app module) a notch deeper, takes the
+ *    seed's hue, and gets chroma from a blend fraction of a reference
+ *    chroma: 3.2-4% for background/lowest (crisp obsidian charcoal),
+ *    4.2-6% for the container ladder's subtle tonal stepping, 6.8% for
+ *    the delicate outline. Measured OKLCH chroma lands at 0.006-0.016 —
+ *    the same band as M3's HCT neutral/neutral-variant palettes (chroma
+ *    6/8) — so no seed can turn the floor maroon, olive or plum, while
+ *    the hue trace still separates Dynamic from fixed Dark slate.
+ * 2. **Ambient falloff.** A 10% blend wash behind the header/hero
+ *    (lightness lifted above the background rung, chroma ~0.02) falling
+ *    through the background to a 3.5% charcoal lower stop; see
+ *    [dynamicAmbientColors].
+ * 3. **Rich accents.** Primary at OKLCH lightness 0.72, chroma 0.130;
+ *    secondary/tertiary 0.088/0.100; deep containers at lightness
+ *    ~0.35-0.37, chroma 0.075-0.092 for switches, chips, progress and
+ *    sliders. OKLCH lightness is perceptual, so every on-accent pair
+ *    clears 6.6:1 and primary-on-background 7:1 on every hue (asserted
+ *    in tests); no per-hue compensation table is needed.
  *
  * Chroma is gamut-clamped by reduction (never channel-clipped, which
  * would shift hue), and scaled by how chromatic the seed actually is: a
- * near-neutral seed stays near-neutral rather than inventing a hue. The
- * preset swatches themselves are untouched — only the theme derived from
- * them is graded. Dark and AMOLED tokens are not read or altered here,
- * and every alpha change outside this file stays behind
+ * near-neutral seed (Slate Neutral, grey artwork) stays near-neutral
+ * rather than inventing a hue, while its accent keeps a colour floor.
+ * The preset swatches themselves are untouched — only the theme derived
+ * from them is graded. Dark and AMOLED tokens are not read or altered
+ * here, and every alpha change outside this file stays behind
  * `LocalDynamicTheme`, so both fixed themes render byte-identical.
  */
 /** Enough separation for a secondary and tertiary that belongs to the cover without echoing it, in OKLCH degrees. */
@@ -413,11 +414,10 @@ private val SlateOutline = Color(0xFF3D4657)
 private val SlateOutlineVariant = Color(0xFF2A3242)
 
 /**
- * Reference OKLCH chroma a blend fraction is taken of. A 13% card blend is
- * therefore chroma 0.029 at the slate rung's lightness — richly tinted
- * smoked glass, far below the ~0.15-0.22 chroma of the raw seeds and the
- * old full-screen flood, and well above the previous pass's effective
- * ~0.01 for warm hues.
+ * Reference OKLCH chroma a blend fraction is taken of. A 5% container
+ * blend is therefore chroma 0.011 at the slate rung's lightness — M3
+ * neutral-variant territory, a trace of the seed hue over charcoal, far
+ * below the ~0.10-0.22 chroma of the raw seeds.
  */
 private const val BLEND_REFERENCE_CHROMA = 0.22f
 
@@ -487,21 +487,22 @@ private fun oklchColor(lightness: Float, chroma: Float, hue: Float): Color {
 }
 
 /**
- * How chromatic a seed is, 0-1: every preset swatch and saturated cover
- * accent scores 1, a muted cover dominant scores proportionally less, and
- * a near-neutral seed scores ~0 so grey artwork never invents a hue.
+ * How chromatic a seed is, 0-1: every saturated preset swatch and cover
+ * accent scores 1, a muted cover dominant scores proportionally less,
+ * and a near-neutral seed (Slate Neutral, grey artwork) scores low so it
+ * never invents a hue on the surfaces.
  */
-private fun Oklch.seedStrength(): Float = (chroma / 0.12f).coerceIn(0f, 1f)
+private fun Oklch.seedStrength(): Float = (chroma / 0.10f).coerceIn(0f, 1f)
 
 /**
- * The ambient backdrop stops for Dynamic: a controlled-chroma seed wash
- * behind the top header/hero (24% blend, lightness lifted above the
- * background rung so it glows rather than saturates) falling through the
- * scheme background to a visibly tinted deep slate across the lower
- * scrolling content (11.5% blend) — alive at the bottom of the screen,
- * never flat grey and never the old full-screen chroma flood. Derived
- * from the background's own OKLCH hue/chroma, so the wash always belongs
- * to the same grading as the surfaces under it. Public so app unit tests
+ * The ambient backdrop stops for Dynamic: a low-chroma seed wash behind
+ * the top header/hero (10% blend, lightness lifted above the background
+ * rung so it glows faintly rather than saturating) falling through the
+ * scheme background to a near-neutral charcoal lower stop (3.5% blend)
+ * across the lower scrolling content — the colour stays at the top of
+ * the screen and in the accents, never flooding the floor. Derived from
+ * the background's own OKLCH hue/chroma, so the wash always belongs to
+ * the same grading as the surfaces under it. Public so app unit tests
  * can assert the falloff bounds.
  */
 fun dynamicAmbientColors(scheme: ColorScheme): List<Color> {
@@ -537,13 +538,13 @@ fun dynamicAmbientColors(scheme: ColorScheme): List<Color> {
 }
 
 /** Seed fraction in the upper ambient wash. */
-const val AMBIENT_TOP_BLEND = 0.24f
+const val AMBIENT_TOP_BLEND = 0.10f
 
 /** Seed fraction in the lower ambient falloff. */
-const val AMBIENT_LOWER_BLEND = 0.115f
+const val AMBIENT_LOWER_BLEND = 0.035f
 
 /** Seed fraction in the scheme background (the ambient mid stop). */
-const val BACKGROUND_BLEND = 0.115f
+const val BACKGROUND_BLEND = 0.04f
 
 /** How far the ambient wash lifts above the background lightness. */
 private const val AMBIENT_TOP_LIGHTNESS_LIFT = 0.045f
@@ -563,7 +564,7 @@ fun dynamicDarkScheme(dominant: Color, accent: Color, secondary: Color? = null):
     // Accents keep a floor of colour even for a muted cover accent, so
     // active pills/toggles never go chalky-grey; saturated seeds use the
     // full jewel chroma below.
-    val accentStrength = 0.45f + 0.55f * accentOklch.seedStrength()
+    val accentStrength = 0.40f + 0.60f * accentOklch.seedStrength()
 
     // The cover's second hue when extraction found one with real chroma;
     // otherwise the established synthetic shifts of the accent hue, so
@@ -575,7 +576,7 @@ fun dynamicDarkScheme(dominant: Color, accent: Color, secondary: Color? = null):
     } else {
         accentOklch.hue + TERTIARY_HUE_SHIFT
     }
-    val secondaryStrength = secondaryOklch?.let { 0.45f + 0.55f * it.seedStrength() }
+    val secondaryStrength = secondaryOklch?.let { 0.40f + 0.60f * it.seedStrength() }
         ?: accentStrength
 
     /**
@@ -601,56 +602,58 @@ fun dynamicDarkScheme(dominant: Color, accent: Color, secondary: Color? = null):
         oklchColor(lightness, chroma * secondaryStrength, hue)
 
     return darkColorScheme(
-        // Jewel accents: perceptual lightness ~0.76 at chroma 0.088-0.128,
-        // so emerald, orange and purple primaries feel equally rich and
-        // their dark on-colours clear 4.5:1 on every hue.
-        primary = accentTone(lightness = 0.72f, chroma = 0.112f),
-        onPrimary = accentTone(lightness = 0.22f, chroma = 0.05f),
-        // Deep jewel containers: active Dynamic/All pills and toggles sit
-        // on a clearly coloured dark tone, not a pale cream/sage slab.
-        primaryContainer = accentTone(lightness = 0.355f, chroma = 0.082f),
-        onPrimaryContainer = accentTone(lightness = 0.91f, chroma = 0.045f),
-        inversePrimary = accentTone(lightness = 0.50f, chroma = 0.098f),
-        secondary = hueTone(0.725f, 0.080f, secondaryHue),
-        onSecondary = hueTone(0.235f, 0.040f, secondaryHue),
-        secondaryContainer = hueTone(0.34f, 0.068f, secondaryHue),
-        onSecondaryContainer = hueTone(0.91f, 0.036f, secondaryHue),
-        tertiary = hueTone(0.725f, 0.090f, tertiaryHue),
-        onTertiary = hueTone(0.235f, 0.044f, tertiaryHue),
-        tertiaryContainer = hueTone(0.35f, 0.075f, tertiaryHue),
-        onTertiaryContainer = hueTone(0.91f, 0.040f, tertiaryHue),
-        // Layered tonal glass ladder: slate lightness, seed hue, 8.5-11.5%
-        // blend chroma. Higher rungs (floating chrome, elevated cards)
-        // take the top of the band; the page floor stays visibly tinted.
+        // Rich accents: perceptual lightness 0.72 at chroma 0.088-0.130,
+        // so blue, emerald, coral and violet primaries feel equally
+        // saturated and their dark on-colours clear 6.6:1 on every hue.
+        primary = accentTone(lightness = 0.72f, chroma = 0.130f),
+        onPrimary = accentTone(lightness = 0.21f, chroma = 0.045f),
+        // Deep jewel containers: switches, chips, progress and sliders
+        // sit on a clearly coloured dark tone, not a pale cream slab.
+        primaryContainer = accentTone(lightness = 0.365f, chroma = 0.092f),
+        onPrimaryContainer = accentTone(lightness = 0.92f, chroma = 0.040f),
+        inversePrimary = accentTone(lightness = 0.52f, chroma = 0.105f),
+        secondary = hueTone(0.72f, 0.088f, secondaryHue),
+        onSecondary = hueTone(0.225f, 0.038f, secondaryHue),
+        secondaryContainer = hueTone(0.35f, 0.075f, secondaryHue),
+        onSecondaryContainer = hueTone(0.92f, 0.032f, secondaryHue),
+        tertiary = hueTone(0.72f, 0.100f, tertiaryHue),
+        onTertiary = hueTone(0.225f, 0.042f, tertiaryHue),
+        tertiaryContainer = hueTone(0.36f, 0.085f, tertiaryHue),
+        onTertiaryContainer = hueTone(0.92f, 0.036f, tertiaryHue),
+        // Low-chroma charcoal ladder: slate lightness a notch deeper,
+        // seed hue at a 3.2-6% blend (OKLCH chroma 0.006-0.013, M3
+        // neutral/neutral-variant band). Background/lowest stay crisp
+        // neutral charcoal; containers step tonally, never muddy.
         // No rung is pure black.
         background = tonal(SlateBackground, BACKGROUND_BLEND),
-        onBackground = oklchColor(0.95f, 0.012f * surfaceStrength, baseOklch.hue),
-        surface = tonal(SlateSurface, 0.105f, 0.014f),
-        onSurface = oklchColor(0.93f, 0.014f * surfaceStrength, baseOklch.hue),
-        surfaceVariant = tonal(SlateSurfaceVariant, 0.11f, 0.016f),
-        onSurfaceVariant = oklchColor(0.74f, 0.032f * surfaceStrength, baseOklch.hue),
-        // Elevation tint carries the seed hue at mid lightness so raised
-        // sheets warm toward the theme instead of flooding or greying.
-        surfaceTint = oklchColor(0.50f, 0.055f * surfaceStrength, baseOklch.hue),
-        inverseSurface = oklchColor(0.90f, 0.02f * surfaceStrength, baseOklch.hue),
-        inverseOnSurface = tonal(SlateBackground, 0.11f),
+        onBackground = oklchColor(0.95f, 0.007f * surfaceStrength, baseOklch.hue),
+        surface = tonal(SlateSurface, 0.045f, 0.014f),
+        onSurface = oklchColor(0.93f, 0.008f * surfaceStrength, baseOklch.hue),
+        surfaceVariant = tonal(SlateSurfaceVariant, 0.052f, 0.016f),
+        onSurfaceVariant = oklchColor(0.74f, 0.018f * surfaceStrength, baseOklch.hue),
+        // Elevation tint carries a trace of the seed hue at mid
+        // lightness so raised sheets lean toward the theme without
+        // re-saturating the charcoal.
+        surfaceTint = oklchColor(0.50f, 0.035f * surfaceStrength, baseOklch.hue),
+        inverseSurface = oklchColor(0.90f, 0.012f * surfaceStrength, baseOklch.hue),
+        inverseOnSurface = tonal(SlateBackground, 0.045f),
         error = Color(0xFFFFB4AB),
         onError = Color(0xFF690005),
         errorContainer = Color(0xFF93000A),
         onErrorContainer = Color(0xFFFFDAD6),
-        // Crisp tonal hairlines: the strongest surface blend, so card and
-        // Settings panel edges read as a delicate coloured rim over the
-        // smoked glass rather than a neutral grey line.
-        outline = tonal(SlateOutline, 0.14f, 0.014f),
-        outlineVariant = tonal(SlateOutlineVariant, 0.105f, 0.014f),
-        scrim = tonal(Color(0xFF05070A), 0.09f, 0.006f),
-        surfaceBright = tonal(SlateSurfaceBright, 0.115f, 0.020f),
-        surfaceDim = tonal(SlateSurfaceDim, 0.10f, 0.010f),
-        surfaceContainer = tonal(SlateContainer, 0.11f, 0.014f),
-        surfaceContainerHigh = tonal(SlateContainerHigh, 0.115f, 0.016f),
-        surfaceContainerHighest = tonal(SlateContainerHighest, 0.115f, 0.018f),
-        surfaceContainerLow = tonal(SlateContainerLow, 0.095f),
-        surfaceContainerLowest = tonal(SlateContainerLowest, 0.085f, 0.008f),
+        // Delicate outline: the strongest surface blend, still low
+        // chroma, so card and Settings panel edges read as a fine rim
+        // over the charcoal rather than a coloured line.
+        outline = tonal(SlateOutline, 0.068f, 0.014f),
+        outlineVariant = tonal(SlateOutlineVariant, 0.05f, 0.014f),
+        scrim = tonal(Color(0xFF05070A), 0.03f, 0.006f),
+        surfaceBright = tonal(SlateSurfaceBright, 0.06f, 0.020f),
+        surfaceDim = tonal(SlateSurfaceDim, 0.038f, 0.010f),
+        surfaceContainer = tonal(SlateContainer, 0.05f, 0.014f),
+        surfaceContainerHigh = tonal(SlateContainerHigh, 0.055f, 0.016f),
+        surfaceContainerHighest = tonal(SlateContainerHighest, 0.06f, 0.018f),
+        surfaceContainerLow = tonal(SlateContainerLow, 0.042f),
+        surfaceContainerLowest = tonal(SlateContainerLowest, 0.032f, 0.008f),
     )
 }
 

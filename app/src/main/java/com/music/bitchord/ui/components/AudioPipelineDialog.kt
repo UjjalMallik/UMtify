@@ -130,6 +130,7 @@ fun AudioPipelineDialog(
     val eqEnabled by AppSettings.equalizerEnabled.collectAsStateWithLifecycle()
     val eqPreset by AppSettings.equalizerPreset.collectAsStateWithLifecycle()
     val eqMode by AppSettings.equalizerMode.collectAsStateWithLifecycle()
+    val eqPreampDb by AppSettings.equalizerPreampDb.collectAsStateWithLifecycle()
     val peqProfileName by AppSettings.peqProfileName.collectAsStateWithLifecycle()
     val peqBands by AppSettings.peqBands.collectAsStateWithLifecycle()
     val peqProfileDirty by AppSettings.peqProfileDirty.collectAsStateWithLifecycle()
@@ -603,9 +604,20 @@ fun AudioPipelineDialog(
                     stringResource(R.string.pipeline_eq_dynamic)
                 else -> stringResource(
                     R.string.pipeline_eq_manual,
-                    eqPreset.name.lowercase().replace('_', ' ')
-                        .replaceFirstChar { it.uppercase() },
+                    eqPreset.displayName,
                 )
+            }
+            // Name the active mode's user preamp when it is shifting
+            // the whole curve; a flat-looking EQ at -9 dB must not
+            // read as plain "Flat" here either.
+            val eqPresetTextWithPreamp = if (
+                eqEnabled && !bitPerfectEffective && !speakerBypass &&
+                outputStatus.dspAvailable && !studioMasterClarity &&
+                abs(eqPreampDb) >= 0.05f
+            ) {
+                "$eqPresetText · ${"%+.1f".format(Locale.ROOT, eqPreampDb)} dB"
+            } else {
+                eqPresetText
             }
             val buffersText = outputStatus.bufferSize?.let { size ->
                 val rate = outputStatus.actualSampleRateHz
@@ -664,7 +676,7 @@ fun AudioPipelineDialog(
                 PipelineRow("Runtime DSP", runtimeDspText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_gain), loudnessGainText)
                 PipelineRow(stringResource(R.string.pipeline_loudness_measured), loudnessMeasuredText)
-                PipelineRow(stringResource(R.string.pipeline_eq_preset), eqPresetText)
+                PipelineRow(stringResource(R.string.pipeline_eq_preset), eqPresetTextWithPreamp)
                 PipelineRow(stringResource(R.string.pipeline_stereo_expand), stereoExpandText)
                 PipelineRow(stringResource(R.string.pipeline_surround_3d), surround3dText)
                 PipelineRow(stringResource(R.string.pipeline_dolby_atmos), dolbyAtmosText)

@@ -280,8 +280,8 @@ fun toneCurve(x: Int, y: Int, focused: Boolean): EqCurve {
     gains[EqLayout.TONE_HIGH] = tilt
     gains[EqLayout.TONE_MID] = contour
 
-    val shelfQ = if (focused) 0.9f else 0.5f
-    val bellQ = if (focused) 2.2f else 0.7f
+    val shelfQ = if (focused) 0.8f else 0.5f
+    val bellQ = if (focused) 1.4f else 0.7f
     qs[EqLayout.TONE_LOW] = shelfQ
     qs[EqLayout.TONE_HIGH] = shelfQ
     qs[EqLayout.TONE_MID] = bellQ

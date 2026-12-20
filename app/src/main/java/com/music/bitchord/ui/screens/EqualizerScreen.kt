@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -85,10 +88,18 @@ import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.roundToInt
 
+/**
+ * The curve as actually applied: band response plus the total headroom
+ * offset (automatic make-up + this mode's user preamp, [offsetDb]),
+ * exactly what the DSP sums. Flat bands with no preamp sit on the 0 dB
+ * line; a boosted curve sits lower by its make-up, and the header
+ * names that offset instead of leaving the shift unexplained.
+ */
 @Composable
-private fun FrequencyResponseCard(response: List<Float>, enabled: Boolean) {
+private fun FrequencyResponseCard(response: List<Float>, enabled: Boolean, offsetDb: Float) {
     val primary = MaterialTheme.colorScheme.primary
     val grid = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
     val labels = listOf("+12 dB", "+6 dB", "0 dB", "−6 dB", "−12 dB")
@@ -114,6 +125,14 @@ private fun FrequencyResponseCard(response: List<Float>, enabled: Boolean) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
+            if (abs(offsetDb) >= 0.05f) {
+                Text(
+                    "${if (offsetDb > 0f) "+" else ""}${"%.1f".format(Locale.ROOT, offsetDb)} dB",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             Text(
                 if (enabled) stringResource(R.string.equalizer_live_float_dsp) else stringResource(R.string.equalizer_bypassed),
                 style = MaterialTheme.typography.labelSmall,
@@ -143,8 +162,16 @@ private fun FrequencyResponseCard(response: List<Float>, enabled: Boolean) {
                 val plotHeight = bottom - top
                 for (line in 0..4) {
                     val y = top + plotHeight * line / 4f
-                    drawLine(grid, Offset(left, y), Offset(right, y), 1.dp.toPx())
+                    // The 0 dB line (line 2) is the reference the whole
+                    // graph is read against; draw it up from the grid.
+                    drawLine(
+                        if (line == 2) grid.copy(alpha = 0.45f) else grid,
+                        Offset(left, y),
+                        Offset(right, y),
+                        if (line == 2) 1.5.dp.toPx() else 1.dp.toPx(),
+                    )
                 }
+                val zeroY = top + plotHeight / 2f
                 if (animated.size >= 2) {
                     val points = animated.mapIndexed { index, value ->
                         Offset(
@@ -161,10 +188,13 @@ private fun FrequencyResponseCard(response: List<Float>, enabled: Boolean) {
                             cubicTo(start.x + handle, start.y, end.x - handle, end.y, end.x, end.y)
                         }
                     }
+                    // Fill to the 0 dB line, not the floor: the shaded
+                    // area is the deviation from flat, so a flat curve
+                    // shades nothing and a cut shades below the line.
                     val fill = Path().apply {
                         addPath(curve)
-                        lineTo(points.last().x, bottom)
-                        lineTo(points.first().x, bottom)
+                        lineTo(points.last().x, zeroY)
+                        lineTo(points.first().x, zeroY)
                         close()
                     }
                     drawPath(
@@ -183,12 +213,26 @@ private fun FrequencyResponseCard(response: List<Float>, enabled: Boolean) {
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(start = 42.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            listOf("60Hz", "150Hz", "400Hz", "1kHz", "2.5kHz", "6kHz", "14kHz").forEach {
-                Text(it, style = MaterialTheme.typography.labelSmall.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize * 0.78f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // Labels at their true log positions: the samples span
+        // 20 Hz-20 kHz, so evenly spaced labels put "1kHz" under
+        // ~630 Hz and a 1 kHz peak read as ~1.4 kHz.
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 42.dp)) {
+            val plotWidth = maxWidth
+            listOf(
+                60f to "60Hz", 150f to "150Hz", 400f to "400Hz",
+                1_000f to "1kHz", 2_500f to "2.5kHz", 6_000f to "6kHz",
+                14_000f to "14kHz",
+            ).forEach { (hz, label) ->
+                val fraction = (ln(hz / 20f) / ln(1_000f)).coerceIn(0f, 1f)
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize * 0.78f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.offset(
+                        x = (plotWidth * fraction - 14.dp).coerceIn(0.dp, plotWidth - 28.dp),
+                    ),
+                )
             }
         }
     }
@@ -247,7 +291,16 @@ private fun PreampControl(value: Float, enabled: Boolean, onChange: (Float) -> U
             )
         }
         Text(stringResource(R.string.equalizer_preamp_ceiling), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Slider(value = value, onValueChange = onChange, valueRange = -24f..12f, enabled = enabled)
+        Slider(
+            value = value,
+            // 0.1 dB steps with a detent at zero, so flat is reachable
+            // by drag; the setter itself stays exact for AutoEQ values.
+            onValueChange = { raw ->
+                onChange(if (abs(raw) < 0.15f) 0f else (raw * 10f).roundToInt() / 10f)
+            },
+            valueRange = -24f..12f,
+            enabled = enabled,
+        )
     }
 }
 
@@ -302,6 +355,25 @@ fun EqualizerScreen(
 
     val haptics = rememberHaptics()
     var pickingPreset by remember { mutableStateOf(false) }
+
+    // Leaving the screen must not lose the tail of a drag: PEQ band
+    // edits persist debounced, and the 3D sliders persist on release.
+    // Flows are the source of truth, so flush from them directly.
+    DisposableEffect(Unit) {
+        onDispose {
+            AppSettings.flushPeqPersist()
+            AppSettings.setSurround3dStrength(AppSettings.surround3dStrength.value)
+            AppSettings.setSurround3dSpeedSeconds(AppSettings.surround3dSpeedSeconds.value)
+        }
+    }
+
+    // Flat bands under a nonzero preamp are not the Flat reference:
+    // don't highlight Flat (chip, sheet, preset row) until both are 0.
+    val displayedPreset = if (preset == EqualizerPreset.FLAT && abs(preampDb) >= 0.05f) {
+        EqualizerPreset.CUSTOM
+    } else {
+        preset
+    }
 
     Column(
         modifier = modifier
@@ -367,11 +439,15 @@ fun EqualizerScreen(
                 responseCurveDb(response, preampDb)
             }
             if (mode != EqualizerMode.PEQ) {
-                FrequencyResponseCard(responsePoints, enabled)
+                FrequencyResponseCard(
+                    responsePoints,
+                    enabled,
+                    offsetDb = response.preampDb + preampDb,
+                )
             }
             if (mode != EqualizerMode.PEQ) {
                 PresetQuickChips(
-                    selected = preset,
+                    selected = displayedPreset,
                     onSelect = { AppSettings.setEqualizerPreset(it) },
                     enabled = enabled,
                 )
@@ -380,7 +456,11 @@ fun EqualizerScreen(
                 options = EqualizerMode.entries.map { it.localizedLabel() },
                 selectedIndex = EqualizerMode.entries.indexOf(mode),
                 onSelect = { AppSettings.setEqualizerMode(EqualizerMode.entries[it]) },
-                enabled = enabled,
+                // Always switchable: with EQ off the PEQ tab's profile
+                // management stays usable, and voicing a tab before
+                // switching it on is legitimate. The controls below
+                // still dim/disable with the master switch.
+                enabled = true,
                 modifier = Modifier.padding(horizontal = GROUP_INSET),
             )
 
@@ -421,7 +501,7 @@ fun EqualizerScreen(
                         SettingsRow(
                             icon = Icons.Rounded.GraphicEq,
                             title = stringResource(R.string.equalizer_preset),
-                            value = preset.displayName,
+                            value = displayedPreset.displayName,
                             onClick = { pickingPreset = true },
                             enabled = enabled,
                         )
@@ -652,8 +732,11 @@ fun EqualizerScreen(
             containerColor = MaterialTheme.colorScheme.background,
         ) {
             PresetSheet(
-                selected = preset,
+                selected = displayedPreset,
                 hasSavedCustom = savedPreset != null,
+                savedCustomSelected = savedPreset != null &&
+                    savedPreset.size == bands.size &&
+                    savedPreset.indices.all { abs(savedPreset[it] - bands[it]) < 0.05f },
                 onSaveCustom = {
                     AppSettings.saveEqualizerCustomPreset()
                     pickingPreset = false
@@ -696,6 +779,7 @@ private fun TonePad(
     val haptics = rememberHaptics()
     val dotColor = MaterialTheme.colorScheme.onSurfaceVariant
     val puckColor = MaterialTheme.colorScheme.background
+    val puckRingColor = MaterialTheme.colorScheme.primary
     val shadowColor = Color.Black.copy(alpha = 0.16f)
     val steps = EqLayout.TONE_STEPS
 
@@ -798,6 +882,16 @@ private fun TonePad(
             )
         }
         drawCircle(color = puckColor, radius = inset, center = puckCentre)
+        // Ring + centre dot: the puck is background-coloured on a
+        // near-background card, so without them it reads as a hole in
+        // the dot grid rather than the control.
+        drawCircle(
+            color = puckRingColor,
+            radius = inset - 1.dp.toPx(),
+            center = puckCentre,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
+        )
+        drawCircle(color = puckRingColor, radius = 3.dp.toPx(), center = puckCentre)
     }
 }
 
@@ -1048,6 +1142,12 @@ private fun BandFader(
             center = Offset(centreX, knobY + 1.5f),
         )
         drawCircle(color = knobColor, radius = inset, center = Offset(centreX, knobY))
+        drawCircle(
+            color = fillColor,
+            radius = inset - 1.dp.toPx(),
+            center = Offset(centreX, knobY),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
+        )
     }
 }
 
@@ -1191,6 +1291,12 @@ private fun BalanceControl(
                 center = Offset(knobX, centreY + 1.5f),
             )
             drawCircle(color = knobColor, radius = inset, center = Offset(knobX, centreY))
+            drawCircle(
+                color = fillColor,
+                radius = inset - 1.dp.toPx(),
+                center = Offset(knobX, centreY),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
+            )
         }
     }
 }
@@ -1201,6 +1307,7 @@ private fun BalanceControl(
 private fun PresetSheet(
     selected: EqualizerPreset,
     hasSavedCustom: Boolean,
+    savedCustomSelected: Boolean,
     onSaveCustom: () -> Unit,
     onSelect: (EqualizerPreset) -> Unit,
 ) {
@@ -1233,7 +1340,9 @@ private fun PresetSheet(
             if (hasSavedCustom) {
                 PresetOptionRow(
                     label = stringResource(R.string.equalizer_saved_custom_preset),
-                    selected = selected == EqualizerPreset.CUSTOM,
+                    // Only when the bands actually are the saved curve;
+                    // any moved band is CUSTOM, saved or not.
+                    selected = savedCustomSelected,
                     onClick = {
                         haptics.play(Haptic.Select)
                         onSelect(EqualizerPreset.CUSTOM)

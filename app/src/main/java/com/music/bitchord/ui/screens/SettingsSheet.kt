@@ -156,6 +156,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import com.music.bitchord.ui.theme.PremiumDynamicThemeVariants
+import com.music.bitchord.ui.theme.swatchCheckmarkColor
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -4555,7 +4556,7 @@ private fun ThemeVariantCircleSwatch(
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = label,
-                tint = if (color.luminance() > 0.5f) Color.Black else Color.White,
+                tint = swatchCheckmarkColor(color),
                 modifier = Modifier.size(20.dp),
             )
         }

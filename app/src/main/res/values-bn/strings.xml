@@ -274,8 +274,8 @@
     <string name="equalizer_focused_footer">একটি উষ্ণ শব্দের জন্য বামে এবং একটি উজ্জ্বল শব্দের জন্য ডানদিকে টেনে আনুন; নিচে মাঝখানে স্কুপ করে, উপরে সামনে নিয়ে আসে. সংকীর্ণ প্রসারিত উপর ফোকাসড কাজ করে, তাই এটি যা নড়াচড়া করে তার চারপাশে কম পরিবর্তিত হয়.</string>
     <string name="equalizer_preset">প্রিসেট</string>
     <string name="equalizer_bands">ব্যান্ড</string>
-    <string name="equalizer_bands_footer">একটি ব্যান্ড সরানো প্রিসেটটি পিছনে ফেলে দেয় এবং বক্ররেখাটি আপনার নিজের হয়ে যায়.</string>
-    <string name="equalizer_reset">সমস্ত ব্যান্ড রিসেট করুন</string>
+    <string name="equalizer_bands_footer">Moving a band leaves the preset behind and the curve becomes your own. Flat also resets the preamp to 0 dB.</string>
+    <string name="equalizer_reset">Reset bands and preamp</string>
     <string name="equalizer_balance">ব্যালান্স</string>
     <string name="equalizer_balance_left">L</string>
     <string name="equalizer_balance_right">R</string>
@@ -1196,7 +1196,7 @@
     <string name="equalizer_3d_surround_subtitle">তীব্রতা</string>
     <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
     <string name="equalizer_3d_surround_off">বন্ধ — ইকুয়ালাইজার সুইচ থেকে স্বাধীন</string>
-    <string name="equalizer_3d_surround_footer">UMtify-এর Float32 DSP: অ্যাঙ্কর করা বেসসহ স্টেরিও প্রশস্তকরণ, ক্রসফিড ও রুম প্রতিফলন। Studio, Concert, Cinema ও Late Night একই চেইনকে ভিন্নভাবে সাজায়; Center Anchor কণ্ঠ ও সংলাপ মাঝখানে ধরে রাখে। ফোনের স্পিকার (স্পিকার DSP বাইপাস চালু থাকলে), মনো ট্র্যাক, Dolby Atmos, Bit-Perfect ও অফলোড প্লেব্যাকে বিরতি থাকে।</string>
+    <string name="equalizer_3d_surround_footer">Independent of the equalizer switch. Float32 DSP in UMtify: stereo widening with anchored bass, crossfeed and room reflections. Studio, Concert Hall, Cinema Sphere and Late Night are static voicings; 8D Orbit, Wave Drift and Twin Wave move the image at the speed you set, with the bass held in the centre. Center Anchor holds vocals and dialogue in the middle. Paused on the phone speaker (with speaker DSP bypass on), on mono tracks, when Dolby Atmos is rendered by your device, in Bit-Perfect, and on offload/passthrough playback.</string>
     <string name="equalizer_3d_surround_mode_studio">Studio</string>
     <string name="equalizer_3d_surround_mode_concert">Concert Hall</string>
     <string name="equalizer_3d_surround_mode_cinema">Cinema Sphere</string>
@@ -1215,7 +1215,7 @@
     <string name="equalizer_peq">PEQ</string>
     <string name="equalizer_peq_footer">গ্রাফের পয়েন্ট টানুন, অথবা নিচে প্রতিটি ব্যান্ড সম্পাদনা করুন। আমদানি করা AutoEQ প্রিঅ্যাম্প ঠিক একবারই প্রয়োগ হয়।</string>
     <string name="equalizer_preamp_ceiling">অটো অ্যান্টি-ক্লিপ · ট্রু-পিক সিলিং −1.0 dBTP</string>
-    <string name="equalizer_preamp_footer">স্বয়ংক্রিয় অ্যান্টি-ক্লিপ সুরক্ষা আউটপুট −1.0 dBTP-এর নিচে রাখে।</string>
+    <string name="equalizer_preamp_footer">Each tab keeps its own preamp. The curve includes this preamp and the automatic anti-clip make-up, so a boosted curve sits below 0 dB by that amount. Flat and Reset return it to 0 dB.</string>
     <string name="equalizer_preamp_headroom">প্রিঅ্যাম্প / হেডরুম</string>
     <string name="equalizer_save_custom_preset">কাস্টম প্রিসেট সংরক্ষণ</string>
     <string name="equalizer_save_custom_subtitle">বর্তমান সাত-ব্যান্ড কার্ভ সংরক্ষণ করুন</string>

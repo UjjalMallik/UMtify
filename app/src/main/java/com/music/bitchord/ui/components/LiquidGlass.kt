@@ -79,10 +79,10 @@ internal const val GLASS_FALLBACK_ALPHA = 0.94f
 
 /**
  * Scheme-derived glass tint: elevated surface warmed toward the accent.
- * In Dynamic the warm-up is graded to a 9% adaptive-accent blend so the
- * floating chrome stays smoked frosted glass with a clean specular rim
- * instead of a solid
- * green/purple pill; fixed Dark keeps its exact previous 20% blend.
+ * In Dynamic the warm-up is graded to a 5% adaptive-accent blend over
+ * the low-chroma charcoal container, so the floating chrome stays
+ * smoked neutral glass with a clean specular rim instead of a solid
+ * coloured pill; fixed Dark keeps its exact previous 20% blend.
  */
 internal fun glassTintColor(
     scheme: androidx.compose.material3.ColorScheme,
@@ -95,7 +95,7 @@ internal fun glassTintColor(
     )
 
 /** Muted-accent fraction in the Dynamic floating-chrome glass tint. */
-internal const val GLASS_DYNAMIC_TINT_BLEND = 0.09f
+internal const val GLASS_DYNAMIC_TINT_BLEND = 0.05f
 
 /** Liquid Glass OFF fill: soft tinted translucent slate. */
 internal fun glassOffColor(scheme: androidx.compose.material3.ColorScheme): Color =

@@ -464,7 +464,15 @@ object AppSettings {
     /** Left/right trim, -1 hard left to +1 hard right. Applies to both tabs. */
     val equalizerBalance = MutableStateFlow(0f)
 
-    /** User headroom trim, applied after the EQ curve's automatic anti-clip attenuation. */
+    /**
+     * User headroom trim for the *current* [equalizerMode], applied after
+     * the curve's automatic anti-clip attenuation. Each mode keeps its own
+     * stored value (see [preampKeyFor]): an AutoEQ import's explicit
+     * preamp (often -6..-12 dB) belongs to PEQ alone and must not follow
+     * the listener into Manual/Dynamic, where it left a flat curve
+     * rendering -and playing- at that offset. This flow always carries
+     * the active mode's value, so DSP and UI readers need no mode check.
+     */
     val equalizerPreampDb = MutableStateFlow(0f)
 
     /** The manual tab's seven gains, in decibels, low to high. */
@@ -1281,11 +1289,19 @@ object AppSettings {
         // coerceIn passes NaN straight through (every comparison with it is
         // false), so a corrupt/imported NaN would poison the DSP chain.
         equalizerBalance.value = sanitizeEqValue(prefs.getFloat(KEY_EQ_BALANCE, 0f), -1f, 1f)
-        equalizerPreampDb.value = sanitizeEqValue(
-            prefs.getFloat(KEY_EQ_PREAMP_DB, 0f),
-            PeqLimits.MIN_PREAMP_DB,
-            PeqLimits.MAX_PREAMP_DB,
-        )
+        // Per-mode preamp: the active mode's own key wins. A pre-split
+        // install/backup only has the legacy shared key; that value is
+        // adopted by the mode that was active when it was stored (the
+        // mode just loaded above) and the other modes start at 0, so an
+        // imported PEQ preamp no longer leaks into a flat Manual curve.
+        equalizerPreampDb.value = readPreampDb(equalizerMode.value)
+        if (!prefs.contains(preampKeyFor(equalizerMode.value))) {
+            // Pin the migrated legacy value to this mode now, so leaving
+            // and returning to the tab reads it back instead of 0.
+            prefs.edit()
+                .putFloat(preampKeyFor(equalizerMode.value), equalizerPreampDb.value)
+                .apply()
+        }
         equalizerBands.value = readEqualizerBands()
         equalizerPreset.value = EqualizerPreset.matching(equalizerBands.value)
         savedEqualizerPreset.value = readSavedEqualizerPreset()
@@ -2038,8 +2054,40 @@ object AppSettings {
     }
 
     fun setEqualizerMode(value: EqualizerMode) {
+        if (value == equalizerMode.value) return
+        // Read before switching: readPreampDb's legacy fallback keys off
+        // the still-current mode, and must not adopt it into this one.
+        // The outgoing mode's value is already persisted under its key
+        // by setEqualizerPreampDb.
+        val preampDb = readPreampDb(value)
         equalizerMode.value = value
-        prefs.edit().putString(KEY_EQ_MODE, value.name).apply()
+        equalizerPreampDb.value = preampDb
+        prefs.edit()
+            .putString(KEY_EQ_MODE, value.name)
+            .putFloat(KEY_EQ_PREAMP_DB, equalizerPreampDb.value)
+            .apply()
+    }
+
+    /** Stored preamp key for [mode]; the legacy shared key is a mirror. */
+    private fun preampKeyFor(mode: EqualizerMode): String = when (mode) {
+        EqualizerMode.DYNAMIC -> KEY_EQ_PREAMP_DB_DYNAMIC
+        EqualizerMode.MANUAL -> KEY_EQ_PREAMP_DB_MANUAL
+        EqualizerMode.PEQ -> KEY_EQ_PREAMP_DB_PEQ
+    }
+
+    /**
+     * [mode]'s stored preamp. Falls back to the legacy shared key only
+     * for the mode active at load (migration); other modes read 0 until
+     * the listener sets a preamp there.
+     */
+    private fun readPreampDb(mode: EqualizerMode): Float {
+        val key = preampKeyFor(mode)
+        val stored = when {
+            prefs.contains(key) -> prefs.getFloat(key, 0f)
+            mode == equalizerMode.value -> prefs.getFloat(KEY_EQ_PREAMP_DB, 0f)
+            else -> 0f
+        }
+        return sanitizeEqValue(stored, PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB)
     }
 
     fun setEqualizerTone(x: Int, y: Int) {
@@ -2065,16 +2113,21 @@ object AppSettings {
     fun setEqualizerPreampDb(value: Float) {
         val clamped = sanitizeEqValue(value, PeqLimits.MIN_PREAMP_DB, PeqLimits.MAX_PREAMP_DB)
         if (clamped != 0f) disableBitPerfectForProcessing()
-        if (equalizerMode.value == EqualizerMode.PEQ &&
-            clamped != equalizerPreampDb.value
-        ) {
+        val inPeq = equalizerMode.value == EqualizerMode.PEQ
+        if (inPeq && clamped != equalizerPreampDb.value) {
             peqProfileDirty.value = true
         }
         equalizerPreampDb.value = clamped
         prefs.edit()
+            .putFloat(preampKeyFor(equalizerMode.value), clamped)
+            // Legacy mirror of the active mode, for older readers/backups.
             .putFloat(KEY_EQ_PREAMP_DB, clamped)
+            .putBoolean(KEY_EQ_PEQ_DIRTY, peqProfileDirty.value)
             .putBoolean(KEY_BIT_PERFECT_MODE, bitPerfectMode.value)
             .apply()
+        // The saved profile JSON carries the user preamp too; keep it in
+        // step (debounced: the slider fires per drag frame).
+        if (inPeq) schedulePeqPersist()
     }
 
     fun saveEqualizerCustomPreset() {
@@ -2087,9 +2140,8 @@ object AppSettings {
 
     fun applySavedEqualizerPreset() {
         savedEqualizerPreset.value?.let {
-            equalizerMode.value = EqualizerMode.MANUAL
+            setEqualizerMode(EqualizerMode.MANUAL)
             setEqualizerBands(it)
-            prefs.edit().putString(KEY_EQ_MODE, EqualizerMode.MANUAL.name).apply()
         }
     }
 
@@ -2113,12 +2165,18 @@ object AppSettings {
         prefs.edit().putString(KEY_EQ_BANDS, clamped.joinToString(",")).apply()
     }
 
-    /** Applies a preset's curve. [EqualizerPreset.CUSTOM] carries none, so it does nothing. */
+    /**
+     * Applies a preset's curve. [EqualizerPreset.CUSTOM] carries none, so
+     * it does nothing. [EqualizerPreset.FLAT] also zeroes the Manual
+     * preamp: Flat (and the Reset row, which lands here) must mean a
+     * true 0 dB line, not flat bands under a leftover headroom trim.
+     * Other presets keep the listener's Manual preamp.
+     */
     fun setEqualizerPreset(preset: EqualizerPreset) {
         if (preset == EqualizerPreset.CUSTOM) return
-        equalizerMode.value = EqualizerMode.MANUAL
+        setEqualizerMode(EqualizerMode.MANUAL)
         setEqualizerBands(preset.bands)
-        prefs.edit().putString(KEY_EQ_MODE, EqualizerMode.MANUAL.name).apply()
+        if (preset == EqualizerPreset.FLAT) setEqualizerPreampDb(0f)
     }
 
     // ---- Parametric EQ ------------------------------------------------------
@@ -2130,11 +2188,18 @@ object AppSettings {
      */
     fun currentPeqProfile(): PeqProfile {
         val makeup = if (peqAutoMakeup.value) peqCurve(peqBands.value, autoMakeup = true).preampDb else 0f
+        // The live flow carries the active mode's preamp; outside PEQ
+        // mode that is another tab's trim, so read PEQ's own stored one.
+        val userPreampDb = if (equalizerMode.value == EqualizerMode.PEQ) {
+            equalizerPreampDb.value
+        } else {
+            readPreampDb(EqualizerMode.PEQ)
+        }
         return PeqProfile(
             name = peqProfileName.value,
-            preampDb = equalizerPreampDb.value + makeup,
+            preampDb = userPreampDb + makeup,
             bands = peqBands.value,
-            userPreampDb = equalizerPreampDb.value,
+            userPreampDb = userPreampDb,
             autoMakeUpEnabled = peqAutoMakeup.value,
         ).clamped()
     }
@@ -2144,11 +2209,27 @@ object AppSettings {
             .ifEmpty { defaultPeqBands() }
         peqBands.value = ensurePeqBandIds(clamped)
         peqProfileDirty.value = true
-        // Debounced: drags call this per pointer move (see
-        // [peqPersistHandlerDelegate]). Discrete actions — apply, save,
-        // reset, rename, delete — still persist immediately.
+        schedulePeqPersist()
+    }
+
+    /**
+     * Debounced profile persist: drags call this per pointer move (see
+     * [peqPersistHandlerDelegate]). Discrete actions — apply, save,
+     * reset, rename, delete — still persist immediately, and the EQ
+     * screen flushes on dispose so leaving inside the debounce window
+     * cannot lose the last edit.
+     */
+    private fun schedulePeqPersist() {
         peqPersistHandler.removeCallbacks(peqPersistRunnable)
         peqPersistHandler.postDelayed(peqPersistRunnable, PEQ_PERSIST_DEBOUNCE_MS)
+    }
+
+    /** Lands any debounced PEQ persist now (screen dispose, tab exit). */
+    fun flushPeqPersist() {
+        if (peqPersistHandlerDelegate.isInitialized()) {
+            peqPersistHandler.removeCallbacks(peqPersistRunnable)
+        }
+        persistPeqProfile()
     }
 
     fun setPeqAutoMakeup(value: Boolean) {
@@ -2158,6 +2239,8 @@ object AppSettings {
             .putBoolean(KEY_EQ_PEQ_AUTO_MAKEUP, value)
             .putBoolean(KEY_EQ_PEQ_DIRTY, peqProfileDirty.value)
             .apply()
+        // Keep the profile JSON's make-up flag in step with its key.
+        persistPeqProfile()
     }
 
     /**
@@ -2172,7 +2255,7 @@ object AppSettings {
         val clamped = profile.clamped()
         peqBands.value = ensurePeqBandIds(clamped.bands)
         peqProfileName.value = clamped.name
-        equalizerMode.value = EqualizerMode.PEQ
+        setEqualizerMode(EqualizerMode.PEQ)
         val userPreamp = clamped.userPreampDb
         val autoMakeup = clamped.autoMakeUpEnabled
         if (userPreamp != null && autoMakeup != null) {
@@ -2192,13 +2275,20 @@ object AppSettings {
     }
 
     /**
-     * Flat PEQ bands, default name, auto make-up on. The shared user preamp
-     * is deliberately left alone — it belongs to every mode, not just PEQ.
+     * Flat PEQ bands, default name, auto make-up on, and the PEQ preamp
+     * zeroed: "Reset PEQ to flat" must land on a true 0 dB line, not
+     * flat bands under an imported profile's leftover preamp. Other
+     * modes' preamps are untouched.
      */
     fun resetPeqFlat() {
         peqBands.value = ensurePeqBandIds(defaultPeqBands())
         peqProfileName.value = "PEQ"
         peqAutoMakeup.value = true
+        if (equalizerMode.value == EqualizerMode.PEQ) {
+            setEqualizerPreampDb(0f)
+        } else {
+            prefs.edit().putFloat(KEY_EQ_PREAMP_DB_PEQ, 0f).apply()
+        }
         peqProfileDirty.value = false
         prefs.edit().putBoolean(KEY_EQ_PEQ_AUTO_MAKEUP, true).apply()
         persistPeqProfile()
@@ -3804,6 +3894,9 @@ object AppSettings {
     private const val KEY_EQ_FOCUSED = "equalizer_focused"
     private const val KEY_EQ_BALANCE = "equalizer_balance"
     private const val KEY_EQ_PREAMP_DB = "equalizer_preamp_db"
+    private const val KEY_EQ_PREAMP_DB_DYNAMIC = "equalizer_preamp_db_dynamic"
+    private const val KEY_EQ_PREAMP_DB_MANUAL = "equalizer_preamp_db_manual"
+    private const val KEY_EQ_PREAMP_DB_PEQ = "equalizer_preamp_db_peq"
     private const val KEY_EQ_BANDS = "equalizer_bands"
     private const val KEY_EQ_CUSTOM_BANDS = "equalizer_custom_bands"
     private const val KEY_EQ_PEQ_PROFILE = "equalizer_peq_profile_json"

@@ -14,7 +14,10 @@ import com.music.bitchord.ui.theme.AMBIENT_TOP_BLEND
 import com.music.bitchord.ui.theme.AmoledDarkColors
 import com.music.bitchord.ui.theme.BACKGROUND_BLEND
 import com.music.bitchord.ui.theme.DarkColors
+import com.music.bitchord.ui.theme.DYNAMIC_VARIANT_COVER_ART
 import com.music.bitchord.ui.theme.PremiumDynamicThemeVariants
+import com.music.bitchord.ui.theme.resolveVariantColor
+import com.music.bitchord.ui.theme.swatchCheckmarkColor
 import com.music.bitchord.ui.theme.ambientBackdropColors
 import com.music.bitchord.ui.theme.dynamicAmbientColors
 import com.music.bitchord.ui.theme.dynamicDarkScheme
@@ -30,14 +33,14 @@ import kotlin.math.sign
 import kotlin.math.sqrt
 
 /**
- * Dynamic colour grading, Material 3 sweet spot, dimmed a notch:
- * saturated seeds produce a richly tinted tonal palette (slate
- * lightness, seed hue, OKLCH chroma from an 8.5-14% blend for
- * surfaces/cards/chrome, 24% ambient top falling to 11.5% lower) with
- * jewel accents — richer than the previous flat-grey
- * pass (6-9% sRGB lerp, warm hues cancelling to ~4% saturation), far
- * below the original flood (30-55% HSL saturation surfaces, 35% ambient,
- * primary up to 0.88). Fixed Dark slate and AMOLED black stay exact.
+ * Dynamic colour grading, Material 3 dark: saturated seeds produce
+ * low-chroma charcoal surfaces (slate lightness a notch deeper, seed
+ * hue at a 3.2-6.8% OKLCH blend, measured chroma 0.006-0.016 — the
+ * M3 HCT neutral/neutral-variant band — with a 10% ambient wash falling
+ * to 3.5%) and rich accents (primary chroma ~0.13, deep containers).
+ * This reverses the previous rich-ambient direction (8.5-14% surface
+ * blend, 24% wash), whose warm/green floors read muddy maroon, olive
+ * and plum. Fixed Dark slate and AMOLED black stay exact.
  *
  * Assertions are on computed colours: OKLCH chroma/hue/lightness of the
  * generated scheme and ambient stops, and WCAG contrast of every
@@ -97,42 +100,44 @@ class DynamicColorGradingTest {
     )
 
     @Test
-    fun blendFractionsSitInSweetSpotBands() {
-        assertTrue("ambient top $AMBIENT_TOP_BLEND", AMBIENT_TOP_BLEND in 0.22f..0.27f)
-        assertTrue("ambient lower $AMBIENT_LOWER_BLEND", AMBIENT_LOWER_BLEND in 0.10f..0.13f)
-        assertTrue("background $BACKGROUND_BLEND", BACKGROUND_BLEND in 0.09f..0.14f)
-        assertTrue("chrome $GLASS_DYNAMIC_TINT_BLEND", GLASS_DYNAMIC_TINT_BLEND in 0.07f..0.11f)
+    fun blendFractionsSitInLowChromaBands() {
+        assertTrue("ambient top $AMBIENT_TOP_BLEND", AMBIENT_TOP_BLEND in 0.08f..0.12f)
+        assertTrue("ambient lower $AMBIENT_LOWER_BLEND", AMBIENT_LOWER_BLEND in 0.025f..0.045f)
+        assertTrue("background $BACKGROUND_BLEND", BACKGROUND_BLEND in 0.03f..0.05f)
+        assertTrue("chrome $GLASS_DYNAMIC_TINT_BLEND", GLASS_DYNAMIC_TINT_BLEND in 0.03f..0.07f)
     }
 
     @Test
-    fun tonalSurfacesAreRichlyTintedAcrossHues() {
+    fun tonalSurfacesAreLowChromaCharcoalAcrossHues() {
         for ((name, seed) in saturatedSeeds) {
             val scheme = dynamicDarkScheme(seed, seed)
             val seedHue = oklch(seed).third
-            // Computed OKLCH chroma per surface, from the dimmer blend
-            // bands: background/chrome 11.5%, cards/surfaceVariant 11%,
-            // surface 10.5%, hairline 14% of the 0.22 reference chroma
-            // (targets 0.0253/0.0242/0.0231/0.0308; measured across all
-            // seeds after 8-bit colour packing, background/chrome land
-            // 0.0237-0.0264 and outline 0.0297-0.0320). The floor of
-            // each band is what the flat-grey pass failed (warm hues
-            // near 0.01).
+            // Computed OKLCH chroma per surface, from the low-chroma
+            // blend bands: background 4%, container 5%, chrome 5.5%,
+            // outline 6.8%, lowest 3.2% of the 0.22 reference chroma
+            // (targets 0.0088/0.0110/0.0121/0.0150/0.0070; measured
+            // across all seeds after 8-bit colour packing, background
+            // lands 0.0080-0.0098 and outline 0.0138-0.0155). The
+            // ceiling of each band is the regression guard against
+            // the old muddy maroon/olive/plum floors.
             for ((role, color, band) in listOf(
-                Triple("background", scheme.background, 0.022f..0.029f),
-                Triple("surface", scheme.surface, 0.020f..0.030f),
-                Triple("card", scheme.surfaceContainer, 0.021f..0.031f),
-                Triple("chrome", scheme.surfaceContainerHigh, 0.022f..0.029f),
-                Triple("surfaceVariant", scheme.surfaceVariant, 0.021f..0.031f),
-                Triple("outline", scheme.outline, 0.028f..0.035f),
-                Triple("containerLowest", scheme.surfaceContainerLowest, 0.016f..0.026f),
+                Triple("background", scheme.background, 0.006f..0.012f),
+                Triple("surface", scheme.surface, 0.007f..0.013f),
+                Triple("card", scheme.surfaceContainer, 0.008f..0.014f),
+                Triple("chrome", scheme.surfaceContainerHigh, 0.009f..0.016f),
+                Triple("surfaceVariant", scheme.surfaceVariant, 0.009f..0.016f),
+                Triple("outline", scheme.outline, 0.012f..0.018f),
+                Triple("containerLowest", scheme.surfaceContainerLowest, 0.005f..0.009f),
             )) {
                 assertTrue("$name $role chroma ${chroma(color)}", chroma(color) in band)
                 assertTrue("$name $role is not pure black", color != Color.Black)
-                // The seed's own hue, never cancelled toward slate blue:
-                // the orange/amber regression of the sRGB-lerp pass.
+                // The seed's own hue trace, never cancelled toward
+                // slate blue. 16 degrees, not 12: at chroma ~0.007
+                // 8-bit packing quantises hue (orange lowest measured
+                // 13.3 degrees off the seed).
                 assertTrue(
                     "$name $role hue ${oklch(color).third} vs seed $seedHue",
-                    hueDistance(oklch(color).third, seedHue) <= 12f,
+                    hueDistance(oklch(color).third, seedHue) <= 16f,
                 )
             }
             // Distinct from AMOLED black and plain Dark slate, in the
@@ -152,35 +157,96 @@ class DynamicColorGradingTest {
     }
 
     @Test
-    fun everyPresetSwatchGradesToSweetSpot() {
+    fun everyPresetSwatchGradesToLowChromaCharcoal() {
+        assertEquals(9, PremiumDynamicThemeVariants.size)
+        assertEquals(
+            PremiumDynamicThemeVariants.size,
+            PremiumDynamicThemeVariants.map { it.id }.distinct().size,
+        )
         for (preset in PremiumDynamicThemeVariants) {
-            // The swatches themselves stay vivid; only the theme grades.
-            assertTrue("${preset.id} swatch stays vivid", saturation(preset.color) >= 0.55f)
             val scheme = dynamicDarkScheme(preset.color, preset.color)
-            assertTrue(
-                "${preset.id} background chroma ${chroma(scheme.background)}",
-                chroma(scheme.background) in 0.022f..0.029f,
-            )
-            assertTrue(
-                "${preset.id} primary chroma ${chroma(scheme.primary)}",
-                chroma(scheme.primary) in 0.10f..0.125f,
-            )
+            if (preset.id == "NORDIC_FROST") {
+                // Slate Neutral: the one deliberately muted swatch;
+                // surfaces stay near-neutral, accent keeps a slate
+                // colour floor instead of going grey.
+                assertTrue("slate swatch muted", saturation(preset.color) < 0.25f)
+                assertTrue(
+                    "slate background chroma ${chroma(scheme.background)}",
+                    chroma(scheme.background) < 0.006f,
+                )
+                assertTrue(
+                    "slate primary chroma ${chroma(scheme.primary)}",
+                    chroma(scheme.primary) in 0.06f..0.085f,
+                )
+            } else {
+                // The swatches themselves stay vivid; only the theme grades.
+                assertTrue("${preset.id} swatch stays vivid", saturation(preset.color) >= 0.50f)
+                assertTrue(
+                    "${preset.id} background chroma ${chroma(scheme.background)}",
+                    chroma(scheme.background) in 0.006f..0.012f,
+                )
+                assertTrue(
+                    "${preset.id} primary chroma ${chroma(scheme.primary)}",
+                    chroma(scheme.primary) in 0.115f..0.14f,
+                )
+            }
             assertTrue(
                 "${preset.id} onPrimary contrast ${contrast(scheme.primary, scheme.onPrimary)}",
                 contrast(scheme.primary, scheme.onPrimary) >= 4.5f,
+            )
+            // Selected-swatch checkmark: black/white by luminance,
+            // always the higher-contrast of the two.
+            val check = swatchCheckmarkColor(preset.color)
+            assertTrue(check == Color.Black || check == Color.White)
+            assertTrue(
+                "${preset.id} checkmark contrast ${contrast(check, preset.color)}",
+                contrast(check, preset.color) >= 4.5f,
             )
         }
     }
 
     @Test
-    fun albumCoverPathGradesToSweetSpot() {
+    fun savedVariantIdsMigrateToNearestCuratedSeed() {
+        // Reused ids resolve to the new seed of the same hue family, so
+        // the stored default and every saved pick keep their colour
+        // and selector highlight with no settings migration.
+        val byId = PremiumDynamicThemeVariants.associateBy { it.id }
+        for (id in listOf(
+            "CYBER_AZURE", "MIDNIGHT_INDIGO", "ROYAL_AMETHYST", "TEAL_LAGOON",
+            "EMERALD_GLASS", "SAKURA_ROSE", "SUNSET_CORAL", "AMBER_GOLD",
+            "NORDIC_FROST",
+        )) {
+            assertEquals(id, byId.getValue(id).color, resolveVariantColor(id))
+        }
+        // Dropped presets alias to their nearest curated hue.
+        assertEquals(byId.getValue("EMERALD_GLASS").color, resolveVariantColor("MATCHA_ZEN"))
+        assertEquals(byId.getValue("SAKURA_ROSE").color, resolveVariantColor("CRIMSON_VELVET"))
+        assertEquals(byId.getValue("AMBER_GOLD").color, resolveVariantColor("CHAMPAGNE_BRONZE"))
+        assertEquals(byId.getValue("CYBER_AZURE").color, resolveVariantColor("OCEAN_SAPPHIRE"))
+        assertEquals(byId.getValue("AMBER_GOLD").color, resolveVariantColor("SUNSET_AMBER"))
+        assertEquals(byId.getValue("SAKURA_ROSE").color, resolveVariantColor("CYBER_MAGENTA"))
+        // Cover art and unknown ids clamp to the artwork path; custom
+        // colours round-trip.
+        assertEquals(null, resolveVariantColor(DYNAMIC_VARIANT_COVER_ART))
+        assertEquals(null, resolveVariantColor("NO_SUCH_VARIANT"))
+        assertEquals(Color(0xFF123456), resolveVariantColor("CUSTOM_${0xFF123456.toInt()}"))
+    }
+
+    @Test
+    fun albumCoverPathGradesToLowChromaCharcoal() {
         // Cover path: a dark dominant with a saturated vibrant accent.
         val scheme = dynamicDarkScheme(
             dominant = Color(0xFF0B3D2E),
             accent = Color(0xFF22FF88),
         )
-        assertTrue("cover background chroma ${chroma(scheme.background)}", chroma(scheme.background) > 0.010f)
-        assertTrue("cover primary chroma ${chroma(scheme.primary)}", chroma(scheme.primary) >= 0.10f)
+        // Artwork path, same recipe: the dominant hue only traces the
+        // charcoal (measured chroma ~0.005 for this dark dominant),
+        // the vibrant note drives a rich primary.
+        assertTrue(
+            "cover background chroma ${chroma(scheme.background)}",
+            chroma(scheme.background) in 0.003f..0.012f,
+        )
+        assertTrue("cover primary chroma ${chroma(scheme.primary)}", chroma(scheme.primary) >= 0.11f)
         assertTrue(contrast(scheme.primary, scheme.onPrimary) >= 4.5f)
         assertTrue(scheme.background != Color.Black)
     }
@@ -189,20 +255,21 @@ class DynamicColorGradingTest {
     fun jewelAccentsAreColouredAndReadable() {
         for ((name, seed) in saturatedSeeds) {
             val scheme = dynamicDarkScheme(seed, seed)
-            // Unmistakably coloured, not chalky pastel: primary chroma
-            // >= 0.11 (previous pass: ~0.05-0.08), deep jewel containers.
-            assertTrue("$name primary chroma ${chroma(scheme.primary)}", chroma(scheme.primary) >= 0.10f)
-            assertTrue("$name secondary chroma ${chroma(scheme.secondary)}", chroma(scheme.secondary) >= 0.070f)
-            assertTrue("$name tertiary chroma ${chroma(scheme.tertiary)}", chroma(scheme.tertiary) >= 0.080f)
+            // Rich saturation, not chalky pastel: primary chroma
+            // ~0.13, deep jewel containers.
+            assertTrue("$name primary chroma ${chroma(scheme.primary)}", chroma(scheme.primary) >= 0.115f)
+            assertTrue("$name secondary chroma ${chroma(scheme.secondary)}", chroma(scheme.secondary) >= 0.080f)
+            assertTrue("$name tertiary chroma ${chroma(scheme.tertiary)}", chroma(scheme.tertiary) >= 0.090f)
             assertTrue(
                 "$name primaryContainer chroma ${chroma(scheme.primaryContainer)}",
-                chroma(scheme.primaryContainer) >= 0.060f,
+                chroma(scheme.primaryContainer) >= 0.058f,
             )
             assertTrue(
                 "$name primaryContainer lightness ${oklch(scheme.primaryContainer).first}",
                 oklch(scheme.primaryContainer).first in 0.34f..0.43f,
             )
-            // Every accent/on-accent pair (pills, toggles, chips) >= 4.5:1.
+            // Every accent/on-accent pair (switches, chips, progress,
+            // sliders) >= 6:1, well past the 4.5:1 WCAG floor.
             for ((role, accent, onAccent) in listOf(
                 Triple("primary", scheme.primary, scheme.onPrimary),
                 Triple("secondary", scheme.secondary, scheme.onSecondary),
@@ -213,7 +280,7 @@ class DynamicColorGradingTest {
             )) {
                 assertTrue(
                     "$name $role contrast ${contrast(accent, onAccent)}",
-                    contrast(accent, onAccent) >= 4.5f,
+                    contrast(accent, onAccent) >= 6.0f,
                 )
             }
             // Body/secondary text on the tinted floor and cards, and
@@ -241,7 +308,7 @@ class DynamicColorGradingTest {
         )
         assertTrue(
             "background chroma spread ${backgrounds.max() - backgrounds.min()}",
-            backgrounds.max() - backgrounds.min() <= 0.008f,
+            backgrounds.max() - backgrounds.min() <= 0.004f,
         )
     }
 
@@ -258,16 +325,17 @@ class DynamicColorGradingTest {
             assertTrue(
                 "$name secondary stop hue ${oklch(secondaryStop).third} " +
                     "vs secondary ${oklch(scheme.secondary).third}",
-                hueDistance(oklch(secondaryStop).third, oklch(scheme.secondary).third) <= 12f,
+                // 16 degrees: at this stop's ~0.008 chroma, 8-bit
+                // packing quantises hue (crimson measured 14.6).
+                hueDistance(oklch(secondaryStop).third, oklch(scheme.secondary).third) <= 16f,
             )
             assertTrue(contrast(Color.White, secondaryStop) >= 4.5f)
-            // 24% top blend glow, 11.5% lower tinted slate, as computed
-            // chroma (top measured 0.0419 teal to 0.0551 indigo across
-            // seeds — teal's gamut at the dimmer lift is the floor).
-            // The flat-grey pass measured top chroma ~0.01 for
-            // orange/amber; the floor here is the regression guard.
-            assertTrue("$name top chroma ${chroma(top)}", chroma(top) in 0.038f..0.060f)
-            assertTrue("$name lower chroma ${chroma(lower)}", chroma(lower) in 0.020f..0.030f)
+            // 10% top blend wash, 3.5% lower charcoal, as computed
+            // chroma (top measured 0.0199-0.0247, lower 0.0062-0.0088
+            // across seeds). The ceilings are the regression guard
+            // against the old 24%/11.5% ambient flood.
+            assertTrue("$name top chroma ${chroma(top)}", chroma(top) in 0.016f..0.028f)
+            assertTrue("$name lower chroma ${chroma(lower)}", chroma(lower) in 0.005f..0.011f)
             assertTrue(
                 "$name top hue ${oklch(top).third} vs seed ${oklch(seed).third}",
                 hueDistance(oklch(top).third, oklch(seed).third) <= 12f,
@@ -285,19 +353,21 @@ class DynamicColorGradingTest {
         for ((name, seed) in saturatedSeeds) {
             val scheme = dynamicDarkScheme(seed, seed)
             val tint = glassTintColor(scheme, dynamic = true)
-            // 9% adaptive tint over the tonal chrome rung: richer than
-            // the container alone, far below the old 20% solid pill.
-            assertEquals(0.09f, GLASS_DYNAMIC_TINT_BLEND, 0.001f)
-            val expected = lerp(scheme.surfaceContainerHigh, scheme.primary, 0.09f)
+            // 5% adaptive tint over the low-chroma chrome rung: a
+            // trace richer than the container alone, far below the
+            // old 20% solid pill.
+            assertEquals(0.05f, GLASS_DYNAMIC_TINT_BLEND, 0.001f)
+            val expected = lerp(scheme.surfaceContainerHigh, scheme.primary, 0.05f)
             assertTrue(abs(tint.red - expected.red) < 0.01f)
             assertTrue(
                 "$name glass tint chroma ${chroma(tint)}",
                 chroma(tint) > chroma(scheme.surfaceContainerHigh),
             )
-            // Glass OFF and BlurTier fallback: tonal container, never black.
+            // Glass OFF and BlurTier fallback: low-chroma charcoal
+            // container, never black.
             for (fill in listOf(glassOffColor(scheme), glassFallbackColor(scheme))) {
                 assertTrue(fill.copy(alpha = 1f) != Color.Black)
-                assertTrue(chroma(fill) in 0.022f..0.029f)
+                assertTrue(chroma(fill) in 0.009f..0.016f)
             }
         }
         // Fixed Dark keeps its exact previous 20% glass warm-up.
@@ -381,7 +451,7 @@ class DynamicColorGradingTest {
     @Test
     fun neutralSeedStaysNeutral() {
         val scheme = dynamicDarkScheme(Color(0xFF4A4550), Color(0xFF8B8196))
-        assertTrue("neutral background chroma ${chroma(scheme.background)}", chroma(scheme.background) < 0.012f)
+        assertTrue("neutral background chroma ${chroma(scheme.background)}", chroma(scheme.background) < 0.006f)
         assertTrue("neutral primary chroma ${chroma(scheme.primary)}", chroma(scheme.primary) < 0.09f)
         assertTrue(scheme.background != Color.Black)
         assertTrue(contrast(scheme.onBackground, scheme.background) >= 4.5f)

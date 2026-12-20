@@ -804,9 +804,9 @@
 
     <string name="equalizer_bands">Bands</string>
 
-    <string name="equalizer_bands_footer">Moving a band leaves the preset behind and the curve becomes your own.</string>
+    <string name="equalizer_bands_footer">Moving a band leaves the preset behind and the curve becomes your own. Flat also resets the preamp to 0 dB.</string>
 
-    <string name="equalizer_reset">Reset all bands</string>
+    <string name="equalizer_reset">Reset bands and preamp</string>
 
     <string name="equalizer_balance">Balance</string>
 
@@ -1299,7 +1299,7 @@
     <string name="equalizer_3d_surround_subtitle">Cường độ</string>
     <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
     <string name="equalizer_3d_surround_off">Tắt — độc lập với công tắc bộ cân bằng</string>
-    <string name="equalizer_3d_surround_footer">DSP Float32 trong UMtify: mở rộng stereo với bass neo giữ, crossfeed và phản xạ phòng. Studio, Concert, Cinema và Late Night chỉnh cùng một chuỗi theo cách khác nhau; Center Anchor giữ giọng hát và hội thoại ở giữa. Tạm dừng trên loa điện thoại (khi bỏ qua DSP loa đang bật), bản mono, Dolby Atmos, Bit-Perfect và phát offload.</string>
+    <string name="equalizer_3d_surround_footer">Independent of the equalizer switch. Float32 DSP in UMtify: stereo widening with anchored bass, crossfeed and room reflections. Studio, Concert Hall, Cinema Sphere and Late Night are static voicings; 8D Orbit, Wave Drift and Twin Wave move the image at the speed you set, with the bass held in the centre. Center Anchor holds vocals and dialogue in the middle. Paused on the phone speaker (with speaker DSP bypass on), on mono tracks, when Dolby Atmos is rendered by your device, in Bit-Perfect, and on offload/passthrough playback.</string>
     <string name="equalizer_3d_surround_mode_studio">Studio</string>
     <string name="equalizer_3d_surround_mode_concert">Concert Hall</string>
     <string name="equalizer_3d_surround_mode_cinema">Cinema Sphere</string>
@@ -1318,7 +1318,7 @@
     <string name="equalizer_peq">PEQ</string>
     <string name="equalizer_peq_footer">Kéo các điểm trên biểu đồ hoặc chỉnh từng dải bên dưới. Preamp AutoEQ nhập vào chỉ được áp dụng đúng một lần.</string>
     <string name="equalizer_preamp_ceiling">CHỐNG CLIP TỰ ĐỘNG · trần true-peak −1,0 dBTP</string>
-    <string name="equalizer_preamp_footer">Bảo vệ chống clip tự động giữ đầu ra dưới −1,0 dBTP.</string>
+    <string name="equalizer_preamp_footer">Each tab keeps its own preamp. The curve includes this preamp and the automatic anti-clip make-up, so a boosted curve sits below 0 dB by that amount. Flat and Reset return it to 0 dB.</string>
     <string name="equalizer_preamp_headroom">Preamp / Headroom</string>
     <string name="equalizer_save_custom_preset">Lưu preset tùy chỉnh</string>
     <string name="equalizer_save_custom_subtitle">Lưu đường cong bảy dải hiện tại</string>

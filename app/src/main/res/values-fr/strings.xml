@@ -1050,9 +1050,9 @@
 
     <string name="equalizer_bands">Bands</string>
 
-    <string name="equalizer_bands_footer">Moving a band leaves the preset behind and the curve becomes your own.</string>
+    <string name="equalizer_bands_footer">Moving a band leaves the preset behind and the curve becomes your own. Flat also resets the preamp to 0 dB.</string>
 
-    <string name="equalizer_reset">Reset all bands</string>
+    <string name="equalizer_reset">Reset bands and preamp</string>
 
     <string name="equalizer_balance">Balance</string>
 
@@ -1395,7 +1395,7 @@
     <string name="equalizer_3d_surround_subtitle">Intensité</string>
     <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
     <string name="equalizer_3d_surround_off">Désactivé — indépendant de l\'interrupteur de l\'égaliseur</string>
-    <string name="equalizer_3d_surround_footer">DSP Float32 dans UMtify : élargissement stéréo avec basses ancrées, crossfeed et réflexions de pièce. Studio, Concert, Cinema et Late Night règlent la même chaîne différemment ; Center Anchor garde voix et dialogues au centre. En pause sur le haut-parleur du téléphone (avec le contournement DSP du haut-parleur activé), pistes mono, Dolby Atmos, Bit-Perfect et lecture offload.</string>
+    <string name="equalizer_3d_surround_footer">Independent of the equalizer switch. Float32 DSP in UMtify: stereo widening with anchored bass, crossfeed and room reflections. Studio, Concert Hall, Cinema Sphere and Late Night are static voicings; 8D Orbit, Wave Drift and Twin Wave move the image at the speed you set, with the bass held in the centre. Center Anchor holds vocals and dialogue in the middle. Paused on the phone speaker (with speaker DSP bypass on), on mono tracks, when Dolby Atmos is rendered by your device, in Bit-Perfect, and on offload/passthrough playback.</string>
     <string name="equalizer_3d_surround_mode_studio">Studio</string>
     <string name="equalizer_3d_surround_mode_concert">Concert Hall</string>
     <string name="equalizer_3d_surround_mode_cinema">Cinema Sphere</string>
@@ -1414,7 +1414,7 @@
     <string name="equalizer_peq">PEQ</string>
     <string name="equalizer_peq_footer">Faites glisser les points du graphique ou modifiez chaque bande ci-dessous. Le préampli AutoEQ importé n\'est appliqué qu\'une fois.</string>
     <string name="equalizer_preamp_ceiling">ANTI-CLIP AUTO · plafond true-peak −1,0 dBTP</string>
-    <string name="equalizer_preamp_footer">La protection anti-clip automatique garde la sortie sous −1,0 dBTP.</string>
+    <string name="equalizer_preamp_footer">Each tab keeps its own preamp. The curve includes this preamp and the automatic anti-clip make-up, so a boosted curve sits below 0 dB by that amount. Flat and Reset return it to 0 dB.</string>
     <string name="equalizer_preamp_headroom">Préampli / marge</string>
     <string name="equalizer_save_custom_preset">Enregistrer le préréglage personnalisé</string>
     <string name="equalizer_save_custom_subtitle">Enregistrer la courbe actuelle à sept bandes</string>

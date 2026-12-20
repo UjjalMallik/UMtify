@@ -1027,9 +1027,9 @@
 
     <string name="equalizer_bands">Bands</string>
 
-    <string name="equalizer_bands_footer">Moving a band leaves the preset behind and the curve becomes your own.</string>
+    <string name="equalizer_bands_footer">Moving a band leaves the preset behind and the curve becomes your own. Flat also resets the preamp to 0 dB.</string>
 
-    <string name="equalizer_reset">Reset all bands</string>
+    <string name="equalizer_reset">Reset bands and preamp</string>
 
     <string name="equalizer_balance">Balance</string>
 
@@ -1370,7 +1370,7 @@
     <string name="equalizer_3d_surround_subtitle">強度</string>
     <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
     <string name="equalizer_3d_surround_off">關閉 — 獨立於等化器開關</string>
-    <string name="equalizer_3d_surround_footer">UMtify 內的 Float32 DSP：低音錨定的立體聲拓寬、交叉饋送和房間反射。Studio、Concert、Cinema 和 Late Night 以不同方式調校同一鏈路；Center Anchor 將人聲和對白保持在中央。在手機揚聲器（開啟揚聲器 DSP 旁路時）、單聲道曲目、Dolby Atmos、Bit-Perfect 和卸載播放時暫停。</string>
+    <string name="equalizer_3d_surround_footer">Independent of the equalizer switch. Float32 DSP in UMtify: stereo widening with anchored bass, crossfeed and room reflections. Studio, Concert Hall, Cinema Sphere and Late Night are static voicings; 8D Orbit, Wave Drift and Twin Wave move the image at the speed you set, with the bass held in the centre. Center Anchor holds vocals and dialogue in the middle. Paused on the phone speaker (with speaker DSP bypass on), on mono tracks, when Dolby Atmos is rendered by your device, in Bit-Perfect, and on offload/passthrough playback.</string>
     <string name="equalizer_3d_surround_mode_studio">Studio</string>
     <string name="equalizer_3d_surround_mode_concert">Concert Hall</string>
     <string name="equalizer_3d_surround_mode_cinema">Cinema Sphere</string>
@@ -1389,7 +1389,7 @@
     <string name="equalizer_peq">PEQ</string>
     <string name="equalizer_peq_footer">拖動圖上的點，或在下方編輯每個頻段。匯入的 AutoEQ 前級增益只套用一次。</string>
     <string name="equalizer_preamp_ceiling">自動防削波 · 真峰值上限 −1.0 dBTP</string>
-    <string name="equalizer_preamp_footer">自動防削波保護使輸出保持在 −1.0 dBTP 以下。</string>
+    <string name="equalizer_preamp_footer">Each tab keeps its own preamp. The curve includes this preamp and the automatic anti-clip make-up, so a boosted curve sits below 0 dB by that amount. Flat and Reset return it to 0 dB.</string>
     <string name="equalizer_preamp_headroom">前級增益 / 餘量</string>
     <string name="equalizer_save_custom_preset">儲存自訂預設</string>
     <string name="equalizer_save_custom_subtitle">儲存目前七段曲線</string>

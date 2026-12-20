@@ -1027,9 +1027,9 @@
 
     <string name="equalizer_bands">Bands</string>
 
-    <string name="equalizer_bands_footer">Moving a band leaves the preset behind and the curve becomes your own.</string>
+    <string name="equalizer_bands_footer">Moving a band leaves the preset behind and the curve becomes your own. Flat also resets the preamp to 0 dB.</string>
 
-    <string name="equalizer_reset">Reset all bands</string>
+    <string name="equalizer_reset">Reset bands and preamp</string>
 
     <string name="equalizer_balance">Balance</string>
 
@@ -1370,7 +1370,7 @@
     <string name="equalizer_3d_surround_subtitle">Intensitas</string>
     <string name="equalizer_3d_surround_on">%1$s · %2$d%%</string>
     <string name="equalizer_3d_surround_off">Mati — independen dari sakelar equalizer</string>
-    <string name="equalizer_3d_surround_footer">DSP Float32 di UMtify: pelebaran stereo dengan bass terjangkar, crossfeed, dan pantulan ruangan. Studio, Concert, Cinema, dan Late Night menyetel rantai yang sama secara berbeda; Center Anchor menahan vokal dan dialog di tengah. Dijeda di speaker ponsel (saat bypass DSP speaker aktif), trek mono, Dolby Atmos, Bit-Perfect, dan pemutaran offload.</string>
+    <string name="equalizer_3d_surround_footer">Independent of the equalizer switch. Float32 DSP in UMtify: stereo widening with anchored bass, crossfeed and room reflections. Studio, Concert Hall, Cinema Sphere and Late Night are static voicings; 8D Orbit, Wave Drift and Twin Wave move the image at the speed you set, with the bass held in the centre. Center Anchor holds vocals and dialogue in the middle. Paused on the phone speaker (with speaker DSP bypass on), on mono tracks, when Dolby Atmos is rendered by your device, in Bit-Perfect, and on offload/passthrough playback.</string>
     <string name="equalizer_3d_surround_mode_studio">Studio</string>
     <string name="equalizer_3d_surround_mode_concert">Concert Hall</string>
     <string name="equalizer_3d_surround_mode_cinema">Cinema Sphere</string>
@@ -1389,7 +1389,7 @@
     <string name="equalizer_peq">PEQ</string>
     <string name="equalizer_peq_footer">Seret titik pada grafik, atau edit tiap band di bawah. Preamp AutoEQ impor diterapkan tepat satu kali.</string>
     <string name="equalizer_preamp_ceiling">ANTI-CLIP OTOMATIS · batas true-peak −1,0 dBTP</string>
-    <string name="equalizer_preamp_footer">Perlindungan anti-clip otomatis menjaga output di bawah −1,0 dBTP.</string>
+    <string name="equalizer_preamp_footer">Each tab keeps its own preamp. The curve includes this preamp and the automatic anti-clip make-up, so a boosted curve sits below 0 dB by that amount. Flat and Reset return it to 0 dB.</string>
     <string name="equalizer_preamp_headroom">Preamp / Headroom</string>
     <string name="equalizer_save_custom_preset">Simpan preset kustom</string>
     <string name="equalizer_save_custom_subtitle">Simpan kurva tujuh band saat ini</string>

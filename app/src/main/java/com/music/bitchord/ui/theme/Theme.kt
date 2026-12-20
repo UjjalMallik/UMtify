@@ -87,13 +87,11 @@ val LocalAmoledBlack = compositionLocalOf { true }
 /**
  * Ambient backdrop colours behind Home/Library/Settings.
  *
- * Dynamic gets the colour-graded top-down falloff from
- * [dynamicAmbientColors]: a controlled-chroma seed wash (24% blend)
- * behind the top header/hero, through the scheme background, down to a
- * visibly tinted deep slate (11.5% blend) across the lower shelves —
- * replacing the old diagonal
- * gradient whose bottom stop lerped 35% toward the bright tertiary and
- * flooded the whole screen with chroma. Fixed Dark keeps its exact
+ * Dynamic gets the low-chroma top-down falloff from
+ * [dynamicAmbientColors]: a faint seed wash (10% blend) behind the top
+ * header/hero, through the scheme background, down to near-neutral
+ * charcoal (3.5% blend) across the lower shelves — the colour lives in
+ * the accents, not the floor. Fixed Dark keeps its exact
  * previous diagonal slate gradient, and Dark AMOLED stays true #000000
  * with no gradient. Static brush, no animation; blur remains
  * static-chrome-only.
