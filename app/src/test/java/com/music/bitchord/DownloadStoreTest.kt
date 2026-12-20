@@ -136,6 +136,25 @@ class DownloadStoreTest {
         assertEquals("xyz789.m4a", DownloadStore.fileNameFor(song("", "", "xyz789"), "m4a"))
     }
 
+    @Test
+    fun `explicit formats keep a mime type the media store accepts`() {
+        // Regression: mp3/wav/aiff options were filed as audio/webm, which
+        // MediaStore refuses, so the finished download re-fetched and failed.
+        assertEquals("audio/mpeg", DownloadStore.mimeForExtension("mp3"))
+        assertEquals("audio/x-wav", DownloadStore.mimeForExtension(".WAV"))
+        assertEquals("audio/aiff", DownloadStore.mimeForExtension("aiff"))
+        assertEquals("audio/ogg", DownloadStore.mimeForExtension("ogg"))
+    }
+
+    @Test
+    fun `long non-ascii names are capped by utf-8 bytes not characters`() {
+        // 120 Bengali chars is ~360 UTF-8 bytes: over the 255-byte filename
+        // ceiling once the extension and .part suffix land.
+        val name = DownloadStore.fileNameFor(song("ক".repeat(120), "শিল্পী"), "flac")
+        assertTrue(name.toByteArray(Charsets.UTF_8).size <= 125)
+        assertTrue(name.endsWith(".flac"))
+    }
+
     // ---- What quality is kept ----------------------------------------------
 
     /**

@@ -10,7 +10,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
 
 /**
@@ -47,6 +49,18 @@ internal object ManifestFile {
     /** The extensions this can produce; a manifest bound for anything else stays declined. */
     val EXTENSIONS = setOf("flac", "m4a")
 
+    /**
+     * Ceilings on what one fetch may pull into memory. Segments are held
+     * whole (one at a time), so an unbounded `body.bytes()` is an OOM
+     * waiting for a hostile or broken endpoint — a "segment" that is
+     * really a multi-GB file. The caps sit far above anything real: a
+     * manifest is a text index (8 MiB is ~100k segment lines), and even a
+     * provider that ships a whole hi-res track as a single segment stays
+     * well under 256 MiB.
+     */
+    private const val MAX_MANIFEST_BYTES = 8L * 1024 * 1024
+    private const val MAX_SEGMENT_BYTES = 256L * 1024 * 1024
+
     suspend fun write(
         cacheDir: File,
         url: String,
@@ -56,18 +70,42 @@ internal object ManifestFile {
         sink: OutputStream,
         onProgress: (Long, Long) -> Unit,
     ): Unit = withContext(Dispatchers.IO) {
-        fun fetch(target: String): ByteArray {
+        fun fetch(target: String, maxBytes: Long, what: String): ByteArray {
             val request = Request.Builder().url(target).apply {
                 headers.forEach { (name, value) -> header(name, value) }
             }.build()
             return Http.client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) error("Segment failed (HTTP ${response.code})")
-                response.body?.bytes() ?: error("Empty segment")
+                val body = response.body ?: error("Empty segment")
+                // Refuse up front when the length is declared, and count
+                // while reading when it is not (or lies) — either way the
+                // bytes in memory stay bounded by maxBytes.
+                val declared = body.contentLength()
+                if (declared > maxBytes) {
+                    throw IOException("$what too large ($declared bytes, cap $maxBytes)")
+                }
+                val out = ByteArrayOutputStream(
+                    declared.takeIf { it in 1..maxBytes }?.toInt() ?: DEFAULT_BUFFER_SIZE,
+                )
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                var total = 0L
+                body.byteStream().use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > maxBytes) {
+                            throw IOException("$what too large (over $maxBytes bytes)")
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                }
+                out.toByteArray()
             }
         }
 
         val base = url.toHttpUrlOrNull() ?: error("Invalid manifest URL")
-        val index = String(fetch(url), Charsets.UTF_8)
+        val index = String(fetch(url, MAX_MANIFEST_BYTES, "Manifest"), Charsets.UTF_8)
         val (initRef, mediaRefs) = if (dash) {
             OfflineDash.parse(index).let { it.initialization to it.media }
         } else {
@@ -76,13 +114,13 @@ internal object ManifestFile {
         fun resolve(ref: String) = base.resolve(ref)?.toString() ?: error("Invalid segment URL")
         val total = mediaRefs.size + 1L
 
-        val init = fetch(resolve(initRef))
+        val init = fetch(resolve(initRef), MAX_SEGMENT_BYTES, "Segment")
         onProgress(1, total)
         // Lazy, so a hi-res track is never more than one segment in memory.
         val scope = coroutineContext
         val media = mediaRefs.asSequence().mapIndexed { i, ref ->
             scope.ensureActive()
-            fetch(resolve(ref)).also { onProgress(i + 2L, total) }
+            fetch(resolve(ref), MAX_SEGMENT_BYTES, "Segment").also { onProgress(i + 2L, total) }
         }
 
         assemble(cacheDir, extension, init, media, sink)

@@ -64,7 +64,7 @@ object DownloadStore {
             else -> "$artist - $title"
         }.ifEmpty { sanitise(song.videoId).ifEmpty { "track" } }
         val cleanExt = extension.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9]"""), "").ifEmpty { "m4a" }
-        return "${stem.take(MAX_STEM_CHARS).trimEnd('.', ' ')}.$cleanExt"
+        return "${truncateToUtf8Bytes(stem, MAX_STEM_BYTES).trimEnd('.', ' ')}.$cleanExt"
     }
 
     /**
@@ -77,9 +77,9 @@ object DownloadStore {
         return if (dot > 0 && dot < trimmed.length - 1) {
             val stem = sanitise(trimmed.substring(0, dot)).ifEmpty { "track" }
             val ext = trimmed.substring(dot + 1).lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9]"""), "").ifEmpty { "m4a" }
-            "${stem.take(MAX_STEM_CHARS).trimEnd('.', ' ')}.$ext"
+            "${truncateToUtf8Bytes(stem, MAX_STEM_BYTES).trimEnd('.', ' ')}.$ext"
         } else {
-            sanitise(trimmed).take(MAX_STEM_CHARS).trimEnd('.', ' ').ifEmpty { "track" }
+            truncateToUtf8Bytes(sanitise(trimmed), MAX_STEM_BYTES).trimEnd('.', ' ').ifEmpty { "track" }
         }
     }
 
@@ -92,8 +92,37 @@ object DownloadStore {
     private val ILLEGAL = Regex("""[\\/:*?"<>|\x00-\x1F\x7F]""")
     private val WHITESPACE = Regex("""\s+""")
 
-    /** Long enough for anything real, short of the 255-byte filename ceiling. */
-    private const val MAX_STEM_CHARS = 120
+    /**
+     * Long enough for anything real, short of the 255-byte filename ceiling.
+     *
+     * Bytes, not chars: the ceiling is in bytes, and 120 chars of Bengali,
+     * Devanagari or CJK is ~360 UTF-8 bytes — a name the filesystem refuses
+     * outright (ENAMETOOLONG) and MediaStore may mangle. 120 bytes of stem
+     * also leaves room for the extension and the `.part` staging suffix.
+     */
+    private const val MAX_STEM_BYTES = 120
+
+    /** [value] cut to at most [maxBytes] UTF-8 bytes, never mid-code-point. */
+    private fun truncateToUtf8Bytes(value: String, maxBytes: Int): String {
+        if (value.toByteArray(Charsets.UTF_8).size <= maxBytes) return value
+        val out = StringBuilder()
+        var bytes = 0
+        var index = 0
+        while (index < value.length) {
+            val codePoint = Character.codePointAt(value, index)
+            val codePointBytes = when {
+                codePoint < 0x80 -> 1
+                codePoint < 0x800 -> 2
+                codePoint < 0x10000 -> 3
+                else -> 4
+            }
+            if (bytes + codePointBytes > maxBytes) break
+            out.appendCodePoint(codePoint)
+            bytes += codePointBytes
+            index += Character.charCount(codePoint)
+        }
+        return out.toString()
+    }
 
     /** What a file of some codec is called and what the store is told it is. */
     class Storable(val extension: String, val mimeType: String)
@@ -261,6 +290,18 @@ object DownloadStore {
     /**
      * Stages a download in a local `.part` file first (supporting HTTP Range resume and FLAC header
      * verification) before atomically publishing to public "Music/UMtify/" via [Pending.commit].
+     *
+     * The staging file is `name.<token>.part`, never just `name.part`: two
+     * tracks that sanitise to the same filename (same artist and title,
+     * different videoIds) download concurrently now, and a shared `.part`
+     * means each deletes/truncates the other's bytes. [partToken] is the
+     * caller's stable identity for the attempt series — the download queue
+     * passes the videoId, so retries of one track still find (and, with
+     * [reuseExistingPart], resume) their own partial, while no other track
+     * can touch it. Callers with no series to resume (imports, migration)
+     * pass nothing and get a fresh unique token per call, so concurrent
+     * imports of one filename cannot collide either. [Pending] holds the
+     * exact file, so commit/abort always act on the right partial.
      */
     fun begin(
         context: Context,
@@ -268,11 +309,13 @@ object DownloadStore {
         mimeType: String,
         song: Song? = null,
         reuseExistingPart: Boolean = false,
+        partToken: String? = null,
     ): Pending {
         val safeName = sanitiseFileName(name)
+        val partName = "$safeName.${partSuffix(partToken)}.part"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val partDir = File(context.cacheDir, "dl_parts").apply { mkdirs() }
-            val stagingPart = File(partDir, "$safeName.part")
+            val stagingPart = File(partDir, partName)
             if (!reuseExistingPart) {
                 stagingPart.delete()
             }
@@ -290,17 +333,42 @@ object DownloadStore {
         val target = legacyFile(safeName)
         val folder = target.parentFile ?: error("No Music folder on this device")
         if (!folder.exists() && !folder.mkdirs()) error("Could not create ${folder.path}")
-        val part = File(folder, "$safeName.part")
+        val part = File(folder, partName)
         if (!reuseExistingPart) {
             part.delete()
         }
         return Pending(context, Uri.fromFile(target), safeName, mimeType, partFile = part, target = target, song = song)
     }
 
-    fun discardPart(context: Context, name: String) {
+    /**
+     * Delete the staging partial for [name]. Pass the same [partToken] the
+     * [begin] call used; with no token this only clears the legacy
+     * untokenised `name.part` older builds left behind.
+     */
+    fun discardPart(context: Context, name: String, partToken: String? = null) {
         val safeName = sanitiseFileName(name)
-        File(File(context.cacheDir, "dl_parts"), "$safeName.part").delete()
-        File(legacyFile(safeName).parentFile ?: return, "$safeName.part").delete()
+        val partName = if (partToken == null) {
+            "$safeName.part"
+        } else {
+            "$safeName.${partSuffix(partToken)}.part"
+        }
+        File(File(context.cacheDir, "dl_parts"), partName).delete()
+        legacyFile(safeName).parentFile?.let { File(it, partName).delete() }
+    }
+
+    private val partCounter = java.util.concurrent.atomic.AtomicLong(0)
+
+    /**
+     * A filesystem-safe, collision-resistant form of [partToken], or a fresh
+     * unique token when the caller has none. The hash suffix keeps tokens
+     * that sanitise to the same string (`a:b` vs `a_b`) apart, and is stable
+     * across calls so a retry series resolves to the same partial.
+     */
+    private fun partSuffix(partToken: String?): String {
+        val token = partToken?.takeIf { it.isNotBlank() }
+            ?: return "u${System.currentTimeMillis().toString(36)}-${partCounter.incrementAndGet()}"
+        val safe = token.replace(Regex("""[^A-Za-z0-9_-]"""), "_").take(48)
+        return "$safe-${Integer.toHexString(token.hashCode())}"
     }
 
     @Suppress("DEPRECATION")
@@ -317,12 +385,22 @@ object DownloadStore {
     /** The private offline-package root older builds wrote HLS/DASH into. */
     fun offlinePackageDir(context: Context): File = File(context.filesDir, "offline-hls")
 
-    fun mimeForExtension(extension: String): String = when (extension.lowercase(Locale.ROOT)) {
+    /**
+     * The MIME type a file with this extension is filed under. Every
+     * extension a download route can produce needs its own entry: falling
+     * through to a wrong type (an MP3 or WAV filed as `audio/webm`, say)
+     * is how MediaStore refuses the row or other players misread the file.
+     */
+    fun mimeForExtension(extension: String): String = when (extension.lowercase(Locale.ROOT).trim().trimStart('.')) {
         "flac" -> "audio/flac"
         "mp3" -> "audio/mpeg"
-        "ogg", "opus" -> "audio/ogg"
+        "ogg" -> "audio/ogg"
+        "opus" -> "audio/opus"
         "wav" -> "audio/x-wav"
+        "aiff", "aif" -> "audio/aiff"
         "aac" -> "audio/aac"
+        "webm" -> "audio/webm"
+        "m4a", "mp4", "alac" -> "audio/mp4"
         else -> "audio/mp4"
     }
 

@@ -352,15 +352,21 @@ fun EqualizerScreen(
         )
         Column(modifier = Modifier.graphicsLayer { alpha = settingsAlpha }) {
             Spacer(Modifier.height(18.dp))
-            val response = when (mode) {
-                EqualizerMode.DYNAMIC -> toneCurve(toneX, toneY, focused)
-                EqualizerMode.MANUAL -> manualCurve(bands)
-                EqualizerMode.PEQ -> peqCurve(peqBands, peqAutoMakeup)
+            // Keyed on every curve input: peqCurve walks up to 20 bands,
+            // and this recomposes on any settings change on the page.
+            val response = remember(mode, toneX, toneY, focused, bands, peqBands, peqAutoMakeup) {
+                when (mode) {
+                    EqualizerMode.DYNAMIC -> toneCurve(toneX, toneY, focused)
+                    EqualizerMode.MANUAL -> manualCurve(bands)
+                    EqualizerMode.PEQ -> peqCurve(peqBands, peqAutoMakeup)
+                }
             }
             // The PEQ tab has its own truthful 20 Hz-20 kHz / +-15 dB graph;
             // this 60Hz-14kHz / +-12 dB card would only duplicate and mislead.
+            val responsePoints = remember(response, preampDb) {
+                responseCurveDb(response, preampDb)
+            }
             if (mode != EqualizerMode.PEQ) {
-                val responsePoints = responseCurveDb(response, preampDb)
                 FrequencyResponseCard(responsePoints, enabled)
             }
             if (mode != EqualizerMode.PEQ) {

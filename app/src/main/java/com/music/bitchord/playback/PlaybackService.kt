@@ -8525,6 +8525,7 @@ class PlaybackService : MediaLibraryService() {
         val context = boundedContextRegistry.snapshot() ?: return
         val source = boundedContextSource ?: return
         if (context.contextToken != boundedContextToken || context.songs.isEmpty()) return
+        if (player.mediaItemCount == 0) return
         val currentIndex = player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1)
         val range = LastPlayed.window(player.mediaItemCount, currentIndex)
         if (range.isEmpty()) return
@@ -9118,7 +9119,7 @@ class PlaybackService : MediaLibraryService() {
             /* bufferForPlaybackMs = */ 1_200,
             /* bufferForPlaybackAfterRebufferMs = */ 2_500,
         )
-        .setPrioritizeTimeOverSizeThresholds(true)
+        .setPrioritizeTimeOverSizeThresholds(false)
         .setTargetBufferBytes(FAR_BUFFER_BYTES)
         .setBackBuffer(/* backBufferDurationMs = */ BACK_BUFFER_MS, /* retainBackBufferFromKeyframe = */ true)
         .build()
@@ -10609,7 +10610,7 @@ class PlaybackService : MediaLibraryService() {
             AudioOutputStatus.current.value.routeKind == AudioRouting.Kind.PHONE
         ) return null
         val id = mediaId?.takeIf { it.isNotBlank() } ?: return null
-        val loudnessDb = StreamResolver.loudnessDbFor(id) ?: return null
+        val loudnessDb = StreamResolver.loudnessDbFor(id)?.takeIf { it.isFinite() && abs(it) < 1_000.0 } ?: return null
         return (-loudnessDb * 100.0).roundToInt().coerceIn(MIN_LOUDNESS_GAIN_MB, MAX_LOUDNESS_GAIN_MB)
     }
 
@@ -12268,6 +12269,9 @@ class PlaybackService : MediaLibraryService() {
             for (item in mediaItems) {
                 val id = item.mediaId
                 val searchQuery = item.requestMetadata.searchQuery
+                // Single lookup up front: a containsKey-then-get pair races
+                // eviction and force-unwrapping the second get can crash.
+                val cachedSong = songCache[id]
                 when {
                     !searchQuery.isNullOrBlank() -> {
                         val cached = searchResults[searchQuery]
@@ -12353,8 +12357,8 @@ class PlaybackService : MediaLibraryService() {
                         local.forEach { songCache[it.videoId] = it }
                         resolved.addAll(local.map { it.toMediaItem() })
                     }
-                    songCache.containsKey(id) -> {
-                        resolved.add(songCache[id]!!.toMediaItem())
+                    cachedSong != null -> {
+                        resolved.add(cachedSong.toMediaItem())
                     }
                     item.localConfiguration != null -> {
                         resolved.add(item)

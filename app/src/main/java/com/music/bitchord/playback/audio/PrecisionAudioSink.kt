@@ -148,6 +148,9 @@ class PrecisionAudioSink(
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
         val format = audioSinkConfig.format
         activeFormat = format
+        // Set when a precision delegate configure already failed, so the
+        // legacy attempt below is not a third uncaught configure.
+        var precisionDelegateFailed = false
 
         if (shouldActivatePrecision(format)) {
             val encoding = mapToPcmEncoding(format.pcmEncoding)
@@ -235,6 +238,7 @@ class PrecisionAudioSink(
                     isPrecisionActive = false
                     inputPcmEncoding = null
                     targetOutputEncoding = null
+                    precisionDelegateFailed = true
                 }
             }
         }
@@ -258,7 +262,21 @@ class PrecisionAudioSink(
                 dspAvailable = false,
             )
         }
-        delegate.configure(audioSinkConfig)
+        if (precisionDelegateFailed) {
+            // The delegate already refused the precision format(s); this
+            // legacy attempt may still succeed (original encoding), but
+            // if it also fails, surface it as the sink contract's
+            // ConfigurationException rather than a raw third failure.
+            try {
+                delegate.configure(audioSinkConfig)
+            } catch (e: AudioSink.ConfigurationException) {
+                throw e
+            } catch (e: Exception) {
+                throw AudioSink.ConfigurationException(e, format)
+            }
+        } else {
+            delegate.configure(audioSinkConfig)
+        }
         logConfig(
             precisionActive = false,
             inputEncoding = format.pcmEncoding.toString(),

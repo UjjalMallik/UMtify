@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.music.bitchord.R
+import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.model.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +43,15 @@ class DownloadService : Service() {
     private var drain: Job? = null
     private var notifier: Job? = null
 
+    /**
+     * The most recent start request this instance has handled, so [shutdown]
+     * can stop by id: an enqueue that landed after the drain decided the
+     * queue was empty carries a newer startId, and `stopSelf(lastStartId)`
+     * then refuses to stop — the newer [onStartCommand] promotes and drains
+     * instead of the stop stranding its pending track.
+     */
+    private var lastStartId: Int = 0
+
     /** What the notification is currently about. */
     @Volatile
     private var current: Song? = null
@@ -54,11 +64,23 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         // Must happen within a few seconds of the start request whatever the
         // intent turns out to be, the cancel below included — a service started
         // with startForegroundService and never promoted takes the app down
-        // with it.
-        promote()
+        // with it. Promotion itself can be refused (the dataSync quota is
+        // spent, a background-start restriction bites): that must not crash
+        // the app, and the queue cannot run without the foreground service,
+        // so cancel it visibly — rows cleared, not stranded on "Queued" —
+        // and stop.
+        try {
+            promote()
+        } catch (e: Exception) {
+            Log.w(TAG, "could not promote download service; cancelling queue", e)
+            Downloads.active.value.keys.toList().forEach(Downloads::cancel)
+            shutdown(stopWork = true, forceStop = true)
+            return START_NOT_STICKY
+        }
 
         if (intent?.action == ACTION_CANCEL_ALL) {
             Downloads.active.value.keys.toList().forEach(Downloads::cancel)
@@ -66,19 +88,43 @@ class DownloadService : Service() {
             return START_NOT_STICKY
         }
 
-        if (drain == null) {
+        if (drain?.isActive != true) {
             drain = scope.launch {
                 drainQueue()
                 // Not shutdown(stopWork = true): this is the drain coroutine,
                 // and cancelling its own job here would be cancelling itself.
                 shutdown(stopWork = false)
             }
+        }
+        if (notifier?.isActive != true) {
             notifier = scope.launch { reflectProgress() }
         }
         // Not sticky: a queue is a list of things asked for in a session, and
         // reviving the service without one would put up a notification about
         // nothing.
         return START_NOT_STICKY
+    }
+
+    /**
+     * The system is taking the foreground service away: on API 35+ a
+     * `dataSync` service gets a bounded budget per day, and this is the
+     * warning that it is spent. Not stopping here is an ANR/crash, and
+     * stopping without touching the queue would strand every row on
+     * "Queued"/"Running" with nothing driving it — so cancel the queue the
+     * same visible way the notification's Cancel action does, drop the
+     * notification, and stop.
+     *
+     * This two-argument overload is the only `Service.onTimeout` there is
+     * (added API 35; the one-argument form belongs to other classes).
+     * Declaring it is safe on older runtimes: it compiles against
+     * compileSdk 37 and is simply never called below API 35.
+     */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "foreground service timed out (type $fgsType); cancelling queue")
+        Downloads.active.value.keys.toList().forEach(Downloads::cancel)
+        shutdown(stopWork = true, forceStop = true)
+        super.onTimeout(startId, fgsType)
     }
 
     /**
@@ -147,13 +193,38 @@ class DownloadService : Service() {
         }
     }
 
-    private fun shutdown(stopWork: Boolean) {
+    private fun shutdown(stopWork: Boolean, forceStop: Boolean = false) {
+        // The drain finishing is not proof the queue is empty: an enqueue
+        // can land after the workers gave up but before this runs, and its
+        // onStartCommand found drain still set and launched nothing.
+        // Recheck, and if there is work, drain it instead of stopping and
+        // stranding it. (A deliberate stop — cancel, timeout, promotion
+        // refused — has already emptied the queue and skips this.)
+        if (!stopWork && Downloads.busy()) {
+            drain = scope.launch {
+                drainQueue()
+                shutdown(stopWork = false)
+            }
+            if (notifier?.isActive != true) {
+                notifier = scope.launch { reflectProgress() }
+            }
+            postNotification()
+            return
+        }
         if (stopWork) drain?.cancel()
         notifier?.cancel()
         drain = null
         notifier = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // Stop by startId unless forced: if a newer start request is
+        // already in flight (an enqueue racing this shutdown), stopSelf
+        // refuses and that request's onStartCommand promotes and drains.
+        val stopping = if (forceStop) {
+            stopSelf()
+            true
+        } else {
+            stopSelf(lastStartId)
+        }
+        if (stopping) stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
     override fun onDestroy() {
@@ -209,7 +280,13 @@ class DownloadService : Service() {
             else -> song.artist
         }
 
-        val cancel = PendingIntent.getService(
+        // getForegroundService, not getService: a plain service start from
+        // the notification is a background start on modern Android and can
+        // be refused, leaving Cancel dead. The foreground variant is always
+        // delivered, and onStartCommand promotes before it acts on the
+        // cancel, which is what that variant requires. (API 26+, and so is
+        // minSdk.)
+        val cancel = PendingIntent.getForegroundService(
             this,
             0,
             Intent(this, DownloadService::class.java).setAction(ACTION_CANCEL_ALL),
@@ -248,6 +325,8 @@ class DownloadService : Service() {
     }
 
     private companion object {
+        const val TAG = "UMtify"
+
         const val CHANNEL_ID = "downloads"
 
         /** Distinct from playback's, which Media3 owns. */

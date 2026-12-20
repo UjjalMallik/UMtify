@@ -139,6 +139,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -1851,8 +1852,20 @@ fun SettingsScreen(
         ) {
             val localMusicFolderTitle = stringResource(R.string.local_music_folder)
             val allLocalSongs by LocalMediaRepository.allLocalSongsFlow.collectAsStateWithLifecycle()
-            val visibleFolders = remember(localMusicCustomFolders, scanAllAudioFolders, localMusicExcludedFolders, allLocalSongs) {
-                LocalMediaRepository.getVisibleFolders(context)
+            // Off the composition thread: getVisibleFolders can fall
+            // through to a MediaStore folder query, which must not run
+            // during composition. Empty until it lands; the subtitle
+            // below already reads sensibly with a zero count.
+            val visibleFolders by produceState<List<LocalMediaRepository.DeviceFolder>>(
+                initialValue = emptyList(),
+                localMusicCustomFolders,
+                scanAllAudioFolders,
+                localMusicExcludedFolders,
+                allLocalSongs,
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    LocalMediaRepository.getVisibleFolders(context)
+                }
             }
             val customFolderCount = visibleFolders.size
             val fileCount = localMusicSelectedSongs.size

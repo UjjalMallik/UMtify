@@ -195,6 +195,10 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
     fun process(block: AudioBlock): Boolean {
         val frameCount = block.frameCount
         if (frameCount == 0 || channelCount < 1 || sampleRate <= 0) return false
+        // filter()/echo() stride by the configured channelCount; a block
+        // built for a different count would go out of bounds or scramble
+        // interleaving. Skip shaping rather than corrupt audio.
+        if (block.channelCount != channelCount) return false
         val wasFiltering = isFiltering
         filter(block, frameCount)
         if (echoEngaged) echo(block, frameCount)

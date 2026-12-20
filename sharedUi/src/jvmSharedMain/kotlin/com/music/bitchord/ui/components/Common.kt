@@ -990,12 +990,14 @@ fun SignInBanner(onSignIn: () -> Unit, modifier: Modifier = Modifier) {
             .clip(RoundedCornerShape(22.dp))
             .clickable(interactionSource = interaction, indication = null, onClick = onSignIn),
     ) {
-        // A card is a few hundred dp the reader is looking straight at, which
-        // is the case the mesh lets keep moving — see its `continuous` note.
+        // Settled, not orbiting: the palette still cycles through
+        // [cyclingMeshPalette]'s colour fades, but a blurred layer
+        // re-drawn at refresh rate on Home is pure battery — see the
+        // mesh's `continuous` note.
         MeshGradientBackground(
             palette = cyclingMeshPalette(WelcomeMeshPalettes),
             modifier = Modifier.matchParentSize(),
-            continuous = true,
+            continuous = false,
             driftMillis = 6_000,
             blurRadius = 36.dp,
             colorFadeMillis = MESH_CYCLE_MILLIS,

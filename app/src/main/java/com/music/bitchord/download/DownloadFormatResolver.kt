@@ -558,6 +558,15 @@ object DownloadFormatResolver {
             }
         val seenProviderFormatKeys = HashSet<String>()
 
+        /**
+         * Monotonic suffix source for de-duplicating option ids, only ever
+         * touched under [stateMutex]. `collected.size` was used before and
+         * can collide: ids `a`, `a_2` (natural), then a second `a` suffixed
+         * with size 2 mints a duplicate `a_2` — and duplicate ids crash the
+         * sheet's LazyColumn.
+         */
+        var nextDuplicateIdSuffix = 1
+
         fun sortOptions(list: List<DownloadFormatOption>): List<DownloadFormatOption> =
             dedupeDownloadOptions(list).sortedWith(
                 compareByDescending<DownloadFormatOption> { it.isDolbyAtmos }
@@ -707,9 +716,16 @@ object DownloadFormatResolver {
                     val isNewUrl = seenProviderFormatKeys.add(urlKey)
                     val isNewRow = seenProviderFormatKeys.add(displayKey)
                     if (isNewTier && isNewUrl && isNewRow) {
-                        // Ensure globally unique option ID across all providers & LazyColumn items
+                        // Ensure globally unique option ID across all providers & LazyColumn items.
+                        // The suffix counter only moves forward and the
+                        // candidate is rechecked, so a minted id can never
+                        // equal a natural id already collected (or one
+                        // minted earlier).
                         val baseId = if (opt.id.startsWith(slug)) opt.id else "${slug}_${opt.id}"
-                        val uniqueId = if (collected.any { it.id == baseId }) "${baseId}_${collected.size}" else baseId
+                        var uniqueId = baseId
+                        while (collected.any { it.id == uniqueId }) {
+                            uniqueId = "${baseId}_${nextDuplicateIdSuffix++}"
+                        }
                         collected.add(opt.copy(id = uniqueId))
                         if (localBytes == null && FormatSizeEstimator.needsProbe(
                                 draft.isLossless, draft.bitrateKbps, draft.streamUrl,

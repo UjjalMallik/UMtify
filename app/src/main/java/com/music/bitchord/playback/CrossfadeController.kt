@@ -23,6 +23,7 @@ import com.music.bitchord.playback.smart.TransitionStyle
 import com.music.bitchord.playback.smart.TransitionTrackInfo
 import com.music.bitchord.playback.smart.echoTailSeconds
 import com.music.bitchord.playback.smart.planTransition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -700,7 +701,17 @@ class CrossfadeController(
         tickerJob?.cancel()
         tickerJob = scope.launch {
             while (isActive) {
-                tick()
+                try {
+                    tick()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // One bad tick must not kill the ticker (and with it
+                    // every future transition) or crash the process.
+                    // Bail out of any blend in flight and keep ticking.
+                    Log.e(TAG, "crossfade tick failed; bailing", e)
+                    runCatching { bail() }
+                }
                 delay(
                     when (phase) {
                         Phase.IDLE -> idleDelayMs()
@@ -2651,6 +2662,7 @@ class CrossfadeController(
      * reads its own local beat rather than one that slid minutes ago.
      */
     private fun beatAt(analysis: TrackAnalysis, positionSec: Double): Boolean {
+        if (!positionSec.isFinite()) return false
         // The tempo is the authority. A stored beat interval that disagrees with
         // it by more than a quarter is not a beat — a head-only analysis was seen
         // carrying one of 24.7s on a 127 BPM track, which stopped the scrubber's
@@ -2662,6 +2674,7 @@ class CrossfadeController(
             fromTempo > 0.0 -> fromTempo
             else -> return false
         }
+        if (!nominal.isFinite() || nominal <= 0.0) return false
         val downbeats = analysis.downbeats
         val next = downbeats.binarySearch(positionSec).let { if (it >= 0) it + 1 else -it - 1 }
         val origin: Double
@@ -2672,12 +2685,15 @@ class CrossfadeController(
             // A bar of one to eight beats is a bar, counted from the analyzer's own
             // downbeats. Anything longer is a stretch the analyzer found no
             // downbeat in, and dividing it up would invent a tempo.
-            val beatsInBar = (bar / nominal).roundToInt()
+            // roundToInt throws on NaN/Infinity; a corrupt stored grid
+            // must read as no grid, not crash the ticker.
+            val barRatio = bar / nominal
+            val beatsInBar = if (barRatio.isFinite()) barRatio.roundToInt() else 0
             if (beatsInBar in 1..8) beat = bar / beatsInBar
         } else {
             origin = if (next >= 1) downbeats[next - 1] else analysis.firstBeat
         }
-        if (beat <= 0.0 || !beat.isFinite()) return false
+        if (beat <= 0.0 || !beat.isFinite() || !origin.isFinite()) return false
         beatScratch[0] = ((positionSec - origin) % beat + beat) % beat
         beatScratch[1] = beat
         return true

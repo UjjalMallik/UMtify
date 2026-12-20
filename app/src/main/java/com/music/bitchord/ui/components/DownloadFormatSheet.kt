@@ -601,11 +601,14 @@ fun BatchDownloadFormatSheet(
         kotlinx.coroutines.coroutineScope {
             uncached.map { song ->
                 async {
-                    semaphore.acquire()
                     var counted = false
+                    var acquired = false
                     var released = false
+                    var cancelled = false
                     try {
-                        runCatching {
+                        semaphore.acquire()
+                        acquired = true
+                        try {
                             DownloadFormatResolver.resolveFormatsFlow(song).collect { progress ->
                                 optionsByTrack = optionsByTrack + (song.videoId to progress.formats)
                                 // Count (and free the slot) on completion,
@@ -616,14 +619,29 @@ fun BatchDownloadFormatSheet(
                                     counted = true
                                     resolvedCount += 1
                                     if (resolvedCount >= distinct.size) isComplete = true
-                                    semaphore.release()
                                     released = true
+                                    semaphore.release()
                                 }
                             }
+                        } catch (failure: Exception) {
+                            if (failure is kotlinx.coroutines.CancellationException) throw failure
+                            // Provider failures surface as diagnostics /
+                            // incomplete rows; the finally below still
+                            // counts the track so the batch can settle.
                         }
+                    } catch (cancellation: kotlinx.coroutines.CancellationException) {
+                        // Sheet dismissed: never swallow cancellation —
+                        // the old runCatching let this async complete
+                        // normally and keep writing state into a
+                        // composition that was going away.
+                        cancelled = true
+                        throw cancellation
                     } finally {
-                        if (!released) semaphore.release()
-                        if (!counted) resolvedCount += 1
+                        // Release only a permit actually acquired (a
+                        // cancelled acquire holds none, and releasing
+                        // anyway would inflate the semaphore past 6).
+                        if (acquired && !released) semaphore.release()
+                        if (!counted && !cancelled) resolvedCount += 1
                     }
                 }
             }.forEach { it.await() }

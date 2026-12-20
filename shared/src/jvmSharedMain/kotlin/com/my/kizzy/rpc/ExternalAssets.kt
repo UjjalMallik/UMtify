@@ -9,6 +9,23 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+private val externalAssetJson = Json { ignoreUnknownKeys = true }
+
+/**
+ * imageUrl -> mirrored `mp:` path, so replaying a track (or pausing and
+ * resuming it) does not re-POST the same artwork to Discord every
+ * presence update. Keyed with the application id as well: the mirrored
+ * path is minted per application, so the same URL under a different app
+ * is a different asset. Access-ordered LRU, capped; guarded by its own
+ * monitor because presence updates can overlap.
+ */
+private val externalAssetCache =
+    object : LinkedHashMap<String, String>(64, 0.75f, /* accessOrder = */ true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, String>,
+        ): Boolean = size > 64
+    }
+
 @Serializable
 private data class ExternalAssetResponse(
     val url: String? = null,
@@ -25,8 +42,10 @@ suspend fun fetchExternalAsset(
     superPropertiesBase64: String? = null,
 ): String? {
     if (imageUrl.startsWith("mp:")) return imageUrl
+    val cacheKey = "$applicationId\n$imageUrl"
+    synchronized(externalAssetCache) { externalAssetCache[cacheKey] }?.let { return it }
     val api = "https://discord.com/api/v9/applications/$applicationId/external-assets"
-    return runCatching {
+    val mirrored = runCatching {
         val response = client.post(api) {
             header("Authorization", token)
             header("User-Agent", userAgent ?: "Discord-Android/314013;RNA")
@@ -35,8 +54,11 @@ suspend fun fetchExternalAsset(
             setBody("{\"urls\":[\"$imageUrl\"]}")
         }
         val text = response.body<String>()
-        val json = Json { ignoreUnknownKeys = true }
-        val list = json.decodeFromString<List<ExternalAssetResponse>>(text)
+        val list = externalAssetJson.decodeFromString<List<ExternalAssetResponse>>(text)
         list.firstOrNull()?.externalAssetPath?.let { "mp:$it" }
     }.getOrNull()
+    if (mirrored != null) {
+        synchronized(externalAssetCache) { externalAssetCache[cacheKey] = mirrored }
+    }
+    return mirrored
 }

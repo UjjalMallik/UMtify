@@ -199,32 +199,42 @@ class AnalysisStore(
         val vocalActivityMask: List<Double> = emptyList(),
         val vocalProbability: Double = 0.0,
     ) {
-        fun toAnalysis(trackId: String) = TrackAnalysis(
-            status = TrackAnalysis.STATUS_READY,
-            trackId = trackId,
-            duration = duration,
-            bpm = bpm,
-            beatInterval = beatInterval,
-            beatConfidence = beatConfidence,
-            firstBeat = firstBeat,
-            downbeats = downbeats,
-            phraseBoundaries = phraseBoundaries,
-            key = key,
-            keyConfidence = keyConfidence,
-            audibleStartTime = audibleStartTime,
-            pickupTime = pickupTime,
-            introEndTime = introEndTime,
-            outroStartTime = outroStartTime,
-            contentEndTime = contentEndTime,
-            mixInTime = mixInTime,
-            mixOutTime = mixOutTime,
-            mixInCandidates = mixInCandidates.map { it.toCue() },
-            mixOutCandidates = mixOutCandidates.map { it.toCue() },
-            energyCurve = energyCurve.map { it.toSample() },
-            lowEnergyCurve = lowEnergyCurve.map { it.toSample() },
-            vocalActivityMask = vocalActivityMask,
-            vocalProbability = vocalProbability,
-        )
+        fun toAnalysis(trackId: String): TrackAnalysis {
+            // A corrupt/hand-edited entry can carry NaN/Infinity (JSON
+            // numbers like 1e999 decode to Infinity); downstream beat
+            // math (roundToInt etc.) throws on those. Sanitize on the
+            // way in: scalars to 0.0 ("no evidence"), nullable times to
+            // null, time lists filtered, index-aligned lists mapped in
+            // place so their lengths/alignment survive.
+            fun Double.finiteOrZero() = if (isFinite()) this else 0.0
+            fun Double?.finiteOrNull() = this?.takeIf { it.isFinite() }
+            return TrackAnalysis(
+                status = TrackAnalysis.STATUS_READY,
+                trackId = trackId,
+                duration = duration.finiteOrZero(),
+                bpm = bpm.finiteOrZero(),
+                beatInterval = beatInterval.finiteOrZero(),
+                beatConfidence = beatConfidence.finiteOrZero(),
+                firstBeat = firstBeat.finiteOrZero(),
+                downbeats = downbeats.filter { it.isFinite() },
+                phraseBoundaries = phraseBoundaries.filter { it.isFinite() },
+                key = key,
+                keyConfidence = keyConfidence.finiteOrZero(),
+                audibleStartTime = audibleStartTime.finiteOrNull(),
+                pickupTime = pickupTime.finiteOrNull(),
+                introEndTime = introEndTime.finiteOrZero(),
+                outroStartTime = outroStartTime.finiteOrZero(),
+                contentEndTime = contentEndTime.finiteOrZero(),
+                mixInTime = mixInTime.finiteOrZero(),
+                mixOutTime = mixOutTime.finiteOrZero(),
+                mixInCandidates = mixInCandidates.map { it.toCue() },
+                mixOutCandidates = mixOutCandidates.map { it.toCue() },
+                energyCurve = energyCurve.map { it.toSample() },
+                lowEnergyCurve = lowEnergyCurve.map { it.toSample() },
+                vocalActivityMask = vocalActivityMask.map { it.finiteOrZero() },
+                vocalProbability = vocalProbability.finiteOrZero(),
+            )
+        }
 
         companion object {
             fun of(analysis: TrackAnalysis) = Stored(
@@ -256,7 +266,11 @@ class AnalysisStore(
 
     @Serializable
     private data class StoredCue(val time: Double, val score: Double, val type: String) {
-        fun toCue() = MixCandidate(time = time, score = score, type = type)
+        fun toCue() = MixCandidate(
+            time = if (time.isFinite()) time else 0.0,
+            score = if (score.isFinite()) score else 0.0,
+            type = type,
+        )
 
         companion object {
             fun of(cue: MixCandidate) = StoredCue(round(cue.time), round(cue.score), cue.type)
@@ -265,7 +279,10 @@ class AnalysisStore(
 
     @Serializable
     private data class StoredEnergy(val time: Double, val energy: Double) {
-        fun toSample() = EnergySample(time = time, energy = energy)
+        fun toSample() = EnergySample(
+            time = if (time.isFinite()) time else 0.0,
+            energy = if (energy.isFinite()) energy else 0.0,
+        )
 
         companion object {
             fun of(sample: EnergySample) = StoredEnergy(round(sample.time), round(sample.energy))

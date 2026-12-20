@@ -163,6 +163,8 @@ open class KizzyRPC(
     }
 
     companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+
         suspend fun getUserInfo(
             token: String,
             userAgent: String = "Discord-Android/314013;RNA",
@@ -183,10 +185,9 @@ open class KizzyRPC(
             }
             // kotlinx rather than org.json: this module is shared with the
             // desktop, which has no Android JSON on its classpath.
-            val json = Json { ignoreUnknownKeys = true }
-                .parseToJsonElement(response).jsonObject
+            val parsed = json.parseToJsonElement(response).jsonObject
             fun field(name: String): String? =
-                json[name]?.jsonPrimitive?.contentOrNull?.takeIf { it != "null" }
+                parsed[name]?.jsonPrimitive?.contentOrNull?.takeIf { it != "null" }
             val id = field("id") ?: error("Discord returned no user id")
             val username = field("username") ?: error("Discord returned no username")
             val name = field("global_name") ?: username

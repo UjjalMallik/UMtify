@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import com.music.bitchord.isBlurConstrainedDevice
 import com.music.bitchord.isLowRamDevice
@@ -504,6 +506,18 @@ object AppSettings {
 
     /** Session-only band identity counter; see [PeqBand.id]. */
     private var nextPeqBandId = 1L
+
+    /**
+     * Coalesces [setPeqBands] persistence: a band drag fires it per
+     * pointer move, and each persist re-derives the profile (peqCurve),
+     * re-encodes its JSON and rewrites prefs. The runnable reads the
+     * live flows when it fires, so it can never write a stale profile;
+     * every immediate [persistPeqProfile] cancels a pending one. Lazy
+     * so merely loading this object never touches the main looper.
+     */
+    private val peqPersistHandlerDelegate = lazy { Handler(Looper.getMainLooper()) }
+    private val peqPersistHandler by peqPersistHandlerDelegate
+    private val peqPersistRunnable = Runnable { persistPeqProfile() }
 
     /** Gives every band a unique stable id, preserving ones already set. */
     private fun ensurePeqBandIds(bands: List<PeqBand>): List<PeqBand> {
@@ -1311,7 +1325,7 @@ object AppSettings {
         // independent toggles with separate switches; load each as stored.
         // Both on is a valid state: surround wins in the processor enable
         // condition, so there is no double width.
-        playbackSpeed.value = prefs.getFloat(KEY_SPEED, 1.0f)
+        playbackSpeed.value = sanitizePlaybackSpeed(prefs.getFloat(KEY_SPEED, 1.0f))
         // Dark-only: purge the orphaned light-theme opt-in from older installs.
         if (prefs.contains("allow_light_theme")) {
             prefs.edit().remove("allow_light_theme").apply()
@@ -2107,7 +2121,11 @@ object AppSettings {
             .ifEmpty { defaultPeqBands() }
         peqBands.value = ensurePeqBandIds(clamped)
         peqProfileDirty.value = true
-        persistPeqProfile()
+        // Debounced: drags call this per pointer move (see
+        // [peqPersistHandlerDelegate]). Discrete actions — apply, save,
+        // reset, rename, delete — still persist immediately.
+        peqPersistHandler.removeCallbacks(peqPersistRunnable)
+        peqPersistHandler.postDelayed(peqPersistRunnable, PEQ_PERSIST_DEBOUNCE_MS)
     }
 
     fun setPeqAutoMakeup(value: Boolean) {
@@ -2212,6 +2230,10 @@ object AppSettings {
     }
 
     private fun persistPeqProfile() {
+        // An immediate persist supersedes any debounced one still pending.
+        if (peqPersistHandlerDelegate.isInitialized()) {
+            peqPersistHandler.removeCallbacks(peqPersistRunnable)
+        }
         // Lossless JSON (user preamp + make-up flag separate); the live
         // preamp/make-up also persist under their own keys and win on load.
         prefs.edit()
@@ -2247,9 +2269,18 @@ object AppSettings {
         return stored.map { it.coerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB) }
     }
 
+    /**
+     * A stored or caller-supplied speed must be finite and in a sane
+     * range before it reaches ExoPlayer: NaN/Infinity (corrupt prefs)
+     * would poison every playback-speed computation downstream.
+     */
+    private fun sanitizePlaybackSpeed(value: Float): Float =
+        if (value.isFinite()) value.coerceIn(0.25f, 3f) else 1f
+
     fun setPlaybackSpeed(value: Float) {
-        playbackSpeed.value = value
-        prefs.edit().putFloat(KEY_SPEED, value).apply()
+        val sanitized = sanitizePlaybackSpeed(value)
+        playbackSpeed.value = sanitized
+        prefs.edit().putFloat(KEY_SPEED, sanitized).apply()
     }
 
     fun setShowNerdStats(value: Boolean) {
@@ -3694,6 +3725,9 @@ object AppSettings {
     private const val KEY_EQ_PEQ_PRESETS = "equalizer_peq_presets_json"
     private const val KEY_EQ_PEQ_AUTO_MAKEUP = "equalizer_peq_auto_makeup"
     private const val KEY_EQ_PEQ_DIRTY = "equalizer_peq_dirty"
+
+    /** Quiet period before a PEQ band drag's profile persist lands. */
+    private const val PEQ_PERSIST_DEBOUNCE_MS = 400L
     private const val KEY_DISABLE_DSP_ON_PHONE_SPEAKER = "disable_dsp_on_phone_speaker"
     private const val KEY_SPEED = "playback_speed"
     private const val KEY_THEME = "theme_mode"

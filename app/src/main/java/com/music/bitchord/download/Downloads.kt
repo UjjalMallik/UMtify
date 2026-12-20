@@ -799,10 +799,14 @@ object Downloads {
         saved: (Map<String, String>) -> Map<String, String>,
         meta: (Map<String, SavedSongMetadata>) -> Map<String, SavedSongMetadata>,
     ) {
-        val savedMap = _saved.updateAndGet(saved)
-        val metaMap = _savedMetadata.updateAndGet(meta)
-        if (!::prefs.isInitialized) return
+        // Update and persist under the same lock. Capturing the maps first
+        // and locking only around the write let two finishing downloads
+        // persist out of order — the older capture landing last and
+        // silently un-recording the newer track on disk.
         synchronized(recordLock) {
+            val savedMap = _saved.updateAndGet(saved)
+            val metaMap = _savedMetadata.updateAndGet(meta)
+            if (!::prefs.isInitialized) return
             prefs.edit()
                 .putString(KEY_SAVED, json.encodeToString(serializer, savedMap))
                 .putString(KEY_SAVED_METADATA, json.encodeToString(metadataSerializer, metaMap))
@@ -1536,7 +1540,11 @@ object Downloads {
                 return@withContext
             } catch (e: CancellationException) {
                 cachedPlan?.let { p ->
-                    p.route?.let { DownloadStore.discardPart(context, DownloadStore.fileNameFor(p.track, it.extension)) }
+                    p.route?.let {
+                        DownloadStore.discardPart(
+                            context, DownloadStore.fileNameFor(p.track, it.extension), partToken = id,
+                        )
+                    }
                 }
                 clear(id)
                 throw e
@@ -1551,12 +1559,32 @@ object Downloads {
                     delay(waitMs)
                 } else {
                     cachedPlan?.let { p ->
-                        p.route?.let { DownloadStore.discardPart(context, DownloadStore.fileNameFor(p.track, it.extension)) }
+                        p.route?.let {
+                            DownloadStore.discardPart(
+                                context, DownloadStore.fileNameFor(p.track, it.extension), partToken = id,
+                            )
+                        }
                     }
                     Log.w(TAG, "download failed for $id after ${attempt + 1} attempt(s): ${e.message}", e)
                     fail(id, e.friendly())
                     return@withContext
                 }
+            } catch (e: Throwable) {
+                // An Error (OOM in a tagger, a linkage failure in a module),
+                // not an Exception: retrying it would likely repeat it, but
+                // letting it escape kills the worker job and leaves the row
+                // on "Running" forever. Fail the row like any other dead
+                // download; cancellation is caught above and rethrown.
+                cachedPlan?.let { p ->
+                    p.route?.let {
+                        DownloadStore.discardPart(
+                            context, DownloadStore.fileNameFor(p.track, it.extension), partToken = id,
+                        )
+                    }
+                }
+                Log.w(TAG, "download failed for $id with ${e.javaClass.simpleName}: ${e.message}", e)
+                fail(id, "Download failed — check your connection")
+                return@withContext
             }
         }
     }
@@ -1851,6 +1879,11 @@ object Downloads {
                     mimeType = route.mimeType,
                     song = track,
                     reuseExistingPart = reuseExistingPart && route.directUrl != null,
+                    // Stable per track across attempts (so a retry can
+                    // resume its own partial), distinct per videoId (so a
+                    // same-named track downloading beside it cannot share
+                    // or truncate the staging file).
+                    partToken = id,
                 )
                 pending = destination
                 val onProgress: (Long, Long) -> Unit = { written, total ->
@@ -2081,7 +2114,7 @@ object Downloads {
                         downloadFormat = badge,
                         taggable = true,
                         write = { sink, onProgress ->
-                            val tmpFile = File(context.cacheDir, "dashflac_${System.currentTimeMillis()}.flac")
+                            val tmpFile = File.createTempFile("dashflac-", ".flac", context.cacheDir)
                             try {
                                 val ok = DashFlacRemux.download(
                                     streamUrlOrManifest = streamUrl,
@@ -2314,12 +2347,9 @@ object Downloads {
             manifestMime == androidx.media3.common.MimeTypes.APPLICATION_M3U8
         val packaged = hls || dash
         val ext = option.fileExtension
-        val mime = when (ext) {
-            "flac" -> "audio/flac"
-            "m4a" -> "audio/mp4"
-            "opus" -> "audio/opus"
-            else -> "audio/webm"
-        }
+        // Per-extension, from the one table: mp3/wav/aiff/ogg used to fall
+        // through to audio/webm here and be filed under a type they are not.
+        val mime = DownloadStore.mimeForExtension(ext)
         val badge = when {
             option.isDolbyAtmos || option.id.startsWith("dolby_atmos") -> "Dolby Atmos"
             option.isLossless && (option.bitDepth ?: 16) > 16 -> "FLAC ${option.bitDepth}-bit"
@@ -2362,7 +2392,7 @@ object Downloads {
                 downloadFormat = badge,
                 taggable = true,
                 write = { sink, onProgress ->
-                    val tmpFile = File(context.cacheDir, "dashflac_${System.currentTimeMillis()}.flac")
+                    val tmpFile = File.createTempFile("dashflac-", ".flac", context.cacheDir)
                     try {
                         val ok = DashFlacRemux.download(
                             streamUrlOrManifest = streamUrl,

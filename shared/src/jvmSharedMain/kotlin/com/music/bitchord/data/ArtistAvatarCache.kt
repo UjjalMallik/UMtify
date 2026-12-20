@@ -30,10 +30,37 @@ object ArtistAvatarCache {
     private val browseIdCache = ConcurrentHashMap<String, String>()
     private val canonicalNameCache = ConcurrentHashMap<String, String>()
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Resolves are network searches (YouTube Music, then Deezer); a shelf
+     * of unknown artists must not fan out into dozens at once. Three at a
+     * time still fills a screen of avatars quickly. [fetchAndStore] runs
+     * on this same dispatcher — switching to plain [Dispatchers.IO] there
+     * would release the limited slot while the fetch ran unlimited.
+     */
+    private val resolveDispatcher = Dispatchers.IO.limitedParallelism(3)
+    private val scope = CoroutineScope(SupervisorJob() + resolveDispatcher)
     private var cacheFile: File? = null
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    /** Written from resolve/put threads, read by the periodic saver. */
+    @Volatile
     private var dirty = false
+
+    /**
+     * Negative cache: normalized name -> when its resolve last came back
+     * empty. Without it every recomposition of a shelf holding an
+     * unresolvable artist re-ran the full search chain. Retried after
+     * [FAILURE_TTL_MS] in case the failure was transient (offline, 5xx).
+     */
+    private val failures = ConcurrentHashMap<String, Long>()
+
+    private const val FAILURE_TTL_MS = 30 * 60 * 1000L
+
+    // Hoisted: these were recompiled on every Deezer fallback.
+    private val PICTURE_XL_REGEX = Regex(""""picture_xl"\s*:\s*"([^"]+)"""")
+    private val PICTURE_BIG_REGEX = Regex(""""picture_big"\s*:\s*"([^"]+)"""")
+    private val PICTURE_MEDIUM_REGEX = Regex(""""picture_medium"\s*:\s*"([^"]+)"""")
 
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
@@ -97,6 +124,7 @@ object ArtistAvatarCache {
         }
 
         if (changed) {
+            failures.remove(key)
             dirty = true
             _revision.value++
         }
@@ -106,6 +134,11 @@ object ArtistAvatarCache {
         val key = normalize(artist)
         if (key.isEmpty() || key.length > 100) return
         if (cache.containsKey(key)) return
+        val failedAt = failures[key]
+        if (failedAt != null) {
+            if (System.currentTimeMillis() - failedAt < FAILURE_TTL_MS) return
+            failures.remove(key, failedAt)
+        }
         if (!inFlight.add(key)) return
 
         scope.launch {
@@ -117,7 +150,7 @@ object ArtistAvatarCache {
         }
     }
 
-    suspend fun fetchAndStore(artist: String): String? = withContext(Dispatchers.IO) {
+    suspend fun fetchAndStore(artist: String): String? = withContext(resolveDispatcher) {
         val key = normalize(artist)
         if (key.isEmpty()) return@withContext null
         cache[key]?.let { return@withContext it }
@@ -189,9 +222,9 @@ object ArtistAvatarCache {
                 Http.client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val body = resp.body?.string().orEmpty()
-                        val pic = Regex(""""picture_xl"\s*:\s*"([^"]+)"""").find(body)?.groupValues?.get(1)
-                            ?: Regex(""""picture_big"\s*:\s*"([^"]+)"""").find(body)?.groupValues?.get(1)
-                            ?: Regex(""""picture_medium"\s*:\s*"([^"]+)"""").find(body)?.groupValues?.get(1)
+                        val pic = PICTURE_XL_REGEX.find(body)?.groupValues?.get(1)
+                            ?: PICTURE_BIG_REGEX.find(body)?.groupValues?.get(1)
+                            ?: PICTURE_MEDIUM_REGEX.find(body)?.groupValues?.get(1)
                         if (!pic.isNullOrBlank()) {
                             photoUrl = pic.replace("\\/", "/")
                         }
@@ -201,6 +234,7 @@ object ArtistAvatarCache {
         }
 
         if (!photoUrl.isNullOrBlank()) {
+            failures.remove(key)
             cache[key] = photoUrl!!
             candidate?.title?.let { cache[normalize(it)] = photoUrl!! }
             canonicalName?.let {
@@ -215,6 +249,14 @@ object ArtistAvatarCache {
             _revision.value++
             photoUrl
         } else {
+            // Remember the miss so shelves stop re-searching this name
+            // until the TTL lapses. Prune expired entries opportunistically
+            // so a long session cannot grow the map without bound.
+            val now = System.currentTimeMillis()
+            if (failures.size > 512) {
+                failures.entries.removeIf { now - it.value >= FAILURE_TTL_MS }
+            }
+            failures[key] = now
             if (!browseId.isNullOrBlank()) {
                 browseIdCache[key] = browseId!!
                 dirty = true

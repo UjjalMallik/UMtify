@@ -284,6 +284,9 @@ class LoudnessProcessor {
         val frames = block.frameCount
         val channels = channelCount
         if (frames == 0 || channels < 1 || sampleRate <= 0) return false
+        // Striding/indexing below uses the configured channel count; a
+        // mismatched block would go out of bounds or scramble channels.
+        if (block.channelCount != channels) return false
 
         val targetGain = targetGain()
         val targetTrim = trimTarget

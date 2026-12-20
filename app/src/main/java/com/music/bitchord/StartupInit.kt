@@ -1,6 +1,8 @@
 package com.music.bitchord
 
+import android.util.Log
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Readiness gate for the deferred half of startup (Phase 5).
@@ -42,11 +44,36 @@ object StartupInit {
     }
 
     /**
-     * Blocks the calling thread until deferred init has finished. Never
-     * call from the deferred-init thread itself, and never from a path the
-     * first frame waits on — that would re-create the old `join()`.
+     * Blocks the calling thread until deferred init has finished, but for
+     * at most [timeoutMs]. Never call from the deferred-init thread itself,
+     * and never from a path the first frame waits on — that would
+     * re-create the old `join()`.
+     *
+     * The bound matters: the sole caller is PlaybackService.onCreate on
+     * the main thread, where an unbounded wait on a wedged store open
+     * would blow the foreground-service start deadline and ANR. On
+     * timeout the caller proceeds anyway — the deferred stores publish
+     * through StateFlows and tolerate arriving late, so playback starting
+     * a beat before they land beats not starting at all.
+     *
+     * @return true if deferred init had finished (or finished in time).
      */
-    fun awaitDeferred() {
-        if (!deferredComplete) deferredDone.await()
+    fun awaitDeferred(timeoutMs: Long = DEFAULT_TIMEOUT_MS): Boolean {
+        if (deferredComplete) return true
+        val finished = try {
+            deferredDone.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!finished) {
+            Log.w(TAG, "Deferred startup init not finished after ${timeoutMs}ms; proceeding without it")
+        }
+        return finished
     }
+
+    private const val TAG = "StartupInit"
+
+    /** Generous for a slow encrypted-store open, short of the FGS deadline. */
+    private const val DEFAULT_TIMEOUT_MS = 8_000L
 }

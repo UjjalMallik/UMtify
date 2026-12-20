@@ -16,6 +16,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -224,12 +225,15 @@ object LosslessAudioProvider {
                             val start = System.currentTimeMillis()
                             var latency: Long? = null
                             for (u in urls) {
-                                val req = Request.Builder()
-                                    .url(u)
-                                    .header("User-Agent", "UMtify/1.0 (Android; SmartBenchmark)")
-                                    .header("Accept", "application/json")
-                                    .build()
                                 val ok = runCatching {
+                                    // Builder inside: a malformed endpoint URL
+                                    // throws here, and must read as a failed
+                                    // probe, not take the benchmark down.
+                                    val req = Request.Builder()
+                                        .url(u)
+                                        .header("User-Agent", "UMtify/1.0 (Android; SmartBenchmark)")
+                                        .header("Accept", "application/json")
+                                        .build()
                                     probeClient.newCall(req).execute().use { resp ->
                                         if (!resp.isSuccessful) false
                                         else {
@@ -313,7 +317,12 @@ object LosslessAudioProvider {
             val ep = forceHttps(raw)
             if (ep !in endpoints) endpoints.add(ep)
         }
-        return endpoints.sortedBy { mirrorLatencies[it] ?: 400L }
+        // Drop anything OkHttp cannot parse (e.g. a malformed custom
+        // endpoint) before it reaches a Request.Builder; valid
+        // endpoints pass through unchanged.
+        return endpoints
+            .filter { it.toHttpUrlOrNull() != null }
+            .sortedBy { mirrorLatencies[it] ?: 400L }
     }
 
     internal fun cleanTrackTitle(raw: String): String =
@@ -706,12 +715,14 @@ object LosslessAudioProvider {
                 "$base/api/search?q=$encodedQuery",
             )
             for (url in searchUrls) {
-                val request = Request.Builder()
-                    .url(forceHttps(url))
-                    .header("User-Agent", BROWSER_USER_AGENT)
-                    .header("Accept", "application/json")
-                    .build()
                 try {
+                    // Builder inside the try: an unparseable endpoint URL
+                    // throws here and must read as "Unavailable", not crash.
+                    val request = Request.Builder()
+                        .url(forceHttps(url))
+                        .header("User-Agent", BROWSER_USER_AGENT)
+                        .header("Accept", "application/json")
+                        .build()
                     httpClient.newCall(request).execute().use { resp ->
                         if (resp.isSuccessful) {
                             anyHttp200 = true
