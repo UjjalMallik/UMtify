@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -262,12 +261,10 @@ fun SourcesScreen(
             .verticalScroll(rememberScrollState())
             .padding(contentPadding),
     ) {
-        Spacer(
-            modifier = Modifier
-                .statusBarsPadding()
-                .height(48.dp),
-        )
-
+        // No extra top spacer: contentPadding already carries the top-bar
+        // inset, and SettingsGroup adds its own header room — stacking a
+        // status-bar spacer on top left an oversized blank gap here that
+        // no other settings page has.
         // Group 1 — AUDIO STREAMING (TRIED IN THIS ORDER) (Draggable; only direct audio/FLAC streaming sources)
         SettingsGroup(
             header = "AUDIO STREAMING (TRIED IN THIS ORDER)",

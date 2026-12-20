@@ -66,6 +66,7 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -1801,10 +1802,11 @@ internal data class PlayerActionVisibility(
     val lyrics: Boolean = true,
     val repeat: Boolean = true,
     val more: Boolean = true,
+    val equalizer: Boolean = true,
 ) {
     /** How many keys survive the filter. */
     val shownCount: Int
-        get() = listOf(queue, sleepTimer, shuffle, lyrics, repeat, more).count { it }
+        get() = listOf(queue, sleepTimer, shuffle, lyrics, repeat, more, equalizer).count { it }
 
     /** Nothing left to draw means the caller hides the row entirely. */
     val showsAnything: Boolean get() = shownCount > 0
@@ -1812,7 +1814,7 @@ internal data class PlayerActionVisibility(
 
 /**
  * The row at the end of each player layout: queue, sleep timer, shuffle,
- * lyrics, repeat, and the more menu. Each custom interface supplies its own
+ * lyrics, repeat, equalizer, and the more menu. Each custom interface supplies its own
  * key treatment; the default style keeps the original glass-key appearance.
  *
  * The playback modes are always here, not swapped in only while the queue is
@@ -1822,7 +1824,7 @@ internal data class PlayerActionVisibility(
  * AutoPlay lives in the queue panel, where its tracks are.
  *
  * [visibility] filters the keys and the whole row is always one line: each key
- * is measured against the width the row was actually given, so six keys, four,
+ * is measured against the width the row was actually given, so seven keys, four,
  * or one all fit without ever wrapping onto a second line.
  */
 @Composable
@@ -1839,6 +1841,7 @@ internal fun PlayerActionBar(
     onCycleRepeat: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenMenu: () -> Unit,
+    onOpenEqualizer: () -> Unit = {},
     /** Briefly an undo arrow after a quality upgrade. */
     menuIcon: ImageVector = Icons.Rounded.MoreHoriz,
     /** A sleep timer is armed — either a countdown or "after this track". */
@@ -1951,6 +1954,18 @@ internal fun PlayerActionBar(
                 modifier = m,
             )
         }
+        val equalizer: @Composable (Modifier) -> Unit = { m ->
+            PlayerTonalKey(
+                icon = Icons.Rounded.Tune,
+                contentDescription = stringResource(Res.string.equalizer),
+                active = false,
+                onClick = onOpenEqualizer,
+                iconSize = iconSize,
+                interfaceStyle = interfaceStyle,
+                accentColor = interfaceAccent,
+                modifier = m,
+            )
+        }
         val more: @Composable (Modifier) -> Unit = { m ->
             PlayerTonalKey(
                 icon = menuIcon,
@@ -1969,6 +1984,7 @@ internal fun PlayerActionBar(
             shuffle.takeIf { visibility.shuffle },
             lyrics.takeIf { visibility.lyrics },
             repeat.takeIf { visibility.repeat },
+            equalizer.takeIf { visibility.equalizer },
             more.takeIf { visibility.more },
         )
         if (keys.isEmpty()) return@BoxWithConstraints

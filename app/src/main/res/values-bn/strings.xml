@@ -362,6 +362,9 @@
     <string name="show_lyrics_button">লিরিক্স বাটন</string>
     <string name="show_repeat_button">রিপিট বাটন</string>
     <string name="show_more_button">আরও অপশন বাটন</string>
+    <string name="show_equalizer_button">Equalizer button</string>
+    <string name="player_interface">Player Interface</string>
+    <string name="seekbar_style">Seekbar Style</string>
     <string name="hide_status_bar_in_player">প্লেয়ারে স্ট্যাটাস বার লুকান</string>
     <string name="hide_status_bar_in_player_subtitle">প্রধান প্লেয়ার খোলা থাকা অবস্থায় ঘড়ি, ব্যাটারি এবং বিজ্ঞপ্তি আইকন লুকিয়ে রাখে</string>
     <string name="hide_song_status">গানের অবস্থা লুকান</string>

@@ -177,6 +177,7 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val showLyricsButton get() = AppSettings.showLyricsButton
         override val showRepeatButton get() = AppSettings.showRepeatButton
         override val showMoreButton get() = AppSettings.showMoreButton
+        override val showEqualizerButton get() = AppSettings.showEqualizerButton
         override val hideStatusBar get() = AppSettings.hideStatusBarInPlayer
         override val lastPlayerScreen get() = AppSettings.lastPlayerScreen
         override val legacyMeshGradient get() = AppSettings.legacyMeshGradient

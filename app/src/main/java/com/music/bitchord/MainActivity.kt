@@ -181,6 +181,8 @@ import com.music.bitchord.ui.screens.DiscordDialog
 import com.music.bitchord.ui.screens.DiscordDialogHost
 import com.music.bitchord.ui.screens.DiscordScreen
 import com.music.bitchord.ui.screens.EqualizerScreen
+import com.music.bitchord.ui.screens.PlayerInterfaceLivePreviewSheet
+import com.music.bitchord.ui.screens.SeekbarStyleSelectorDialog
 import com.music.bitchord.ui.screens.HistoryScreen
 import com.music.bitchord.ui.screens.LibraryReplayEntry
 import com.music.bitchord.ui.screens.libraryDeviceItems
@@ -968,6 +970,9 @@ private fun BitChordApp(
     // stacked on the first.
     var editingSong by remember { mutableStateOf<Song?>(null) }
     var showLyricsOffset by remember { mutableStateOf(false) }
+    // Player More-options quick buttons: the same selectors Settings opens.
+    var showPlayerInterfacePicker by remember { mutableStateOf(false) }
+    var showSeekbarStylePicker by remember { mutableStateOf(false) }
     /**
      * Whether the track menu that is up was opened from the player.
      *
@@ -3304,6 +3309,15 @@ private fun BitChordApp(
                 songMenuStartsWithSleepTimer = true
                 songMenuOrigin = null
                 songActions = song
+            },
+            onOpenEqualizer = {
+                // Straight to the equalizer page, the same destination
+                // Settings opens; the player comes down first so the page
+                // is not drawn under its sheet.
+                settingsSubScreen = "equalizer"
+                showEqualizer = true
+                showSettings = true
+                dismissPlayer()
             },
             sleepTimerActive = sleepTimerActive,
             onOpenAlbum = { id ->
@@ -5806,6 +5820,22 @@ private fun BitChordApp(
                 // through the local delete. The saved-uri match keeps a
                 // local copy of a downloaded catalogue track from deleting
                 // the download instead of itself.
+                onOpenPlayerInterface = if (fromPlayer) {
+                    {
+                        songActions = null
+                        showPlayerInterfacePicker = true
+                    }
+                } else {
+                    null
+                },
+                onOpenSeekbarStyle = if (fromPlayer) {
+                    {
+                        songActions = null
+                        showSeekbarStylePicker = true
+                    }
+                } else {
+                    null
+                },
                 onDeleteFromDevice = run {
                     val savedUri = Downloads.saved.value[song.videoId]
                     val isDownload = savedUri != null &&
@@ -5842,6 +5872,34 @@ private fun BitChordApp(
         // own scrim — the menu has already closed behind it.
         editingSong?.let { song ->
             EditSongInfoDialog(song = song, onDismiss = { editingSong = null })
+        }
+        if (showPlayerInterfacePicker) {
+            val pickerInterfaceStyle by AppSettings.playerInterfaceStyle.collectAsStateWithLifecycle()
+            val pickerColorVariant by AppSettings.playerColorVariant.collectAsStateWithLifecycle()
+            val pickerSeekbarStyle by AppSettings.seekbarStyle.collectAsStateWithLifecycle()
+            PlayerInterfaceLivePreviewSheet(
+                selectedStyle = pickerInterfaceStyle,
+                selectedColor = pickerColorVariant,
+                previewSong = player.song,
+                seekbarStyle = pickerSeekbarStyle,
+                onDismiss = { showPlayerInterfacePicker = false },
+                onApply = { style, color ->
+                    AppSettings.setPlayerInterfaceStyle(style)
+                    AppSettings.setPlayerColorVariant(color)
+                    showPlayerInterfacePicker = false
+                },
+            )
+        }
+        if (showSeekbarStylePicker) {
+            val pickerSeekbarStyle by AppSettings.seekbarStyle.collectAsStateWithLifecycle()
+            SeekbarStyleSelectorDialog(
+                selectedStyle = pickerSeekbarStyle,
+                onDismiss = { showSeekbarStylePicker = false },
+                onApply = { style ->
+                    AppSettings.setSeekbarStyle(style)
+                    showSeekbarStylePicker = false
+                },
+            )
         }
         // Drawn over everything, tab bar and mini player included, and kept
         // composed through its own exit — so it is not gated on songActions.

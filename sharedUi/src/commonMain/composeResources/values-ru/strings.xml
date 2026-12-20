@@ -108,6 +108,7 @@
     <string name="playing_from">Playing from %1$s</string>
     <string name="playing_radio">Воспроизведение радио %1$s</string>
     <string name="queue">Очередь</string>
+    <string name="equalizer">Equalizer</string>
     <string name="remove_from_liked">Удалить из понравившейся музыки</string>
     <string name="add_to_offline_star">Add to Offline Star</string>
     <string name="remove_from_offline_star">Remove from Offline Star</string>

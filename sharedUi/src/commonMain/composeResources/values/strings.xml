@@ -121,6 +121,7 @@
     <string name="playing_from">Playing from %1$s</string>
     <string name="playing_radio">Playing %1$s Radio</string>
     <string name="queue">Queue</string>
+    <string name="equalizer">Equalizer</string>
     <string name="remove_from_liked">Remove from Liked Music</string>
     <string name="add_to_offline_star">Add to Offline Star</string>
     <string name="remove_from_offline_star">Remove from Offline Star</string>

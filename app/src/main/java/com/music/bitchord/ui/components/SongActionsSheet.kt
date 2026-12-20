@@ -44,6 +44,8 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
@@ -223,6 +225,13 @@ fun SongActionsSheet(
      * held row itself above them.
      */
     presentation: SongActionsPresentation = SongActionsPresentation.Sheet,
+    /**
+     * Player-only quick actions shown side by side at the top of the
+     * sheet, under the track header. Null (every list/menu caller) hides
+     * the row entirely.
+     */
+    onOpenPlayerInterface: (() -> Unit)? = null,
+    onOpenSeekbarStyle: (() -> Unit)? = null,
 ) {
     var pickingSleepTimer by remember { mutableStateOf(startWithSleepTimer && showSleepTimer) }
     var confirmingDeleteFromDevice by remember(song.videoId, song.localUri) { mutableStateOf(false) }
@@ -249,6 +258,33 @@ fun SongActionsSheet(
     val isOffline = song.localUri != null
 
     val rows: @Composable ColumnScope.() -> Unit = {
+        // Player quick actions, side by side under the header and above
+        // every song row. Equal weights and a single ellipsised line keep
+        // both pills intact on narrow phones.
+        if (!menu && onOpenPlayerInterface != null && onOpenSeekbarStyle != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PlayerQuickButton(
+                    icon = Icons.Rounded.Palette,
+                    label = stringResource(R.string.player_interface),
+                    accent = palette.accent,
+                    onClick = onOpenPlayerInterface,
+                    modifier = Modifier.weight(1f),
+                )
+                PlayerQuickButton(
+                    icon = Icons.Rounded.GraphicEq,
+                    label = stringResource(R.string.seekbar_style),
+                    accent = palette.accent,
+                    onClick = onOpenSeekbarStyle,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            GroupSeparator(palette)
+        }
         // Leads the list whenever it's available: which recording is playing
         // is the one question that has to be answered before any of the rows
         // below mean anything — there is no point rating, queueing or
@@ -456,6 +492,42 @@ fun SongActionsSheet(
         HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
         rows()
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** One tonal pill in the player's quick-action row. */
+@Composable
+private fun PlayerQuickButton(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.10f))
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

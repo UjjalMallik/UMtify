@@ -504,7 +504,17 @@ internal fun LandscapeCredits(
             }
         }
         Spacer(Modifier.width(10.dp))
-        // Immediately left of Share, permanent on-device files only.
+        if (song.hasShareableVideoId) {
+            PlayerSurfaceButton(
+                icon = Icons.Rounded.Share,
+                contentDescription = stringResource(Res.string.share),
+                onClick = onShare,
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        // One favourite key, never two: permanent on-device files show
+        // the Offline Star in the heart's place; online streams show the
+        // Heart (signed-in only, as in the portrait player).
         if (starVisible) {
             PlayerSurfaceButton(
                 icon = if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
@@ -515,22 +525,7 @@ internal fun LandscapeCredits(
                 active = isStarred,
                 haptic = if (isStarred) Haptic.ToggleOff else Haptic.ToggleOn,
             )
-            if (song.hasShareableVideoId || (signedIn && song.localUri == null)) {
-                Spacer(Modifier.width(8.dp))
-            }
-        }
-        if (song.hasShareableVideoId) {
-            PlayerSurfaceButton(
-                icon = Icons.Rounded.Share,
-                contentDescription = stringResource(Res.string.share),
-                onClick = onShare,
-            )
-            Spacer(Modifier.width(8.dp))
-        }
-        // Same gate as the portrait player's: no account to like against for a
-        // guest, and no YouTube identity to rate a local file or a finished
-        // download against either.
-        if (signedIn && song.localUri == null) {
+        } else if (signedIn && song.localUri == null) {
             val liked = likeStatus == LikeStatus.LIKE
             PlayerSurfaceButton(
                 icon = if (liked) BitChordIcons.HeartFilled else BitChordIcons.Heart,

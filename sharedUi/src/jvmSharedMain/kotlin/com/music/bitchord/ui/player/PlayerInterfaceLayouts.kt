@@ -155,38 +155,27 @@ private fun BespokeStatsWithActionsRow(
     onToggleStar: () -> Unit = {},
 ) {
     val isLiked = likeStatus == LikeStatus.LIKE
+    // One favourite key, never two: permanent on-device files show the
+    // Offline Star in the heart's place; online streams show the Heart.
+    val favActive = if (starVisible) isStarred else isLiked
+    val favIcon = when {
+        starVisible && isStarred -> Icons.Rounded.Star
+        starVisible -> Icons.Rounded.StarBorder
+        isLiked -> Icons.Rounded.Favorite
+        else -> Icons.Rounded.FavoriteBorder
+    }
+    val favDescription = when {
+        starVisible && isStarred -> "Remove from Offline Star"
+        starVisible -> "Add to Offline Star"
+        isLiked -> "Unlike"
+        else -> "Like"
+    }
+    val favOnClick = if (starVisible) onToggleStar else onToggleLike
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Offline Star, immediately left of Share in every custom style —
-        // and only for a permanent on-device file, never cache or stream.
-        if (starVisible) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (isStarred) colors.primaryAccent.copy(alpha = 0.22f)
-                        else colors.controlSurface,
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = colors.primaryAccent.copy(alpha = if (isStarred) 0.9f else 0.45f),
-                        shape = CircleShape,
-                    )
-                    .clickable(onClick = onToggleStar),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                    if (isStarred) "Remove from Offline Star" else "Add to Offline Star",
-                    tint = if (isStarred) colors.primaryAccent else colors.onControlSurface,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
         when (style) {
             PlayerInterfaceStyle.ARCH_DROP -> {
                 val leftWingShape = RoundedCornerShape(
@@ -228,19 +217,19 @@ private fun BespokeStatsWithActionsRow(
                     modifier = Modifier
                         .size(width = 42.dp, height = 36.dp)
                         .clip(rightWingShape)
-                        .background(if (isLiked) colors.primaryAccent.copy(alpha = 0.22f) else colors.controlSurface)
+                        .background(if (favActive) colors.primaryAccent.copy(alpha = 0.22f) else colors.controlSurface)
                         .border(
                             width = 1.dp,
-                            color = colors.primaryAccent.copy(alpha = if (isLiked) 0.9f else 0.45f),
+                            color = colors.primaryAccent.copy(alpha = if (favActive) 0.9f else 0.45f),
                             shape = rightWingShape,
                         )
-                        .clickable(onClick = onToggleLike),
+                        .clickable(onClick = favOnClick),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        if (isLiked) "Unlike" else "Like",
-                        tint = if (isLiked) colors.primaryAccent else colors.onControlSurface,
+                        favIcon,
+                        favDescription,
+                        tint = if (favActive) colors.primaryAccent else colors.onControlSurface,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -269,7 +258,7 @@ private fun BespokeStatsWithActionsRow(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(keyShape)
-                        .background(if (isLiked) colors.primaryAccent.copy(alpha = 0.22f) else colors.controlSurface)
+                        .background(if (favActive) colors.primaryAccent.copy(alpha = 0.22f) else colors.controlSurface)
                         .border(
                             width = 1.dp,
                             brush = if (isLiked) {
@@ -279,13 +268,13 @@ private fun BespokeStatsWithActionsRow(
                             },
                             shape = keyShape,
                         )
-                        .clickable(onClick = onToggleLike),
+                        .clickable(onClick = favOnClick),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        if (isLiked) "Unlike" else "Like",
-                        tint = if (isLiked) colors.primaryAccent else colors.onControlSurface,
+                        favIcon,
+                        favDescription,
+                        tint = if (favActive) colors.primaryAccent else colors.onControlSurface,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -318,17 +307,17 @@ private fun BespokeStatsWithActionsRow(
                         .shadow(6.dp, CircleShape, clip = false)
                         .clip(CircleShape)
                         .background(
-                            if (isLiked) colors.primaryAccent.copy(alpha = 0.24f)
+                            if (favActive) colors.primaryAccent.copy(alpha = 0.24f)
                             else colors.controlSurface.copy(alpha = 0.85f),
                         )
                         .border(1.5.dp, neonRing, CircleShape)
-                        .clickable(onClick = onToggleLike),
+                        .clickable(onClick = favOnClick),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        if (isLiked) "Unlike" else "Like",
-                        tint = if (isLiked) colors.primaryAccent else colors.onControlSurface,
+                        favIcon,
+                        favDescription,
+                        tint = if (favActive) colors.primaryAccent else colors.onControlSurface,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -412,6 +401,9 @@ fun CustomLyricsHeader(
     onShare: () -> Unit,
     onToggleLike: () -> Unit,
     modifier: Modifier = Modifier,
+    starVisible: Boolean = false,
+    isStarred: Boolean = false,
+    onToggleStar: () -> Unit = {},
 ) {
     val artShape: Shape = when (style) {
         PlayerInterfaceStyle.ARCH_DROP, PlayerInterfaceStyle.SYNTH_VINYL -> CircleShape
@@ -432,7 +424,7 @@ fun CustomLyricsHeader(
             Text(song.title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(song.artist, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike)
+        ShareAndLikeRow(colors, likeStatus, onShare, onToggleLike, starVisible, isStarred, onToggleStar)
     }
 }
 
@@ -548,17 +540,35 @@ private fun ShareAndLikeRow(
     likeStatus: LikeStatus,
     onShare: () -> Unit,
     onToggleLike: () -> Unit,
+    starVisible: Boolean = false,
+    isStarred: Boolean = false,
+    onToggleStar: () -> Unit = {},
 ) {
     val isLiked = likeStatus == LikeStatus.LIKE
+    // One favourite key, never two: Star for on-device files, Heart online.
+    val favActive = if (starVisible) isStarred else isLiked
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
             Icon(Icons.Rounded.Share, "Share", tint = colors.iconTint.copy(alpha = 0.85f), modifier = Modifier.size(19.dp))
         }
-        IconButton(onClick = onToggleLike, modifier = Modifier.size(36.dp)) {
+        IconButton(
+            onClick = if (starVisible) onToggleStar else onToggleLike,
+            modifier = Modifier.size(36.dp),
+        ) {
             Icon(
-                if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                if (isLiked) "Unlike" else "Like",
-                tint = if (isLiked) colors.primaryAccent else colors.iconTint.copy(alpha = 0.85f),
+                when {
+                    starVisible && isStarred -> Icons.Rounded.Star
+                    starVisible -> Icons.Rounded.StarBorder
+                    isLiked -> Icons.Rounded.Favorite
+                    else -> Icons.Rounded.FavoriteBorder
+                },
+                when {
+                    starVisible && isStarred -> "Remove from Offline Star"
+                    starVisible -> "Add to Offline Star"
+                    isLiked -> "Unlike"
+                    else -> "Like"
+                },
+                tint = if (favActive) colors.primaryAccent else colors.iconTint.copy(alpha = 0.85f),
                 modifier = Modifier.size(21.dp),
             )
         }

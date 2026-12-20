@@ -1309,6 +1309,9 @@
     <string name="show_lyrics_button">Lyrics button</string>
     <string name="show_repeat_button">Repeat button</string>
     <string name="show_more_button">More options button</string>
+    <string name="show_equalizer_button">Equalizer button</string>
+    <string name="player_interface">Player Interface</string>
+    <string name="seekbar_style">Seekbar Style</string>
     <string name="dynamic">Dynamic</string>
     <string name="edit_song_info">Edit song info</string>
     <string name="offline_mode">Offline mode</string>

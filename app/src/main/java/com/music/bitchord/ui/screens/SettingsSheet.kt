@@ -315,6 +315,7 @@ fun SettingsScreen(
     val showLyricsButton by AppSettings.showLyricsButton.collectAsStateWithLifecycle()
     val showRepeatButton by AppSettings.showRepeatButton.collectAsStateWithLifecycle()
     val showMoreButton by AppSettings.showMoreButton.collectAsStateWithLifecycle()
+    val showEqualizerButton by AppSettings.showEqualizerButton.collectAsStateWithLifecycle()
     val hideStatusBarInPlayer by AppSettings.hideStatusBarInPlayer.collectAsStateWithLifecycle()
     val hideSongStatus by AppSettings.hideSongStatus.collectAsStateWithLifecycle()
     val showQueueHistory by AppSettings.showQueueHistory.collectAsStateWithLifecycle()
@@ -675,7 +676,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setDolbyAtmos,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -708,7 +712,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setEnableLosslessStreaming,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -787,7 +794,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setOfflineModeEnabled,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -817,7 +827,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setPreferMusicOnly,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -907,7 +920,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setLoudnessNormalization,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -966,7 +982,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setSmartFadeEnabled,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1006,7 +1025,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setSkipSilence,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1034,7 +1056,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setStudioMasterClarity,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1084,7 +1109,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setSpatialAudio,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1178,7 +1206,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setShowTimeOfDayMixes,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1264,7 +1295,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setReduceAnimation,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1283,7 +1317,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setReduceDynamicBlur,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1310,7 +1347,10 @@ fun SettingsScreen(
                             enabled = liquidGlassSupported,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1342,7 +1382,10 @@ fun SettingsScreen(
                             },
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1456,7 +1499,10 @@ fun SettingsScreen(
                             enabled = isDefaultPlayer,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1475,7 +1521,10 @@ fun SettingsScreen(
                             enabled = isDefaultPlayer,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1495,7 +1544,10 @@ fun SettingsScreen(
                             enabled = isDefaultPlayer,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1518,7 +1570,10 @@ fun SettingsScreen(
                             enabled = isDefaultPlayer,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1572,7 +1627,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setSignatureApiEnabled,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1617,7 +1675,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setSyncedLyrics,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1697,7 +1758,7 @@ fun SettingsScreen(
                 }
             }
             // The action bar is the player's own, not a part of lyrics:
-            // these seven rows are here whether or not the words are singing.
+            // these eight rows are here whether or not the words are singing.
             val showToolbarTitle = stringResource(R.string.show_player_bottom_toolbar)
             row(showToolbarTitle, "player", "toolbar", "action bar", "buttons", "bottom") {
                 SettingsRow(
@@ -1710,7 +1771,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setShowPlayerBottomToolbar,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1732,7 +1796,10 @@ fun SettingsScreen(
                             enabled = showPlayerBottomToolbar,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1752,7 +1819,10 @@ fun SettingsScreen(
                             enabled = showPlayerBottomToolbar,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1772,7 +1842,10 @@ fun SettingsScreen(
                             enabled = showPlayerBottomToolbar,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1792,7 +1865,10 @@ fun SettingsScreen(
                             enabled = showPlayerBottomToolbar,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1812,11 +1888,37 @@ fun SettingsScreen(
                             enabled = showPlayerBottomToolbar,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
                     onClick = { AppSettings.setShowRepeatButton(!showRepeatButton) },
+                )
+            }
+            val showEqualizerButtonTitle = stringResource(R.string.show_equalizer_button)
+            row(showEqualizerButtonTitle, "player", "toolbar", "button", "equalizer", "eq") {
+                SettingsRow(
+                    icon = Icons.Rounded.Tune,
+                    title = showEqualizerButtonTitle,
+                    enabled = showPlayerBottomToolbar,
+                    trailing = {
+                        Switch(
+                            checked = showEqualizerButton,
+                            onCheckedChange = AppSettings::setShowEqualizerButton,
+                            enabled = showPlayerBottomToolbar,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            ),
+                        )
+                    },
+                    onClick = { AppSettings.setShowEqualizerButton(!showEqualizerButton) },
                 )
             }
             val showMoreButtonTitle = stringResource(R.string.show_more_button)
@@ -1832,7 +1934,10 @@ fun SettingsScreen(
                             enabled = showPlayerBottomToolbar,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -1944,7 +2049,10 @@ fun SettingsScreen(
                             },
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -2000,7 +2108,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setShowCacheFolder,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -2153,7 +2264,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setSwipeToPlayNext,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -2172,7 +2286,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setDontRepeatSuggestions,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -2191,7 +2308,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setStopOnTaskRemoved,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -2210,7 +2330,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setHideVolumeBar,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -2229,7 +2352,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setHideStatusBarInPlayer,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -2248,7 +2374,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setShowQueueHistory,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -2267,7 +2396,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setHideSongStatus,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -2313,7 +2445,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setSmartVersionAlignment,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -2332,7 +2467,10 @@ fun SettingsScreen(
                             onCheckedChange = AppSettings::setShowNerdStats,
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                             ),
                         )
                     },
@@ -2570,213 +2708,15 @@ fun SettingsScreen(
     }
 
     if (showSeekbarStyleDialog) {
-        var pendingStyle by remember { mutableStateOf(seekbarStyle) }
-        AlertDialog(
-            onDismissRequest = { showSeekbarStyleDialog = false },
-            title = { Text("Seekbar Style") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 460.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    com.music.bitchord.data.settings.SeekbarStyle.entries.chunked(2).forEach { pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            pair.forEach { style ->
-                                val selected = pendingStyle == style
-                                val borderColor = if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant
-                                }
-                                Surface(
-                                    onClick = { pendingStyle = style },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                                    },
-                                    border = androidx.compose.foundation.BorderStroke(
-                                        width = if (selected) 2.dp else 1.dp,
-                                        color = borderColor,
-                                    ),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        val primary = MaterialTheme.colorScheme.primary
-                                        val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
-                                        androidx.compose.foundation.Canvas(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(22.dp),
-                                        ) {
-                                            val cy = size.height / 2f
-                                            val splitX = size.width * 0.58f
-                                            when (style) {
-                                                com.music.bitchord.data.settings.SeekbarStyle.CLASSIC_WAVY -> {
-                                                    val path = androidx.compose.ui.graphics.Path()
-                                                    var x = 0f
-                                                    path.moveTo(0f, cy)
-                                                    while (x <= splitX) {
-                                                        val y = cy + kotlin.math.sin(x * 0.32f) * 4f
-                                                        path.lineTo(x, y)
-                                                        x += 2f
-                                                    }
-                                                    drawPath(
-                                                        path,
-                                                        color = primary,
-                                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round),
-                                                    )
-                                                    drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 2.dp.toPx())
-                                                    drawCircle(primary, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
-                                                }
-                                                com.music.bitchord.data.settings.SeekbarStyle.DOUBLE_HELIX -> {
-                                                    val p1 = androidx.compose.ui.graphics.Path().apply { moveTo(0f, cy) }
-                                                    val p2 = androidx.compose.ui.graphics.Path().apply { moveTo(0f, cy) }
-                                                    var x = 0f
-                                                    while (x <= splitX) {
-                                                        val s = kotlin.math.sin(x * 0.22f) * 4.5f
-                                                        p1.lineTo(x, cy + s)
-                                                        p2.lineTo(x, cy - s)
-                                                        x += 2f
-                                                    }
-                                                    drawPath(p2, color = primary.copy(alpha = 0.45f), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
-                                                    drawPath(p1, color = primary, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.4.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
-                                                    drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
-                                                    drawCircle(primary, radius = 3.5.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
-                                                }
-                                                com.music.bitchord.data.settings.SeekbarStyle.HEARTBEAT_MONITOR -> {
-                                                    drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
-                                                    val ecg = androidx.compose.ui.graphics.Path().apply {
-                                                        moveTo(0f, cy)
-                                                        lineTo(splitX * 0.18f, cy)
-                                                        lineTo(splitX * 0.25f, cy - 2.dp.toPx())
-                                                        lineTo(splitX * 0.32f, cy + 2.dp.toPx())
-                                                        lineTo(splitX * 0.38f, cy - 7.dp.toPx())
-                                                        lineTo(splitX * 0.44f, cy + 5.dp.toPx())
-                                                        lineTo(splitX * 0.50f, cy)
-                                                        lineTo(splitX * 0.72f, cy)
-                                                        lineTo(splitX * 0.78f, cy - 6.dp.toPx())
-                                                        lineTo(splitX * 0.84f, cy + 4.dp.toPx())
-                                                        lineTo(splitX * 0.90f, cy)
-                                                        lineTo(splitX, cy)
-                                                    }
-                                                    drawPath(ecg, color = primary, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-                                                    drawCircle(androidx.compose.ui.graphics.Color.White, radius = 3.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
-                                                }
-                                                com.music.bitchord.data.settings.SeekbarStyle.LIQUID_CAPSULE -> {
-                                                    val h = 7.dp.toPx()
-                                                    val top = cy - h / 2f
-                                                    val corner = androidx.compose.ui.geometry.CornerRadius(h / 2f, h / 2f)
-                                                    drawRoundRect(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.14f), topLeft = androidx.compose.ui.geometry.Offset(0f, top), size = androidx.compose.ui.geometry.Size(size.width, h), cornerRadius = corner)
-                                                    drawRoundRect(primary.copy(alpha = 0.85f), topLeft = androidx.compose.ui.geometry.Offset(0f, top), size = androidx.compose.ui.geometry.Size(splitX, h), cornerRadius = corner)
-                                                    drawLine(androidx.compose.ui.graphics.Color.White, androidx.compose.ui.geometry.Offset(splitX, cy - 6.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, cy + 6.dp.toPx()), strokeWidth = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
-                                                }
-                                                com.music.bitchord.data.settings.SeekbarStyle.HEARTBEAT_PULSE -> {
-                                                    drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
-                                                    val ecg = androidx.compose.ui.graphics.Path().apply {
-                                                        moveTo(0f, cy)
-                                                        lineTo(splitX * 0.55f, cy)
-                                                        lineTo(splitX * 0.68f, cy - 6.dp.toPx())
-                                                        lineTo(splitX * 0.80f, cy + 6.dp.toPx())
-                                                        lineTo(splitX * 0.92f, cy - 3.dp.toPx())
-                                                        lineTo(splitX, cy)
-                                                    }
-                                                    drawPath(ecg, color = primary, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
-                                                    drawCircle(primary, radius = 3.5.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
-                                                }
-                                                com.music.bitchord.data.settings.SeekbarStyle.NEON_DASH -> {
-                                                    val segs = 8
-                                                    val segW = size.width / segs
-                                                    for (i in 0 until segs) {
-                                                        val sx = i * segW
-                                                        drawLine(if (sx <= splitX) primary else track, androidx.compose.ui.geometry.Offset(sx, cy), androidx.compose.ui.geometry.Offset(sx + segW * 0.65f, cy), strokeWidth = 3.2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
-                                                    }
-                                                    drawLine(primary, androidx.compose.ui.geometry.Offset(splitX, cy - 5.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, cy + 5.dp.toPx()), strokeWidth = 2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
-                                                }
-
-                                                com.music.bitchord.data.settings.SeekbarStyle.SPECTRUM_EQUALIZER -> {
-                                                    val bars = 24
-                                                    val step = size.width / bars
-                                                    for (i in 0 until bars) {
-                                                        val x = i * step + step / 2f
-                                                        val h = (4f + kotlin.math.abs(kotlin.math.sin(i * 0.8f)) * 13f).dp.toPx()
-                                                        drawLine(
-                                                            if (x <= splitX) primary else track,
-                                                            androidx.compose.ui.geometry.Offset(x, cy - h / 2f),
-                                                            androidx.compose.ui.geometry.Offset(x, cy + h / 2f),
-                                                            strokeWidth = 2.dp.toPx(),
-                                                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                                                        )
-                                                    }
-                                                    drawLine(primary.copy(alpha = 0.35f), androidx.compose.ui.geometry.Offset(splitX, cy - 9.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, cy + 9.dp.toPx()), strokeWidth = 6.dp.toPx())
-                                                    drawLine(primary, androidx.compose.ui.geometry.Offset(splitX, cy - 8.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, cy + 8.dp.toPx()), strokeWidth = 2.dp.toPx())
-                                                }
-                                                com.music.bitchord.data.settings.SeekbarStyle.ORBITAL_BEADS -> {
-                                                    val beads = 28
-                                                    for (i in 0..beads) {
-                                                        val x = size.width * i / beads
-                                                        val elapsed = x <= splitX
-                                                        val r = if (elapsed) 2.5.dp.toPx() else 1.4.dp.toPx()
-                                                        drawCircle(if (elapsed) primary else track, r, androidx.compose.ui.geometry.Offset(x, cy))
-                                                    }
-                                                    drawCircle(primary.copy(alpha = 0.24f), 7.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, cy))
-                                                    drawCircle(Color.White, 4.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, cy), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
-                                                }
-                                                com.music.bitchord.data.settings.SeekbarStyle.TACTILE_RULER -> {
-                                                    drawLine(track.copy(alpha = 0.65f), androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
-                                                    val ticks = 32
-                                                    for (i in 0..ticks) {
-                                                        val x = size.width * i / ticks
-                                                        val h = if (i % 4 == 0) 9.dp.toPx() else 4.dp.toPx()
-                                                        drawLine(if (x <= splitX) primary else track, androidx.compose.ui.geometry.Offset(x, cy - h / 2f), androidx.compose.ui.geometry.Offset(x, cy + h / 2f), strokeWidth = if (i % 4 == 0) 1.3.dp.toPx() else 0.8.dp.toPx())
-                                                    }
-                                                    drawRoundRect(Color.White, topLeft = androidx.compose.ui.geometry.Offset(splitX - 2.dp.toPx(), cy - 8.dp.toPx()), size = androidx.compose.ui.geometry.Size(4.dp.toPx(), 16.dp.toPx()), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
-                                                }
-
-                                            }
-                                        }
-                                        Text(
-                                            text = style.displayName,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                            if (pair.size == 1) {
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        AppSettings.setSeekbarStyle(pendingStyle)
-                        showSeekbarStyleDialog = false
-                    },
-                ) {
-                    Text("Apply")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSeekbarStyleDialog = false }) {
-                    Text("Cancel")
-                }
+        SeekbarStyleSelectorDialog(
+            selectedStyle = seekbarStyle,
+            onDismiss = { showSeekbarStyleDialog = false },
+            onApply = { style ->
+                AppSettings.setSeekbarStyle(style)
+                showSeekbarStyleDialog = false
             },
         )
     }
-
     // Everything in the Cached songs folder goes with it, so say so first.
     if (confirmClearSongCache) {
         AlertDialog(
@@ -3462,9 +3402,226 @@ private fun DownloadQualitySheet(
     }
 }
 
+
+/**
+ * The seekbar-style selector, shared by Settings and the player's
+ * More-options quick button so both open exactly the same dialog.
+ */
+@Composable
+internal fun SeekbarStyleSelectorDialog(
+    selectedStyle: com.music.bitchord.data.settings.SeekbarStyle,
+    onDismiss: () -> Unit,
+    onApply: (com.music.bitchord.data.settings.SeekbarStyle) -> Unit,
+) {
+    var pendingStyle by remember { mutableStateOf(selectedStyle) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Seekbar Style") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                com.music.bitchord.data.settings.SeekbarStyle.entries.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        pair.forEach { style ->
+                            val selected = pendingStyle == style
+                            val borderColor = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                            Surface(
+                                onClick = { pendingStyle = style },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                },
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = borderColor,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    val primary = MaterialTheme.colorScheme.primary
+                                    val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+                                    androidx.compose.foundation.Canvas(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(22.dp),
+                                    ) {
+                                        val cy = size.height / 2f
+                                        val splitX = size.width * 0.58f
+                                        when (style) {
+                                            com.music.bitchord.data.settings.SeekbarStyle.CLASSIC_WAVY -> {
+                                                val path = androidx.compose.ui.graphics.Path()
+                                                var x = 0f
+                                                path.moveTo(0f, cy)
+                                                while (x <= splitX) {
+                                                    val y = cy + kotlin.math.sin(x * 0.32f) * 4f
+                                                    path.lineTo(x, y)
+                                                    x += 2f
+                                                }
+                                                drawPath(
+                                                    path,
+                                                    color = primary,
+                                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round),
+                                                )
+                                                drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 2.dp.toPx())
+                                                drawCircle(primary, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
+                                            }
+                                            com.music.bitchord.data.settings.SeekbarStyle.DOUBLE_HELIX -> {
+                                                val p1 = androidx.compose.ui.graphics.Path().apply { moveTo(0f, cy) }
+                                                val p2 = androidx.compose.ui.graphics.Path().apply { moveTo(0f, cy) }
+                                                var x = 0f
+                                                while (x <= splitX) {
+                                                    val s = kotlin.math.sin(x * 0.22f) * 4.5f
+                                                    p1.lineTo(x, cy + s)
+                                                    p2.lineTo(x, cy - s)
+                                                    x += 2f
+                                                }
+                                                drawPath(p2, color = primary.copy(alpha = 0.45f), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                                                drawPath(p1, color = primary, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.4.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                                                drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
+                                                drawCircle(primary, radius = 3.5.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
+                                            }
+                                            com.music.bitchord.data.settings.SeekbarStyle.HEARTBEAT_MONITOR -> {
+                                                drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
+                                                val ecg = androidx.compose.ui.graphics.Path().apply {
+                                                    moveTo(0f, cy)
+                                                    lineTo(splitX * 0.18f, cy)
+                                                    lineTo(splitX * 0.25f, cy - 2.dp.toPx())
+                                                    lineTo(splitX * 0.32f, cy + 2.dp.toPx())
+                                                    lineTo(splitX * 0.38f, cy - 7.dp.toPx())
+                                                    lineTo(splitX * 0.44f, cy + 5.dp.toPx())
+                                                    lineTo(splitX * 0.50f, cy)
+                                                    lineTo(splitX * 0.72f, cy)
+                                                    lineTo(splitX * 0.78f, cy - 6.dp.toPx())
+                                                    lineTo(splitX * 0.84f, cy + 4.dp.toPx())
+                                                    lineTo(splitX * 0.90f, cy)
+                                                    lineTo(splitX, cy)
+                                                }
+                                                drawPath(ecg, color = primary, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                                                drawCircle(androidx.compose.ui.graphics.Color.White, radius = 3.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
+                                            }
+                                            com.music.bitchord.data.settings.SeekbarStyle.LIQUID_CAPSULE -> {
+                                                val h = 7.dp.toPx()
+                                                val top = cy - h / 2f
+                                                val corner = androidx.compose.ui.geometry.CornerRadius(h / 2f, h / 2f)
+                                                drawRoundRect(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.14f), topLeft = androidx.compose.ui.geometry.Offset(0f, top), size = androidx.compose.ui.geometry.Size(size.width, h), cornerRadius = corner)
+                                                drawRoundRect(primary.copy(alpha = 0.85f), topLeft = androidx.compose.ui.geometry.Offset(0f, top), size = androidx.compose.ui.geometry.Size(splitX, h), cornerRadius = corner)
+                                                drawLine(androidx.compose.ui.graphics.Color.White, androidx.compose.ui.geometry.Offset(splitX, cy - 6.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, cy + 6.dp.toPx()), strokeWidth = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                            }
+                                            com.music.bitchord.data.settings.SeekbarStyle.HEARTBEAT_PULSE -> {
+                                                drawLine(track, androidx.compose.ui.geometry.Offset(splitX, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
+                                                val ecg = androidx.compose.ui.graphics.Path().apply {
+                                                    moveTo(0f, cy)
+                                                    lineTo(splitX * 0.55f, cy)
+                                                    lineTo(splitX * 0.68f, cy - 6.dp.toPx())
+                                                    lineTo(splitX * 0.80f, cy + 6.dp.toPx())
+                                                    lineTo(splitX * 0.92f, cy - 3.dp.toPx())
+                                                    lineTo(splitX, cy)
+                                                }
+                                                drawPath(ecg, color = primary, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                                                drawCircle(primary, radius = 3.5.dp.toPx(), center = androidx.compose.ui.geometry.Offset(splitX, cy))
+                                            }
+                                            com.music.bitchord.data.settings.SeekbarStyle.NEON_DASH -> {
+                                                val segs = 8
+                                                val segW = size.width / segs
+                                                for (i in 0 until segs) {
+                                                    val sx = i * segW
+                                                    drawLine(if (sx <= splitX) primary else track, androidx.compose.ui.geometry.Offset(sx, cy), androidx.compose.ui.geometry.Offset(sx + segW * 0.65f, cy), strokeWidth = 3.2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                                }
+                                                drawLine(primary, androidx.compose.ui.geometry.Offset(splitX, cy - 5.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, cy + 5.dp.toPx()), strokeWidth = 2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                            }
+
+                                            com.music.bitchord.data.settings.SeekbarStyle.SPECTRUM_EQUALIZER -> {
+                                                val bars = 24
+                                                val step = size.width / bars
+                                                for (i in 0 until bars) {
+                                                    val x = i * step + step / 2f
+                                                    val h = (4f + kotlin.math.abs(kotlin.math.sin(i * 0.8f)) * 13f).dp.toPx()
+                                                    drawLine(
+                                                        if (x <= splitX) primary else track,
+                                                        androidx.compose.ui.geometry.Offset(x, cy - h / 2f),
+                                                        androidx.compose.ui.geometry.Offset(x, cy + h / 2f),
+                                                        strokeWidth = 2.dp.toPx(),
+                                                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                                    )
+                                                }
+                                                drawLine(primary.copy(alpha = 0.35f), androidx.compose.ui.geometry.Offset(splitX, cy - 9.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, cy + 9.dp.toPx()), strokeWidth = 6.dp.toPx())
+                                                drawLine(primary, androidx.compose.ui.geometry.Offset(splitX, cy - 8.dp.toPx()), androidx.compose.ui.geometry.Offset(splitX, cy + 8.dp.toPx()), strokeWidth = 2.dp.toPx())
+                                            }
+                                            com.music.bitchord.data.settings.SeekbarStyle.ORBITAL_BEADS -> {
+                                                val beads = 28
+                                                for (i in 0..beads) {
+                                                    val x = size.width * i / beads
+                                                    val elapsed = x <= splitX
+                                                    val r = if (elapsed) 2.5.dp.toPx() else 1.4.dp.toPx()
+                                                    drawCircle(if (elapsed) primary else track, r, androidx.compose.ui.geometry.Offset(x, cy))
+                                                }
+                                                drawCircle(primary.copy(alpha = 0.24f), 7.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, cy))
+                                                drawCircle(Color.White, 4.dp.toPx(), androidx.compose.ui.geometry.Offset(splitX, cy), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
+                                            }
+                                            com.music.bitchord.data.settings.SeekbarStyle.TACTILE_RULER -> {
+                                                drawLine(track.copy(alpha = 0.65f), androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
+                                                val ticks = 32
+                                                for (i in 0..ticks) {
+                                                    val x = size.width * i / ticks
+                                                    val h = if (i % 4 == 0) 9.dp.toPx() else 4.dp.toPx()
+                                                    drawLine(if (x <= splitX) primary else track, androidx.compose.ui.geometry.Offset(x, cy - h / 2f), androidx.compose.ui.geometry.Offset(x, cy + h / 2f), strokeWidth = if (i % 4 == 0) 1.3.dp.toPx() else 0.8.dp.toPx())
+                                                }
+                                                drawRoundRect(Color.White, topLeft = androidx.compose.ui.geometry.Offset(splitX - 2.dp.toPx(), cy - 8.dp.toPx()), size = androidx.compose.ui.geometry.Size(4.dp.toPx(), 16.dp.toPx()), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
+                                            }
+
+                                        }
+                                    }
+                                    Text(
+                                        text = style.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                        if (pair.size == 1) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onApply(pendingStyle)
+                },
+            ) {
+                Text("Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
 // ---- Building blocks --------------------------------------------------------
 
-internal val GroupShape = RoundedCornerShape(22.dp)
+internal val GroupShape = RoundedCornerShape(24.dp)
 
 @Composable
 internal fun Modifier.liquidGlassCard(
@@ -3554,15 +3711,16 @@ internal fun Modifier.liquidGlassCard(
                 )
             }
         }
-        .border(1.2.dp, if (isLight) lightBorder else darkBorder, shape)
+        .border(1.dp, if (isLight) lightBorder else darkBorder, shape)
 }
 internal val GROUP_INSET = 16.dp
 internal val ROW_INSET = 16.dp
-internal val ICON_SIZE = 22.dp
-internal val ICON_GAP = 14.dp
+internal val ICON_SIZE = 21.dp
+internal val ICON_CONTAINER_SIZE = 36.dp
+internal val ICON_GAP = 12.dp
 
 /** Where a row's text starts — dividers are inset to match, as on iOS. */
-internal val TEXT_INSET = ROW_INSET + ICON_SIZE + ICON_GAP
+internal val TEXT_INSET = ROW_INSET + ICON_CONTAINER_SIZE + ICON_GAP
 
 /**
  * What is typed into the field under the Settings title, and whether anything
@@ -3691,7 +3849,7 @@ private fun SettingsCategoryCard(
     Column(
         modifier = Modifier
             .padding(horizontal = GROUP_INSET)
-            .padding(top = 12.dp)
+            .padding(top = 10.dp)
             .fillMaxWidth()
             .liquidGlassCard(GroupShape),
     ) {
@@ -3699,7 +3857,7 @@ private fun SettingsCategoryCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onToggle)
-                .padding(start = 16.dp, end = 16.dp, top = 15.dp, bottom = 15.dp),
+                .padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -3777,8 +3935,8 @@ private fun SettingsCategoryCard(
             Column {
                 // The seam between the header and what it opens. High-contrast glass divider.
                 HorizontalDivider(
-                    thickness = 0.8.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
                 )
                 scope.entries.forEachIndexed { index, entry ->
                     if (index > 0 && entry.divided) RowDivider()
@@ -3813,8 +3971,8 @@ internal fun SettingsGroup(
             modifier = Modifier.padding(
                 start = GROUP_INSET + 4.dp,
                 end = GROUP_INSET,
-                top = 26.dp,
-                bottom = 8.dp,
+                top = 22.dp,
+                bottom = 10.dp,
             ),
         )
     } else {
@@ -3831,8 +3989,8 @@ internal fun SettingsGroup(
     if (footer != null) {
         Text(
             text = footer,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
             modifier = Modifier.padding(
                 start = GROUP_INSET + 4.dp,
                 end = GROUP_INSET + 4.dp,
@@ -3846,8 +4004,8 @@ internal fun SettingsGroup(
 internal fun RowDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(start = TEXT_INSET),
-        thickness = 0.8.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
     )
 }
 
@@ -3878,24 +4036,43 @@ internal fun SettingsRow(
             .fillMaxWidth()
             .then(if (onClick != null && enabled) Modifier.clickable(onClick = onClick) else Modifier)
             .alpha(if (enabled) 1f else 0.45f)
-            .heightIn(min = 52.dp)
-            .padding(horizontal = ROW_INSET, vertical = 12.dp),
+            .heightIn(min = 56.dp)
+            .padding(horizontal = ROW_INSET, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (iconPainter != null) {
-            Icon(
-                painter = iconPainter,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.size(ICON_SIZE),
-            )
-        } else if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.size(ICON_SIZE),
-            )
+        if (iconPainter != null || icon != null) {
+            // A quiet tonal chip behind every glyph, so rows line up on one
+            // optical column whatever shape the icon itself is.
+            Box(
+                modifier = Modifier
+                    .size(ICON_CONTAINER_SIZE)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                    .border(
+                        0.5.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (iconPainter != null) {
+                    Icon(
+                        painter = iconPainter,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(ICON_SIZE),
+                    )
+                } else if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(ICON_SIZE),
+                    )
+                }
+            }
+        } else {
+            Spacer(Modifier.width(ICON_CONTAINER_SIZE))
         }
         Spacer(Modifier.width(ICON_GAP))
         Column(Modifier.weight(1f)) {
@@ -3903,6 +4080,7 @@ internal fun SettingsRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -3918,12 +4096,12 @@ internal fun SettingsRow(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
                     maxLines = 5,
                 )
             }
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(10.dp))
         if (trailing != null) {
             trailing()
         } else if (value != null || onClick != null) {
@@ -4014,8 +4192,8 @@ internal fun Chevron() {
     Icon(
         Icons.Rounded.ChevronRight,
         contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-        modifier = Modifier.size(20.dp),
+        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+        modifier = Modifier.size(19.dp),
     )
 }
 

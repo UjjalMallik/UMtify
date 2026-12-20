@@ -608,7 +608,7 @@ object AppSettings {
      * The bottom action row — queue, sleep timer, shuffle, lyrics, repeat and
      * more — as a master switch plus one switch per key.
      *
-     * The master is the only way to remove the row outright; the six per-key
+     * The master is the only way to remove the row outright; the seven per-key
      * switches narrow it, and hiding every key empties it just the same. The
      * row re-centres whatever survives rather than leaving the gaps where the
      * hidden keys were.
@@ -620,6 +620,7 @@ object AppSettings {
     val showLyricsButton = MutableStateFlow(true)
     val showRepeatButton = MutableStateFlow(true)
     val showMoreButton = MutableStateFlow(true)
+    val showEqualizerButton = MutableStateFlow(true)
 
     /** Hides the device status bar (clock, battery, notifications) while the main player is open. */
     val hideStatusBarInPlayer = MutableStateFlow(false)
@@ -1397,6 +1398,7 @@ object AppSettings {
         showLyricsButton.value = prefs.getBoolean(KEY_SHOW_LYRICS_BUTTON, true)
         showRepeatButton.value = prefs.getBoolean(KEY_SHOW_REPEAT_BUTTON, true)
         showMoreButton.value = prefs.getBoolean(KEY_SHOW_MORE_BUTTON, true)
+        showEqualizerButton.value = prefs.getBoolean(KEY_SHOW_EQUALIZER_BUTTON, true)
         hideStatusBarInPlayer.value = prefs.getBoolean(KEY_HIDE_STATUS_BAR_IN_PLAYER, false)
         hideSongStatus.value = prefs.getBoolean(KEY_HIDE_SONG_STATUS, false)
         showQueueHistory.value = prefs.getBoolean(KEY_SHOW_QUEUE_HISTORY, false)
@@ -2518,6 +2520,11 @@ object AppSettings {
     fun setShowMoreButton(value: Boolean) {
         showMoreButton.value = value
         prefs.edit().putBoolean(KEY_SHOW_MORE_BUTTON, value).apply()
+    }
+
+    fun setShowEqualizerButton(value: Boolean) {
+        showEqualizerButton.value = value
+        prefs.edit().putBoolean(KEY_SHOW_EQUALIZER_BUTTON, value).apply()
     }
 
     fun setHideStatusBarInPlayer(value: Boolean) {
@@ -3843,6 +3850,7 @@ object AppSettings {
     private const val KEY_SHOW_LYRICS_BUTTON = "show_lyrics_button"
     private const val KEY_SHOW_REPEAT_BUTTON = "show_repeat_button"
     private const val KEY_SHOW_MORE_BUTTON = "show_more_button"
+    private const val KEY_SHOW_EQUALIZER_BUTTON = "show_equalizer_button"
     private const val KEY_HIDE_STATUS_BAR_IN_PLAYER = "hide_status_bar_in_player"
     private const val KEY_HIDE_SONG_STATUS = "hide_song_status"
     private const val KEY_SHOW_QUEUE_HISTORY = "show_queue_history"

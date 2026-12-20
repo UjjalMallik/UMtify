@@ -93,6 +93,7 @@
     <string name="playing_from">%1$s থেকে বাজছে</string>
     <string name="playing_radio">%1$s রেডিও বাজছে</string>
     <string name="queue">কিউ</string>
+    <string name="equalizer">Equalizer</string>
     <string name="remove_from_liked">পছন্দের গান থেকে মুছুন</string>
     <string name="add_to_offline_star">Offline Star-এ যোগ করুন</string>
     <string name="remove_from_offline_star">Offline Star থেকে সরান</string>

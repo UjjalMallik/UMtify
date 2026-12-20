@@ -802,6 +802,8 @@ fun NowPlayingScreen(
     onShare: () -> Unit,
     /** Opens the track menu already on the sleep-timer choices. */
     onOpenSleepTimer: () -> Unit,
+    /** Opens the equalizer directly from the bottom action bar. */
+    onOpenEqualizer: () -> Unit = {},
     /** A sleep timer is armed, so its key reads as an active mode. */
     sleepTimerActive: Boolean = false,
     onOpenAlbum: (browseId: String?) -> Unit,
@@ -914,6 +916,7 @@ fun NowPlayingScreen(
     val showLyricsButton by PlayerSettings.showLyricsButton.collectAsStateWithLifecycle()
     val showRepeatButton by PlayerSettings.showRepeatButton.collectAsStateWithLifecycle()
     val showMoreButton by PlayerSettings.showMoreButton.collectAsStateWithLifecycle()
+    val showEqualizerButton by PlayerSettings.showEqualizerButton.collectAsStateWithLifecycle()
     val actionVisibility = PlayerActionVisibility(
         queue = showQueueButton,
         sleepTimer = showSleepTimerButton,
@@ -921,6 +924,7 @@ fun NowPlayingScreen(
         lyrics = showLyricsButton,
         repeat = showRepeatButton,
         more = showMoreButton,
+        equalizer = showEqualizerButton,
     )
 
     // Animated cover art: the looping video some labels publish alongside a
@@ -1696,6 +1700,7 @@ fun NowPlayingScreen(
                 onCycleRepeat = onCycleRepeat,
                 onOpenSleepTimer = onOpenSleepTimer,
                 onOpenMenu = onOpenMenu,
+                onOpenEqualizer = onOpenEqualizer,
                 menuIcon = if (showRevertCue) Icons.AutoMirrored.Rounded.Undo else Icons.Rounded.MoreHoriz,
                 sleepTimerActive = sleepTimerActive,
                 visibility = actionVisibility,
@@ -4040,27 +4045,6 @@ fun NowPlayingScreen(
                             // it is the way back out.
                             val lyricShareMode = lyricsOpen && collapseDone && lyricsShareEnabled &&
                                 !lyrics.isNullOrEmpty() && (!lyricsControlsOpen || lyricPicker.picking)
-                            // Offline Star sits immediately left of Share, and
-                            // only for a permanent on-device file: a cached
-                            // song or an online stream never shows it.
-                            if (starVisible) {
-                                PlayerSurfaceButton(
-                                    icon = if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                    contentDescription = stringResource(
-                                        if (isStarred) {
-                                            Res.string.remove_from_offline_star
-                                        } else {
-                                            Res.string.add_to_offline_star
-                                        },
-                                    ),
-                                    onClick = onToggleStar,
-                                    active = isStarred,
-                                    haptic = if (isStarred) Haptic.ToggleOff else Haptic.ToggleOn,
-                                )
-                                if (lyricShareMode || song.hasShareableVideoId || song.localUri == null) {
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                            }
                             if (lyricShareMode) {
                                 PlayerSurfaceButton(
                                     icon = if (lyricPicker.picking) {
@@ -4091,11 +4075,27 @@ fun NowPlayingScreen(
                                 )
                                 Spacer(Modifier.width(8.dp))
                             }
-                            // Guests get nothing to tap, since there's no account
-                            // to record a rating against — and neither does a local
-                            // file or a finished download, which carries no YouTube
-                            // identity to rate.
-                            if (song.localUri == null) {
+                            // One favourite key, never two: a permanent
+                            // on-device file (Download / Local Music) shows
+                            // the Offline Star in the heart's place; an
+                            // online stream shows the Heart. Guests get no
+                            // heart, since there's no account to record a
+                            // rating against.
+                            if (starVisible) {
+                                PlayerSurfaceButton(
+                                    icon = if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                    contentDescription = stringResource(
+                                        if (isStarred) {
+                                            Res.string.remove_from_offline_star
+                                        } else {
+                                            Res.string.add_to_offline_star
+                                        },
+                                    ),
+                                    onClick = onToggleStar,
+                                    active = isStarred,
+                                    haptic = if (isStarred) Haptic.ToggleOff else Haptic.ToggleOn,
+                                )
+                            } else if (song.localUri == null) {
                                 val liked = likeStatus == LikeStatus.LIKE
                                 PlayerSurfaceButton(
                                     icon = if (liked) BitChordIcons.HeartFilled else BitChordIcons.Heart,

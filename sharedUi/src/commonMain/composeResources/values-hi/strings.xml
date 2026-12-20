@@ -108,6 +108,7 @@
     <string name="playing_from">Playing from %1$s</string>
     <string name="playing_radio">%1$s रेडियो चल रहा है</string>
     <string name="queue">कतार</string>
+    <string name="equalizer">Equalizer</string>
     <string name="remove_from_liked">पसंदीदा संगीत से हटाएं</string>
     <string name="add_to_offline_star">Offline Star में जोड़ें</string>
     <string name="remove_from_offline_star">Offline Star से हटाएँ</string>
