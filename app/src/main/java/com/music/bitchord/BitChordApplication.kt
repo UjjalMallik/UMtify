@@ -185,71 +185,55 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
 
     /**
      * Everything first frame does not need, off the main thread and NOT
-     * joined (Phase 5). Each consumer either reads a StateFlow that simply
-     * fills in a beat later (sources, extensions, recents, downloads,
-     * stats, search history) or is playback, which waits on
-     * [StartupInit.awaitDeferred] in PlaybackService.onCreate. Ordering
-     * inside the thread preserves the old synchronous order where it
-     * mattered: AppSettings is already up (ArtistFacts/AudioCache read it),
-     * ListeningStats before UserTasteEngine's backfill, and the version
-     * wipe after AudioCache opens.
+     * joined (Phase 5), in parallel groups instead of one serial thread.
+     *
+     * The playback-critical group — AudioCache, the source registry, the
+     * extension list, the InnerTubeX hooks — runs first on its own
+     * prioritised thread, because PlaybackService waits on exactly that
+     * group via [StartupInit.awaitDeferred] and first play must not queue
+     * behind Downloads' JSON or listening stats. The remaining stores
+     * split across two background threads by ordering constraint:
+     * ListeningStats before UserTasteEngine's backfill and the
+     * recommendation engine that reads both, everything else independent.
+     * Each consumer of the background groups reads a StateFlow that simply
+     * fills in a beat later.
+     *
+     * Ordering that mattered is preserved: AppSettings is already up
+     * (ArtistFacts/AudioCache read it), ExtensionManager seeds after it
+     * opens, and the version wipe runs after AudioCache opens — on the
+     * critical thread, before playback can be told the cache is ready, so
+     * a first play after an update cannot read stale-format bytes the
+     * wipe was about to drop. The encrypted source/extension stores stay
+     * sequential with each other; AuthStore already created the shared
+     * master key synchronously, so they do not race its creation.
      */
     @OptIn(UnstableApi::class)
     private fun startDeferredInit() {
-        thread(name = "startup-init") {
+        val critical = thread(
+            name = "startup-init-critical",
+            priority = Thread.NORM_PRIORITY + 2,
+        ) {
             try {
                 // Each step is isolated (see [deferredStep]): one store
                 // failing to open must not take every later store down
                 // with it — previously a throw from the first init left
                 // Downloads, stats and the audio cache unopened for the
                 // whole process, with only the finally below running.
-                // The slowest opens at startup — SourceRegistry's encrypted
-                // store most of all. `configs`/`installed` publish through
-                // StateFlows, so the UI tolerates them arriving late; the
-                // persist paths already guard an unopened prefs.
-                deferredStep("SourceRegistry.init") { SourceRegistry.init(this) }
-                deferredStep("ExtensionManager.init") { ExtensionManager.init(this) }
-                deferredStep("ExtensionManager.seedBundledExtensionsIfNeeded") {
-                    ExtensionManager.seedBundledExtensionsIfNeeded()
-                }
-                deferredStep("LocalMediaRepository.init") { LocalMediaRepository.init(this) }
-                deferredStep("RecentPlays.init") {
-                    com.music.bitchord.data.stats.RecentPlays.init(this)
-                }
-                deferredStep("AndroidStreamHooks.initInnerTubeX") {
-                    AndroidStreamHooks.initInnerTubeX(this)
-                }
-                // Its own directory: canvas clips are looping video, not
-                // audio, and belong in a cache AudioCache's own limit and
-                // eviction policy were never sized for. Until this opens,
-                // CanvasCache falls back to plain streaming.
-                deferredStep("CanvasCache.init") { CanvasCache.init(this) }
-                deferredStep("SearchHistory.init") { SearchHistory.init(this) }
-                // What's already saved to Downloads, so the song menu can
-                // say so without a media-store query per row. JSON decode of
-                // three maps — exactly what first frame should not wait on;
-                // the saved-set flows fill in when it lands.
-                deferredStep("Downloads.init") { Downloads.init(this) }
-                // The device's own listening record. Opened here rather than
-                // in PlaybackService because the Replay page reads it from
-                // the UI side and both live in this process — one owner, one
-                // directory.
-                deferredStep("ListeningStats.init") { ListeningStats.init(this) }
-                deferredStep("UserTasteEngine.init") {
-                    com.music.bitchord.data.stats.UserTasteEngine.init(this)
-                }
-                deferredStep("RecommendationEngine.init") {
-                    com.music.bitchord.playback.smart.RecommendationEngine.init(this)
-                }
-                // After AppSettings, whose switch decides whether half of it runs.
-                deferredStep("ArtistFacts.init") { ArtistFacts.init(this) }
-                deferredStep("ArtistAvatarCache.init") {
-                    com.music.bitchord.data.ArtistAvatarCache.init(filesDir)
-                }
+                //
+                // AudioCache first, with one retry: it is the store first
+                // play cannot do without, and its init is idempotent and
+                // unlatched on failure (a throw before the cache is
+                // assigned leaves a later call free to retry), so a
+                // transient open failure — a locked database file from a
+                // just-killed process — gets a second chance here rather
+                // than leaving playback cacheless for the whole process.
                 // One cache directory can only be opened once per process,
-                // and PlaybackService shares this one — so it's opened here,
-                // not there. Playback waits for this via StartupInit.
-                deferredStep("AudioCache.init") { AudioCache.init(this) }
+                // and PlaybackService shares this one — so it's opened
+                // here, not there.
+                if (!deferredStep("AudioCache.init") { AudioCache.init(this) }) {
+                    Thread.sleep(AUDIO_CACHE_RETRY_DELAY_MS)
+                    deferredStep("AudioCache.init (retry)") { AudioCache.init(this) }
+                }
                 // A sideloaded update is just a new APK over the old one, so
                 // app data — including whatever the old build left in these
                 // caches — survives it untouched. Wipe both on the first
@@ -265,6 +249,73 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
                         }
                     }
                 }
+                // The slowest opens at startup — SourceRegistry's encrypted
+                // store most of all. `configs`/`installed` publish through
+                // StateFlows, so the UI tolerates them arriving late; the
+                // persist paths already guard an unopened prefs. Playback
+                // reads both as facts, which is why they are in this
+                // group and not a background one.
+                deferredStep("SourceRegistry.init") { SourceRegistry.init(this) }
+                deferredStep("ExtensionManager.init") { ExtensionManager.init(this) }
+                deferredStep("ExtensionManager.seedBundledExtensionsIfNeeded") {
+                    ExtensionManager.seedBundledExtensionsIfNeeded()
+                }
+                deferredStep("AndroidStreamHooks.initInnerTubeX") {
+                    AndroidStreamHooks.initInnerTubeX(this)
+                }
+            } finally {
+                StartupInit.markPlaybackCriticalComplete()
+            }
+        }
+        val backgroundStores = thread(
+            name = "startup-init-stores",
+            priority = Thread.NORM_PRIORITY - 1,
+        ) {
+            deferredStep("LocalMediaRepository.init") { LocalMediaRepository.init(this) }
+            deferredStep("RecentPlays.init") {
+                com.music.bitchord.data.stats.RecentPlays.init(this)
+            }
+            // Its own directory: canvas clips are looping video, not
+            // audio, and belong in a cache AudioCache's own limit and
+            // eviction policy were never sized for. Until this opens,
+            // CanvasCache falls back to plain streaming.
+            deferredStep("CanvasCache.init") { CanvasCache.init(this) }
+            deferredStep("SearchHistory.init") { SearchHistory.init(this) }
+            // What's already saved to Downloads, so the song menu can
+            // say so without a media-store query per row. JSON decode of
+            // three maps — exactly what first frame should not wait on;
+            // the saved-set flows fill in when it lands.
+            deferredStep("Downloads.init") { Downloads.init(this) }
+        }
+        val backgroundStats = thread(
+            name = "startup-init-stats",
+            priority = Thread.NORM_PRIORITY - 1,
+        ) {
+            // The device's own listening record. Opened here rather than
+            // in PlaybackService because the Replay page reads it from
+            // the UI side and both live in this process — one owner, one
+            // directory.
+            deferredStep("ListeningStats.init") { ListeningStats.init(this) }
+            deferredStep("UserTasteEngine.init") {
+                com.music.bitchord.data.stats.UserTasteEngine.init(this)
+            }
+            deferredStep("RecommendationEngine.init") {
+                com.music.bitchord.playback.smart.RecommendationEngine.init(this)
+            }
+            // After AppSettings, whose switch decides whether half of it runs.
+            deferredStep("ArtistFacts.init") { ArtistFacts.init(this) }
+            deferredStep("ArtistAvatarCache.init") {
+                com.music.bitchord.data.ArtistAvatarCache.init(filesDir)
+            }
+        }
+        // Coordinator: releases the all-deferred gate once every group has
+        // finished, then kicks the benchmark that needs the addon sources
+        // warmed. Joins happen here, never on the main thread.
+        thread(name = "startup-init-coordinator", priority = Thread.NORM_PRIORITY - 1) {
+            try {
+                critical.join()
+                backgroundStores.join()
+                backgroundStats.join()
             } finally {
                 StartupInit.markDeferredComplete()
             }
@@ -288,11 +339,11 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
      * step that failed leaves its feature empty rather than crashing
      * startup or silently disabling everything queued after it.
      */
-    private fun deferredStep(name: String, block: () -> Unit) {
+    /** @return true when the step ran without throwing. */
+    private fun deferredStep(name: String, block: () -> Unit): Boolean =
         runCatching(block).onFailure { error ->
             Log.e("BitChord", "Deferred startup init step failed: $name", error)
-        }
-    }
+        }.isSuccess
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
@@ -384,6 +435,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             .build()
 
     companion object {
+        /** Brief pause before the one AudioCache.init retry; see startDeferredInit. */
+        private const val AUDIO_CACHE_RETRY_DELAY_MS = 250L
+
         lateinit var authStore: AuthStore
             private set
 

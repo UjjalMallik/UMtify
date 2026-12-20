@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Log
 import androidx.media3.common.util.BitmapLoader
 import coil3.SingletonImageLoader
 import coil3.request.CachePolicy
@@ -16,6 +17,7 @@ import com.music.bitchord.data.model.NOTIFICATION_ART_PX
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.image.DefaultCoverArt
 import com.music.bitchord.ui.components.isAlbumArtUri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.guava.future
@@ -210,7 +212,16 @@ internal class SessionArtworkLoader(
                 if (AppSettings.isOffline) CachePolicy.DISABLED else CachePolicy.ENABLED
             )
             .build()
-        val result = SingletonImageLoader.get(context).execute(request)
+        val result = try {
+            SingletonImageLoader.get(context).execute(request)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // Coil failing outright lands on the default sleeve below,
+            // same as an error result — never a failed future.
+            Log.w("SessionArtwork", "artwork load failed", error)
+            null
+        }
         // UMtify's own sleeve rather than a failed future: Media3 turns a thrown
         // load into "this track has no artwork", which is the blank notification
         // this class exists to prevent. A cover that can't be reached is still a
@@ -287,9 +298,15 @@ internal suspend fun sessionArtworkBytes(context: Context, uri: Uri): ByteArray?
                 if (AppSettings.isOffline) CachePolicy.DISABLED else CachePolicy.ENABLED
             )
             .build()
-        val bitmap = (SingletonImageLoader.get(context).execute(request) as? SuccessResult)
-            ?.image?.toBitmap()
-            ?: DefaultCoverArt.bitmap(context, SESSION_ART_PX)
+        val bitmap = try {
+            (SingletonImageLoader.get(context).execute(request) as? SuccessResult)
+                ?.image?.toBitmap()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w("SessionArtwork", "artwork bytes load failed", error)
+            null
+        } ?: DefaultCoverArt.bitmap(context, SESSION_ART_PX)
         runCatching {
             ByteArrayOutputStream().use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, SESSION_ART_JPEG_QUALITY, out)
@@ -332,7 +349,15 @@ internal suspend fun sessionArtworkBitmap(context: Context, uri: Uri, px: Int): 
                 if (AppSettings.isOffline) CachePolicy.DISABLED else CachePolicy.ENABLED
             )
             .build()
-        (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image?.toBitmap()
+        try {
+            (SingletonImageLoader.get(context).execute(request) as? SuccessResult)
+                ?.image?.toBitmap()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w("SessionArtwork", "artwork bitmap load failed", error)
+            null
+        }
     }
 
 /** The edge the published cover is resized to, and the quality it is encoded at. */

@@ -1140,6 +1140,8 @@ object AppSettings {
         lowRamDevice = context.isLowRamDevice()
         blurConstrainedDevice = context.isBlurConstrainedDevice()
         isLowRamDevice.value = lowRamDevice
+        // Async inside: the playlists JSON parse runs off this (main)
+        // thread and publishes through its flow when it lands.
         com.music.bitchord.data.spotify.LocalPlaylistStore.init(context)
         com.music.bitchord.data.OfflineStarStore.init(context)
         readAll()
@@ -3662,9 +3664,12 @@ object AppSettings {
      * and so are neither exported nor overwritten by an import.
      *
      * [Downloads][com.music.bitchord.download.Downloads] keeps its record of
-     * what is saved in this same preference file, and that record is a list of
-     * files on this phone's storage. Carrying it into a backup would restore a
-     * folder full of tracks that are not here; clearing it on import would leave
+     * what is saved in its own preference file (`umtify_downloads`) now, and
+     * that record is a list of files on this phone's storage. These three
+     * keys stay listed here as a guard for the two ways they can still show
+     * up in this file: a not-yet-migrated install, and an old backup written
+     * before the split. Carrying them into a backup would restore a folder
+     * full of tracks that are not here; clearing them on import would leave
      * the files on disk with nothing pointing at them, which is worse — the
      * Downloads page would read as empty while the space stayed used.
      */

@@ -600,16 +600,57 @@ object YtMusicRepository {
     }
 
     /**
-     * The whole library in one shot — requires a signed-in session.
+     * The whole library — requires a signed-in session.
      *
      * YouTube Music has no single "my library" feed: Liked Music is the `LM`
      * auto-playlist, the songs added to the library are a separate feed, and
      * every saved collection has its own browse id. They're fetched in
      * parallel and a feed that fails or is simply empty (a fresh account has
      * no saved albums) is dropped rather than failing the whole page.
+     *
+     * [onPartial], when given, is called with a snapshot page each time a
+     * leg lands, so the tab can paint Liked Music (or whichever shelf
+     * arrived first) instead of waiting for the slowest paged feed.
+     * Partial snapshots preserve the final page's shape and shelf order
+     * ([LIBRARY_FEEDS] order, not arrival order); shelves and song lists
+     * simply fill in. The continuation token is only on the final page —
+     * a partial publish must not start the liked-music sync early or
+     * repeatedly. The callback runs on a fetch thread under the snapshot
+     * lock (so publishes cannot overtake each other) and must be cheap
+     * and non-blocking: publish to a flow, nothing more.
      */
-    suspend fun library(): Result<LibraryPage> = call("library") {
+    suspend fun library(
+        onPartial: ((LibraryPage) -> Unit)? = null,
+    ): Result<LibraryPage> = call("library") {
         coroutineScope {
+            // Progressive snapshot state, guarded by partialLock. Each leg
+            // records its result and publishes a copy; the final page
+            // below is assembled from the same values, so partial and
+            // final can never disagree about a leg that has landed.
+            val partialLock = Any()
+            var partialLikedSongs: List<Song> = emptyList()
+            var partialAddedSongs: List<Song> = emptyList()
+            val partialShelves = HashMap<Int, HomeShelf>()
+
+            fun publishPartial() {
+                val callback = onPartial ?: return
+                synchronized(partialLock) {
+                    val likedIds = partialLikedSongs.mapTo(HashSet()) { it.videoId }
+                    callback(
+                        LibraryPage(
+                            likedSongs = partialLikedSongs,
+                            librarySongs = partialAddedSongs
+                                .filterNot { it.videoId in likedIds },
+                            shelves = partialShelves.entries
+                                .sortedBy { it.key }
+                                .map { it.value }
+                                .filter { it.items.isNotEmpty() },
+                            likedContinuation = null,
+                        ),
+                    )
+                }
+            }
+
             // Liked Music is read one page at a time. The first page is what
             // the Library tab needs to fill and is published straight away;
             // the rest of the collection is synced into LikeState in the
@@ -620,17 +661,27 @@ object YtMusicRepository {
             // gating the whole Library page (failures already dropped
             // per-feed; a hang was unbounded).
             val liked = async {
-                kotlinx.coroutines.withTimeoutOrNull(LIBRARY_LEG_TIMEOUT_MS) {
+                val page = kotlinx.coroutines.withTimeoutOrNull(LIBRARY_LEG_TIMEOUT_MS) {
                     browseSongs(LIKED_MUSIC).getOrNull()
                 }
+                val songs = page?.songs.orEmpty()
+                // Seed as soon as the first page lands, not after every
+                // shelf: liked state is read by rows all over the app.
+                LikeState.seedLiked(songs.mapTo(HashSet()) { it.videoId })
+                synchronized(partialLock) { partialLikedSongs = songs }
+                publishPartial()
+                page
             }
             val added = async {
-                kotlinx.coroutines.withTimeoutOrNull(LIBRARY_LEG_TIMEOUT_MS) {
+                val songs = kotlinx.coroutines.withTimeoutOrNull(LIBRARY_LEG_TIMEOUT_MS) {
                     runCatching { songsPaged(LIBRARY_SONGS) }.getOrDefault(emptyList())
                 } ?: emptyList()
+                synchronized(partialLock) { partialAddedSongs = songs }
+                publishPartial()
+                songs
             }
             val shelves = LIBRARY_FEEDS
-                .map { (title, browseId) ->
+                .mapIndexed { index, (title, browseId) ->
                     async {
                         val items = kotlinx.coroutines.withTimeoutOrNull(
                             LIBRARY_LEG_TIMEOUT_MS,
@@ -643,7 +694,10 @@ object YtMusicRepository {
                         } else {
                             items
                         }
-                        HomeShelf(title, filteredItems)
+                        val shelf = HomeShelf(title, filteredItems)
+                        synchronized(partialLock) { partialShelves[index] = shelf }
+                        publishPartial()
+                        shelf
                     }
                 }
                 .awaitAll()
@@ -652,7 +706,6 @@ object YtMusicRepository {
             val likedPage = liked.await()
             val likedSongs = likedPage?.songs.orEmpty()
             val likedIds = likedSongs.mapTo(HashSet()) { it.videoId }
-            LikeState.seedLiked(likedIds)
             LibraryPage(
                 likedSongs = likedSongs,
                 // Thumbs-up'd tracks are also in the library feed; only what

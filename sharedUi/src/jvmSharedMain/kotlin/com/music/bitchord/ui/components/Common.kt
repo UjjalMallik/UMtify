@@ -649,6 +649,14 @@ private fun SongRowContent(
             }
         } else {
             Box(Modifier.size(52.dp)) {
+                // Decode bound for this row, shared by the local and remote
+                // branches: without it local art decoded at the 544px
+                // default for a 52dp tile.
+                val decodePx = artworkDecodePx(
+                    52f,
+                    androidx.compose.ui.platform.LocalDensity.current.density,
+                    LocalLowRamDevice.current,
+                )
                 val remoteArt = com.music.bitchord.ui.player.rememberRemoteArtworkUrl(song)
                 val localUri = song.localUri ?: song.localPath
                 // Priority is sidecar -> embedded -> high-res remote. When
@@ -673,6 +681,7 @@ private fun SongRowContent(
                 } else if (isLocal) {
                     LocalArtworkImage(
                         url = remoteArt ?: localUri.orEmpty(),
+                        maxSizePx = decodePx,
                         localUri = localUri,
                         title = song.title,
                         artist = song.artist,
@@ -696,13 +705,6 @@ private fun SongRowContent(
                     )
                 } else {
                     val context = coil3.compose.LocalPlatformContext.current
-                    // Decode at the 52dp bound, not the 544px fetch rung:
-                    // ~12x fewer pixels per visible row on a 3x panel.
-                    val decodePx = artworkDecodePx(
-                        52f,
-                        androidx.compose.ui.platform.LocalDensity.current.density,
-                        LocalLowRamDevice.current,
-                    )
                     val imageRequest = remember(remoteArt, decodePx) {
                         coil3.request.ImageRequest.Builder(context)
                             .data(remoteArt.artworkAt(ROW_ART_PX))

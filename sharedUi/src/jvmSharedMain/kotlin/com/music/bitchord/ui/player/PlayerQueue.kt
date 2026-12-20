@@ -80,6 +80,7 @@ import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.model.ROW_ART_PX
+import com.music.bitchord.data.model.artworkDecodePx
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.SongContentFilter
 import com.music.bitchord.data.model.artworkAt
@@ -812,6 +813,14 @@ private fun InlineQueueRow(
             )
             Spacer(Modifier.width(4.dp))
         }
+        // Decode bound for the 44dp tile, shared by both branches: local
+        // art otherwise decoded at the 544px default, remote at the
+        // 544px fetch rung.
+        val decodePx = artworkDecodePx(
+            44f,
+            LocalDensity.current.density,
+            com.music.bitchord.ui.components.LocalLowRamDevice.current,
+        )
         val remoteArt = rememberRemoteArtworkUrl(song)
         val localUri = song?.localUri ?: song?.localPath
         // An https fallback (remote thumbnail / online cover) draws
@@ -833,6 +842,7 @@ private fun InlineQueueRow(
         } else if (isLocal) {
             com.music.bitchord.ui.components.LocalArtworkImage(
                 url = remoteArt ?: localUri.orEmpty(),
+                maxSizePx = decodePx,
                 localUri = localUri,
                 title = song?.title,
                 artist = song?.artist,
@@ -855,9 +865,10 @@ private fun InlineQueueRow(
             )
         } else {
             val context = coil3.compose.LocalPlatformContext.current
-            val imageRequest = remember(remoteArt) {
+            val imageRequest = remember(remoteArt, decodePx) {
                 coil3.request.ImageRequest.Builder(context)
                     .data(remoteArt.artworkAt(ROW_ART_PX))
+                    .size(decodePx, decodePx)
                     .crossfade(false)
                     .build()
             }

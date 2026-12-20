@@ -30,16 +30,17 @@ import com.music.bitchord.playback.MAX_QUEUED_AUTOPLAY
 import com.music.bitchord.playback.QueueBuilder
 import com.music.bitchord.playback.youtubeSeedFor
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
@@ -794,43 +795,113 @@ object RecommendationEngine {
         return result
     }
 
-    private val smartRefreshMutex = Mutex()
+    /**
+     * Single-flight smart refresh, with coalescing.
+     *
+     * Init, the library collector, loadHome and pull-to-refresh all ask
+     * for a refresh within seconds of each other at startup. A mutex made
+     * them safe but not cheap: each queued caller re-ran the full
+     * generation (up to 20s of searches) after the one ahead of it, for
+     * shelves that had just been generated. Now a caller whose request is
+     * already covered by the run in flight joins that run and shares its
+     * result instead of queueing a second one.
+     *
+     * Two requests are NOT covered by an arbitrary in-flight run and queue
+     * exactly one follow-up between them, however many arrive:
+     * - a rotateSeeds request (pull-to-refresh) joining a non-rotating run: the
+     *   rotation it asked for would never happen.
+     * - a caller passing `coalesce = false` — the taste-action pipeline,
+     *   where the like/skip that triggered the call happened after the
+     *   in-flight generation started reading the taste profile, so its
+     *   result cannot reflect that action.
+     * A rotating run covers a plain request, and any number of queued
+     * follow-ups collapse into one, rotating if any of them asked to.
+     *
+     * The shared run lives in [scope], not the caller's: one caller being
+     * cancelled (a Home load superseded, a timeout wrapper firing) must
+     * not cancel generation for everyone joined to it.
+     */
+    private val smartRefreshLock = Any()
+    private var smartRefreshJob: Deferred<Unit>? = null
+    private var smartRefreshJobRotates = false
+    private var smartRefreshFollowUpRotates = false
 
     suspend fun refreshSmartShelves(
         context: Context,
         rotateSeeds: Boolean = false,
-    ) = withContext(Dispatchers.IO) {
-        // Single-flight: init, the library collector, loadHome and
-        // pull-to-refresh used to refresh concurrently and race the caches.
-        smartRefreshMutex.withLock {
-            if (rotateSeeds) {
-                timeOfDayRotationOffset++
-                tasteSeedRotationOffset++
+        coalesce: Boolean = true,
+    ) {
+        val appContext = context.applicationContext
+        var joiningFollowUp = false
+        while (true) {
+            val (job, join) = synchronized(smartRefreshLock) {
+                val active = smartRefreshJob?.takeIf { it.isActive }
+                when {
+                    active == null -> {
+                        val rotates = rotateSeeds || smartRefreshFollowUpRotates
+                        smartRefreshFollowUpRotates = false
+                        val started = scope.async {
+                            refreshSmartShelvesOnce(appContext, rotates)
+                        }
+                        smartRefreshJob = started
+                        smartRefreshJobRotates = rotates
+                        started to true
+                    }
+                    joiningFollowUp ||
+                        (coalesce && (!rotateSeeds || smartRefreshJobRotates)) ->
+                        active to true
+                    else -> {
+                        smartRefreshFollowUpRotates =
+                            smartRefreshFollowUpRotates || rotateSeeds
+                        active to false
+                    }
+                }
             }
-            // Generators in parallel, each timed; a shelf that comes back
-            // empty is cleared rather than retained stale forever.
-            supervisorScope {
-                val timeOfDay = async {
-                    // Online-only generation resolves local/history seeds
-                    // through search + radio, so it needs the same budget
-                    // as the taste shelves, not the old local-pool 6s.
-                    withTimeoutOrNull(20_000) { generateTimeOfDayShelf(context) }
-                }
-                val topArtists = async {
-                    withTimeoutOrNull(6_000) { generateTopArtistsShelf(context) }
-                }
-                val taste = async {
-                    withTimeoutOrNull(20_000) { generateTasteShelves(context) }
-                }
-                cachedTimeOfDayShelf = timeOfDay.await()?.takeIf { it.items.isNotEmpty() }
-                cachedTopArtistsShelf = topArtists.await()?.takeIf { it.items.isNotEmpty() }
-                val refreshed = taste.await().orEmpty().filter { it.items.isNotEmpty() }
-                // Replace, don't merge under: shelves absent from this
-                // generation are gone, not kept in their old positions.
-                // Only a total failure (offline/timeout) keeps the last set.
-                if (refreshed.isNotEmpty()) {
-                    cachedTasteShelves = refreshed
-                }
+            if (join) {
+                job.await()
+                return
+            }
+            // Wait out the run that does not cover this request, then loop
+            // to start (or join) the one queued follow-up. Its failure is
+            // not this caller's: the follow-up is owed either way.
+            runCatching { job.await() }
+            // Unless the failure was this caller's own cancellation.
+            currentCoroutineContext().ensureActive()
+            joiningFollowUp = true
+        }
+    }
+
+    private suspend fun refreshSmartShelvesOnce(
+        context: Context,
+        rotateSeeds: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        if (rotateSeeds) {
+            timeOfDayRotationOffset++
+            tasteSeedRotationOffset++
+        }
+        // Generators in parallel, each timed; a shelf that comes back
+        // empty is cleared rather than retained stale forever.
+        supervisorScope {
+            val timeOfDay = async {
+                // Online-only generation resolves local/history seeds
+                // through search + radio, so it needs the same budget
+                // as the taste shelves, not the old local-pool 6s.
+                withTimeoutOrNull(20_000) { generateTimeOfDayShelf(context) }
+            }
+            val topArtists = async {
+                withTimeoutOrNull(6_000) { generateTopArtistsShelf(context) }
+            }
+            val taste = async {
+                withTimeoutOrNull(20_000) { generateTasteShelves(context) }
+            }
+            cachedTimeOfDayShelf = timeOfDay.await()?.takeIf { it.items.isNotEmpty() }
+            cachedTopArtistsShelf = topArtists.await()?.takeIf { it.items.isNotEmpty() }
+            val refreshed = taste.await().orEmpty().filter { it.items.isNotEmpty() }
+            // Replace, don't merge under: shelves absent from this
+            // generation are gone, not kept in their old positions.
+            // Only a total failure (offline/timeout) keeps the last set.
+            if (refreshed.isNotEmpty()) {
+                cachedTasteShelves = refreshed
             }
         }
     }

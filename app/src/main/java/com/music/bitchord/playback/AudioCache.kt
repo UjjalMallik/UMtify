@@ -28,6 +28,8 @@ import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.download.Downloads
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -203,7 +205,31 @@ object AudioCache {
 
     private lateinit var cache: SimpleCache
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scope = CoroutineScope(
+        Dispatchers.IO + SupervisorJob() + CoroutineExceptionHandler { _, error ->
+            if (error !is CancellationException) {
+                TrackLog.w(TAG, "audio cache background job failed", error)
+            }
+        },
+    )
+
+    /** Whether [init] has landed; every entry point below is safe before it. */
+    val isReady: Boolean
+        get() = ::cache.isInitialized
+
+    /**
+     * Idempotent, retryable init for callers that arrive before (or
+     * after a failed) deferred-init step: returns true once the cache
+     * is open, false if this attempt failed and a later call may retry.
+     * Never throws — playback without the disk cache is degraded, not
+     * dead, and [playbackFactory] streams straight through until then.
+     */
+    fun ensureInit(context: Context): Boolean {
+        if (::cache.isInitialized) return true
+        return runCatching { init(context) }
+            .onFailure { TrackLog.w(TAG, "audio cache init failed; will retry", it) }
+            .isSuccess && ::cache.isInitialized
+    }
 
     /**
      * The entry playback is currently reading, and the track it belongs to.
@@ -985,13 +1011,20 @@ object AudioCache {
         }
     }
 
-    private fun cacheFactory(upstream: DataSource.Factory) = CacheDataSource.Factory()
-        .setCache(cache)
-        .setUpstreamDataSourceFactory(upstream)
-        .setCacheKeyFactory(keyFactory)
-        // A cache write that fails (full disk, evicted mid-write) should drop
-        // to streaming, not surface as a playback error.
-        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    private fun cacheFactory(upstream: DataSource.Factory): DataSource.Factory {
+        // Deferred init may not have landed (or may have failed) when
+        // the player is built: stream straight through upstream rather
+        // than touching the uninitialized cache. Once init lands, new
+        // data sources pick the cache up; nothing needs rebuilding.
+        if (!::cache.isInitialized) return upstream
+        return CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(upstream)
+            .setCacheKeyFactory(keyFactory)
+            // A cache write that fails (full disk, evicted mid-write) should drop
+            // to streaming, not surface as a playback error.
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
 
     /**
      * As [cacheFactory], minus [CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR] —
@@ -1857,6 +1890,7 @@ object AudioCache {
     fun cacheKeyOf(uri: Uri): String = keyFactory.buildCacheKey(DataSpec(uri))
 
     private fun renditionFor(key: String): Rendition? {
+        if (!::cache.isInitialized) return null
         val contentLength =
             ContentMetadata.getContentLength(cache.getContentMetadata(key)).coerceAtLeast(0L)
         val probe = contentLength.takeIf { it > 0 } ?: HEAD_PROBE_BYTES
@@ -1874,8 +1908,14 @@ object AudioCache {
      * [CacheDataSource] to open against; only the key decides which bytes come
      * back.
      */
-    fun renditionDataSource(uri: Uri, rendition: Rendition): MediaDataSource =
-        CacheMediaDataSource(
+    fun renditionDataSource(uri: Uri, rendition: Rendition): MediaDataSource {
+        // Before init there are no cached bytes to read; NoUpstream
+        // presents as an empty source (end-of-stream) to the analyzer
+        // instead of an uninitialized-cache crash.
+        if (!::cache.isInitialized) {
+            return CacheMediaDataSource(NoUpstream.createDataSource(), uri)
+        }
+        return CacheMediaDataSource(
             CacheDataSource.Factory()
                 .setCache(cache)
                 .setUpstreamDataSourceFactory(NoUpstream)
@@ -1884,6 +1924,7 @@ object AudioCache {
                 .createDataSource(),
             uri,
         )
+    }
 
     /**
      * A random-access reader over [uri]'s cached bytes, for the analyzer to hand
@@ -2057,6 +2098,9 @@ object AudioCache {
 
     /** The actual network pull behind [fetch], unconditional and unchecked. */
     private suspend fun pull(cacheKey: String, uri: Uri, position: Long, length: Long, pinKey: Boolean) {
+        // fetch() already gates on this; repeated here so no future
+        // caller can reach readAheadCacheFactory's setCache unguarded.
+        if (!::cache.isInitialized) return
         val upstream = upstreamFactory ?: return
 
         // Whose track this is, taken off the URI rather than off [cacheKey]:

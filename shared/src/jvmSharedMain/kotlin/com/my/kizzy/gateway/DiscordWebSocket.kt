@@ -26,6 +26,7 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -108,7 +109,15 @@ open class DiscordWebSocket(
      */
     private val supervisor = SupervisorJob()
 
-    override val coroutineContext: CoroutineContext = supervisor + Dispatchers.Default
+    // Presence is decoration: no gateway job (heartbeat, replay,
+    // reconnect) may take the process down with it. Failures are
+    // logged and swallowed; cancellation stays control flow.
+    override val coroutineContext: CoroutineContext =
+        supervisor + Dispatchers.Default + CoroutineExceptionHandler { _, error ->
+            if (error !is CancellationException) {
+                logger.warning("Gateway: background job failed: $error")
+            }
+        }
 
     /**
      * The connect/pump/backoff loop. Reconnection is this coroutine going round
@@ -439,7 +448,19 @@ open class DiscordWebSocket(
                     return@launch
                 }
                 awaitingAck = true
-                sendHeartBeat()
+                try {
+                    sendHeartBeat()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    // A heartbeat that cannot be written is a dead
+                    // socket: drop it and let the connection loop
+                    // rebuild, instead of dying silently here and
+                    // leaving a zombie presence up.
+                    logger.warning("Gateway: heartbeat send failed: $error")
+                    dropSocket("heartbeat send failed")
+                    return@launch
+                }
                 delay(interval)
             }
         }

@@ -9,10 +9,13 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import com.music.bitchord.R
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -96,6 +99,12 @@ abstract class MediaWidget : AppWidgetProvider() {
         scope.launch {
             try {
                 render(app, ids, fallback, SystemClock.elapsedRealtime() + BROADCAST_BUDGET_MS)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // The widget keeps its last face; a failed render must
+                // never crash the process from a broadcast.
+                Log.w("MediaWidget", "widget render failed", error)
             } finally {
                 runCatching { pending.finish() }
             }
@@ -119,6 +128,7 @@ abstract class MediaWidget : AppWidgetProvider() {
             MediaWidgetPill.refresh(app)
             CrystalVinylWidgetProvider.refresh(app)
             scope.launch {
+              try {
                 val manager = runCatching { AppWidgetManager.getInstance(app) }.getOrNull() ?: return@launch
                 for ((provider, fallbackWidthDp) in PROVIDERS) {
                     val ids = runCatching {
@@ -131,6 +141,11 @@ abstract class MediaWidget : AppWidgetProvider() {
                     // render would be noticed most.
                     render(app, ids, fallbackWidthDp, deadline = null)
                 }
+              } catch (cancelled: CancellationException) {
+                throw cancelled
+              } catch (error: Exception) {
+                Log.w("MediaWidget", "widget refresh failed", error)
+              }
             }
         }
 
@@ -622,7 +637,13 @@ abstract class MediaWidget : AppWidgetProvider() {
          * a provider instance lives only for the duration of one `onReceive`, and
          * [refresh] is not called from a receiver at all.
          */
-        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        private val scope = CoroutineScope(
+            SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, error ->
+                if (error !is CancellationException) {
+                    Log.w("MediaWidget", "widget render job failed", error)
+                }
+            },
+        )
 
         /** How long any one widget's face may take before it is given up on. */
         private const val RENDER_TIMEOUT_MS = 8_000L

@@ -432,6 +432,17 @@ object QualityUpgrade {
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             cancelStage3(mediaId, "cancelled")
             throw cancelled
+        } catch (error: Exception) {
+            // A search that throws is a verdict with a reason, never a
+            // crash and never silent: settle on 16-bit exactly as a
+            // no-candidate answer does.
+            TrackLog.w(TAG, "hi-res candidate search failed for $mediaId", error)
+            settleStage3(
+                mediaId,
+                "24-bit search failed: ${error.message ?: error.javaClass.simpleName}",
+                cacheRearmable = true,
+            )
+            emptyList()
         }
     }
 
@@ -1103,6 +1114,21 @@ object QualityUpgrade {
                 }
                 found
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // Same contract as a timed-out search: retry with backoff
+            // while attempts remain, settle when exhausted, reason in
+            // Audio Pipeline — never propagate into the upgrade job as
+            // an uncaught failure.
+            TrackLog.w(TAG, "lossless candidate search failed for $mediaId", error)
+            answered = true
+            scheduleRetryOrSettle(
+                mediaId,
+                waiting,
+                "lossless search failed: ${error.message ?: error.javaClass.simpleName}",
+            )
+            emptyList()
         } finally {
             if (!answered) {
                 // Cancelled — the queue moved on. Nothing was
@@ -1136,7 +1162,18 @@ object QualityUpgrade {
         attemptSwap: suspend (SourceStream) -> Pair<CandidateOutcome, String?>,
     ): SourceStream? {
         for (candidate in LosslessPolicy.auditionOrder(candidates)) {
-            val (outcome, reason) = attemptSwap(candidate)
+            val (outcome, reason) = try {
+                attemptSwap(candidate)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // One candidate's audition blowing up is that
+                // candidate failing, not the upgrade (or playback)
+                // dying: record the reason and try the next.
+                TrackLog.w(TAG, "upgrade audition failed", error)
+                CandidateOutcome.AUDITION_FAILED to
+                    "audition failed: ${error.message ?: error.javaClass.simpleName}"
+            }
             when (outcome) {
                 CandidateOutcome.SWAPPED -> return candidate
                 CandidateOutcome.STOPPED -> {

@@ -164,6 +164,7 @@ import com.music.bitchord.widget.MediaWidget
 import com.music.bitchord.widget.MediaWidgetSnapshot
 import com.music.bitchord.wear.WearBridge
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -654,8 +655,8 @@ class PlaybackService : MediaLibraryService() {
      * [spareFilter] are the *roles*, and they trade places at every handoff
      * along with the players. Everything downstream talks in roles.
      */
-    private val spatialAudioProcessorA = SpatialAudioProcessor()
-    private val spatialAudioProcessorB = SpatialAudioProcessor()
+    private var spatialAudioProcessorA = SpatialAudioProcessor()
+    private var spatialAudioProcessorB = SpatialAudioProcessor()
 
     /**
      * 3D Surround, one per player like every other stage: the in-chain
@@ -665,12 +666,12 @@ class PlaybackService : MediaLibraryService() {
      * kept in lockstep by [applySurround3d] rather than tracked as
      * roles — the setting is the listener's, not the track's.
      */
-    private val surround3dProcessorA = Surround3dProcessor()
-    private val surround3dProcessorB = Surround3dProcessor()
-    private val equalizerProcessorA = EqualizerProcessor()
-    private val equalizerProcessorB = EqualizerProcessor()
-    private val transitionFilterA = TransitionFilterProcessor()
-    private val transitionFilterB = TransitionFilterProcessor()
+    private var surround3dProcessorA = Surround3dProcessor()
+    private var surround3dProcessorB = Surround3dProcessor()
+    private var equalizerProcessorA = EqualizerProcessor()
+    private var equalizerProcessorB = EqualizerProcessor()
+    private var transitionFilterA = TransitionFilterProcessor()
+    private var transitionFilterB = TransitionFilterProcessor()
 
     /**
      * Loudness normalization, one per player like the other stages — see
@@ -678,8 +679,8 @@ class PlaybackService : MediaLibraryService() {
      * Paired to the players through [activeFilter]'s role rather than tracked
      * as roles of their own: see [activeLoudness].
      */
-    private val loudnessA = LoudnessProcessor().apply { gainFor = ::loudnessGainFor }
-    private val loudnessB = LoudnessProcessor().apply { gainFor = ::loudnessGainFor }
+    private var loudnessA = LoudnessProcessor().apply { gainFor = ::loudnessGainFor }
+    private var loudnessB = LoudnessProcessor().apply { gainFor = ::loudnessGainFor }
 
     /**
      * Per-player in-chain fade gains (Phase 3): crossfade curves, pause /
@@ -687,8 +688,8 @@ class PlaybackService : MediaLibraryService() {
      * stays at unity. Paired to players through [activeFilter]'s role,
      * like [loudnessA]/[loudnessB].
      */
-    private val fadeA = FadeGainProcessor()
-    private val fadeB = FadeGainProcessor()
+    private var fadeA = FadeGainProcessor()
+    private var fadeB = FadeGainProcessor()
 
     private fun activeFade(): FadeGainProcessor =
         if (activeFilter === transitionFilterA) fadeA else fadeB
@@ -1033,7 +1034,22 @@ class PlaybackService : MediaLibraryService() {
      */
     private var discordPresenceUp = false
 
-    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    /**
+     * Last line of defence for every background job on [scope]: a failure in
+     * a prefetch, sampler, artwork or upgrade coroutine is logged and
+     * swallowed here instead of reaching the default handler and killing
+     * the process mid-playback. Cancellation is control flow, never an
+     * error, and is never swallowed. Jobs with a verdict to record (the
+     * lossless upgrade, Stage 3) still catch explicitly at their own site;
+     * this only guarantees nothing uncaught can take playback down.
+     */
+    private val scope = CoroutineScope(
+        Dispatchers.Main + SupervisorJob() + CoroutineExceptionHandler { _, error ->
+            if (error !is CancellationException) {
+                TrackLog.w("BitChord", "background playback job failed", error)
+            }
+        },
+    )
 
     private var pauseFadeJob: Job? = null
     private var playFadeJob: Job? = null
@@ -5974,6 +5990,15 @@ class PlaybackService : MediaLibraryService() {
                 // residue, displaced 16-bit stream restored.
                 QualityUpgrade.cancelStage3(mediaId, "cancelled")
                 throw cancelled
+            } catch (error: Exception) {
+                // A failed check is a verdict, not a crash: settle on
+                // 16-bit with the reason in Audio Pipeline, exactly as
+                // an audition failure does, and keep playing.
+                TrackLog.w("BitChord", "stage 3 hi-res check failed for $mediaId", error)
+                QualityUpgrade.settleStage3(
+                    mediaId,
+                    "24-bit check failed: ${error.message ?: error.javaClass.simpleName}",
+                )
             } finally {
                 if (stage3For == mediaId) {
                     stage3Job = null
@@ -6144,6 +6169,20 @@ class PlaybackService : MediaLibraryService() {
                 }
                 timedOut = result == null
                 swappedIn = result?.firstOrNull()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // The search/audition/swap failed outright. Record it as
+                // answered-with-reason (never silent, never a crash) and
+                // let the finally below put the badge out; the track
+                // keeps playing on the copy it already has.
+                TrackLog.w("BitChord", "lossless upgrade failed for $mediaId", error)
+                QualityUpgrade.giveUpAfterTimeout(mediaId)
+                NerdStats.setLosslessUpgradeStatus(
+                    mediaId,
+                    "Fallback reason: upgrade failed: " +
+                        (error.message ?: error.javaClass.simpleName),
+                )
             } finally {
                 // A genuine timeout is a verdict, not a cancellation: the
                 // track is recorded as answered so the progress sampler does
@@ -8910,6 +8949,7 @@ class PlaybackService : MediaLibraryService() {
         artworkBytesTarget = target
         artworkBytesJob?.cancel()
         artworkBytesJob = scope.launch {
+          try {
             val bytes = sessionArtworkBytes(applicationContext, artworkUri)
             if (artworkBytesTarget == target) artworkBytesTarget = null
             if (bytes == null) return@launch
@@ -8931,6 +8971,11 @@ class PlaybackService : MediaLibraryService() {
                     )
                     .build(),
             )
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (error: Exception) {
+            TrackLog.w("BitChord", "next-track artwork bytes failed", error)
+          }
         }
     }
 
@@ -8974,6 +9019,7 @@ class PlaybackService : MediaLibraryService() {
             currentArtworkBytesJob?.cancel()
             currentArtworkBytesTarget = null
             currentArtworkBytesJob = scope.launch {
+              try {
                 val bytes = defaultSessionArtworkBytes(applicationContext) ?: return@launch
                 val active = player ?: return@launch
                 // The playhead moved to a track that does have a cover; the
@@ -8984,6 +9030,11 @@ class PlaybackService : MediaLibraryService() {
                     .build()
                 currentArtworkIsDefault = true
                 triggerNotificationUpdate()
+              } catch (cancelled: CancellationException) {
+                throw cancelled
+              } catch (error: Exception) {
+                TrackLog.w("BitChord", "default artwork bytes failed", error)
+              }
             }
             return
         }
@@ -8993,6 +9044,7 @@ class PlaybackService : MediaLibraryService() {
         currentArtworkBytesJob?.cancel()
         currentArtworkBytesTarget = artworkUri
         currentArtworkBytesJob = scope.launch {
+          try {
             val bytes = sessionArtworkBytes(applicationContext, artworkUri)
             if (currentArtworkBytesTarget == artworkUri) currentArtworkBytesTarget = null
             if (bytes == null) return@launch
@@ -9006,6 +9058,11 @@ class PlaybackService : MediaLibraryService() {
             // rebuilds it on playback-state, timeline and loading changes — so
             // ask for the repaint once the bytes are actually in hand.
             triggerNotificationUpdate()
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (error: Exception) {
+            TrackLog.w("BitChord", "current artwork bytes failed", error)
+          }
         }
     }
 
@@ -9018,6 +9075,7 @@ class PlaybackService : MediaLibraryService() {
     private fun reportProgress() {
         scope.launch {
             while (isActive) {
+              try {
                 // Re-read every tick rather than captured once: the session
                 // moves between two players, and a sampler pinned to the one
                 // that happened to be first would go on reporting a player that
@@ -9067,6 +9125,14 @@ class PlaybackService : MediaLibraryService() {
                     // prefetch timing.
                     checkNearEndPrefetch()
                 }
+              } catch (cancelled: CancellationException) {
+                throw cancelled
+              } catch (error: Exception) {
+                // One bad tick (a stats write, a widget push, a stale
+                // player read) must not end the sampler for the rest
+                // of the session; the next tick retries from live state.
+                TrackLog.w("BitChord", "progress sampler tick failed", error)
+              }
                 delay(PROGRESS_SAMPLE_MS)
             }
         }
@@ -9186,106 +9252,130 @@ class PlaybackService : MediaLibraryService() {
         }
         toPrefetch.forEach { prefetchedNextTracksAtMs[it.videoId] = now }
 
+        // Player state is captured here, on the caller's (main) thread:
+        // ExoPlayer is main-thread confined, and reading the current item
+        // from the IO job below was an off-main player access. The job
+        // works from this snapshot; a queue that moves on mid-prefetch is
+        // rechecked by the next prefetch, and remembering a substitute
+        // for a track that has since become current is already guarded
+        // by the upgrade-job check inside.
+        val currentMediaId = exoPlayer.currentMediaItem?.mediaId
+
         nextPrefetchJob?.cancel()
         nextPrefetchJob = scope.launch(Dispatchers.IO) {
-            // Next-track prefetch must not contend with the current
-            // track's lossless upgrade for the single extension JS
-            // threads: a collect-all prefetch queued ahead of the
-            // playing track's download hook starved the very upgrade
-            // the listener was waiting on. The next track searches
-            // for itself when it starts.
-            if (upgradeJob?.isActive == true) return@launch
-            // Strict gating applies to prefetch too: on mobile data =
-            // High no lossless source is searched for the next track.
-            // Atmos prefetch follows the Atmos switch alone, matching
-            // playback — it is not held by the lossless gate.
-            val wantsLossless = SourceResolver.losslessAllowedNow()
-            val wantsAtmos = AppSettings.dolbyAtmos.value
+            try {
+                prefetchNextQueueItems(toPrefetch, currentMediaId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // Read-ahead is an optimisation; its failure must never
+                // surface as a playback failure.
+                TrackLog.w("BitChord", "next-track prefetch failed", error)
+            }
+        }
+    }
 
-            for (nextItem in toPrefetch) {
-                if (AppSettings.isOffline) return@launch
-                // A duplicate of the playing track later in the queue
-                // is still the playing track: remembering a read-ahead
-                // substitute under its id would overwrite the current
-                // track's lossless-upgrade StreamChoice rows mid-hunt.
-                // The upgrade job starting after this one began is
-                // the same hazard for the current id, rechecked here
-                // rather than only at job start.
-                if (nextItem.videoId == player?.currentMediaItem?.mediaId) continue
-                if (upgradeJob?.isActive == true) return@launch
-                if (nextItem.videoId in Downloads.saved.value) continue
-                val target = TrackMatcher.targetOf(nextItem)
-                var prefetched = false
+    private suspend fun prefetchNextQueueItems(
+        toPrefetch: List<Song>,
+        currentMediaId: String?,
+    ) {
+        // Next-track prefetch must not contend with the current
+        // track's lossless upgrade for the single extension JS
+        // threads: a collect-all prefetch queued ahead of the
+        // playing track's download hook starved the very upgrade
+        // the listener was waiting on. The next track searches
+        // for itself when it starts.
+        if (upgradeJob?.isActive == true) return
+        // Strict gating applies to prefetch too: on mobile data =
+        // High no lossless source is searched for the next track.
+        // Atmos prefetch follows the Atmos switch alone, matching
+        // playback — it is not held by the lossless gate.
+        val wantsLossless = SourceResolver.losslessAllowedNow()
+        val wantsAtmos = AppSettings.dolbyAtmos.value
 
-                if (!prefetched && (wantsAtmos || wantsLossless)) {
-                    // Tier-ordered cache reuse: plain Lossless never
-                    // pins a cached 24-bit stream for the next track.
-                    val cached = SourceResolver.cachedIdealPlaybackStream(
-                        target, wantsAtmos, wantsLossless,
-                    )
-                    if (cached != null) {
-                        StreamChoice.remember(nextItem.videoId, cached, substituted = true)
+        for (nextItem in toPrefetch) {
+            if (AppSettings.isOffline) return
+            // A duplicate of the playing track later in the queue
+            // is still the playing track: remembering a read-ahead
+            // substitute under its id would overwrite the current
+            // track's lossless-upgrade StreamChoice rows mid-hunt.
+            // The upgrade job starting after this one began is
+            // the same hazard for the current id, rechecked here
+            // rather than only at job start.
+            if (nextItem.videoId == currentMediaId) continue
+            if (upgradeJob?.isActive == true) return
+            if (nextItem.videoId in Downloads.saved.value) continue
+            val target = TrackMatcher.targetOf(nextItem)
+            var prefetched = false
+
+            if (!prefetched && (wantsAtmos || wantsLossless)) {
+                // Tier-ordered cache reuse: plain Lossless never
+                // pins a cached 24-bit stream for the next track.
+                val cached = SourceResolver.cachedIdealPlaybackStream(
+                    target, wantsAtmos, wantsLossless,
+                )
+                if (cached != null) {
+                    StreamChoice.remember(nextItem.videoId, cached, substituted = true)
+                    prefetched = true
+                } else {
+                    val addonPair = runCatching {
+                        SourceResolver.resolveAddonStreamsFor(
+                            target, wantsAtmos, wantsLossless,
+                            timeoutMs = 6_000L,
+                            trackIdHint = nextItem.videoId,
+                        )
+                    }.getOrNull()
+                    val atmosStream = addonPair?.first
+                    val addonFlac = addonPair?.second
+
+                    val chosenAddon = when {
+                        wantsAtmos && atmosStream != null -> atmosStream
+                        wantsLossless && addonFlac != null -> addonFlac
+                        else -> null
+                    }
+                    if (chosenAddon != null) {
+                        SourceResolver.rememberUMtifyStream(nextItem.title, nextItem.artist, chosenAddon)
+                        StreamChoice.remember(nextItem.videoId, chosenAddon, substituted = true)
                         prefetched = true
-                    } else {
-                        val addonPair = runCatching {
-                            SourceResolver.resolveAddonStreamsFor(
-                                target, wantsAtmos, wantsLossless,
+                    } else if (wantsLossless && SourceRegistry.isAnyAddonEnabledForStreaming()) {
+                        runCatching {
+                            val durationSec = (nextItem.durationMillis() / 1000).toInt().takeIf { it > 0 } ?: 210
+                            LosslessAudioProvider.resolveLosslessTrack(
+                                title = nextItem.title,
+                                artist = nextItem.artist,
+                                durationSec = durationSec,
                                 timeoutMs = 6_000L,
-                                trackIdHint = nextItem.videoId,
+                                isrc = nextItem.isrc,
                             )
-                        }.getOrNull()
-                        val atmosStream = addonPair?.first
-                        val addonFlac = addonPair?.second
-
-                        val chosenAddon = when {
-                            wantsAtmos && atmosStream != null -> atmosStream
-                            wantsLossless && addonFlac != null -> addonFlac
-                            else -> null
-                        }
-                        if (chosenAddon != null) {
-                            SourceResolver.rememberUMtifyStream(nextItem.title, nextItem.artist, chosenAddon)
-                            StreamChoice.remember(nextItem.videoId, chosenAddon, substituted = true)
-                            prefetched = true
-                        } else if (wantsLossless && SourceRegistry.isAnyAddonEnabledForStreaming()) {
-                            runCatching {
-                                val durationSec = (nextItem.durationMillis() / 1000).toInt().takeIf { it > 0 } ?: 210
-                                LosslessAudioProvider.resolveLosslessTrack(
-                                    title = nextItem.title,
-                                    artist = nextItem.artist,
-                                    durationSec = durationSec,
-                                    timeoutMs = 6_000L,
-                                    isrc = nextItem.isrc,
-                                )
-                            }.getOrNull()?.let { lossless ->
-                                val flacHeaders = mapOf("User-Agent" to LosslessAudioProvider.BROWSER_USER_AGENT)
-                                val sourceStream = SourceStream(
-                                    url = lossless.streamUrl,
-                                    format = StreamFormat(codec = "flac", bitDepth = lossless.bitDepth, sampleRateHz = lossless.sampleRate),
-                                    headers = flacHeaders,
-                                    sourceName = lossless.sourceName,
-                                )
-                                // Plain Lossless never pins a stated
-                                // 24-bit/>48kHz mirror copy for direct
-                                // start; unstated depth is verified by
-                                // the decoder before any badge/swap.
-                                if (!SourceResolver.tierAllowsNow(sourceStream.format)) {
-                                    return@let
-                                }
-                                SourceResolver.rememberUMtifyStream(nextItem.title, nextItem.artist, sourceStream)
-                                StreamChoice.remember(nextItem.videoId, sourceStream, substituted = true)
-                                prefetched = true
+                        }.getOrNull()?.let { lossless ->
+                            val flacHeaders = mapOf("User-Agent" to LosslessAudioProvider.BROWSER_USER_AGENT)
+                            val sourceStream = SourceStream(
+                                url = lossless.streamUrl,
+                                format = StreamFormat(codec = "flac", bitDepth = lossless.bitDepth, sampleRateHz = lossless.sampleRate),
+                                headers = flacHeaders,
+                                sourceName = lossless.sourceName,
+                            )
+                            // Plain Lossless never pins a stated
+                            // 24-bit/>48kHz mirror copy for direct
+                            // start; unstated depth is verified by
+                            // the decoder before any badge/swap.
+                            if (!SourceResolver.tierAllowsNow(sourceStream.format)) {
+                                return@let
                             }
+                            SourceResolver.rememberUMtifyStream(nextItem.title, nextItem.artist, sourceStream)
+                            StreamChoice.remember(nextItem.videoId, sourceStream, substituted = true)
+                            prefetched = true
                         }
                     }
                 }
-                if (!prefetched && SourceResolver.canSubstituteForYouTube()) {
-                    runCatching { SourceResolver.prefetchSubstitute(target) }
-                        .getOrNull()
-                        ?.also { StreamChoice.remember(nextItem.videoId, it, substituted = true) }
-                }
-                if (SourceRegistry.parseTrackKey(nextItem.videoId) == null) {
-                    runCatching { StreamResolver.resolve(nextItem.videoId) }
-                }
+            }
+            if (!prefetched && SourceResolver.canSubstituteForYouTube()) {
+                runCatching { SourceResolver.prefetchSubstitute(target) }
+                    .getOrNull()
+                    ?.also { StreamChoice.remember(nextItem.videoId, it, substituted = true) }
+            }
+            if (SourceRegistry.parseTrackKey(nextItem.videoId) == null) {
+                runCatching { StreamResolver.resolve(nextItem.videoId) }
             }
         }
     }
@@ -9885,30 +9975,71 @@ class PlaybackService : MediaLibraryService() {
         val repeatMode = oldActive.repeatMode
         val shuffleMode = oldActive.shuffleModeEnabled
 
+        // Tuning that lives only in the old DSP instances, captured
+        // before they are retired: fade targets (a paused fade-out
+        // must stay silent on the new chain) and the blend/duck trim.
+        // Everything else (EQ, spatial, 3D, loudness gain) is re-applied
+        // from settings below.
+        val activeFadeTarget = activeFade().targetGain
+        val spareFadeTarget = spareFade().targetGain
+        val blendTrim = lastBlendTrim * duckTrimFactor()
+
         oldActive.playWhenReady = false
+        oldSpare.playWhenReady = false
         crossfade?.release()
         oldActive.removeListener(playbackListener)
         oldActive.removeAnalyticsListener(formatListener)
 
         configuredFloatOutput = enableFloat
-        activeFilter = transitionFilterA
-        spareFilter = transitionFilterB
+        // Fresh DSP instances for the new pair. Reusing the old ones put
+        // the same processor (delay lines, filter memory, fade state)
+        // in two live sinks at once — the old pair is only released
+        // after the new one prepares — so both audio threads mutated
+        // one chain. The old instances die with the old players below.
+        // Fields are only repointed once both players exist, so a throw
+        // mid-build leaves the old pair and its tuning untouched.
+        val freshSpatialA = SpatialAudioProcessor()
+        val freshSpatialB = SpatialAudioProcessor()
+        val freshSurroundA = Surround3dProcessor()
+        val freshSurroundB = Surround3dProcessor()
+        val freshEqualizerA = EqualizerProcessor()
+        val freshEqualizerB = EqualizerProcessor()
+        val freshFilterA = TransitionFilterProcessor()
+        val freshFilterB = TransitionFilterProcessor()
+        val freshLoudnessA = LoudnessProcessor().apply { gainFor = ::loudnessGainFor }
+        val freshLoudnessB = LoudnessProcessor().apply { gainFor = ::loudnessGainFor }
+        val freshFadeA = FadeGainProcessor()
+        val freshFadeB = FadeGainProcessor()
         val newActive = buildPlayer(
-            spatialAudioProcessorA,
-            equalizerProcessorA,
-            transitionFilterA,
-            loudnessA,
-            fadeA,
-            surround3dProcessorA,
+            freshSpatialA,
+            freshEqualizerA,
+            freshFilterA,
+            freshLoudnessA,
+            freshFadeA,
+            freshSurroundA,
         )
         val newSpare = buildPlayer(
-            spatialAudioProcessorB,
-            equalizerProcessorB,
-            transitionFilterB,
-            loudnessB,
-            fadeB,
-            surround3dProcessorB,
+            freshSpatialB,
+            freshEqualizerB,
+            freshFilterB,
+            freshLoudnessB,
+            freshFadeB,
+            freshSurroundB,
         )
+        spatialAudioProcessorA = freshSpatialA
+        spatialAudioProcessorB = freshSpatialB
+        surround3dProcessorA = freshSurroundA
+        surround3dProcessorB = freshSurroundB
+        equalizerProcessorA = freshEqualizerA
+        equalizerProcessorB = freshEqualizerB
+        transitionFilterA = freshFilterA
+        transitionFilterB = freshFilterB
+        loudnessA = freshLoudnessA
+        loudnessB = freshLoudnessB
+        fadeA = freshFadeA
+        fadeB = freshFadeB
+        activeFilter = transitionFilterA
+        spareFilter = transitionFilterB
         player = newActive
         spare = newSpare
         newSpare.audioSessionId = newActive.audioSessionId
@@ -9918,7 +10049,12 @@ class PlaybackService : MediaLibraryService() {
         newActive.repeatMode = repeatMode
         newActive.shuffleModeEnabled = shuffleMode
         applyEqualizer()
+        // Also re-applies 3D Surround onto the fresh processors.
         applySpatialAudioEnabled()
+        loudnessA.setBlendTrim(blendTrim)
+        loudnessB.setBlendTrim(blendTrim)
+        fadeA.snapTo(activeFadeTarget)
+        fadeB.snapTo(spareFadeTarget)
         if (items.isNotEmpty()) {
             newActive.setMediaItems(items, index.coerceIn(items.indices), position)
             // By hand, because the listener is attached below this: the
@@ -11219,6 +11355,7 @@ class PlaybackService : MediaLibraryService() {
 
         serviceLyricsJob?.cancel()
         serviceLyricsJob = scope.launch(Dispatchers.IO) {
+          try {
             val localUri = currentSong.localUri
             var lines: List<LyricLine>? = null
             if (localUri != null) {
@@ -11243,6 +11380,12 @@ class PlaybackService : MediaLibraryService() {
                     updateLyricSubtitle()
                 }
             }
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (error: Exception) {
+            // No lyrics is a display state, not a playback failure.
+            TrackLog.w("BitChord", "lyrics load failed", error)
+          }
         }
     }
 
@@ -11250,6 +11393,7 @@ class PlaybackService : MediaLibraryService() {
         if (lyricsTickerJob?.isActive == true) return
         lyricsTickerJob = scope.launch(Dispatchers.Main) {
             while (isActive) {
+              try {
                 updateLyricSubtitle()
                 checkNearEndPrefetch()
                 // Keeps the bit-exact verdict's crossfade/volume inputs live
@@ -11260,6 +11404,11 @@ class PlaybackService : MediaLibraryService() {
                 // lyric line changes on a seconds scale, so 1 s there is
                 // plenty and halves the wakeups. Near-end prefetch also has
                 // the progress sampler as a backstop.
+              } catch (cancelled: CancellationException) {
+                throw cancelled
+              } catch (error: Exception) {
+                TrackLog.w("BitChord", "lyrics ticker tick failed", error)
+              }
                 delay(if (isScreenInteractive()) 500L else 1_000L)
             }
         }
@@ -11698,6 +11847,9 @@ class PlaybackService : MediaLibraryService() {
 
         override fun seekToDefaultPosition(mediaItemIndex: Int) {
             if (locked()) return
+            // A stale controller index (queue shrank since it was read)
+            // is dropped, never handed to ExoPlayer to throw on.
+            if (mediaItemIndex !in 0 until wrappedPlayer.mediaItemCount) return
             onUserIntent()
             onCancelFades()
             val wasPlaying = intentToPlay()
@@ -11741,7 +11893,7 @@ class PlaybackService : MediaLibraryService() {
             onUserIntent()
             val valid = mediaItems.filter(::isValidQueueMediaItem)
             if (valid.isEmpty()) return
-            super.addMediaItems(index, valid)
+            super.addMediaItems(index.coerceIn(0, wrappedPlayer.mediaItemCount), valid)
         }
 
         override fun addMediaItems(mediaItems: List<MediaItem>) {
@@ -11754,26 +11906,38 @@ class PlaybackService : MediaLibraryService() {
 
         override fun removeMediaItem(index: Int) {
             if (locked()) return
+            if (index !in 0 until wrappedPlayer.mediaItemCount) return
             onUserIntent()
             super.removeMediaItem(index)
         }
 
         override fun removeMediaItems(fromIndex: Int, toIndex: Int) {
             if (locked()) return
+            val count = wrappedPlayer.mediaItemCount
+            val from = fromIndex.coerceIn(0, count)
+            val to = toIndex.coerceIn(0, count)
+            if (from >= to) return
             onUserIntent()
-            super.removeMediaItems(fromIndex, toIndex)
+            super.removeMediaItems(from, to)
         }
 
         override fun moveMediaItem(currentIndex: Int, newIndex: Int) {
             if (locked()) return
+            val count = wrappedPlayer.mediaItemCount
+            if (currentIndex !in 0 until count) return
             onUserIntent()
-            super.moveMediaItem(currentIndex, newIndex)
+            super.moveMediaItem(currentIndex, newIndex.coerceIn(0, count - 1))
         }
 
         override fun moveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int) {
             if (locked()) return
+            val count = wrappedPlayer.mediaItemCount
+            val from = fromIndex.coerceIn(0, count)
+            val to = toIndex.coerceIn(0, count)
+            if (from >= to) return
             onUserIntent()
-            super.moveMediaItems(fromIndex, toIndex, newIndex)
+            // newIndex addresses the list with the moved range removed.
+            super.moveMediaItems(from, to, newIndex.coerceIn(0, count - (to - from)))
         }
 
         override fun replaceMediaItems(
@@ -11782,8 +11946,18 @@ class PlaybackService : MediaLibraryService() {
             mediaItems: List<MediaItem>,
         ) {
             if (locked()) return
+            val valid = mediaItems.filter(::isValidQueueMediaItem)
+            // An empty replacement is a deliberate range delete and
+            // stays legal; a non-empty one whose every item is invalid
+            // would delete by accident, so that edit is dropped whole,
+            // as set/add already drop theirs.
+            if (mediaItems.isNotEmpty() && valid.isEmpty()) return
+            val count = wrappedPlayer.mediaItemCount
+            val from = fromIndex.coerceIn(0, count)
+            val to = toIndex.coerceIn(0, count)
+            if (from > to) return
             onUserIntent()
-            super.replaceMediaItems(fromIndex, toIndex, mediaItems)
+            super.replaceMediaItems(from, to, valid)
         }
 
         override fun clearMediaItems() {

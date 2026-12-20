@@ -22,6 +22,8 @@ import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.ui.components.isAlbumArtUri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -109,7 +111,13 @@ object ListeningStats {
      * them so a flush and a month rollover cannot be halfway into the same file
      * at once.
      */
-    private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val writer = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error ->
+            if (error !is CancellationException) {
+                Log.w(TAG, "listening stats writer job failed", error)
+            }
+        },
+    )
     private val writeLock = Mutex()
 
     /**
@@ -178,6 +186,7 @@ object ListeningStats {
         // seconds into the first track. Done here instead, it has happened long
         // before anything is playing.
         writer.launch {
+          try {
             // Snapshot first: it is one small JSON read and seeds the
             // Library head before the expensive aggregation runs.
             loadSnapshot()
@@ -189,6 +198,11 @@ object ListeningStats {
                 _mostPlayedLoaded.value = true
                 saveSnapshot(prewarmed, _mostPlayedFlow.value)
             }
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (error: Exception) {
+            Log.w(TAG, "listening stats init failed", error)
+          }
         }
     }
 
@@ -742,7 +756,7 @@ object ListeningStats {
      * month rather than a truncated one.
      */
     private suspend fun write(key: String, snapshot: StoredBucket) = writeLock.withLock {
-        runCatching {
+        try {
             directory.mkdirs()
             val file = File(directory, "$key.json")
             val temporary = File(directory, "$key.json.tmp")
@@ -753,7 +767,11 @@ object ListeningStats {
                 if (file.delete() && temporary.renameTo(file)) Unit else temporary.delete()
             }
             version++
-        }.onFailure { Log.w(TAG, "Could not write listening bucket $key", it) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not write listening bucket $key", error)
+        }
     }
 
     /** The bucket for [month], loading or creating it and retiring the last one. */

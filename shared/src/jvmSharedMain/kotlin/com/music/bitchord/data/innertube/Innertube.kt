@@ -118,6 +118,8 @@ object Innertube {
                 // and a visitor id minted under the old session is not bound to
                 // the new one — see [SessionScope] and [visitorData].
                 scope = null
+                scopeFailureCookie = null
+                scopeFailureAtNanos = 0L
                 visitorData = null
                 visitorDataIsSessionBound = false
                 // The chosen channel belonged to the account that just left.
@@ -243,6 +245,30 @@ object Innertube {
 
     private val scopeLock = Mutex()
 
+    /**
+     * Negative cache for a failed shell read: which cookie failed, and
+     * when (nanoTime). Without it, a shell that cannot be fetched — no
+     * network, a captive portal, music.youtube.com refusing — is retried
+     * by every single request, each one queueing on [scopeLock] behind a
+     * full shell fetch before it may proceed unscoped. With it, requests
+     * proceed unscoped immediately for [SCOPE_FAILURE_TTL_NANOS] and the
+     * shell is retried after that. Keyed by the cookie itself so a login
+     * or profile switch is never held back by the previous session's
+     * failure; [refreshSessionScope] bypasses it outright, since an
+     * authenticated rejection is exactly the evidence that a retry is due.
+     */
+    @Volatile
+    private var scopeFailureCookie: String? = null
+
+    @Volatile
+    private var scopeFailureAtNanos: Long = 0L
+
+    private const val SCOPE_FAILURE_TTL_NANOS = 60_000_000_000L
+
+    private fun scopeFailureIsFresh(session: String): Boolean =
+        scopeFailureCookie == session &&
+            System.nanoTime() - scopeFailureAtNanos < SCOPE_FAILURE_TTL_NANOS
+
     /** A channel the listener picked, standing in for the shell's default. */
     class ChannelSelection(
         val pageId: String?,
@@ -316,8 +342,14 @@ object Innertube {
         if (!loggedIn) {
             Log.w(TAG, "captured page was signed out; not scoping requests to it")
             scope = version?.let { SessionScope(null, null, "0", it) }
+            if (scope != null) {
+                scopeFailureCookie = null
+                scopeFailureAtNanos = 0L
+            }
             return
         }
+        scopeFailureCookie = null
+        scopeFailureAtNanos = 0L
         scope = SessionScope(
             dataSyncId = dataSyncId?.takeIf { it.isNotBlank() },
             pageId = pageId?.takeIf { it.isNotBlank() },
@@ -371,45 +403,77 @@ object Innertube {
      * behaves exactly as it did before. What it must never do is invent a
      * [SessionScope.dataSyncId] — see that field.
      */
-    suspend fun ensureSessionScope() {
+    suspend fun ensureSessionScope() = ensureSessionScope(force = false)
+
+    private suspend fun ensureSessionScope(force: Boolean) {
         val session = cookie ?: return
         if (scope != null) return
+        if (!force && scopeFailureIsFresh(session)) return
         scopeLock.withLock {
             if (scope != null || cookie != session) return
-            runCatching { fetchSessionScope(session) }
-                .onFailure { Log.w(TAG, "could not read the session scope: ${it.message}") }
-                .getOrNull()
-                ?.let { fresh ->
-                    // A login/profile switch can happen while the shell is in
-                    // flight. Never install the old cookie's answer under the
-                    // new one: that is a guaranteed 401 and, worse, can credit
-                    // a play to the profile that just left.
-                    if (cookie != session) {
-                        Log.d(TAG, "discarding a session scope from an account that is no longer active")
-                        return@let
-                    }
-                    scope = fresh
-                    channelOverride?.let { selected ->
-                        if (selected.pageId != fresh.pageId || selected.dataSyncId != fresh.dataSyncId) {
-                            Log.w(TAG, "server shell identity differs from selected profile; retaining override")
-                        }
-                    }
-                    Log.d(
-                        TAG,
-                        "session scope: authUser=${fresh.authUser} " +
-                            "pageId=${fresh.pageId ?: "none"} " +
-                            "dataSyncId=${if (fresh.dataSyncId != null) "present" else "none"} " +
-                            "cver=${fresh.clientVersion ?: WEB_REMIX_VERSION}",
-                    )
+            if (!force && scopeFailureIsFresh(session)) return
+            val result = runCatching { fetchSessionScope(session) }
+            result.onFailure { error ->
+                Log.w(TAG, "could not read the session scope: ${error.message}")
+                // A cancelled caller says nothing about the shell; caching
+                // its cancellation would hold every other request unscoped
+                // for the TTL over one abandoned call.
+                if (error !is kotlinx.coroutines.CancellationException &&
+                    cookie == session
+                ) {
+                    scopeFailureCookie = session
+                    scopeFailureAtNanos = System.nanoTime()
                 }
+            }
+            val fresh = result.getOrNull()
+            if (fresh == null) {
+                // Fetched but unusable (signed-out shell with no client
+                // version to salvage): same negative cache as a throw, or
+                // every request re-fetches the shell to learn it again.
+                if (result.isSuccess && cookie == session) {
+                    scopeFailureCookie = session
+                    scopeFailureAtNanos = System.nanoTime()
+                }
+                return@withLock
+            }
+            // A login/profile switch can happen while the shell is in
+            // flight. Never install the old cookie's answer under the
+            // new one: that is a guaranteed 401 and, worse, can credit
+            // a play to the profile that just left.
+            if (cookie != session) {
+                Log.d(TAG, "discarding a session scope from an account that is no longer active")
+                return@withLock
+            }
+            scopeFailureCookie = null
+            scopeFailureAtNanos = 0L
+            scope = fresh
+            channelOverride?.let { selected ->
+                if (selected.pageId != fresh.pageId || selected.dataSyncId != fresh.dataSyncId) {
+                    Log.w(TAG, "server shell identity differs from selected profile; retaining override")
+                }
+            }
+            Log.d(
+                TAG,
+                "session scope: authUser=${fresh.authUser} " +
+                    "pageId=${fresh.pageId ?: "none"} " +
+                    "dataSyncId=${if (fresh.dataSyncId != null) "present" else "none"} " +
+                    "cver=${fresh.clientVersion ?: WEB_REMIX_VERSION}",
+            )
         }
     }
 
     /** Re-read request context once after an authenticated rejection. */
     suspend fun refreshSessionScope() {
         if (cookie == null) return
-        scopeLock.withLock { scope = null }
-        ensureSessionScope()
+        scopeLock.withLock {
+            scope = null
+            scopeFailureCookie = null
+            scopeFailureAtNanos = 0L
+        }
+        // Forced: the rejection that brought us here outranks the
+        // negative cache, which would otherwise answer "retry later"
+        // to the one caller that already knows a retry is due.
+        ensureSessionScope(force = true)
     }
 
     /**

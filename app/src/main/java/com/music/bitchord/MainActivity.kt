@@ -373,7 +373,10 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -463,7 +466,67 @@ class MainActivity : AppCompatActivity() {
             // Hoisted above the theme because the dynamic palette is built from
             // the current track: the whole app changes colour with the cover,
             // not only the player screen that already reads its tones.
-            val controller = rememberMediaController()
+            //
+            // The bind itself is lazy. Binding a MediaController creates
+            // PlaybackService, and its onCreate (two ExoPlayers, the DSP
+            // chains, queue restore) runs on the main thread — measured as a
+            // multi-second launch block when it rode along with first
+            // composition. So a cold launch that only browses never creates
+            // the service at all. It binds immediately only when creation is
+            // not the cost: the service is already running (warm return, a
+            // live or paused session — binding then is a session connect,
+            // and the mini player is exactly as before), a widget/deep-link
+            // asked for the player or a track, or a Cast session is live.
+            // Otherwise the first playback action requests the bind and
+            // awaits the connect (see awaitController below and the play
+            // lambdas in BitChordApp): service creation restores the
+            // persisted queue before the controller connects, so the pending
+            // action replays against the restored session rather than being
+            // dropped. The trade is deliberate: after process death the
+            // restored mini player (and cover-tinted theme) appears on that
+            // first playback interaction instead of at launch.
+            val bindRequested = remember {
+                mutableStateOf(
+                    PlaybackService.isServiceRunning ||
+                        PlayerDeepLink.pending.value ||
+                        MusicLink.pending.value != null ||
+                        CastController.state.value.casting,
+                )
+            }
+            // A service started while the UI was away (widget, notification,
+            // party) is picked up on return instead of leaving the UI
+            // unbound beside a live session.
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                        PlaybackService.isServiceRunning
+                    ) {
+                        bindRequested.value = true
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+            val controller = if (bindRequested.value) rememberMediaController() else null
+            val controllerFlow = remember { MutableStateFlow<MediaController?>(null) }
+            LaunchedEffect(controller) { controllerFlow.value = controller }
+            val onControllerNeeded: () -> Unit = remember {
+                { bindRequested.value = true }
+            }
+            // Requests the bind and suspends until the session connects, so
+            // a first tap is replayed once the restored queue exists rather
+            // than no-opping on a null controller. Bounded: a bind that
+            // never connects answers null and the action is dropped, as it
+            // was before, instead of hanging the tap forever.
+            val awaitController: suspend () -> MediaController? = remember {
+                {
+                    bindRequested.value = true
+                    kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                        controllerFlow.first { it != null }
+                    }
+                }
+            }
             DisposableEffect(controller) {
                 com.music.bitchord.ui.player.AndroidPlayerHost.activeController = controller
                 onDispose {
@@ -608,6 +671,8 @@ class MainActivity : AppCompatActivity() {
                         controller = controller,
                         player = player,
                         onPlayerVisibilityChanged = { playerVisible = it },
+                        onControllerNeeded = onControllerNeeded,
+                        awaitController = awaitController,
                     )
                 }
                 }
@@ -703,6 +768,10 @@ private fun BitChordApp(
     viewModel: MainViewModel = viewModel(),
     /** Reports Now Playing sheet visibility for refresh-rate scoping. */
     onPlayerVisibilityChanged: (Boolean) -> Unit = {},
+    /** Requests the lazy PlaybackService bind; see the composition root. */
+    onControllerNeeded: () -> Unit = {},
+    /** Requests the bind and suspends until the session connects. */
+    awaitController: suspend () -> MediaController? = { null },
 ) {
     val context = LocalContext.current
     val updateState by AppUpdater.state.collectAsState()
@@ -776,6 +845,9 @@ private fun BitChordApp(
     val openPlayerRequested by PlayerDeepLink.pending.collectAsStateWithLifecycle()
     LaunchedEffect(openPlayerRequested) {
         if (openPlayerRequested) {
+            // The sheet is gated on a track, which only exists once the
+            // (possibly restored) session is bound.
+            onControllerNeeded()
             showNowPlaying = true
             PlayerDeepLink.handled()
         }
@@ -822,11 +894,44 @@ private fun BitChordApp(
     var focusErroredDownloads by remember { mutableStateOf(false) }
     val likedPlaylistIds by viewModel.likedPlaylistIds.collectAsStateWithLifecycle()
     val savedPlaylists by viewModel.savedPlaylists.collectAsStateWithLifecycle()
-    val activeDownloads by com.music.bitchord.download.Downloads.active.collectAsStateWithLifecycle()
-    val hasDownloadError = activeDownloads.values.any { it is com.music.bitchord.download.DownloadState.Failed }
-    val activeDownloadsCount = activeDownloads.values.count {
-        it is com.music.bitchord.download.DownloadState.Queued || it is com.music.bitchord.download.DownloadState.Running
-    }
+    // The root reads only the derived count/error, distinct-filtered, so a
+    // progress tick in Downloads.active does not recompose the whole app.
+    // The full map is collected where it is actually drawn (the History
+    // page below); the Downloads.active contract itself is unchanged.
+    val downloadSummary by remember {
+        com.music.bitchord.download.Downloads.active
+            .map { active ->
+                val count = active.values.count {
+                    it is com.music.bitchord.download.DownloadState.Queued ||
+                        it is com.music.bitchord.download.DownloadState.Running
+                }
+                val hasError = active.values.any {
+                    it is com.music.bitchord.download.DownloadState.Failed
+                }
+                count to hasError
+            }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        // Seeded from the current value so an already-running download
+        // shows its badge on the first frame, as the direct collect did.
+        initialValue = remember {
+            val active = com.music.bitchord.download.Downloads.active.value
+            val count = active.values.count {
+                it is com.music.bitchord.download.DownloadState.Queued ||
+                    it is com.music.bitchord.download.DownloadState.Running
+            }
+            val hasError = active.values.any {
+                it is com.music.bitchord.download.DownloadState.Failed
+            }
+            count to hasError
+        },
+    )
+    val activeDownloadsCount = downloadSummary.first
+    val hasDownloadError = downloadSummary.second
+    // Hoisted from its dialog below: whether a frosted alert is up decides
+    // if the page records a haze source (see hazeRecording).
+    val uploadConflict by com.music.bitchord.data.webdav.WebDavUploads.conflict
+        .collectAsStateWithLifecycle()
     // A Library shelf's "Show all" — the shelf it was opened from, so its own
     // cards can be laid out again as a full-screen grid. See [LibraryGridPage].
     var libraryShowAll by remember { mutableStateOf<HomeShelf?>(null) }
@@ -934,6 +1039,11 @@ private fun BitChordApp(
     val sleepTimerAfterTrack by SleepTimer.afterTrack.collectAsStateWithLifecycle()
     val sleepTimerActive = sleepTimerMinutes != null || sleepTimerAfterTrack
     val partyState by ListenTogether.state.collectAsStateWithLifecycle()
+    // PartySync lives in the playback service; joining a party is a
+    // playback interaction, so it requests the lazy bind.
+    LaunchedEffect(partyState.inParty) {
+        if (partyState.inParty) onControllerNeeded()
+    }
     // The same answer the playback service acts on, rather than a second one
     // derived here — see [autoplayEnabledFor]. Drawing the local preference in
     // a party made the toggle lie in both directions: a listener whose own
@@ -1383,15 +1493,32 @@ private fun BitChordApp(
      * nothing to join and nothing to hold out of, so the tap says why instead
      * of starting a second of audio that [PartySync] then has to stop.
      */
+    val toggleScope = rememberCoroutineScope()
     val togglePlayPause: () -> Unit = {
-        controller?.let { c ->
+        val bound = controller
+        if (bound != null) {
             val party = ListenTogether.state.value
-            if (party.controlsLocked && !party.playback.isPlaying && !c.isPlaying) {
+            if (party.controlsLocked && !party.playback.isPlaying && !bound.isPlaying) {
                 showHostOnlyNotice()
-            } else if (c.isPlaying) {
-                c.pause()
+            } else if (bound.isPlaying) {
+                bound.pause()
             } else {
-                c.play()
+                bound.play()
+            }
+        } else {
+            // First interaction before the lazy bind: connect (restoring
+            // the persisted queue in service creation), then toggle the
+            // restored session instead of dropping the tap.
+            toggleScope.launch {
+                val c = awaitController() ?: return@launch
+                val party = ListenTogether.state.value
+                if (party.controlsLocked && !party.playback.isPlaying && !c.isPlaying) {
+                    showHostOnlyNotice()
+                } else if (c.isPlaying) {
+                    c.pause()
+                } else {
+                    c.play()
+                }
             }
         }
     }
@@ -1474,6 +1601,7 @@ private fun BitChordApp(
         // Likewise for Library: a playlist created or a song liked since it
         // was last fetched is a change to exactly this page.
         if (currentFeed == MainViewModel.Feed.LIBRARY) viewModel.onLibraryShown()
+        if (currentFeed == MainViewModel.Feed.EXPLORE) viewModel.onExploreShown()
     }
 
     val currentPull = when (currentFeed) {
@@ -1704,11 +1832,25 @@ private fun BitChordApp(
             return
         }
 
-        playRequestGeneration++
+        val request = ++playRequestGeneration
         activeRadioSeed = null
         scope.launch {
             if (refusedByHost()) return@launch
-            val c = controller ?: return@launch
+            // First tap on a cold, unbound launch: bind (service creation
+            // restores the persisted queue) and replay this tap against it.
+            // A newer play request supersedes a still-connecting one.
+            val wasUnbound = controller == null
+            val c = controller ?: awaitController() ?: return@launch
+            if (request != playRequestGeneration) return@launch
+            // The tap named the track the restored session is already on:
+            // resume it at its position and open the player, exactly as
+            // the bound same-song path above does, instead of rebuilding
+            // the queue and restarting it.
+            if (wasUnbound && isSameSong(selectedSong, c.currentMediaItem?.toSong())) {
+                if (!c.isPlaying) c.play()
+                if (reducePlayerMotion) showNowPlaying = true else playerSheetMotion.open()
+                return@launch
+            }
             val currentTimeline = player.queue.takeIf { it.size == c.mediaItemCount }
                 ?: (0 until c.mediaItemCount).map { c.getMediaItemAt(it).toSong() }
             val currentIndex = c.currentMediaItemIndex
@@ -1834,11 +1976,18 @@ private fun BitChordApp(
             if (!player.isPlaying) controller?.play()
             if (reducePlayerMotion) showNowPlaying = true else playerSheetMotion.open()
         } else {
-            playRequestGeneration++
+            val request = ++playRequestGeneration
             activeRadioSeed = null
             scope.launch {
                 if (refusedByHost()) return@launch
-                val c = controller ?: return@launch
+                val wasUnbound = controller == null
+                val c = controller ?: awaitController() ?: return@launch
+                if (request != playRequestGeneration) return@launch
+                if (wasUnbound && isSameSong(song, c.currentMediaItem?.toSong())) {
+                    if (!c.isPlaying) c.play()
+                    if (reducePlayerMotion) showNowPlaying = true else playerSheetMotion.open()
+                    return@launch
+                }
                 val currentTimeline = player.queue.takeIf { it.size == c.mediaItemCount }
                     ?: (0 until c.mediaItemCount).map { c.getMediaItemAt(it).toSong() }
                 val currentIndex = c.currentMediaItemIndex
@@ -1932,17 +2081,22 @@ private fun BitChordApp(
     }
 
     val startRadio: (Song) -> Unit = { song ->
-        val originalController = controller
-        if (originalController != null && !refusedByHost()) {
+        if (!refusedByHost()) {
             val request = ++playRequestGeneration
-            // Ignore AutoPlay's tail: it may legitimately grow while the
-            // request is in flight and does not mean the listener chose a
-            // different queue. A new album/song queue does.
-            val originalManualQueue = (0 until originalController.mediaItemCount)
-                .map { originalController.getMediaItemAt(it) }
-                .filterNot { it.fromAutoplay }
-                .map { it.mediaId }
             scope.launch {
+                // Cold, unbound launch: bind first so the queue captured
+                // below is the restored session's, as it was when the
+                // service bound at launch.
+                val originalController = controller ?: awaitController()
+                    ?: return@launch
+                if (request != playRequestGeneration) return@launch
+                // Ignore AutoPlay's tail: it may legitimately grow while the
+                // request is in flight and does not mean the listener chose a
+                // different queue. A new album/song queue does.
+                val originalManualQueue = (0 until originalController.mediaItemCount)
+                    .map { originalController.getMediaItemAt(it) }
+                    .filterNot { it.fromAutoplay }
+                    .map { it.mediaId }
                 val seed = song.copy(
                     radioName = song.title,
                     playbackSource = song.title,
@@ -1965,7 +2119,10 @@ private fun BitChordApp(
                     }
                     return@launch
                 }
-                val activeController = controller
+                // The session this request bound to; the captured
+                // `controller` parameter is still the null from tap time
+                // on a cold launch.
+                val activeController = originalController
                 val activeManualQueue = (0 until activeController.mediaItemCount)
                     .map { activeController.getMediaItemAt(it) }
                     .filterNot { it.fromAutoplay }
@@ -2008,7 +2165,9 @@ private fun BitChordApp(
             if (refusedByHost()) return@launch
             // The end of what the user queued, not the end of the queue: a song
             // asked for by name outranks whatever AutoPlay lined up behind it.
-            controller?.let {
+            // Unbound cold launch: bind first, so the song queues behind
+            // the restored session instead of vanishing.
+            (controller ?: awaitController())?.let {
                 if (ListenTogether.state.value.inParty) {
                     val upcoming = (it.mediaItemCount - (it.currentMediaItemIndex + 1)).coerceAtLeast(0)
                     if (upcoming >= 25) {
@@ -2038,7 +2197,7 @@ private fun BitChordApp(
     val playNext: (Song) -> Unit = { song ->
         scope.launch {
             if (refusedByHost()) return@launch
-            controller?.let {
+            (controller ?: awaitController())?.let {
                 if (ListenTogether.state.value.inParty) {
                     val upcoming = (it.mediaItemCount - (it.currentMediaItemIndex + 1)).coerceAtLeast(0)
                     if (upcoming >= 25) {
@@ -2134,7 +2293,10 @@ private fun BitChordApp(
         if (songs.isNotEmpty()) {
             scope.launch {
                 if (refusedByHost()) return@launch
-                val c = controller
+                // Await the lazy bind before judging the queue empty: a
+                // restored session is something to queue behind, not a
+                // silent player to start over.
+                val c = controller ?: awaitController()
                 if (c == null || c.mediaItemCount == 0) {
                     // Nothing to queue behind. "Add to queue" on a silent
                     // player can only mean start here — and adding without
@@ -2203,7 +2365,13 @@ private fun BitChordApp(
         // Nothing here can be served without somewhere to play it — even the
         // branches that only push a page are a beat away from a tap on one of
         // its rows, and half-serving a request would spend it.
-        val session = controller ?: return@LaunchedEffect
+        val session = controller ?: run {
+            // A link is a playback interaction: request the lazy bind and
+            // let this effect rerun when the session connects, request
+            // unspent, exactly as it did while the launch bind connected.
+            onControllerNeeded()
+            return@LaunchedEffect
+        }
         when (request) {
             is LinkRequest.Track -> {
                 val song = YtMusicRepository.trackLinks(request.videoId).getOrNull()
@@ -3345,6 +3513,36 @@ private fun BitChordApp(
         // the feed, the frosted bars, the tab row — becomes the left half of
         // a row, and the player is the right. Off a tablet the row has the
         // one child it always had and changes nothing.
+        // Which of the two page recordings runs. The Liquid Glass chrome
+        // (GlassNavBar, floating top-bar surfaces, account selector) samples
+        // the layerBackdrop; Haze surfaces are the non-glass chrome
+        // (MiniPlayer, FloatingBottomBar, top-bar fallback) plus the
+        // transient frosted dialogs/menus hosted at this root. Recording
+        // both on every frame was the double-record: in glass mode no
+        // persistent surface reads haze, so the haze source records only
+        // while a transient frosted surface is up (plus a short tail for
+        // its exit animation), and under Reduce dynamic blur every haze
+        // consumer fills solid, so it never records at all. In non-glass
+        // mode the backdrop layer is already off and haze is the one
+        // recording, exactly as before.
+        val transientHazeSurfaceOpen = songActions != null || browseActions != null ||
+            showSpotifyImportDialog || showLyricsSources || songSortMenuOpen ||
+            folderMenuOpen || showAccountSelector || showAppLanguage ||
+            showTranslationLanguage || showListenBrainzLogin || showWebDavEditor ||
+            showSmbEditor || uploadConflict != null || discordDialog != null ||
+            editingPartyServer || editingSignatureApi || editingSource != null ||
+            confirmJioSaavn
+        var hazeExitTail by remember { mutableStateOf(false) }
+        LaunchedEffect(transientHazeSurfaceOpen) {
+            if (transientHazeSurfaceOpen) {
+                hazeExitTail = true
+            } else if (hazeExitTail) {
+                delay(300L)
+                hazeExitTail = false
+            }
+        }
+        val hazeRecording = !reduceDynamicBlur &&
+            (!glassActive || transientHazeSurfaceOpen || hazeExitTail)
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 AnimatedContent(
@@ -3417,7 +3615,9 @@ private fun BitChordApp(
                         }
                     },
                     modifier = Modifier
-                        .hazeSource(hazeState)
+                        .then(
+                            if (hazeRecording) Modifier.hazeSource(hazeState) else Modifier,
+                        )
                         .then(
                             if (glassActive) {
                                 Modifier
@@ -3468,6 +3668,10 @@ private fun BitChordApp(
                         detailListStates.getOrPut(key) { LazyListState() }
                     }
                     if (key == "history") {
+                        // Full progress map, collected only while this page
+                        // is composed — see downloadSummary at the root.
+                        val activeDownloads by com.music.bitchord.download.Downloads.active
+                            .collectAsStateWithLifecycle()
                         HistoryScreen(
                             state = historyState,
                             listState = historyListState,
@@ -6474,7 +6678,6 @@ private fun BitChordApp(
         // and mini player like every other alert. Backing out is a skip —
         // leaving the batch suspended on a dismissed dialog would hang the
         // upload with no way to reach the question again.
-        val uploadConflict by com.music.bitchord.data.webdav.WebDavUploads.conflict.collectAsStateWithLifecycle()
         uploadConflict?.let { req ->
             var applyToAll by remember(req) { mutableStateOf(false) }
             val answer: (com.music.bitchord.data.webdav.WebDavUploads.Choice) -> Unit = { choice ->

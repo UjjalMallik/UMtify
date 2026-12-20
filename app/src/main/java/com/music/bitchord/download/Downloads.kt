@@ -92,6 +92,18 @@ object Downloads {
     private const val KEY_SAVED_METADATA = "downloaded_tracks_metadata"
     private const val KEY_SAVED_COLLECTIONS = "downloaded_collections"
 
+    /**
+     * The downloads registry lives in its own preference file, not in
+     * `umtify_settings`: the three JSON maps below are by far the largest
+     * values either file holds, and sharing a file meant every settings
+     * read/write paid to load and rewrite them too (and the reverse).
+     * Same keys as before, so migration is a copy, not a conversion.
+     * See [openPrefs] for how existing installs are moved over.
+     */
+    private const val PREFS_NAME = "umtify_downloads"
+    private const val LEGACY_SETTINGS_PREFS = "umtify_settings"
+    private const val LEGACY_BITCHORD_PREFS = "bitchord_settings"
+
     private lateinit var prefs: SharedPreferences
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = MapSerializer(String.serializer(), String.serializer())
@@ -167,17 +179,88 @@ object Downloads {
      */
     private val running = LinkedHashMap<String, Job?>()
 
+    /**
+     * Opens [PREFS_NAME], migrating the registry out of the settings file
+     * on installs that predate the split.
+     *
+     * Per key, the new file wins when it has a value; otherwise the value
+     * is taken from `umtify_settings`, or from the pre-rename
+     * `bitchord_settings` if this runs before AppSettings has folded that
+     * file into the new settings one. Migrated values are written to the
+     * new file with a synchronous commit, and the settings-file copies are
+     * removed only after that commit succeeds — a failed commit or a
+     * process death in between leaves the legacy copies in place, and the
+     * next launch simply fills the still-missing keys from them again.
+     * Nothing is deleted from `bitchord_settings`: AppSettings owns that
+     * file's migration and may still need it whole.
+     *
+     * Backup compatibility: AppSettings keeps these three keys in its
+     * DEVICE_LOCAL set, so they were never exported and an old backup
+     * carrying them has them filtered out on import; an import's
+     * clear-and-rewrite of `umtify_settings` no longer touches the
+     * registry at all, which is exactly the device-local behaviour the
+     * DEVICE_LOCAL entry existed to protect.
+     *
+     * @return the raw JSON per key, already merged across the files.
+     */
+    private fun openPrefs(context: Context): Map<String, String?> {
+        val downloadsPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = downloadsPrefs
+        val legacySettings =
+            context.getSharedPreferences(LEGACY_SETTINGS_PREFS, Context.MODE_PRIVATE)
+        val legacyBitchord =
+            context.getSharedPreferences(LEGACY_BITCHORD_PREFS, Context.MODE_PRIVATE)
+        fun stored(file: SharedPreferences, key: String): String? =
+            runCatching { file.getString(key, null) }.getOrNull()
+        val keys = listOf(KEY_SAVED, KEY_SAVED_METADATA, KEY_SAVED_COLLECTIONS)
+        val raw = HashMap<String, String?>()
+        val toMigrate = HashMap<String, String>()
+        for (key in keys) {
+            val current = stored(downloadsPrefs, key)
+            if (current != null) {
+                raw[key] = current
+            } else {
+                val legacy = stored(legacySettings, key) ?: stored(legacyBitchord, key)
+                raw[key] = legacy
+                if (legacy != null) toMigrate[key] = legacy
+            }
+        }
+        if (toMigrate.isNotEmpty()) {
+            val editor = downloadsPrefs.edit()
+            toMigrate.forEach { (key, value) -> editor.putString(key, value) }
+            if (!editor.commit()) {
+                Log.w(TAG, "downloads prefs migration commit failed; legacy copies kept")
+            }
+        }
+        // Drop each settings-file copy once the new file verifiably holds
+        // that key, so settings stops carrying the registry. Checked per
+        // key on every launch rather than only right after migrating: an
+        // apply() lost to process death is retried next time, and a key
+        // whose migration commit failed keeps its legacy copy as the
+        // fallback the merge above reads from.
+        val cleanup = legacySettings.edit()
+        var removedAny = false
+        for (key in keys) {
+            if (legacySettings.contains(key) && stored(downloadsPrefs, key) != null) {
+                cleanup.remove(key)
+                removedAny = true
+            }
+        }
+        if (removedAny) cleanup.apply()
+        return raw
+    }
+
     fun init(context: Context) {
         rememberLocalFileRoots(context)
-        prefs = context.getSharedPreferences("umtify_settings", Context.MODE_PRIVATE)
+        val raw = openPrefs(context)
         val rawSaved = runCatching {
-            json.decodeFromString(serializer, prefs.getString(KEY_SAVED, null) ?: "{}")
+            json.decodeFromString(serializer, raw[KEY_SAVED] ?: "{}")
         }.getOrDefault(emptyMap())
         val rawMeta = runCatching {
-            json.decodeFromString(metadataSerializer, prefs.getString(KEY_SAVED_METADATA, null) ?: "{}")
+            json.decodeFromString(metadataSerializer, raw[KEY_SAVED_METADATA] ?: "{}")
         }.getOrDefault(emptyMap())
         val rawCollections = runCatching {
-            json.decodeFromString(collectionSerializer, prefs.getString(KEY_SAVED_COLLECTIONS, null) ?: "{}")
+            json.decodeFromString(collectionSerializer, raw[KEY_SAVED_COLLECTIONS] ?: "{}")
         }.getOrDefault(emptyMap())
 
         val cleanedMeta = deduplicateMetadataMap(context, rawMeta)
@@ -819,23 +902,74 @@ object Downloads {
 
     private val recordLock = Any()
 
+    /** Everything dedupe needs to know about one recorded file. */
+    private class UriProbe(
+        val exists: Boolean,
+        val canonical: Boolean,
+        /** Bare filename, lower-cased; "" when it cannot be known. */
+        val fileName: String,
+    )
+
     /**
-     * The bare filename a record's file carries, lower-cased. For a
-     * MediaStore uri the last path segment is a row id ("123"), not a name —
-     * deriving the filename from the uri string, as this used to, made every
-     * filename dedup below silently never fire for content uris, so the same
-     * file recorded as `file://…/x.m4a` and re-adopted as `content://…/123`
-     * counted twice. Ask MediaStore for the display name instead.
+     * Probes each distinct recorded uri once. The answers used to be
+     * fetched separately — exists, is-canonical and display name were up
+     * to three MediaStore IPC round trips per record, repeated again for
+     * every alias id filed under the same uri, all on the startup path.
+     * One pass per distinct uri now: a content uri costs one query (name
+     * and relative path together, canonicality derived from the path
+     * exactly as [DownloadStore.isCanonical] derives it) plus the
+     * open-file-descriptor existence check a ghost MediaStore row would
+     * otherwise pass. For a MediaStore uri the last path segment is a row
+     * id ("123"), not a name — deriving the filename from the uri string
+     * made filename dedup silently never fire for content uris, so the
+     * same file recorded as `file://…/x.m4a` and re-adopted as
+     * `content://…/123` counted twice; the display name is asked for
+     * instead.
      */
-    private fun canonicalNameFromUri(context: Context, uriStr: String): String {
-        if (uriStr.isBlank()) return ""
-        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return ""
-        return when (uri.scheme) {
-            "file" -> uri.path?.let { File(it).name }?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            "content" -> DownloadStore.mediaStoreNameAndPath(context, uri).first
-                ?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            else -> ""
+    private fun probeUris(
+        context: Context,
+        uriStrings: Collection<String>,
+    ): Map<String, UriProbe> {
+        val probes = HashMap<String, UriProbe>(uriStrings.size)
+        for (uriStr in uriStrings) {
+            if (uriStr in probes) continue
+            val uri = if (uriStr.isBlank()) {
+                null
+            } else {
+                runCatching { Uri.parse(uriStr) }.getOrNull()
+            }
+            probes[uriStr] = if (uri == null) {
+                UriProbe(exists = false, canonical = false, fileName = "")
+            } else {
+                when (uri.scheme) {
+                    "file" -> UriProbe(
+                        exists = DownloadStore.exists(context, uri),
+                        canonical = DownloadReconciliation.classifyFilePath(
+                            uri.path.orEmpty(),
+                            context.filesDir.absolutePath,
+                        ) == DownloadReconciliation.Location.CANONICAL,
+                        fileName = uri.path?.let { File(it).name }
+                            ?.trim()?.lowercase(Locale.ROOT).orEmpty(),
+                    )
+                    "content" -> {
+                        val (name, relativePath) =
+                            DownloadStore.mediaStoreNameAndPath(context, uri)
+                        UriProbe(
+                            exists = DownloadStore.exists(context, uri),
+                            canonical = DownloadReconciliation
+                                .isCanonicalRelativePath(relativePath),
+                            fileName = name?.trim()?.lowercase(Locale.ROOT).orEmpty(),
+                        )
+                    }
+                    else -> UriProbe(
+                        exists = DownloadStore.exists(context, uri),
+                        canonical = false,
+                        fileName = "",
+                    )
+                }
+            }
         }
+        return probes
     }
 
     private fun deduplicateMetadataMap(
@@ -844,13 +978,17 @@ object Downloads {
     ): Map<String, SavedSongMetadata> {
         if (rawMeta.isEmpty()) return emptyMap()
 
+        // One batched probe per distinct uri, shared by scoring and the
+        // filename pass below — see [probeUris].
+        val probes = probeUris(context, rawMeta.values.map { it.uri })
+
         fun score(meta: SavedSongMetadata): Int {
             var s = 0
-            val uri = runCatching { Uri.parse(meta.uri) }.getOrNull()
-            if (uri != null && DownloadStore.exists(context, uri)) s += 100
+            val probe = probes[meta.uri]
+            if (probe?.exists == true) s += 100
             // A canonical copy outranks a hidden copy of the same filename:
             // the hidden one is reconciliation's duplicate to delete.
-            if (uri != null && DownloadStore.isCanonical(context, uri)) s += 60
+            if (probe?.canonical == true) s += 60
             if (!meta.videoId.startsWith("content://") && !meta.videoId.startsWith("file://")) s += 20
             if (!meta.thumbnailUrl.isNullOrBlank()) s += 10
             if (!meta.durationText.isNullOrBlank()) s += 5
@@ -870,7 +1008,7 @@ object Downloads {
 
         for ((key, meta) in sorted) {
             val uriStr = meta.uri
-            val canonName = canonicalNameFromUri(context, uriStr)
+            val canonName = probes[uriStr]?.fileName.orEmpty()
             val vId = meta.videoId
 
             // No title|artist dedup: two files in the folder can legitimately
@@ -1894,10 +2032,32 @@ object Downloads {
                     partToken = id,
                 )
                 pending = destination
+                // Distinct + throttled at the publish site, on top of
+                // Downloader's own coalescing: routes that write through
+                // here without Downloader (cache copies, HLS packages)
+                // can call back per buffer, and every publish copies the
+                // active map and republishes the session list. A publish
+                // is due on the first callback, on completion, when the
+                // fraction moves at least half a percent, or after 200ms
+                // so a slow transfer still ticks. Completion, failure
+                // (fail()) and removal (clear()) bypass this entirely and
+                // publish immediately, as before.
+                var lastPublishedFraction = -1f
+                var lastPublishedAtNanos = 0L
                 val onProgress: (Long, Long) -> Unit = { written, total ->
                     val fraction = if (total > 0L) (written.toFloat() / total).coerceIn(0f, 1f) else 0f
-                    _active.update { it + (id to DownloadState.Running(fraction)) }
-                    DownloadSession.running(id, fraction)
+                    val now = System.nanoTime()
+                    val due = lastPublishedFraction < 0f ||
+                        fraction >= 1f ||
+                        fraction < lastPublishedFraction ||
+                        fraction - lastPublishedFraction >= 0.005f ||
+                        now - lastPublishedAtNanos >= 200_000_000L
+                    if (due && fraction != lastPublishedFraction) {
+                        lastPublishedFraction = fraction
+                        lastPublishedAtNanos = now
+                        _active.update { it + (id to DownloadState.Running(fraction)) }
+                        DownloadSession.running(id, fraction)
+                    }
                 }
                 if (route.directUrl != null) {
                     Downloader.fetchDirectToPart(

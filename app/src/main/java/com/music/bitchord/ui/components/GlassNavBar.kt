@@ -385,9 +385,17 @@ private fun GlassNowPlaying(
             val artUrl = rememberRemoteArtworkUrl(song)
             val localUri = song?.localUri ?: song?.localPath
             val isLocal = isLocalArtUrl(artUrl) || !localUri.isNullOrBlank()
+            // Decode bound for the tile, shared by both branches: local
+            // art otherwise decoded at the 544px default.
+            val decodePx = artworkDecodePx(
+                artSize.value,
+                androidx.compose.ui.platform.LocalDensity.current.density,
+                com.music.bitchord.ui.components.LocalLowRamDevice.current,
+            )
             if (isLocal) {
                 LocalArtworkImage(
                     url = artUrl ?: localUri.orEmpty(),
+                    maxSizePx = decodePx,
                     localUri = localUri,
                     contentDescription = null,
                     modifier = Modifier
@@ -408,11 +416,6 @@ private fun GlassNowPlaying(
             } else {
                 val context = coil3.compose.LocalPlatformContext.current
                 val artData = artUrl?.artworkAt(ROW_ART_PX)
-                val decodePx = artworkDecodePx(
-                    artSize.value,
-                    androidx.compose.ui.platform.LocalDensity.current.density,
-                    com.music.bitchord.ui.components.LocalLowRamDevice.current,
-                )
                 val cacheKey = artData?.let { "glass_mini_art:${it}_$decodePx" }
                 val artRequest = remember(song.videoId, artData, decodePx) {
                     coil3.request.ImageRequest.Builder(context)

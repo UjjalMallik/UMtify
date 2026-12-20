@@ -10,10 +10,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -412,6 +414,16 @@ object LocalArtworkCache {
      * from changes made outside the app.
      */
     private val fileVerdicts = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+
+    /**
+     * Memory-only [isExistingFile]: the cached verdict if fresh, else
+     * null. Composition asks this so a row never stats the disk to draw;
+     * the caller verifies a null on IO.
+     */
+    fun peekExistingFile(path: String): Boolean? {
+        val (exists, at) = fileVerdicts[path] ?: return null
+        return exists.takeIf { System.currentTimeMillis() - at < 30_000L }
+    }
 
     fun isExistingFile(path: String): Boolean {
         val now = System.currentTimeMillis()
@@ -1102,14 +1114,27 @@ actual fun LocalArtworkImage(
     }
 
     val context = LocalContext.current.applicationContext
-    val artworkVersion by LocalArtworkCache.artworkVersionFlow.collectAsState()
     val isFullHd = maxSizePx > 256
 
     // A saved per-track sidecar image file outranks the persisted
-    // "no embedded art" verdict — see noArtVetoApplies.
-    val hasSidecarFile = remember(fallbackKey, artworkVersion) {
-        isLocalImageFileUrl(fallbackKey) &&
-            LocalArtworkCache.isExistingFile(fallbackKey)
+    // "no embedded art" verdict — see noArtVetoApplies. The verdict is
+    // read from memory in composition and verified on IO: stat-ing the
+    // file here put disk work in every row's first composition. An
+    // unverified sidecar path is assumed present (Loading, not the
+    // no-art fallback) until the IO check answers.
+    var hasSidecarFile by remember(fallbackKey) {
+        mutableStateOf(
+            isLocalImageFileUrl(fallbackKey) &&
+                (LocalArtworkCache.peekExistingFile(fallbackKey) ?: true),
+        )
+    }
+    LaunchedEffect(fallbackKey) {
+        if (isLocalImageFileUrl(fallbackKey)) {
+            val exists = withContext(localImageDispatcher) {
+                LocalArtworkCache.isExistingFile(fallbackKey)
+            }
+            if (exists != hasSidecarFile) hasSidecarFile = exists
+        }
     }
     val isKnownNoArt = remember(primaryKey, fallbackKey) {
         LocalArtworkCache.isNoArt(context, primaryKey) ||
@@ -1133,6 +1158,21 @@ actual fun LocalArtworkImage(
 
     val stableProdKey = primaryKey.ifBlank { fallbackKey }
     val loadedBitmapRef = remember(stableProdKey, maxSizePx) { arrayOfNulls<ImageBitmap>(1) }
+    // Scoped artwork-version refresh: the global bump (a cover landing
+    // anywhere) is collected in an effect and only rows still without a
+    // bitmap — the ones a landing sidecar could rescue from Loading or
+    // Missing — take the new version and re-resolve. Rows already
+    // showing art do not recompose for another track's cover.
+    var artworkVersion by remember(stableProdKey, maxSizePx) {
+        mutableStateOf(LocalArtworkCache.artworkVersionFlow.value)
+    }
+    LaunchedEffect(stableProdKey, fallbackKey, maxSizePx) {
+        LocalArtworkCache.artworkVersionFlow.collect { version ->
+            if (loadedBitmapRef[0] == null && initialCached == null) {
+                artworkVersion = version
+            }
+        }
+    }
     val needsVersionRefresh = if (loadedBitmapRef[0] != null) 0 else artworkVersion
 
     val state by produceState<LocalArtState>(
@@ -1149,6 +1189,9 @@ actual fun LocalArtworkImage(
         fallbackKey,
         maxSizePx,
         needsVersionRefresh,
+        // The IO sidecar verdict landing re-runs resolution, as the
+        // version bump that used to carry it did.
+        hasSidecarFile,
     ) {
         if (loadedBitmapRef[0] != null) {
             value = LocalArtState.Loaded(loadedBitmapRef[0]!!)

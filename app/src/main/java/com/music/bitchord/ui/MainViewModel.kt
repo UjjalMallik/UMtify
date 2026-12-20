@@ -1989,9 +1989,58 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var libraryStale = false
 
+    /**
+     * Explore/Library loads deferred behind Home at startup (and on
+     * reconnect): both tabs used to fetch in the same breath as Home,
+     * competing with the feed the listener is actually looking at for
+     * the same Innertube client. They are scheduled a beat later and
+     * flushed immediately when their tab is shown, so the deferral is
+     * invisible unless the tab is opened inside the delay — in which
+     * case the flush starts the load then, exactly as the old eager
+     * load would have been still running. The timed fallback keeps
+     * both tabs warm even if never opened.
+     */
+    private var deferredExploreJob: Job? = null
+    private var deferredLibraryJob: Job? = null
+
+    private fun scheduleDeferredExplore() {
+        deferredExploreJob?.cancel()
+        deferredExploreJob = viewModelScope.launch {
+            delay(DEFERRED_EXPLORE_DELAY_MS)
+            deferredExploreJob = null
+            loadExplore()
+        }
+    }
+
+    private fun scheduleDeferredLibrary() {
+        deferredLibraryJob?.cancel()
+        deferredLibraryJob = viewModelScope.launch {
+            delay(DEFERRED_LIBRARY_DELAY_MS)
+            deferredLibraryJob = null
+            loadLibrary()
+        }
+    }
+
+    /** Call when the explore tab becomes visible. */
+    fun onExploreShown() {
+        if (deferredExploreJob == null) return
+        deferredExploreJob?.cancel()
+        deferredExploreJob = null
+        loadExplore()
+    }
+
     /** Call when the library tab becomes visible. */
     fun onLibraryShown() {
         loadPlaylists()
+        if (deferredLibraryJob != null) {
+            // The deferred first load is the freshest answer available;
+            // it supersedes any stale-refresh the tab was owed.
+            deferredLibraryJob?.cancel()
+            deferredLibraryJob = null
+            libraryStale = false
+            loadLibrary()
+            return
+        }
         if (!libraryStale) return
         libraryStale = false
         if (_library.value is UiState.Success) refresh(Feed.LIBRARY)
@@ -2079,13 +2128,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         _addonResults.value = null
                         _suggestions.value = emptyList()
                         _typeaheadResults.value = emptyList()
+                        deferredExploreJob?.cancel()
+                        deferredExploreJob = null
+                        deferredLibraryJob?.cancel()
+                        deferredLibraryJob = null
                         loadOfflineHome()
                     } else {
                         com.music.bitchord.data.Http.evictIdleConnections()
                         loadHome()
-                        loadExplore()
+                        scheduleDeferredExplore()
                         if (_signedIn.value) {
-                            loadLibrary()
+                            scheduleDeferredLibrary()
                             loadAccount()
                             loadPlaylists()
                         }
@@ -2101,9 +2154,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             loadOfflineHome()
         } else {
             loadHome()
-            loadExplore()
+            scheduleDeferredExplore()
             if (_signedIn.value) {
-                loadLibrary()
+                scheduleDeferredLibrary()
                 loadAccount()
                 loadPlaylists()
             }
@@ -2219,7 +2272,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .collect {
                     smartShelvesRefreshStarted()
                     try {
-                        RecommendationEngine.refreshSmartShelves(getApplication())
+                        // coalesce = false: the action that triggered this
+                        // landed after any in-flight generation started
+                        // reading the taste profile, so joining that run
+                        // would drop the action's effect. It queues the
+                        // engine's single follow-up instead.
+                        RecommendationEngine.refreshSmartShelves(
+                            getApplication(),
+                            coalesce = false,
+                        )
                     } finally {
                         smartShelvesRefreshFinished()
                     }
@@ -2326,6 +2387,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadExplore() {
+        deferredExploreJob?.cancel()
+        deferredExploreJob = null
         if (AppSettings.isOffline) {
             _explore.value = UiState.Error(text(R.string.offline_mode))
             return
@@ -3252,6 +3315,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadLibrary() {
+        deferredLibraryJob?.cancel()
+        deferredLibraryJob = null
         if (AppSettings.isOffline) return
         if (!_signedIn.value) return
         val identity = listenerKey()
@@ -3264,11 +3329,80 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { fetchLibrary(identity) }
     }
 
+    /**
+     * Folds the listener's saved external playlists into the Playlists
+     * shelf of [page], creating that shelf when the account has none.
+     * Applied to partial pages too, so the shelf does not pop in only
+     * when the final page lands.
+     */
+    private fun mergeSavedPlaylists(page: LibraryPage): LibraryPage {
+        val savedEntries = AppSettings.savedPlaylists.value
+        if (savedEntries.isEmpty()) return page.copy(likedContinuation = null)
+        val existingShelf = page.shelves.firstOrNull {
+            it.title == YtMusicRepository.PLAYLISTS_SHELF
+        }
+        val existingIds = existingShelf?.items?.mapTo(HashSet()) { it.browseId }.orEmpty()
+        val extraItems = savedEntries.filter { it.id !in existingIds }.map { entry ->
+            ShelfItem(
+                title = entry.title,
+                subtitle = entry.subtitle.ifBlank { text(R.string.playlist) },
+                thumbnailUrl = entry.thumbnailUrl,
+                videoId = null,
+                browseId = entry.id,
+            )
+        }
+        val updatedShelves = when {
+            extraItems.isEmpty() -> page.shelves
+            existingShelf == null ->
+                listOf(HomeShelf(YtMusicRepository.PLAYLISTS_SHELF, extraItems)) + page.shelves
+            else -> page.shelves.map {
+                if (it === existingShelf) {
+                    existingShelf.copy(items = extraItems + existingShelf.items)
+                } else {
+                    it
+                }
+            }
+        }
+        return page.copy(shelves = updatedShelves, likedContinuation = null)
+    }
+
+    /**
+     * Publishes one progressive [LibraryPage] snapshot from
+     * [YtMusicRepository.library]. A partial page never blanks what is
+     * already showing: song lists and shelves that have not landed yet
+     * keep their previous values, and an empty partial publishes nothing
+     * (the final page decides between content and the empty error).
+     * No liked-music sync and no snapshot-cache save here — both belong
+     * to the final page, whose continuation token partials do not carry.
+     */
+    private fun publishPartialLibrary(identity: String?, partial: LibraryPage) {
+        if (identity != listenerKey()) return
+        val merged = mergeSavedPlaylists(partial)
+        if (merged.isEmpty) return
+        val existing = (_library.value as? UiState.Success)?.data
+        val page = if (existing == null) {
+            merged
+        } else {
+            val partialTitles = merged.shelves.mapTo(HashSet()) { it.title }
+            merged.copy(
+                likedSongs = merged.likedSongs.ifEmpty { existing.likedSongs },
+                librarySongs = merged.librarySongs.ifEmpty { existing.librarySongs },
+                shelves = merged.shelves +
+                    existing.shelves.filterNot { it.title in partialTitles },
+            )
+        }
+        _library.value = UiState.Success(page)
+    }
+
     private suspend fun fetchLibrary(identity: String?) {
         // Bounded: one hung paged feed must not gate the tab forever;
-        // snapshot/existing shelves stay up on timeout.
+        // snapshot/existing shelves stay up on timeout. Legs that land
+        // inside the bound publish progressively via onPartial, so a
+        // timeout after Liked Music arrived still leaves a usable page.
         val result = HomeRefreshPolicy.timed(HomeRefreshPolicy.LIBRARY_TIMEOUT_MS) {
-            YtMusicRepository.library()
+            YtMusicRepository.library { partial ->
+                publishPartialLibrary(identity, partial)
+            }
         }
         if (result == null) {
             if (identity == listenerKey() &&
@@ -3286,30 +3420,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // this ViewModel's scope, so it is cancelled with the screen and
                 // a liked track past the first page still reads as liked.
                 page.likedContinuation?.let { token -> syncLikedMusic(identity, token) }
-                val savedEntries = AppSettings.savedPlaylists.value
-                val mergedPage = if (savedEntries.isEmpty()) {
-                    page.copy(likedContinuation = null)
-                } else {
-                    val existingShelf = page.shelves.firstOrNull { it.title == YtMusicRepository.PLAYLISTS_SHELF }
-                    val existingIds = existingShelf?.items?.mapTo(HashSet()) { it.browseId }.orEmpty()
-                    val extraItems = savedEntries.filter { it.id !in existingIds }.map { entry ->
-                        ShelfItem(
-                            title = entry.title,
-                            subtitle = entry.subtitle.ifBlank { text(R.string.playlist) },
-                            thumbnailUrl = entry.thumbnailUrl,
-                            videoId = null,
-                            browseId = entry.id,
-                        )
-                    }
-                    val updatedShelves = when {
-                        extraItems.isEmpty() -> page.shelves
-                        existingShelf == null -> listOf(HomeShelf(YtMusicRepository.PLAYLISTS_SHELF, extraItems)) + page.shelves
-                        else -> page.shelves.map {
-                            if (it === existingShelf) existingShelf.copy(items = extraItems + existingShelf.items) else it
-                        }
-                    }
-                    page.copy(shelves = updatedShelves, likedContinuation = null)
-                }
+                val mergedPage = mergeSavedPlaylists(page)
                 if (mergedPage.isEmpty) UiState.Error(text(R.string.library_empty))
                 else UiState.Success(mergedPage)
             },
@@ -4055,6 +4166,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        /** Startup deferral for the Explore/Library first loads; see scheduleDeferredExplore. */
+        private const val DEFERRED_LIBRARY_DELAY_MS = 800L
+        private const val DEFERRED_EXPLORE_DELAY_MS = 1_600L
+
         private const val RECENTS_TITLE = "Recents"
         private const val RECENTS_KEY = "recents"
         /** How many history rows the Recents 3×6 grid draws. The store keeps 300. */

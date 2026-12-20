@@ -57,6 +57,49 @@ object Downloader {
     private const val BUFFER_BYTES = 64 * 1024
 
     /**
+     * Coalesces per-read progress callbacks. Reads land every 64KB, so an
+     * unthrottled callback fires hundreds of times per track and each one
+     * copies the downloads map and republishes UI state. Emit at most every
+     * 200ms, or sooner once the fraction has moved by
+     * [PROGRESS_MIN_FRACTION_STEP] so a fast transfer still animates. The
+     * first callback, a restart (written moving backwards on a retry), and
+     * completion (written reaching total) always emit immediately, so the
+     * bar never sits stale at the start or short of full at the end.
+     * Errors need no handling here: they throw past this and the caller
+     * publishes the failure state itself, unthrottled.
+     */
+    private class ProgressThrottle(
+        private val onProgress: (written: Long, total: Long) -> Unit,
+    ) {
+        private var lastWritten = -1L
+        private var lastTotal = -1L
+        private var lastEmitNanos = 0L
+
+        fun emit(written: Long, total: Long) {
+            if (total <= 0L) return
+            val now = System.nanoTime()
+            val fractionStep = if (lastTotal == total && lastWritten >= 0L) {
+                (written - lastWritten).toDouble() / total.toDouble()
+            } else {
+                Double.MAX_VALUE
+            }
+            val due = lastWritten < 0L ||
+                written < lastWritten ||
+                written >= total ||
+                fractionStep >= PROGRESS_MIN_FRACTION_STEP ||
+                now - lastEmitNanos >= PROGRESS_MIN_INTERVAL_NANOS
+            if (!due) return
+            lastWritten = written
+            lastTotal = total
+            lastEmitNanos = now
+            onProgress(written, total)
+        }
+    }
+
+    private const val PROGRESS_MIN_INTERVAL_NANOS = 200_000_000L
+    private const val PROGRESS_MIN_FRACTION_STEP = 0.01
+
+    /**
      * Fetch all of [stream] into [sink].
      *
      * @param maxKbps the ceiling [stream] was resolved under, needed again for
@@ -83,6 +126,7 @@ object Downloader {
         var position = 0L
         var reresolved = false
         val buffer = ByteArray(BUFFER_BYTES)
+        val progress = ProgressThrottle(onProgress)
 
         while (position < total) {
             coroutineContext.ensureActive()
@@ -144,7 +188,7 @@ object Downloader {
                     sink.write(buffer, 0, read)
                     readForChunk += read
                     position += read
-                    onProgress(position, total)
+                    progress.emit(position, total)
                 }
                 // A range that stops short is not fatal on its own — the next
                 // pass simply asks for what is left — but one that yields
@@ -216,6 +260,7 @@ object Downloader {
         var written = 0L
         var total: Long? = null
         val buffer = ByteArray(BUFFER_BYTES)
+        val progress = ProgressThrottle(onProgress)
         var attempt = 0
         val maxAttempts = 3
 
@@ -278,7 +323,7 @@ object Downloader {
                         }
                         sink.write(buffer, 0, read)
                         written += read
-                        total?.let { t -> onProgress(written, t) }
+                        total?.let { t -> progress.emit(written, t) }
                     }
                 }
                 break
@@ -331,6 +376,7 @@ object Downloader {
         val response = downloadClient.newCall(reqBuilder.build()).execute()
         var expectedTotal: Long? = null
         var written = existingBytes
+        val progress = ProgressThrottle(onProgress)
 
         response.use { resp ->
             val ct = resp.header("Content-Type")?.lowercase(Locale.ROOT).orEmpty()
@@ -350,7 +396,7 @@ object Downloader {
                     ?.toLongOrNull()
                 if (rangeTotal != null && rangeTotal > 0L && existingBytes == rangeTotal) {
                     expectedTotal = rangeTotal
-                    onProgress(existingBytes, rangeTotal)
+                    progress.emit(existingBytes, rangeTotal)
                 } else {
                     throw DownloadHttpException(416, "Download failed (HTTP 416)")
                 }
@@ -435,7 +481,7 @@ object Downloader {
                         }
                         out.write(buffer, 0, read)
                         written += read
-                        expectedTotal?.let { t -> onProgress(written, t) }
+                        expectedTotal?.let { t -> progress.emit(written, t) }
                     }
                     out.flush()
                 }
