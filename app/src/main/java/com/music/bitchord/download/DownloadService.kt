@@ -218,11 +218,11 @@ class DownloadService : Service() {
         // Stop by startId unless forced: if a newer start request is
         // already in flight (an enqueue racing this shutdown), stopSelf
         // refuses and that request's onStartCommand promotes and drains.
-        val stopping: Boolean = if (forceStop) {
+        var stopping = true
+        if (forceStop) {
             stopSelf()
-            true
         } else {
-            stopSelf(lastStartId)
+            stopping = stopSelf(lastStartId)
         }
         if (stopping) stopForeground(STOP_FOREGROUND_REMOVE)
     }
