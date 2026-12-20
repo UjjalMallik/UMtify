@@ -219,9 +219,3 @@ UMtify is an unofficial, personal music client. It is not affiliated with YouTub
 Released under the **[GNU General Public License v3.0](LICENSE)**.
 
 ---
-
-<div align="center">
-
-![Page Visitors](https://komarev.com/ghpvc/?username=UjjalMallik-UMtify&label=Page%20Visitors&color=2b2d38&style=flat-square)
-
-</div>
