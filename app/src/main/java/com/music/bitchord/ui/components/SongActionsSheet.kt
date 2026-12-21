@@ -270,6 +270,11 @@ fun SongActionsSheet(
     val isOffline = song.localUri != null
 
     val rows: @Composable ColumnScope.() -> Unit = {
+        // Read once here rather than inside the download row: the player's
+        // sheet lays its pairs out around whether a download is merely
+        // offerable or already has a status strip to show, and both halves
+        // have to agree on the same state.
+        val downloadState = rememberDownloadRowState(song)
         // Player quick actions, side by side under the header and above
         // every song row. Equal weights and a single ellipsised line keep
         // both pills intact on narrow phones.
@@ -285,87 +290,83 @@ fun SongActionsSheet(
                     label = stringResource(R.string.player_interface),
                     accent = palette.accent,
                     onClick = onOpenPlayerInterface,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
                 )
                 PlayerQuickButton(
                     icon = Icons.Rounded.GraphicEq,
                     label = stringResource(R.string.seekbar_style),
                     accent = palette.accent,
                     onClick = onOpenSeekbarStyle,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
                 )
             }
             GroupSeparator(palette)
         }
-        // The player's sheet pairs the rating into one row of two tonal
-        // buttons in the quick actions' own style. Same eligibility as the
-        // rows below (signed in, catalogue track), same handlers, and the
-        // filled glyph in the accent is the state, so the labels stay the
-        // short Like / Dislike either way. A local/downloaded track shows
-        // neither — its Star lives on the player, never duplicated here.
-        if (playerSheet && signedIn && !isOffline) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PlayerQuickButton(
-                    icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    label = stringResource(R.string.like),
-                    accent = palette.accent,
-                    tint = if (liked) palette.accent else Color.White,
-                    onClick = onToggleLike,
-                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                )
-                PlayerQuickButton(
-                    icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
-                    label = stringResource(R.string.dislike),
-                    accent = palette.accent,
-                    tint = if (disliked) palette.accent else Color.White,
-                    onClick = onToggleDislike,
-                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                )
-            }
-        }
-        // Leads the list whenever it's available: which recording is playing
-        // is the one question that has to be answered before any of the rows
-        // below mean anything — there is no point rating, queueing or
-        // downloading the wrong version of a song.
-        //
-        // The two are never both present — one is offered for a track playing
-        // a substituted copy, the other for a track held on YouTube's own —
-        // and between them they are the whole of the choice, which is why they
-        // sit in the same place under the same divider.
-        if (onRollbackToOriginal != null || onUpgradeQuality != null) {
-            (onRollbackToOriginal ?: onUpgradeQuality)?.let {
-                ActionRow(
-                    icon = if (onRollbackToOriginal != null) {
-                        Icons.AutoMirrored.Rounded.Undo
-                    } else {
-                        Icons.Rounded.HighQuality
-                    },
-                    label = stringResource(
-                        if (onRollbackToOriginal != null) {
-                            R.string.revert_to_original
+        // The player's sheet is pairs of tonal pills from here down, in a
+        // fixed order per mode (see PlayerMiddleActions), each action
+        // built only when its existing eligibility holds so a pair with
+        // one eligible side renders that side full-width and a pair with
+        // none renders nothing. List sheets and the held-row popup keep
+        // the original rows in the else branch.
+        if (playerSheet) {
+            PlayerMiddleActions(
+                song = song,
+                palette = palette,
+                signedIn = signedIn,
+                isOffline = isOffline,
+                liked = liked,
+                disliked = disliked,
+                onToggleLike = onToggleLike,
+                onToggleDislike = onToggleDislike,
+                onRollbackToOriginal = onRollbackToOriginal,
+                onUpgradeQuality = onUpgradeQuality,
+                upgradeQualityInProgress = upgradeQualityInProgress,
+                onAddToPlaylist = onAddToPlaylist,
+                onRemoveFromPlaylist = onRemoveFromPlaylist,
+                downloadState = downloadState,
+                onDownload = onDownload,
+                onUploadToWebDav = onUploadToWebDav,
+                onStartRadio = onStartRadio,
+                onEditSong = onEditSong,
+                onRemoveFromApp = onRemoveFromApp,
+                onDeleteFromDevice = onDeleteFromDevice,
+                confirmingDeleteFromDevice = confirmingDeleteFromDevice,
+                onConfirmDeleteFromDevice = { confirmingDeleteFromDevice = true },
+            )
+        } else {
+            // Leads the list whenever it's available: which recording is playing
+            // is the one question that has to be answered before any of the rows
+            // below mean anything — there is no point rating, queueing or
+            // downloading the wrong version of a song.
+            //
+            // The two are never both present — one is offered for a track playing
+            // a substituted copy, the other for a track held on YouTube's own —
+            // and between them they are the whole of the choice, which is why they
+            // sit in the same place under the same divider.
+            if (onRollbackToOriginal != null || onUpgradeQuality != null) {
+                (onRollbackToOriginal ?: onUpgradeQuality)?.let {
+                    ActionRow(
+                        icon = if (onRollbackToOriginal != null) {
+                            Icons.AutoMirrored.Rounded.Undo
                         } else {
-                            R.string.upgrade_quality
+                            Icons.Rounded.HighQuality
                         },
-                    ),
-                    accent = palette.accent,
-                    enabled = onRollbackToOriginal != null || !upgradeQualityInProgress,
-                    onClick = it,
-                )
+                        label = stringResource(
+                            if (onRollbackToOriginal != null) {
+                                R.string.revert_to_original
+                            } else {
+                                R.string.upgrade_quality
+                            },
+                        ),
+                        accent = palette.accent,
+                        enabled = onRollbackToOriginal != null || !upgradeQualityInProgress,
+                        onClick = it,
+                    )
+                }
+                GroupSeparator(palette)
             }
-            // The player's sheet is one compact run of rows; the divider
-            // after the quick actions is the only break it keeps.
-            if (!playerSheet) GroupSeparator(palette)
-        }
 
-        if (signedIn && !isOffline) {
-            // On the player's sheet the rating already happened in the
-            // paired row above; everywhere else it is these two rows.
-            if (!playerSheet) {
+            if (signedIn && !isOffline) {
                 ActionRow(
                     icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     label = if (liked) stringResource(R.string.remove_from_liked) else stringResource(R.string.like),
@@ -380,99 +381,91 @@ fun SongActionsSheet(
                     accent = palette.accent,
                     onClick = onToggleDislike,
                 )
+                ActionRow(
+                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    label = stringResource(R.string.add_to_playlist),
+                    accent = palette.accent,
+                    onClick = onAddToPlaylist,
+                )
+                onRemoveFromPlaylist?.let {
+                    ActionRow(
+                        icon = Icons.Rounded.PlaylistRemove,
+                        label = stringResource(R.string.remove_from_playlist),
+                        accent = palette.accent,
+                        onClick = it,
+                    )
+                }
+                GroupSeparator(palette)
+            }
+
+            DownloadRow(song, palette, isOffline, onDownload, downloadState)
+            WebDavUploadRow(song, palette, isOffline, onUploadToWebDav)
+            // Only local and downloaded tracks: a streamed catalogue row's title
+            // belongs to YouTube Music, and an override would have no file to
+            // travel with when the song is played on another device.
+            if (isOffline) {
+                onEditSong?.let {
+                    ActionRow(
+                        icon = Icons.Rounded.Edit,
+                        label = stringResource(R.string.edit_song_info),
+                        accent = palette.accent,
+                        onClick = it,
+                    )
+                }
+                onRemoveFromApp?.let {
+                    ActionRow(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "Remove from app",
+                        accent = palette.accent,
+                        onClick = it,
+                    )
+                }
+            }
+            // Outside the isOffline block: a downloaded catalogue row can carry
+            // no localUri yet still have a file to delete. The caller passes
+            // the callback only when a device file exists.
+            // Two-step, like BrowseActionsSheet's delete rows: the first tap
+            // arms it, the second deletes the file itself.
+            onDeleteFromDevice?.let { delete ->
+                if (confirmingDeleteFromDevice) {
+                    ActionRow(
+                        icon = Icons.Rounded.DeleteForever,
+                        label = stringResource(
+                            R.string.delete_download_confirmation, song.title,
+                        ),
+                        tint = MaterialTheme.colorScheme.error,
+                        accent = palette.accent,
+                        onClick = delete,
+                    )
+                } else {
+                    ActionRow(
+                        icon = Icons.Rounded.DeleteForever,
+                        label = stringResource(R.string.delete_from_device),
+                        accent = palette.accent,
+                    ) { confirmingDeleteFromDevice = true }
+                }
             }
             ActionRow(
-                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                label = stringResource(R.string.add_to_playlist),
+                icon = Icons.Rounded.Radio,
+                label = stringResource(R.string.start_radio),
                 accent = palette.accent,
-                onClick = onAddToPlaylist,
+                onClick = onStartRadio,
             )
-            onRemoveFromPlaylist?.let {
-                ActionRow(
-                    icon = Icons.Rounded.PlaylistRemove,
-                    label = stringResource(R.string.remove_from_playlist),
-                    accent = palette.accent,
-                    onClick = it,
-                )
-            }
-            if (!playerSheet) GroupSeparator(palette)
         }
-
-        DownloadRow(song, palette, isOffline, onDownload)
-        WebDavUploadRow(song, palette, isOffline, onUploadToWebDav)
-        // Only local and downloaded tracks: a streamed catalogue row's title
-        // belongs to YouTube Music, and an override would have no file to
-        // travel with when the song is played on another device.
-        if (isOffline) {
-            onEditSong?.let {
-                ActionRow(
-                    icon = Icons.Rounded.Edit,
-                    label = stringResource(R.string.edit_song_info),
-                    accent = palette.accent,
-                    onClick = it,
-                )
-            }
-            onRemoveFromApp?.let {
-                ActionRow(
-                    icon = Icons.Rounded.DeleteOutline,
-                    label = "Remove from app",
-                    accent = palette.accent,
-                    onClick = it,
-                )
-            }
-        }
-        // Outside the isOffline block: a downloaded catalogue row can carry
-        // no localUri yet still have a file to delete. The caller passes
-        // the callback only when a device file exists.
-        // Two-step, like BrowseActionsSheet's delete rows: the first tap
-        // arms it, the second deletes the file itself.
-        onDeleteFromDevice?.let { delete ->
-            if (confirmingDeleteFromDevice) {
-                ActionRow(
-                    icon = Icons.Rounded.DeleteForever,
-                    label = stringResource(
-                        R.string.delete_download_confirmation, song.title,
-                    ),
-                    tint = MaterialTheme.colorScheme.error,
-                    accent = palette.accent,
-                    onClick = delete,
-                )
-            } else {
-                ActionRow(
-                    icon = Icons.Rounded.DeleteForever,
-                    label = stringResource(R.string.delete_from_device),
-                    accent = palette.accent,
-                ) { confirmingDeleteFromDevice = true }
-            }
-        }
-        ActionRow(
-            icon = Icons.Rounded.Radio,
-            label = stringResource(R.string.start_radio),
-            accent = palette.accent,
-            onClick = onStartRadio,
-        )
         if (playerSheet) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PlayerQuickButton(
+            PlayerActionPair(
+                first = PlayerPillAction(
                     icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
                     label = stringResource(R.string.play_next),
-                    accent = palette.accent,
                     onClick = onPlayNext,
-                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                )
-                PlayerQuickButton(
+                ),
+                second = PlayerPillAction(
                     icon = Icons.AutoMirrored.Rounded.QueueMusic,
                     label = stringResource(R.string.add_to_queue),
-                    accent = palette.accent,
                     onClick = onAddToQueue,
-                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                )
-            }
+                ),
+                accent = palette.accent,
+            )
         } else {
             ActionRow(
                 icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
@@ -502,28 +495,20 @@ fun SongActionsSheet(
             // the player's link lookup is still running, a side with
             // nothing yet shows a spinner instead of reading as decided.
             val hasAlbum = albumName != null || !song.albumId.isNullOrBlank()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PlayerQuickButton(
+            PlayerActionPair(
+                first = PlayerPillAction(
                     icon = Icons.Rounded.Album,
                     label = stringResource(R.string.album)
                         .replaceFirstChar { it.titlecase(Locale.ROOT) },
-                    accent = palette.accent,
                     enabled = hasAlbum,
                     loading = !hasAlbum && resolvingLinks,
                     onClick = { onOpenAlbum(song.albumId, albumName.orEmpty()) },
-                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                )
-                PlayerQuickButton(
+                ),
+                second = PlayerPillAction(
                     icon = Icons.Rounded.Person,
                     label = stringResource(R.string.artist)
                         .replaceFirstChar { it.titlecase(Locale.ROOT) } +
                         if (credits.size > 1) " (${credits.size})" else "",
-                    accent = palette.accent,
                     enabled = credits.isNotEmpty(),
                     loading = credits.isEmpty() && resolvingLinks,
                     trailingIcon = if (credits.size > 1) {
@@ -538,9 +523,9 @@ fun SongActionsSheet(
                             pickingArtist = !pickingArtist
                         }
                     },
-                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                )
-            }
+                ),
+                accent = palette.accent,
+            )
             if (pickingArtist && credits.size > 1) {
                 Column(
                     modifier = Modifier
@@ -600,30 +585,52 @@ fun SongActionsSheet(
                 accent = palette.accent,
             ) { pickingSleepTimer = true }
         }
-        // Deliberately outside the online-only block below. Local files and
-        // completed downloads use the same player lyric clock (including
-        // embedded synced lyrics), so they need this control just as much as
-        // streamed songs do.
-        onLyricsOffset?.let {
-            ActionRow(
-                icon = Icons.Rounded.Tune,
-                label = stringResource(R.string.lyrics_offset),
+        if (playerSheet) {
+            // The closing pair in both modes. Either callback missing
+            // leaves the other as a full-width pill rather than half a row.
+            PlayerActionPair(
+                first = onLyricsOffset?.let { handler ->
+                    PlayerPillAction(
+                        icon = Icons.Rounded.Tune,
+                        label = stringResource(R.string.lyrics_offset),
+                        onClick = handler,
+                    )
+                },
+                second = onCopyLog?.let { handler ->
+                    PlayerPillAction(
+                        icon = Icons.Rounded.BugReport,
+                        label = stringResource(R.string.copy_log),
+                        onClick = handler,
+                    )
+                },
                 accent = palette.accent,
-                onClick = it,
             )
-        }
-        // Likewise no Share row in the player's sheet — Share sits in the
-        // player's own header. List sheets keep theirs.
-        if (!isOffline && !playerSheet) {
-            onShare?.let {
-                ActionRow(Icons.Rounded.Share, stringResource(R.string.share), accent = palette.accent, onClick = it)
+        } else {
+            // Deliberately outside the online-only block below. Local files
+            // and completed downloads use the same player lyric clock
+            // (including embedded synced lyrics), so they need this control
+            // just as much as streamed songs do.
+            onLyricsOffset?.let {
+                ActionRow(
+                    icon = Icons.Rounded.Tune,
+                    label = stringResource(R.string.lyrics_offset),
+                    accent = palette.accent,
+                    onClick = it,
+                )
             }
-        }
-        // Last, and only from the player: it is about the track playing right
-        // now rather than about the song as a thing in a library, and it is
-        // the one row here nobody reaches for by accident.
-        onCopyLog?.let {
-            ActionRow(Icons.Rounded.BugReport, stringResource(R.string.copy_log), accent = palette.accent, onClick = it)
+            // No Share row in the player's sheet — Share sits in the
+            // player's own header. List sheets keep theirs.
+            if (!isOffline) {
+                onShare?.let {
+                    ActionRow(Icons.Rounded.Share, stringResource(R.string.share), accent = palette.accent, onClick = it)
+                }
+            }
+            // Last, and only from the player: it is about the track playing
+            // right now rather than about the song as a thing in a library,
+            // and it is the one row here nobody reaches for by accident.
+            onCopyLog?.let {
+                ActionRow(Icons.Rounded.BugReport, stringResource(R.string.copy_log), accent = palette.accent, onClick = it)
+            }
         }
     }
 
@@ -654,11 +661,285 @@ fun SongActionsSheet(
 }
 
 /**
- * One tonal pill in the player's quick-action row, and — with the defaults
- * left alone at the top of the sheet — every paired button below it, so the
- * pairs read as the same control. [tint] carries state (a liked heart);
- * [trailingIcon] is the multi-artist chevron; [loading] swaps it for a
- * spinner while the player's link lookup is still deciding.
+ * One action in the player's sheet, as data rather than a drawn row, so
+ * [PlayerActionPair] can lay out whichever of a pair is eligible. [tint]
+ * carries state (a liked heart, an armed delete); [trailingIcon] is the
+ * multi-artist chevron; [loading] swaps it for a spinner while the
+ * player's link lookup is still deciding.
+ */
+private data class PlayerPillAction(
+    val icon: ImageVector,
+    val label: String,
+    val onClick: () -> Unit,
+    val tint: Color? = null,
+    val enabled: Boolean = true,
+    val loading: Boolean = false,
+    val trailingIcon: ImageVector? = null,
+)
+
+/**
+ * Two of the player's actions side by side as equal tonal pills — or one
+ * of them full-width when the other is not eligible for this track, and
+ * nothing when neither is. Every pair in the sheet goes through here, so
+ * height, padding, gaps and the single ellipsised line stay identical
+ * from the quick actions down to Lyrics offset | Copy log, including on
+ * a 360dp screen where the longer labels have to ellipsise, not wrap.
+ */
+@Composable
+private fun PlayerActionPair(
+    first: PlayerPillAction?,
+    second: PlayerPillAction?,
+    accent: Color,
+) {
+    if (first == null && second == null) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        first?.let { action ->
+            PlayerQuickButton(
+                icon = action.icon,
+                label = action.label,
+                accent = accent,
+                tint = action.tint,
+                enabled = action.enabled,
+                loading = action.loading,
+                trailingIcon = action.trailingIcon,
+                onClick = action.onClick,
+                modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+            )
+        }
+        second?.let { action ->
+            PlayerQuickButton(
+                icon = action.icon,
+                label = action.label,
+                accent = accent,
+                tint = action.tint,
+                enabled = action.enabled,
+                loading = action.loading,
+                trailingIcon = action.trailingIcon,
+                onClick = action.onClick,
+                modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+            )
+        }
+    }
+}
+
+/**
+ * The middle of the player's sheet, between the quick actions and
+ * Play next | Add to queue, in its fixed order per mode.
+ *
+ * Online: Like | Dislike, Upgrade quality (or Revert to original) |
+ * Add to playlist, Download | Start radio. A download that already has a
+ * state — queued, running, failed, or saved — keeps its status strip
+ * instead of the Download pill, and Start radio takes the full width
+ * under it rather than leaving a blank half-row.
+ *
+ * Offline/local: the saved strip first when there is one, then
+ * Edit song info | Start radio and Remove from app | Delete from device.
+ *
+ * Conditional actions outside those orders — WebDAV upload, a plain
+ * Download for a fully cached local file, Delete from device on a
+ * streamed track whose download finished, and (not currently offered by
+ * the caller) a quality toggle or playlist removal on a local track —
+ * are kept as full-width pills after the pair they would otherwise
+ * interrupt, so no handler quietly disappears.
+ */
+@Composable
+private fun PlayerMiddleActions(
+    song: Song,
+    palette: ArtworkPalette,
+    signedIn: Boolean,
+    isOffline: Boolean,
+    liked: Boolean,
+    disliked: Boolean,
+    onToggleLike: () -> Unit,
+    onToggleDislike: () -> Unit,
+    onRollbackToOriginal: (() -> Unit)?,
+    onUpgradeQuality: (() -> Unit)?,
+    upgradeQualityInProgress: Boolean,
+    onAddToPlaylist: () -> Unit,
+    onRemoveFromPlaylist: (() -> Unit)?,
+    downloadState: DownloadRowState,
+    onDownload: () -> Unit,
+    onUploadToWebDav: (() -> Unit)?,
+    onStartRadio: () -> Unit,
+    onEditSong: (() -> Unit)?,
+    onRemoveFromApp: (() -> Unit)?,
+    onDeleteFromDevice: (() -> Unit)?,
+    confirmingDeleteFromDevice: Boolean,
+    onConfirmDeleteFromDevice: () -> Unit,
+) {
+    // Each action exists only under the eligibility its old row had, so
+    // PlayerActionPair can collapse a pair to one full-width pill — or
+    // to nothing — without leaving a blank half-row. The rating labels
+    // stay the short Like / Dislike either way; the filled glyph in the
+    // accent is the state. A local/downloaded track shows neither — its
+    // Star lives on the player, never duplicated here.
+    val likeAction = if (signedIn && !isOffline) {
+        PlayerPillAction(
+            icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            label = stringResource(R.string.like),
+            tint = if (liked) palette.accent else Color.White,
+            onClick = onToggleLike,
+        )
+    } else {
+        null
+    }
+    val dislikeAction = if (signedIn && !isOffline) {
+        PlayerPillAction(
+            icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
+            label = stringResource(R.string.dislike),
+            tint = if (disliked) palette.accent else Color.White,
+            onClick = onToggleDislike,
+        )
+    } else {
+        null
+    }
+    // Revert and Upgrade are never both present — one is offered for a
+    // track playing a substituted copy, the other for a track held on
+    // YouTube's own — so they share one slot in the pair.
+    val qualityAction = (onRollbackToOriginal ?: onUpgradeQuality)?.let { handler ->
+        PlayerPillAction(
+            icon = if (onRollbackToOriginal != null) {
+                Icons.AutoMirrored.Rounded.Undo
+            } else {
+                Icons.Rounded.HighQuality
+            },
+            label = stringResource(
+                if (onRollbackToOriginal != null) {
+                    R.string.revert_to_original
+                } else {
+                    R.string.upgrade_quality
+                },
+            ),
+            enabled = onRollbackToOriginal != null || !upgradeQualityInProgress,
+            onClick = handler,
+        )
+    }
+    val addToPlaylistAction = if (signedIn && !isOffline) {
+        PlayerPillAction(
+            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+            label = stringResource(R.string.add_to_playlist),
+            onClick = onAddToPlaylist,
+        )
+    } else {
+        null
+    }
+    val removeFromPlaylistAction = onRemoveFromPlaylist?.let { handler ->
+        PlayerPillAction(
+            icon = Icons.Rounded.PlaylistRemove,
+            label = stringResource(R.string.remove_from_playlist),
+            onClick = handler,
+        )
+    }
+    val editSongAction = if (isOffline) {
+        onEditSong?.let { handler ->
+            PlayerPillAction(
+                icon = Icons.Rounded.Edit,
+                label = stringResource(R.string.edit_song_info),
+                onClick = handler,
+            )
+        }
+    } else {
+        null
+    }
+    val removeFromAppAction = if (isOffline) {
+        onRemoveFromApp?.let { handler ->
+            PlayerPillAction(
+                icon = Icons.Rounded.DeleteOutline,
+                label = "Remove from app",
+                onClick = handler,
+            )
+        }
+    } else {
+        null
+    }
+    // Two-step, exactly as the row it replaces: the first tap arms it,
+    // the second deletes the file itself. Armed, it leaves its pair and
+    // takes the full width — the confirmation names the track and has to
+    // stay readable, which half a pill cannot promise.
+    val deleteFromDeviceAction = onDeleteFromDevice?.let { delete ->
+        if (confirmingDeleteFromDevice) {
+            PlayerPillAction(
+                icon = Icons.Rounded.DeleteForever,
+                label = stringResource(
+                    R.string.delete_download_confirmation, song.title,
+                ),
+                tint = MaterialTheme.colorScheme.error,
+                onClick = delete,
+            )
+        } else {
+            PlayerPillAction(
+                icon = Icons.Rounded.DeleteForever,
+                label = stringResource(R.string.delete_from_device),
+                onClick = onConfirmDeleteFromDevice,
+            )
+        }
+    }
+    val hasDownloadStatus =
+        downloadState.activeState != null || downloadState.savedFile != null
+    // The plain Download pill is offered exactly where the old row was:
+    // any streamed track, and a local one only when the cache already
+    // holds the whole song to save from.
+    val downloadAction = if (
+        !hasDownloadStatus &&
+        (!isOffline || com.music.bitchord.playback.AudioCache.isSongFullyCached(song.videoId))
+    ) {
+        PlayerPillAction(
+            icon = Icons.Rounded.Download,
+            label = stringResource(R.string.download),
+            onClick = onDownload,
+        )
+    } else {
+        null
+    }
+    val startRadioAction = PlayerPillAction(
+        icon = Icons.Rounded.Radio,
+        label = stringResource(R.string.start_radio),
+        onClick = onStartRadio,
+    )
+    if (isOffline) {
+        if (hasDownloadStatus) {
+            Spacer(Modifier.height(4.dp))
+            DownloadRow(song, palette, isOffline, onDownload, downloadState)
+            Spacer(Modifier.height(4.dp))
+        }
+        PlayerActionPair(editSongAction, startRadioAction, palette.accent)
+        qualityAction?.let { PlayerActionPair(it, null, palette.accent) }
+        downloadAction?.let { PlayerActionPair(it, null, palette.accent) }
+        WebDavUploadRow(song, palette, isOffline, onUploadToWebDav, playerSheet = true)
+        removeFromPlaylistAction?.let { PlayerActionPair(it, null, palette.accent) }
+        if (confirmingDeleteFromDevice) {
+            removeFromAppAction?.let { PlayerActionPair(it, null, palette.accent) }
+            deleteFromDeviceAction?.let { PlayerActionPair(it, null, palette.accent) }
+        } else {
+            PlayerActionPair(removeFromAppAction, deleteFromDeviceAction, palette.accent)
+        }
+    } else {
+        PlayerActionPair(likeAction, dislikeAction, palette.accent)
+        PlayerActionPair(qualityAction, addToPlaylistAction, palette.accent)
+        removeFromPlaylistAction?.let { PlayerActionPair(it, null, palette.accent) }
+        if (downloadAction != null) {
+            PlayerActionPair(downloadAction, startRadioAction, palette.accent)
+        } else {
+            if (hasDownloadStatus) {
+                Spacer(Modifier.height(4.dp))
+                DownloadRow(song, palette, isOffline, onDownload, downloadState)
+                Spacer(Modifier.height(4.dp))
+            }
+            PlayerActionPair(startRadioAction, null, palette.accent)
+        }
+        deleteFromDeviceAction?.let { PlayerActionPair(it, null, palette.accent) }
+    }
+}
+
+/**
+ * One tonal pill in the player's quick-action row, and — through
+ * [PlayerActionPair] — every paired button below it, so the pairs read
+ * as the same control.
  */
 @Composable
 private fun PlayerQuickButton(
@@ -861,25 +1142,23 @@ private fun TintedSheet(
 
 private val SHEET_SHAPE = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
+/** What [DownloadRow] and the player's pair layout both read. */
+private data class DownloadRowState(
+    val activeState: DownloadState?,
+    val savedFile: Uri?,
+)
+
 /**
- * One row carrying the whole life of a download: start it, watch it, cancel it,
- * and delete what it produced.
- *
- * A row rather than a screen because that is the size of the decision. The
- * files land in the device's own Music folder, which already has a manager
- * — the Files app — and building a second one inside this app would be
- * duplicating it in a worse place. What this app uniquely knows is which *song*
- * a file belongs to, and that is exactly what this row says.
- *
- * The state comes straight from [Downloads] rather than through the caller: it
- * changes while the sheet is open, and threading a flow through the sheet's
- * signature would buy nothing over reading it where it's drawn — the same
- * arrangement the sleep timer row already uses.
+ * The download state for [song], read straight from [Downloads]: it
+ * changes while the sheet is open, and threading a flow through the
+ * sheet's signature would buy nothing over reading it where it's drawn —
+ * the same arrangement the sleep timer row already uses. Read once in
+ * the sheet body so the player's layout and the row itself cannot
+ * disagree about whether a status strip or a plain Download belongs.
  */
 @Composable
-private fun DownloadRow(song: Song, palette: ArtworkPalette, isOffline: Boolean, onDownload: () -> Unit) {
+private fun rememberDownloadRowState(song: Song): DownloadRowState {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val active by Downloads.active.collectAsStateWithLifecycle()
     val saved by Downloads.saved.collectAsStateWithLifecycle()
 
@@ -903,7 +1182,36 @@ private fun DownloadRow(song: Song, palette: ArtworkPalette, isOffline: Boolean,
         onDispose { Downloads.dismissFailure(song.videoId) }
     }
 
-    when (val state = active[song.videoId]) {
+    return DownloadRowState(activeState = active[song.videoId], savedFile = file)
+}
+
+/**
+ * One row carrying the whole life of a download: start it, watch it, cancel it,
+ * and delete what it produced.
+ *
+ * A row rather than a screen because that is the size of the decision. The
+ * files land in the device's own Music folder, which already has a manager
+ * — the Files app — and building a second one inside this app would be
+ * duplicating it in a worse place. What this app uniquely knows is which *song*
+ * a file belongs to, and that is exactly what this row says.
+ *
+ * In the player's sheet this row is only the status strip — queued,
+ * running, failed, saved — because a plain Download there is a pill
+ * paired with Start radio instead; everywhere else it is the whole row,
+ * plain Download included.
+ */
+@Composable
+private fun DownloadRow(
+    song: Song,
+    palette: ArtworkPalette,
+    isOffline: Boolean,
+    onDownload: () -> Unit,
+    downloadState: DownloadRowState,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    when (val state = downloadState.activeState) {
         is DownloadState.Queued -> ActionRow(
             icon = Icons.Rounded.Downloading,
             label = stringResource(R.string.queued),
@@ -936,7 +1244,7 @@ private fun DownloadRow(song: Song, palette: ArtworkPalette, isOffline: Boolean,
             onClick = onDownload,
         )
 
-        null -> if (file != null) {
+        null -> if (downloadState.savedFile != null) {
             ActionRow(
                 icon = Icons.Rounded.DownloadDone,
                 label = stringResource(R.string.saved_to_downloads),
@@ -970,34 +1278,57 @@ private fun WebDavUploadRow(
     palette: ArtworkPalette,
     isOffline: Boolean,
     onUpload: (() -> Unit)?,
+    playerSheet: Boolean = false,
 ) {
     onUpload ?: return
     if (!isOffline || !WebDavUploads.isUploadable(song)) return
     val active by WebDavUploads.active.collectAsStateWithLifecycle()
     when (val state = active[song.videoId]) {
-        is WebDavUploads.TrackState.Running -> ActionRow(
-            icon = Icons.Rounded.FileUpload,
-            label = stringResource(R.string.upload_to_webdav),
-            value = "${(state.fraction * 100).toInt()}%",
-            tint = palette.accent,
-            accent = palette.accent,
-            // In flight already; there is no cancel, so the row only reports.
-            onClick = {},
-        )
-        is WebDavUploads.TrackState.Failed -> ActionRow(
-            icon = Icons.Rounded.FileUpload,
-            label = state.reason,
-            value = stringResource(R.string.try_again),
-            tint = MaterialTheme.colorScheme.error,
-            accent = MaterialTheme.colorScheme.error,
-            onClick = onUpload,
-        )
-        else -> ActionRow(
-            icon = Icons.Rounded.FileUpload,
-            label = stringResource(R.string.upload_to_webdav),
-            accent = palette.accent,
-            onClick = onUpload,
-        )
+        is WebDavUploads.TrackState.Running -> {
+            // A status strip in the player's sheet, spaced like the
+            // download one so the pair rhythm around it stays even.
+            if (playerSheet) Spacer(Modifier.height(4.dp))
+            ActionRow(
+                icon = Icons.Rounded.FileUpload,
+                label = stringResource(R.string.upload_to_webdav),
+                value = "${(state.fraction * 100).toInt()}%",
+                tint = palette.accent,
+                accent = palette.accent,
+                // In flight already; there is no cancel, so the row only reports.
+                onClick = {},
+            )
+            if (playerSheet) Spacer(Modifier.height(4.dp))
+        }
+        is WebDavUploads.TrackState.Failed -> {
+            if (playerSheet) Spacer(Modifier.height(4.dp))
+            ActionRow(
+                icon = Icons.Rounded.FileUpload,
+                label = state.reason,
+                value = stringResource(R.string.try_again),
+                tint = MaterialTheme.colorScheme.error,
+                accent = MaterialTheme.colorScheme.error,
+                onClick = onUpload,
+            )
+            if (playerSheet) Spacer(Modifier.height(4.dp))
+        }
+        else -> if (playerSheet) {
+            PlayerActionPair(
+                first = PlayerPillAction(
+                    icon = Icons.Rounded.FileUpload,
+                    label = stringResource(R.string.upload_to_webdav),
+                    onClick = onUpload,
+                ),
+                second = null,
+                accent = palette.accent,
+            )
+        } else {
+            ActionRow(
+                icon = Icons.Rounded.FileUpload,
+                label = stringResource(R.string.upload_to_webdav),
+                accent = palette.accent,
+                onClick = onUpload,
+            )
+        }
     }
 }
 
