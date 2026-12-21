@@ -341,8 +341,6 @@ private fun LivePlayerStylePreview(
         isPlaying = true,
         isLoading = false,
         durationMs = 218_000L,
-        shuffleEnabled = false,
-        repeatMode = 0,
         likeStatus = LikeStatus.INDIFFERENT,
         artwork = { artModifier ->
             if (artworkRequest != null) {
@@ -374,8 +372,6 @@ private fun LivePlayerStylePreview(
         onPlayPause = {},
         onNext = {},
         onPrevious = {},
-        onToggleShuffle = {},
-        onCycleRepeat = {},
         onSeekFraction = {},
         onSeekFinished = {},
         modifier = modifier,

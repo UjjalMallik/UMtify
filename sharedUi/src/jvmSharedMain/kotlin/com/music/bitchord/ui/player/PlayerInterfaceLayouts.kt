@@ -1,12 +1,16 @@
 package com.music.bitchord.ui.player
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import com.music.bitchord.ui.rememberIsForeground
 import androidx.compose.animation.core.spring
+import com.music.bitchord.ui.rememberIsForeground
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,14 +39,13 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +76,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.ui.haptics.Haptic
+import com.music.bitchord.ui.haptics.rememberHaptics
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -86,8 +91,6 @@ fun CustomPlayerInterfaceLayout(
     isPlaying: Boolean,
     isLoading: Boolean,
     durationMs: Long,
-    shuffleEnabled: Boolean,
-    repeatMode: Int,
     likeStatus: LikeStatus,
     artwork: @Composable (Modifier) -> Unit,
     qualityPill: @Composable () -> Unit,
@@ -104,8 +107,6 @@ fun CustomPlayerInterfaceLayout(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
     onSeekFraction: (Float) -> Unit,
     onSeekFinished: () -> Unit,
     modifier: Modifier = Modifier,
@@ -132,10 +133,9 @@ fun CustomPlayerInterfaceLayout(
         )
         PlayerInterfaceStyle.HALO_ARCH -> HaloArchPlayerLayout(
             colors, song, queueSubtitle, realStatsForNerdsText, isPlaying, isLoading,
-            shuffleEnabled, repeatMode, likeStatus,
+            likeStatus,
             artwork, qualityPill, lyricsPreview, seekbar, volumeBar, playerActions,
-            onToggleLike, onShare, onPlayPause, onNext, onPrevious, onToggleShuffle,
-            onCycleRepeat, modifier,
+            onToggleLike, onShare, onPlayPause, onNext, onPrevious, modifier,
             starVisible = starVisible, isStarred = isStarred, onToggleStar = onToggleStar,
         )
     }
@@ -449,6 +449,12 @@ fun CustomLyricsControlsFooter(
     ) {
         seekbar(Modifier.fillMaxWidth())
         when (style) {
+            PlayerInterfaceStyle.HALO_ARCH -> {
+                HaloArchTransportRow(
+                    colors, isPlaying, isLoading,
+                    onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
+                )
+            }
             PlayerInterfaceStyle.SYNTH_VINYL -> {
                 TransportButtonsRow(
                     colors, isPlaying, isLoading,
@@ -1053,8 +1059,6 @@ private fun HaloArchPlayerLayout(
     statsText: String?,
     isPlaying: Boolean,
     isLoading: Boolean,
-    shuffleEnabled: Boolean,
-    repeatMode: Int,
     likeStatus: LikeStatus,
     artwork: @Composable (Modifier) -> Unit,
     qualityPill: @Composable () -> Unit,
@@ -1067,8 +1071,6 @@ private fun HaloArchPlayerLayout(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
     modifier: Modifier = Modifier,
     starVisible: Boolean = false,
     isStarred: Boolean = false,
@@ -1130,9 +1132,11 @@ private fun HaloArchPlayerLayout(
                 TrackTitle(song, colors)
                 qualityPill()
                 seekbar(Modifier.fillMaxWidth())
-                SignatureTransportRow(
-                    colors, isPlaying, isLoading, shuffleEnabled, repeatMode,
-                    onToggleShuffle, onPrevious, onPlayPause, onNext, onCycleRepeat,
+                // Exactly three keys: Shuffle and Repeat live in the action
+                // bar in the dock below, not flanking the transport.
+                HaloArchTransportRow(
+                    colors, isPlaying, isLoading,
+                    onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
                     scale = uiScale,
                 )
                 lyricsPreview()
@@ -1167,57 +1171,268 @@ private fun TrackTitle(song: Song, colors: PlayerResolvedColors) {
     }
 }
 
+/**
+ * The transport for the active custom interface, shared by the portrait
+ * layouts, the lyrics footer and the landscape player so a style's keys look
+ * the same however the phone is held. [PlayerInterfaceStyle.UMTIFY_DEFAULT]
+ * is the caller's own [TransportRow], so it draws nothing here.
+ */
 @Composable
-private fun SignatureTransportRow(
+internal fun CustomTransportRow(
+    style: PlayerInterfaceStyle,
     colors: PlayerResolvedColors,
     isPlaying: Boolean,
     isLoading: Boolean,
-    shuffleEnabled: Boolean,
-    repeatMode: Int,
-    onToggleShuffle: () -> Unit,
     onPrevious: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
-    onCycleRepeat: () -> Unit,
-    scale: Float,
+    scale: Float = 1f,
+    modifier: Modifier = Modifier,
 ) {
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        when (style) {
+            PlayerInterfaceStyle.UMTIFY_DEFAULT -> Unit
+            PlayerInterfaceStyle.HALO_ARCH -> HaloArchTransportRow(
+                colors, isPlaying, isLoading,
+                onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
+                scale = scale,
+            )
+            PlayerInterfaceStyle.ARCH_DROP -> Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(40.dp))
+                    .background(colors.cardSurface)
+                    .border(1.dp, colors.cardBorder, RoundedCornerShape(40.dp))
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+            ) {
+                TransportButtonsRow(
+                    colors, isPlaying, isLoading,
+                    playButtonSize = 58.dp * scale, sideButtonSize = 42.dp * scale,
+                    onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
+                )
+            }
+            PlayerInterfaceStyle.CASSETTE_DECK -> TransportButtonsRow(
+                colors, isPlaying, isLoading,
+                playButtonSize = 60.dp * scale, sideButtonSize = 46.dp * scale,
+                playShape = RoundedCornerShape(16.dp), sideShape = RoundedCornerShape(14.dp),
+                onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
+            )
+            PlayerInterfaceStyle.SYNTH_VINYL -> TransportButtonsRow(
+                colors, isPlaying, isLoading,
+                playButtonSize = 66.dp * scale, sideButtonSize = 46.dp * scale,
+                outlinedSides = true,
+                onPrevious = onPrevious, onPlayPause = onPlayPause, onNext = onNext,
+            )
+        }
+    }
+}
+
+/**
+ * Halo Arch's transport: a split-arch triptych echoing the arched sleeve.
+ *
+ * Exactly three keys — Shuffle and Repeat live in the action bar below.
+ * The centre Play/Pause key is a sculpted arch/stadium pill whose top
+ * corners spring between a taller arch while playing and a softer stadium
+ * while paused. The Previous/Next wing keys are mirrored half-arches:
+ * fully rounded on the outer edge, nearly flat on the edge facing the
+ * centre, so the three read as one architectural archway. Corners are
+ * start/end based, so in RTL the wings mirror with the row instead of
+ * pointing the wrong way. No blur or shader — tonal fills and hairlines
+ * only, so it stays cheap at 120 Hz.
+ */
+@Composable
+internal fun HaloArchTransportRow(
+    colors: PlayerResolvedColors,
+    isPlaying: Boolean,
+    isLoading: Boolean,
+    onPrevious: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    scale: Float = 1f,
+) {
+    // Floored so every key keeps a 48 dp touch target on short screens:
+    // at 0.88 the wings are 51x49 dp and the centre 67x55 dp, and the
+    // whole row is ~185 dp wide, clear of a 360 dp window.
+    val keyScale = scale.coerceIn(0.88f, 1.06f)
+    val haptics = rememberHaptics()
+    val archTop by animateDpAsState(
+        targetValue = if (isPlaying) 30.dp else 20.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "haloArchTopRadius",
+    )
+    val centreShape = RoundedCornerShape(
+        topStart = archTop,
+        topEnd = archTop,
+        bottomStart = 20.dp,
+        bottomEnd = 20.dp,
+    )
+    val centreInteraction = remember { MutableInteractionSource() }
+    val centrePressed by centreInteraction.collectIsPressedAsState()
+    val centrePressScale by animateFloatAsState(
+        targetValue = if (centrePressed) 0.92f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "haloArchCentrePressScale",
+    )
     Row(
-        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceEvenly,
+        horizontalArrangement = Arrangement.spacedBy(9.dp * keyScale),
     ) {
-        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(44.dp * scale)) {
-            Icon(Icons.Rounded.Shuffle, "Shuffle", tint = if (shuffleEnabled) colors.primaryAccent else colors.textSecondary, modifier = Modifier.size(19.dp))
-        }
-        IconButton(onClick = onPrevious, modifier = Modifier.size(44.dp * scale)) {
-            Icon(Icons.Rounded.SkipPrevious, "Previous", tint = colors.iconTint, modifier = Modifier.size(24.dp))
-        }
+        HaloArchWingKey(
+            colors = colors,
+            icon = Icons.Rounded.SkipPrevious,
+            contentDescription = "Previous",
+            outerIsStart = true,
+            scale = keyScale,
+            onClick = {
+                haptics.play(Haptic.SkipPrevious)
+                onPrevious()
+            },
+        )
         Box(
             modifier = Modifier
-                .size(58.dp * scale)
-                .shadow(10.dp, CircleShape, clip = false)
-                .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(colors.primaryAccent, colors.secondaryAccent)))
-                .clickable(onClick = onPlayPause),
+                .size(width = 76.dp * keyScale, height = 62.dp * keyScale)
+                .graphicsLayer {
+                    scaleX = centrePressScale
+                    scaleY = centrePressScale
+                }
+                .shadow(10.dp, centreShape, clip = false)
+                .clip(centreShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(colors.primaryAccent, colors.secondaryAccent),
+                    ),
+                )
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.55f),
+                            Color.White.copy(alpha = 0.08f),
+                        ),
+                    ),
+                    shape = centreShape,
+                )
+                .clickable(
+                    interactionSource = centreInteraction,
+                    indication = ripple(color = Color.White.copy(alpha = 0.25f)),
+                    onClick = {
+                        haptics.play(if (isPlaying) Haptic.Pause else Haptic.Resume)
+                        onPlayPause()
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             if (isLoading) {
-                CircularProgressIndicator(Modifier.size(24.dp), color = colors.onPrimaryAccent, strokeWidth = 2.5.dp)
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    color = colors.onPrimaryAccent,
+                    strokeWidth = 2.5.dp,
+                )
             } else {
                 Icon(
-                    if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    if (isPlaying) "Pause" else "Play",
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
                     tint = colors.onPrimaryAccent,
-                    modifier = Modifier.size(31.dp),
+                    modifier = Modifier.size(32.dp * keyScale),
                 )
             }
         }
-        IconButton(onClick = onNext, modifier = Modifier.size(44.dp * scale)) {
-            Icon(Icons.Rounded.SkipNext, "Next", tint = colors.iconTint, modifier = Modifier.size(24.dp))
-        }
-        IconButton(onClick = onCycleRepeat, modifier = Modifier.size(44.dp * scale)) {
-            Icon(Icons.Rounded.Repeat, "Repeat", tint = if (repeatMode != 0) colors.primaryAccent else colors.textSecondary, modifier = Modifier.size(19.dp))
-        }
+        HaloArchWingKey(
+            colors = colors,
+            icon = Icons.Rounded.SkipNext,
+            contentDescription = "Next",
+            outerIsStart = false,
+            scale = keyScale,
+            onClick = {
+                haptics.play(Haptic.SkipNext)
+                onNext()
+            },
+        )
+    }
+}
+
+/** One half-arch wing of [HaloArchTransportRow]; see its note on RTL. */
+@Composable
+private fun HaloArchWingKey(
+    colors: PlayerResolvedColors,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    /** True for Previous: the rounded outer edge is the start edge. */
+    outerIsStart: Boolean,
+    scale: Float,
+    onClick: () -> Unit,
+) {
+    val outer = 28.dp * scale
+    val inner = 11.dp * scale
+    val shape = if (outerIsStart) {
+        RoundedCornerShape(
+            topStart = outer,
+            bottomStart = outer,
+            topEnd = inner,
+            bottomEnd = inner,
+        )
+    } else {
+        RoundedCornerShape(
+            topStart = inner,
+            bottomStart = inner,
+            topEnd = outer,
+            bottomEnd = outer,
+        )
+    }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "haloArchWingPressScale",
+    )
+    Box(
+        modifier = Modifier
+            .size(width = 58.dp * scale, height = 56.dp * scale)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        colors.controlSurface.copy(alpha = 0.92f),
+                        colors.controlSurface.copy(alpha = 0.72f),
+                    ),
+                ),
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.28f),
+                        colors.primaryAccent.copy(alpha = 0.22f),
+                    ),
+                ),
+                shape = shape,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = Color.White.copy(alpha = 0.20f)),
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = colors.onControlSurface,
+            modifier = Modifier.size(27.dp * scale),
+        )
     }
 }
 

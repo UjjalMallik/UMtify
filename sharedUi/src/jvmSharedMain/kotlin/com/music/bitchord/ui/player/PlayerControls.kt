@@ -896,7 +896,12 @@ internal fun NerdStatsBadge(song: Song, modifier: Modifier = Modifier) {
             modifier = Modifier.size(12.dp),
         )
         Spacer(Modifier.width(5.dp))
-        MarqueeText(
+        // Plain ellipsised text, never the marquee: the marquee draws the
+        // line twice so it can crawl, and in a column narrower than the
+        // line (the landscape sleeve column) the second copy's head sat
+        // visible at the pill's trailing edge — a duplicated "FLAC ·"
+        // after the real one. One line, cut cleanly, reads as a badge.
+        Text(
             text = line,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = FontFamily.Monospace,
@@ -905,6 +910,9 @@ internal fun NerdStatsBadge(song: Song, modifier: Modifier = Modifier) {
                 letterSpacing = 0.3.sp,
             ),
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
     }
@@ -3039,6 +3047,12 @@ internal fun NerdStats.Snapshot.describe(): String? {
         sourceName?.trim()
             ?.removePrefix("via ")
             ?.removePrefix("Via ")
+            // A source label that already carries the codec as its own
+            // token ("NetEase Hi-Res · FLAC") would repeat the codec part
+            // above; drop that exact token, keep the provider wording.
+            ?.split(" · ")
+            ?.filterNot { token -> codec != null && token.equals(codec, ignoreCase = true) }
+            ?.joinToString(" · ")
             ?.takeIf { it.isNotBlank() }
             ?.let(::add)
     }

@@ -66,6 +66,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
@@ -1681,12 +1682,15 @@ fun NowPlayingScreen(
     // track menu, with the output and party line just beneath them. Hidden
     // outright when the master switch is off or every key was switched off —
     // an empty row would only cost the player a band of dead space.
-    val playerActions: @Composable () -> Unit = {
+    // [landscapeCompact] is the landscape footer's one-row form: action bar
+    // and output pill side by side in a slim strip, instead of stacked.
+    val playerActions: @Composable (landscapeCompact: Boolean) -> Unit = { landscapeCompact ->
         val style = playerInterfaceStyle
         // The tier budgets this row for the portrait default player only;
         // landscape and custom interfaces keep their legacy sizing.
         val tiered = !landscape && style == PlayerInterfaceStyle.UMTIFY_DEFAULT
-        if (showPlayerBottomToolbar && actionVisibility.showsAnything) {
+        val showBar = showPlayerBottomToolbar && actionVisibility.showsAnything
+        val actionBar: @Composable () -> Unit = {
             PlayerActionBar(
                 interfaceStyle = style,
                 playerColors = customInterfaceColors.takeIf { style != PlayerInterfaceStyle.UMTIFY_DEFAULT },
@@ -1704,34 +1708,14 @@ fun NowPlayingScreen(
                 menuIcon = if (showRevertCue) Icons.AutoMirrored.Rounded.Undo else Icons.Rounded.MoreHoriz,
                 sleepTimerActive = sleepTimerActive,
                 visibility = actionVisibility,
-                barHeight = if (tiered) nowPlayingLayout.actionRowHeightDp.dp
-                else (44.dp * uiScale).coerceAtLeast(36.dp),
-            )
-            // Keep the current output capsule visible in every state, with the
-            // way into Listen Together beside it when there is no party to open.
-            Spacer(
-                Modifier.height(
-                    if (tiered) nowPlayingLayout.actionToOutputGapDp.dp
-                    else (8.dp * uiScale).coerceAtLeast(4.dp),
-                ),
+                barHeight = when {
+                    landscapeCompact -> 40.dp
+                    tiered -> nowPlayingLayout.actionRowHeightDp.dp
+                    else -> (44.dp * uiScale).coerceAtLeast(36.dp)
+                },
             )
         }
-        // Keep the output control's full 48 dp touch target clear of navigation
-        // gestures and above neighboring player content on short phone layouts.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .then(
-                    if (style == PlayerInterfaceStyle.UMTIFY_DEFAULT) Modifier.navigationBarsPadding()
-                    else Modifier,
-                )
-                .padding(
-                    bottom = if (tiered) nowPlayingLayout.outputBottomPaddingDp.dp else 12.dp,
-                )
-                .zIndex(12f),
-            contentAlignment = Alignment.Center,
-        ) {
+        val outputPill: @Composable () -> Unit = {
             OutputCaption(
                 accountName = accountName,
                 onOpenAudioOutput = openAudioOutput,
@@ -1740,6 +1724,56 @@ fun NowPlayingScreen(
                 interfaceStyle = style,
                 playerColors = customInterfaceColors.takeIf { style != PlayerInterfaceStyle.UMTIFY_DEFAULT },
             )
+        }
+        if (landscapeCompact) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showBar) {
+                    Box(Modifier.weight(1f)) { actionBar() }
+                    Spacer(Modifier.width(12.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 300.dp)
+                        .heightIn(min = 48.dp)
+                        .zIndex(12f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    outputPill()
+                }
+            }
+        } else {
+            if (showBar) {
+                actionBar()
+                // Keep the current output capsule visible in every state, with the
+                // way into Listen Together beside it when there is no party to open.
+                Spacer(
+                    Modifier.height(
+                        if (tiered) nowPlayingLayout.actionToOutputGapDp.dp
+                        else (8.dp * uiScale).coerceAtLeast(4.dp),
+                    ),
+                )
+            }
+            // Keep the output control's full 48 dp touch target clear of navigation
+            // gestures and above neighboring player content on short phone layouts.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .then(
+                        if (style == PlayerInterfaceStyle.UMTIFY_DEFAULT) Modifier.navigationBarsPadding()
+                        else Modifier,
+                    )
+                    .padding(
+                        bottom = if (tiered) nowPlayingLayout.outputBottomPaddingDp.dp else 12.dp,
+                    )
+                    .zIndex(12f),
+                contentAlignment = Alignment.Center,
+            ) {
+                outputPill()
+            }
         }
     }
 
@@ -2050,7 +2084,22 @@ fun NowPlayingScreen(
             val landscapeArtShape: () -> Shape = {
                 val t = dockT()
                 if (dock == null || t >= 1f) {
-                    dockFrame.cornerShape(LANDSCAPE_ART_CORNER)
+                    // The sleeve wears the active interface's geometry: Halo
+                    // Arch's arched bottom edge, the disc interfaces round,
+                    // Cassette's squircle, the default photocard corner.
+                    when (playerInterfaceStyle) {
+                        PlayerInterfaceStyle.HALO_ARCH -> RoundedCornerShape(
+                            topStart = 24.dp,
+                            topEnd = 24.dp,
+                            bottomStart = 180.dp,
+                            bottomEnd = 180.dp,
+                        )
+                        PlayerInterfaceStyle.ARCH_DROP,
+                        PlayerInterfaceStyle.SYNTH_VINYL -> CircleShape
+                        PlayerInterfaceStyle.CASSETTE_DECK -> RoundedCornerShape(18.dp)
+                        PlayerInterfaceStyle.UMTIFY_DEFAULT ->
+                            dockFrame.cornerShape(LANDSCAPE_ART_CORNER)
+                    }
                 } else {
                     val scale = landscapeDockPose()?.scale?.takeIf { it > 0f } ?: 1f
                     dockFrame.cornerShape(lerp(dock.miniArtCorner(), LANDSCAPE_ART_CORNER, t) / scale)
@@ -2213,17 +2262,34 @@ fun NowPlayingScreen(
                                 }
                             },
                             transport = {
-                                TransportRow(
-                                    isPlaying = isPlaying,
-                                    isLoading = isLoading || audioVersionSwitching,
-                                    previousEnabled = !controlsLocked &&
-                                        (hasPrevious || pastRestartPoint),
-                                    nextEnabled = !controlsLocked && hasNext,
-                                    onPrevious = onPrevious,
-                                    onPlayPause = onPlayPause,
-                                    onNext = onNext,
-                                    compact = compact,
-                                )
+                                // The active interface's own keys in landscape
+                                // too — Halo Arch's split-arch triptych, the
+                                // other customs' rows — with the default
+                                // glass row only for the default interface.
+                                if (playerInterfaceStyle == PlayerInterfaceStyle.UMTIFY_DEFAULT) {
+                                    TransportRow(
+                                        isPlaying = isPlaying,
+                                        isLoading = isLoading || audioVersionSwitching,
+                                        previousEnabled = !controlsLocked &&
+                                            (hasPrevious || pastRestartPoint),
+                                        nextEnabled = !controlsLocked && hasNext,
+                                        onPrevious = onPrevious,
+                                        onPlayPause = onPlayPause,
+                                        onNext = onNext,
+                                        compact = compact,
+                                    )
+                                } else {
+                                    CustomTransportRow(
+                                        style = playerInterfaceStyle,
+                                        colors = customInterfaceColors,
+                                        isPlaying = isPlaying,
+                                        isLoading = isLoading || audioVersionSwitching,
+                                        onPrevious = onPrevious,
+                                        onPlayPause = onPlayPause,
+                                        onNext = onNext,
+                                        scale = if (compact) 0.92f else 1f,
+                                    )
+                                }
                             },
                             volume = if (hideVolumeBar) null else { { PlayerVolumeBar() } },
                         )
@@ -2363,8 +2429,6 @@ fun NowPlayingScreen(
                             isPlaying = isPlaying,
                             isLoading = isLoading,
                             durationMs = durationMs,
-                            shuffleEnabled = shuffleEnabled,
-                            repeatMode = repeatMode,
                             likeStatus = likeStatus,
                             artwork = { artMod ->
                                 // Custom styles draw the same cover the
@@ -2454,7 +2518,7 @@ fun NowPlayingScreen(
                                     }
                                 }
                             },
-                            playerActions = { _ -> playerActions() },
+                            playerActions = { _ -> playerActions(false) },
                             onToggleLike = onToggleLike,
                             onShare = onShare,
                             starVisible = starVisible,
@@ -2463,8 +2527,6 @@ fun NowPlayingScreen(
                             onPlayPause = onPlayPause,
                             onNext = onNext,
                             onPrevious = onPrevious,
-                            onToggleShuffle = onToggleShuffle,
-                            onCycleRepeat = onCycleRepeat,
                             onSeekFraction = onScrub,
                             onSeekFinished = onScrubFinished,
                             modifier = Modifier.fillMaxSize(),
@@ -4391,7 +4453,7 @@ fun NowPlayingScreen(
                                     Box(modifier = volMod) { PlayerVolumeBar() }
                                 }
                             },
-                            playerActions = { _ -> playerActions() },
+                            playerActions = { _ -> playerActions(false) },
                             onPlayPause = onPlayPause,
                             onNext = onNext,
                             onPrevious = onPrevious,
@@ -4473,7 +4535,7 @@ fun NowPlayingScreen(
                         )
                     }
 
-                    playerActions()
+                    playerActions(false)
                     Spacer(
                         Modifier.height(nowPlayingLayout.deckBottomSpacerDp.dp),
                     )
