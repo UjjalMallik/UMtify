@@ -103,6 +103,12 @@ object LyricsRepository {
         onSourceResult: ((LyricsSource, Result?) -> Unit)? = null,
         /** Lets callers turn a cancelled race loser back into "not fetched". */
         onSourceCancelled: ((LyricsSource) -> Unit)? = null,
+        /**
+         * Installed-extension lyrics, bound by the app layer (this module
+         * cannot see the extension sandbox). Receives the identified ISRC,
+         * when known; races as [LyricsSource.EXTENSION] in priority order.
+         */
+        extensionLyrics: (suspend (isrc: String?) -> List<LyricLine>?)? = null,
     ): Result? = coroutineScope {
         val sequence = (order + LyricsSource.offered)
             .distinct()
@@ -143,6 +149,7 @@ object LyricsRepository {
                         recording,
                         hit,
                         documents::get,
+                        extensionLyrics,
                     )?.let { result(source, it) }
                     onSourceResult?.invoke(source, found)
                     found
@@ -190,6 +197,7 @@ object LyricsRepository {
         hit: BiniLyrics.Hit?,
         /** Fetches a document once per lookup, however many sources want it. */
         get: suspend (String) -> String?,
+        extensionLyrics: (suspend (isrc: String?) -> List<LyricLine>?)? = null,
     ): List<LyricLine>? {
         val found = when (source) {
             LyricsSource.LRC_RED -> LrcRed.lyrics(title, artist, durationMs, isrc, get)
@@ -213,6 +221,7 @@ object LyricsRepository {
             LyricsSource.KUGOU -> KuGou.lyrics(title, artist, durationMs, album)
             LyricsSource.MEGALOBIZ -> Megalobiz.lyrics(title, artist)
             LyricsSource.GENIUS -> Genius.lyrics(title, artist)
+            LyricsSource.EXTENSION -> extensionLyrics?.invoke(isrc)
         }
         return found
     }

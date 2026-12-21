@@ -82,3 +82,39 @@ object AppVersion {
         return compare(app, min) >= 0
     }
 }
+
+/** The one button of a store row. */
+enum class StoreAction { INSTALL, UPDATE, INSTALLED, INCOMPATIBLE }
+
+/** What the store shows, without Android: a row's button, the update count, the search. */
+object Store {
+    /**
+     * The button for [entry] when [installedVersionCode] is on the phone (null: not installed),
+     * in a UMtify named [appVersion]. A version this app cannot run is [StoreAction.INCOMPATIBLE]
+     * (as an update too); what is installed and not older stays [StoreAction.INSTALLED].
+     */
+    fun action(entry: Catalog.Entry, installedVersionCode: Int?, appVersion: String): StoreAction = when {
+        installedVersionCode != null && entry.versionCode <= installedVersionCode -> StoreAction.INSTALLED
+        !entry.compatible(appVersion) -> StoreAction.INCOMPATIBLE
+        installedVersionCode != null -> StoreAction.UPDATE
+        else -> StoreAction.INSTALL
+    }
+
+    /** The newest entry of each extension across [catalogs] (the first repository wins a tie). */
+    fun newest(catalogs: List<Pair<String, Catalog>>): Map<String, Pair<String, Catalog.Entry>> {
+        val out = LinkedHashMap<String, Pair<String, Catalog.Entry>>()
+        catalogs.forEach { (url, c) -> c.extensions.forEach { e -> if ((out[e.id]?.second?.versionCode ?: Int.MIN_VALUE) < e.versionCode) out[e.id] = url to e } }
+        return out
+    }
+
+    /** The installed extensions (id → versionCode) a repository has a version of that this app can install. */
+    fun updates(catalogs: List<Pair<String, Catalog>>, installed: Map<String, Int>, appVersion: String): Set<String> =
+        newest(catalogs).filter { (id, p) -> installed[id]?.let { action(p.second, it, appVersion) == StoreAction.UPDATE } == true }.keys
+
+    /** Whether [entry] is in [category] (null: any) and every word of [query] is in its name, author, description, id or tags. */
+    fun matches(entry: Catalog.Entry, query: String, category: Category?): Boolean {
+        if (category != null && category != entry.category()) return false
+        val hay = listOf(entry.name, entry.author, entry.description, entry.id, entry.tags.joinToString(" ")).joinToString(" ").lowercase()
+        return query.lowercase().split(' ').filter { it.isNotBlank() }.all { it in hay }
+    }
+}

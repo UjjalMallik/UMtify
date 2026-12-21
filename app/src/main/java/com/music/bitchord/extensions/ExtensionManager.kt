@@ -6,10 +6,16 @@ package com.music.bitchord.extensions
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import com.music.bitchord.auth.EncryptedPrefs
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.settings.AppSettings
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -34,6 +40,8 @@ data class InstalledExtension(
     val grantedKeys: Set<String>,
     val audioEnabled: Boolean = true,
     val downloadEnabled: Boolean = true,
+    /** Master switch for every hook, not just audio/download. Older stored entries decode as enabled. */
+    val enabled: Boolean = true,
     val order: Int = 0,
     val sha256: String = "",
     val sourceUrl: String? = null,
@@ -41,17 +49,30 @@ data class InstalledExtension(
 ) {
     val hasAudioSource: Boolean get() = manifest.declares(Action.AUDIO_SOURCE)
     val hasDownloadSource: Boolean get() = manifest.declares(Action.DOWNLOAD_SOURCE)
-    val isAnyEnabled: Boolean
-        get() = (hasAudioSource && audioEnabled) ||
-            (hasDownloadSource && downloadEnabled) ||
-            (!hasAudioSource && !hasDownloadSource && audioEnabled)
+    val hasLyrics: Boolean get() = manifest.declares(Action.LYRICS_PROVIDE)
+    val hasRomanize: Boolean get() = manifest.declares(Action.LYRICS_ROMANIZE)
+
+    /** Whether the sandbox may run at all; audio/download keep their own sub-toggles. */
+    val isAnyEnabled: Boolean get() = enabled
 }
 
 data class PendingExtensionInstall(
     val pkg: ExtensionPackage,
     val sourceUrl: String? = null,
     val replacesExisting: Boolean = false,
-)
+) {
+    /** Actions this package needs that UMtify cannot run yet (P1), for an honest install prompt. */
+    val unportedActions: List<Action> get() = pkg.manifest.actionSet().filter { it in UNPORTED_ACTIONS }
+
+    companion object {
+        val UNPORTED_ACTIONS: Set<Action> = setOf(
+            Action.TRACKINFO_PROVIDE, Action.HOME_SECTIONS, Action.SEARCH_PROVIDE,
+            Action.MENU_ITEMS, Action.PLAYER_BUTTONS, Action.WEBVIEW_PAGE,
+            Action.WEBVIEW_AUTH, Action.PLAYBACK_EVENTS, Action.PLAYBACK_CONTROL,
+            Action.UI_STYLE, Action.ATTEST,
+        )
+    }
+}
 
 /**
  * Manages third-party Orpheon-compatible sandboxed extensions:
@@ -65,6 +86,9 @@ object ExtensionManager {
     private const val PREFS_PLAIN = "umtify_extensions_plain"
     private const val KEY_INSTALLED = "installed_extensions"
     private const val KEY_UNINSTALLED_BUNDLED = "uninstalled_bundled_extensions"
+    private const val KEY_REPOSITORIES = "extension_repositories"
+    private const val SECRET_PREFIX = "ext_secret:"
+    private const val MAX_INDEX_BYTES = 1024 * 1024
 
     private lateinit var appContext: Context
     private lateinit var prefs: SharedPreferences
@@ -76,6 +100,16 @@ object ExtensionManager {
 
     private val runtimes = ConcurrentHashMap<String, ExtensionRuntime>()
     private val storages = ConcurrentHashMap<String, FileStorage>()
+    private val settingsStores = ConcurrentHashMap<String, FileStorage>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** This UMtify's versionName, for `minAppVersion`; set in [init]. */
+    @Volatile var appVersion: String = "1.0"
+        private set
+
+    private val _repositories = MutableStateFlow<List<String>>(emptyList())
+    /** User-added repository index URLs, in the order added (official index is added by [ExtensionStore]). */
+    val repositories: StateFlow<List<String>> = _repositories.asStateFlow()
     private val runtimeLock = Any()
 
     private val mediaHttp = ExtensionMediaHttp(log = { Log.d(TAG, it) })
@@ -87,8 +121,11 @@ object ExtensionManager {
         prefs = EncryptedPrefs.open(appContext, PREFS_NAME, PREFS_PLAIN)
         uninstalledBundledIds.clear()
         prefs.getStringSet(KEY_UNINSTALLED_BUNDLED, null)?.let { uninstalledBundledIds.addAll(it) }
-        val stored = (prefs.getString(KEY_INSTALLED, null)?.let(::decodeStored) ?: emptyList())
-            .filterNot { isLegacyRemovedExtension(it.id, it.manifest.name) }
+        appVersion = com.music.bitchord.BuildConfig.VERSION_NAME.takeIf { it.isNotBlank() } ?: "1.0"
+        _repositories.value = prefs.getString(KEY_REPOSITORIES, null)?.let { raw ->
+            runCatching { ExtJson.decodeFromString(ListSerializer(String.serializer()), raw) }.getOrDefault(emptyList())
+        }.orEmpty()
+        val stored = prefs.getString(KEY_INSTALLED, null)?.let(::decodeStored) ?: emptyList()
         val valid = stored.filter { ext ->
             val dir = extensionDir(ext.id)
             File(dir, ext.manifest.main).isFile
@@ -116,11 +153,10 @@ object ExtensionManager {
     suspend fun prepareFromUrl(rawUrl: String): Result<PendingExtensionInstall> = withContext(Dispatchers.IO) {
         runCatching {
             val url = rawUrl.trim()
-            require(url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
-                "Enter an http:// or https:// extension .zip URL"
-            }
+            requireInstallUrl(url)
             val bytes = downloadPackageBytes(url)
             val pkg = ExtensionPackage.read(bytes)
+            checkInstallable(pkg.manifest)
             val existing = _installed.value.any { it.id == pkg.manifest.id }
             PendingExtensionInstall(pkg = pkg, sourceUrl = url, replacesExisting = existing)
         }
@@ -143,12 +179,34 @@ object ExtensionManager {
                 out.toByteArray()
             } ?: throw ExtensionException("Could not open selected file")
             val pkg = ExtensionPackage.read(bytes)
+            checkInstallable(pkg.manifest)
             val existing = _installed.value.any { it.id == pkg.manifest.id }
             PendingExtensionInstall(pkg = pkg, sourceUrl = null, replacesExisting = existing)
         }
     }
 
-    private fun downloadPackageBytes(url: String): ByteArray {
+    /** Remote installs are https-only, except plain http to this device itself (local testing). */
+    fun requireInstallUrl(url: String) {
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+            ?: throw ExtensionException("Enter an https:// extension .zip URL")
+        val host = uri.host?.lowercase()
+        val loopback = host == "localhost" || host == "127.0.0.1" || host == "::1"
+        require(uri.scheme.equals("https", true) || (uri.scheme.equals("http", true) && loopback)) {
+            "Extension URLs must use https:// (plain http is only allowed to localhost)"
+        }
+    }
+
+    /** `minAppVersion` is a real gate, not just a format check. */
+    fun checkInstallable(manifest: Manifest) {
+        if (!AppVersion.atLeast(appVersion, manifest.minAppVersion)) {
+            throw ExtensionException(
+                "\"${manifest.name}\" needs UMtify ${manifest.minAppVersion} or newer (this is $appVersion)",
+            )
+        }
+    }
+
+    internal fun downloadBytes(url: String, maxBytes: Int): ByteArray {
+        requireInstallUrl(url)
         mediaHttp.open(
             url = url,
             fixed = mapOf("User-Agent" to "UMtify-ExtensionInstaller/1.0"),
@@ -164,14 +222,16 @@ object ExtensionManager {
                     val n = src.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
-                    if (out.size() > ExtensionPackage.MAX_ZIP) {
-                        throw ExtensionException("Package larger than ${ExtensionPackage.MAX_ZIP / 1024 / 1024} MB")
+                    if (out.size() > maxBytes) {
+                        throw ExtensionException("Download larger than ${maxBytes / 1024 / 1024} MB")
                     }
                 }
             }
             return out.toByteArray()
         }
     }
+
+    private fun downloadPackageBytes(url: String): ByteArray = downloadBytes(url, ExtensionPackage.MAX_ZIP)
 
     /** Completes installation after the user explicitly approves all requested permissions. */
     fun confirmInstall(pending: PendingExtensionInstall): InstalledExtension {
@@ -187,15 +247,17 @@ object ExtensionManager {
         val granted = pkg.manifest.asks().map { it.key }.toSet()
         val current = _installed.value.toMutableList()
         val existingIdx = current.indexOfFirst { it.id == id }
+        val previous = current.getOrNull(existingIdx)
         val entry = InstalledExtension(
             id = id,
             manifest = pkg.manifest,
             grantedKeys = granted,
-            audioEnabled = pkg.manifest.declares(Action.AUDIO_SOURCE),
-            downloadEnabled = pkg.manifest.declares(Action.DOWNLOAD_SOURCE),
-            order = if (existingIdx >= 0) current[existingIdx].order else current.size,
+            audioEnabled = previous?.audioEnabled ?: pkg.manifest.declares(Action.AUDIO_SOURCE),
+            downloadEnabled = previous?.downloadEnabled ?: pkg.manifest.declares(Action.DOWNLOAD_SOURCE),
+            enabled = previous?.enabled ?: true,
+            order = previous?.order ?: current.size,
             sha256 = pkg.sha256,
-            sourceUrl = pending.sourceUrl,
+            sourceUrl = pending.sourceUrl ?: previous?.sourceUrl,
         )
         if (existingIdx >= 0) current[existingIdx] = entry else current.add(entry)
         if (uninstalledBundledIds.remove(id) && ::prefs.isInitialized) {
@@ -218,7 +280,7 @@ object ExtensionManager {
                 val bytes = appContext.assets.open("extensions/$fileName").use { it.readBytes() }
                 val pkg = ExtensionPackage.read(bytes)
                 val id = pkg.manifest.id
-                if (isLegacyRemovedExtension(id, pkg.manifest.name)) return@runCatching
+                if (isBundledSeedExcluded(id, pkg.manifest.name)) return@runCatching
                 if (id in uninstalledBundledIds) return@runCatching
                 val existing = _installed.value.firstOrNull { it.id == id }
                 val shouldInstall = when {
@@ -255,7 +317,14 @@ object ExtensionManager {
         }
     }
 
-    private fun isLegacyRemovedExtension(id: String, name: String): Boolean {
+    /**
+     * Packages that ship in `assets/extensions/` but are not auto-seeded.
+     * No security reason was ever recorded for this list (no comment in code
+     * or history); it reads as an unfinished de-bundling. It therefore only
+     * gates first-run seeding: a copy the user installs by hand is a normal
+     * install and persists across restarts like any other.
+     */
+    private fun isBundledSeedExcluded(id: String, name: String): Boolean {
         val lowId = id.lowercase(java.util.Locale.ROOT)
         val lowName = name.lowercase(java.util.Locale.ROOT)
         return "flacbridge" in lowId ||
@@ -276,6 +345,12 @@ object ExtensionManager {
             if (va != vb) return va.compareTo(vb)
         }
         return 0
+    }
+
+    /** Master switch: off stops the sandbox and every hook; on lets it start on next use. */
+    fun setEnabled(id: String, enabled: Boolean) {
+        persist(_installed.value.map { ext -> if (ext.id == id) ext.copy(enabled = enabled) else ext })
+        if (!enabled) closeRuntime(id)
     }
 
     fun setAudioEnabled(id: String, enabled: Boolean) {
@@ -310,6 +385,15 @@ object ExtensionManager {
     fun uninstall(id: String) {
         closeRuntime(id)
         storages.remove(id)
+        settingsStores.remove(id)
+        if (::prefs.isInitialized) {
+            val editor = prefs.edit()
+            _installed.value.firstOrNull { it.id == id }?.manifest?.settings?.forEach { s ->
+                editor.remove(SECRET_PREFIX + id + ":" + s.key)
+                editor.remove(SECRET_PREFIX + id + ":" + Setting.cellKey(s.key))
+            }
+            editor.apply()
+        }
         runCatching { extensionDir(id).deleteRecursively() }
         uninstalledBundledIds.add(id)
         if (::prefs.isInitialized) {
@@ -319,10 +403,16 @@ object ExtensionManager {
     }
 
     fun activeAudioExtensions(): List<InstalledExtension> =
-        _installed.value.filter { it.hasAudioSource && it.audioEnabled }
+        _installed.value.filter { it.enabled && it.hasAudioSource && it.audioEnabled }
 
     fun activeDownloadExtensions(): List<InstalledExtension> =
-        _installed.value.filter { it.hasDownloadSource && it.downloadEnabled }
+        _installed.value.filter { it.enabled && it.hasDownloadSource && it.downloadEnabled }
+
+    fun activeLyricsExtensions(): List<InstalledExtension> =
+        _installed.value.filter { it.enabled && it.hasLyrics }
+
+    fun activeRomanizeExtensions(): List<InstalledExtension> =
+        _installed.value.filter { it.enabled && it.hasRomanize }
 
     /**
      * Extensions the listener enabled for streaming (Group 1), whichever
@@ -335,7 +425,7 @@ object ExtensionManager {
      */
     fun streamingEnabledExtensions(): List<InstalledExtension> =
         _installed.value.filter {
-            it.audioEnabled && (it.hasAudioSource || it.hasDownloadSource)
+            it.enabled && it.audioEnabled && (it.hasAudioSource || it.hasDownloadSource)
         }
 
     private fun getOrStartRuntime(ext: InstalledExtension): ExtensionRuntime? {
@@ -408,7 +498,7 @@ object ExtensionManager {
         timeoutMs: Long,
         ahead: Boolean = false,
     ): Pair<AudioStream?, String?> = withContext(Dispatchers.IO) {
-        if (!ext.hasAudioSource || !ext.audioEnabled) {
+        if (!ext.enabled || !ext.hasAudioSource || !ext.audioEnabled) {
             return@withContext null to "audio hook not enabled"
         }
         val queryJson = AudioQuery.toJson(track, ahead = ahead)
@@ -472,7 +562,7 @@ object ExtensionManager {
         timeoutMs: Long = HookBudgets.DOWNLOAD,
         forStreaming: Boolean = false,
     ): Pair<List<DownloadFile>, String?> = withContext(Dispatchers.IO) {
-        val enabled = if (forStreaming) ext.audioEnabled else ext.downloadEnabled
+        val enabled = ext.enabled && if (forStreaming) ext.audioEnabled else ext.downloadEnabled
         if (!ext.hasDownloadSource || !enabled) {
             return@withContext emptyList<DownloadFile>() to "download hook not enabled"
         }
@@ -554,6 +644,185 @@ object ExtensionManager {
         }.orEmpty()
     }
 
+
+    // ---- Repositories (index.json packs) ----
+
+    fun addRepository(url: String): Result<Unit> = runCatching {
+        val clean = url.trim()
+        requireInstallUrl(clean)
+        require(clean.startsWith("https://", ignoreCase = true)) { "Repository index must be an https:// URL" }
+        if (clean !in _repositories.value) {
+            _repositories.value = _repositories.value + clean
+            persistRepositories()
+        }
+    }
+
+    fun removeRepository(url: String) {
+        _repositories.value = _repositories.value.filterNot { it == url }
+        persistRepositories()
+    }
+
+    private fun persistRepositories() {
+        if (::prefs.isInitialized) {
+            prefs.edit().putString(
+                KEY_REPOSITORIES,
+                ExtJson.encodeToString(ListSerializer(String.serializer()), _repositories.value),
+            ).apply()
+        }
+    }
+
+    /** Fetches and parses one repository `index.json` (https only, 1 MB cap). */
+    suspend fun fetchCatalog(indexUrl: String): Result<Catalog> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = downloadBytes(indexUrl, MAX_INDEX_BYTES)
+            val catalog = Catalog.parse(bytes.decodeToString())
+            // A repository can ask every UMtify to turn an extension off.
+            catalog.blocked.forEach { block ->
+                _installed.value.firstOrNull { it.id == block.id }
+                    ?.takeIf { it.enabled && (block.sha256.isEmpty() || it.sha256 in block.sha256) }
+                    ?.let {
+                        Log.w(TAG, "Disabling ${it.id}: blocked by ${catalog.name}: ${block.reason}")
+                        setEnabled(it.id, false)
+                    }
+            }
+            catalog
+        }
+    }
+
+    /** Downloads a catalog entry's package, verifying sha256 and id before the install prompt. */
+    suspend fun prepareFromCatalog(indexUrl: String, entry: Catalog.Entry): Result<PendingExtensionInstall> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = Catalog.resolve(indexUrl, entry.url)
+                requireInstallUrl(url)
+                val bytes = downloadBytes(url, ExtensionPackage.MAX_ZIP)
+                if (entry.sha256.isNotBlank()) {
+                    val actual = ExtensionPackage.sha256(bytes)
+                    require(actual.equals(entry.sha256, ignoreCase = true)) {
+                        "Package checksum mismatch for \"${entry.name}\" (index says ${entry.sha256.take(12)}…, got ${actual.take(12)}…)"
+                    }
+                }
+                val pkg = ExtensionPackage.read(bytes)
+                require(pkg.manifest.id == entry.id) {
+                    "Package id ${pkg.manifest.id} does not match catalog entry ${entry.id}"
+                }
+                checkInstallable(pkg.manifest)
+                PendingExtensionInstall(
+                    pkg = pkg,
+                    sourceUrl = url,
+                    replacesExisting = _installed.value.any { it.id == pkg.manifest.id },
+                )
+            }
+        }
+
+    // ---- Per-extension settings ----
+
+    private fun settingsStore(id: String): FileStorage =
+        settingsStores.getOrPut(id) { FileStorage(File(extensionDir(id), "settings.json")) }
+
+    private fun secretPrefsKey(id: String, storedKey: String) = SECRET_PREFIX + id + ":" + storedKey
+
+    /** Stored JSON text for one setting cell, or null. Secrets live in encrypted prefs. */
+    fun storedSetting(ext: InstalledExtension, setting: Setting, storedKey: String = setting.key): String? =
+        if (setting.type == "secret") {
+            if (::prefs.isInitialized) prefs.getString(secretPrefsKey(ext.id, storedKey), null) else null
+        } else {
+            settingsStore(ext.id).get(storedKey)
+        }
+
+    /** Persists one setting cell (JSON text, null clears) and notifies the extension. */
+    fun setSetting(ext: InstalledExtension, setting: Setting, storedKey: String, jsonValue: String?) {
+        if (setting.type == "secret") {
+            if (::prefs.isInitialized) {
+                val editor = prefs.edit()
+                if (jsonValue == null) editor.remove(secretPrefsKey(ext.id, storedKey))
+                else editor.putString(secretPrefsKey(ext.id, storedKey), jsonValue)
+                editor.apply()
+            }
+        } else if (jsonValue == null) {
+            settingsStore(ext.id).remove(storedKey)
+        } else {
+            settingsStore(ext.id).set(storedKey, jsonValue)
+        }
+        emitSettingEvent(ext, setting.key, pressed = false, cell = storedKey != setting.key)
+    }
+
+    /** A `button` setting has no value: pressing it is the event. */
+    fun pressSettingButton(ext: InstalledExtension, setting: Setting) =
+        emitSettingEvent(ext, setting.key, pressed = true, cell = false)
+
+    private fun emitSettingEvent(ext: InstalledExtension, key: String, pressed: Boolean, cell: Boolean) {
+        if (!ext.enabled) return
+        scope.launch {
+            val rt = getOrStartRuntime(ext) ?: return@launch
+            val json = buildString {
+                append("{\"key\":\"").append(key).append("\"")
+                if (pressed) append(",\"pressed\":true")
+                if (cell) append(",\"network\":\"cell\"")
+                append("}")
+            }
+            runCatching { rt.emit(ExtensionRuntime.EVENT_SETTING, json, HookBudgets.SETTING) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        }
+    }
+
+    // ---- Lyrics hooks ----
+
+    /** Every enabled `lyrics` provider, in installed order; first usable answer per extension. */
+    suspend fun queryLyrics(track: TrackInfo): List<Pair<InstalledExtension, LyricsResult>> =
+        withContext(Dispatchers.IO) {
+            val providers = activeLyricsExtensions()
+            if (providers.isEmpty()) return@withContext emptyList()
+            coroutineScope {
+                providers.map { ext ->
+                    async {
+                        val rt = getOrStartRuntime(ext) ?: return@async null
+                        val out = runCatching { rt.call(Hook.LYRICS, track.toJson(), HookBudgets.LYRICS) }
+                            .getOrElse { e ->
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                Log.w(TAG, "${ext.manifest.name} lyrics hook: ${e.message}")
+                                null
+                            } ?: return@async null
+                        if (Outcome.parse(Hook.LYRICS, out)?.let { it !is Outcome.Found } == true) {
+                            return@async null
+                        }
+                        runCatching { LyricsResult.parse(out, ext.manifest.name) }.getOrNull()
+                            ?.let { ext to it }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }
+
+    /**
+     * `lyrics-romanize` post-pass: providers run in installed order, each
+     * asked only for lines still missing a romanization.
+     */
+    suspend fun queryRomanize(
+        track: TrackInfo,
+        language: String?,
+        wanted: Map<Int, String>,
+    ): Map<Int, String> = withContext(Dispatchers.IO) {
+        if (wanted.isEmpty()) return@withContext emptyMap()
+        val answers = LinkedHashMap<Int, String>()
+        for (ext in activeRomanizeExtensions()) {
+            val missing = wanted.filterKeys { it !in answers }
+            if (missing.isEmpty()) break
+            val rt = getOrStartRuntime(ext) ?: continue
+            val out = runCatching {
+                rt.call(Hook.LYRICS_ROMANIZE, Romanize.request(track, language, missing), HookBudgets.ROMANIZE)
+            }.getOrElse { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.w(TAG, "${ext.manifest.name} romanize hook: ${e.message}")
+                null
+            } ?: continue
+            val parsed = runCatching { Romanize.parse(out) }.getOrNull() ?: continue
+            parsed.forEach { (index, text) ->
+                if (index in missing && text != missing[index]) answers.putIfAbsent(index, text)
+            }
+        }
+        answers
+    }
+
     private val hostImpl = object : Host {
         override fun log(extensionId: String, message: String) {
             Log.d("Ext[$extensionId]", message)
@@ -562,7 +831,22 @@ object ExtensionManager {
         override fun storage(extensionId: String): Storage =
             storages.getOrPut(extensionId) { FileStorage(File(extensionDir(extensionId), "storage.json")) }
 
-        override fun setting(extensionId: String, key: String): String? = null
+        override fun setting(extensionId: String, key: String): String? {
+            val ext = _installed.value.firstOrNull { it.id == extensionId } ?: return null
+            val setting = ext.manifest.settings.firstOrNull { it.key == Setting.baseKey(key) } ?: return null
+            return storedSetting(ext, setting, key)
+        }
+
+        override fun notify(extensionId: String, text: String) {
+            Log.d("Ext[$extensionId]", "notify: $text")
+            if (!::appContext.isInitialized) return
+            val name = _installed.value.firstOrNull { it.id == extensionId }?.manifest?.name ?: extensionId
+            Handler(Looper.getMainLooper()).post {
+                runCatching {
+                    Toast.makeText(appContext, "$name: ${text.take(200)}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
 
         override fun metered(): Boolean = AppSettings.meteredConnection.value ?: false
     }

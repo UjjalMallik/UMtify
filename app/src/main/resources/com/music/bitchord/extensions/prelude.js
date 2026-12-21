@@ -93,7 +93,9 @@
     sources: Object.freeze({ race: function (hook, query, lanes) {
       return parse(host.sourceRace(String(hook), JSON.stringify(query), JSON.stringify(lanes)));
     } }),
-    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'status', 'results', 'sources.race', 'settings.section', 'util.sleep', 'lyrics.romanize'].concat(parse(host.info()).attest ? ['attest'] : [])),
+    // Only what this UMtify actually honours: no 'status' probing and no
+    // hardware attestation yet, so neither is advertised.
+    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'results', 'sources.race', 'settings.section', 'util.sleep', 'lyrics.romanize']),
 
     auth: Object.freeze({
       open: function (r) {

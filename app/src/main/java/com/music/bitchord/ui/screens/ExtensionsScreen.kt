@@ -1,0 +1,989 @@
+package com.music.bitchord.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.music.bitchord.R
+import com.music.bitchord.extensions.Catalog
+import com.music.bitchord.extensions.Category
+import com.music.bitchord.extensions.ExtensionManager
+import com.music.bitchord.extensions.ExtensionStore
+import com.music.bitchord.extensions.InstalledExtension
+import com.music.bitchord.extensions.Level
+import com.music.bitchord.extensions.PendingExtensionInstall
+import com.music.bitchord.extensions.RepositoryState
+import com.music.bitchord.extensions.Setting
+import com.music.bitchord.extensions.Store
+import com.music.bitchord.extensions.StoreAction
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+
+/**
+ * Extension Store + Installed, in UMtify branding. The store is repository
+ * `index.json` packs (official index plus user-added ones); topic discovery
+ * and ratings are P1. Extensions needing unported hooks are badged, never
+ * silently presented as fully working.
+ */
+@Composable
+fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) {
+    val installed by ExtensionManager.installed.collectAsStateWithLifecycle()
+    val repositories by ExtensionStore.repositories.collectAsStateWithLifecycle()
+    val refreshing by ExtensionStore.refreshing.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+
+    var tab by remember { mutableStateOf(0) }
+    var query by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf<Category?>(null) }
+    var pendingInstall by remember { mutableStateOf<PendingExtensionInstall?>(null) }
+    var detailId by remember { mutableStateOf<String?>(null) }
+    var busyId by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var showAddRepo by remember { mutableStateOf(false) }
+    var showInstallUrl by remember { mutableStateOf(false) }
+    var uninstallTarget by remember { mutableStateOf<InstalledExtension?>(null) }
+
+    LaunchedEffect(Unit) { ExtensionStore.refresh() }
+
+    val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            busyId = "file"
+            scope.launch {
+                ExtensionManager.prepareFromUri(uri).fold(
+                    onSuccess = { pendingInstall = it },
+                    onFailure = { error = it.message ?: "Failed to inspect extension" },
+                )
+                busyId = null
+            }
+        }
+    }
+
+    val updates = remember(repositories, installed) {
+        Store.updates(
+            ExtensionStore.catalogs(),
+            installed.associate { it.id to it.manifest.versionCode },
+            ExtensionManager.appVersion,
+        )
+    }
+
+    Column(modifier = modifier.fillMaxSize().padding(contentPadding)) {
+        TabRow(selectedTabIndex = tab) {
+            Tab(
+                selected = tab == 0,
+                onClick = { tab = 0 },
+                text = { Text(stringResource(R.string.extensions_tab_store)) },
+            )
+            Tab(
+                selected = tab == 1,
+                onClick = { tab = 1 },
+                text = {
+                    Text(
+                        stringResource(R.string.extensions_tab_installed) +
+                            if (updates.isNotEmpty()) " (${updates.size})" else "",
+                    )
+                },
+            )
+        }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            placeholder = { Text(stringResource(R.string.extensions_search_hint)) },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+        )
+        CategoryChips(category = category, onSelect = { category = it })
+        error?.let { message ->
+            Text(
+                text = message,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
+        if (tab == 0) {
+            StoreTab(
+                repositories = repositories.filter { ExtensionStore.visible(it) },
+                installed = installed,
+                query = query,
+                category = category,
+                refreshing = refreshing,
+                busyId = busyId,
+                onRefresh = { scope.launch { ExtensionStore.refresh() } },
+                onAddRepository = { showAddRepo = true },
+                onInstallFile = { zipPicker.launch("*/*") },
+                onInstallUrl = { showInstallUrl = true },
+                onRemoveRepository = { url ->
+                    ExtensionManager.removeRepository(url)
+                    scope.launch { ExtensionStore.refresh() }
+                },
+                onEntryAction = { repo, entry ->
+                    busyId = entry.id
+                    error = null
+                    scope.launch {
+                        ExtensionManager.prepareFromCatalog(repo.url, entry).fold(
+                            onSuccess = { pendingInstall = it },
+                            onFailure = { error = it.message ?: "Download failed" },
+                        )
+                        busyId = null
+                    }
+                },
+            )
+        } else {
+            InstalledTab(
+                installed = installed,
+                query = query,
+                category = category,
+                updates = updates,
+                busyId = busyId,
+                onOpenDetail = { detailId = it },
+                onUpdate = { ext ->
+                    val newest = Store.newest(ExtensionStore.catalogs())[ext.id]
+                    if (newest != null) {
+                        busyId = ext.id
+                        error = null
+                        scope.launch {
+                            ExtensionManager.prepareFromCatalog(newest.first, newest.second).fold(
+                                onSuccess = { pendingInstall = it },
+                                onFailure = { error = it.message ?: "Download failed" },
+                            )
+                            busyId = null
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    pendingInstall?.let { pending ->
+        ExtensionInstallDialog(
+            pending = pending,
+            onDismiss = { pendingInstall = null },
+            onConfirm = {
+                ExtensionManager.confirmInstall(pending)
+                pendingInstall = null
+            },
+        )
+    }
+
+    detailId?.let { id ->
+        installed.firstOrNull { it.id == id }?.let { ext ->
+            ExtensionDetailSheet(
+                ext = ext,
+                onDismiss = { detailId = null },
+                onUninstall = {
+                    detailId = null
+                    uninstallTarget = ext
+                },
+            )
+        }
+    }
+
+    uninstallTarget?.let { ext ->
+        AlertDialog(
+            onDismissRequest = { uninstallTarget = null },
+            title = { Text(stringResource(R.string.extensions_uninstall) + " \"${ext.manifest.name}\"?") },
+            text = { Text("This will remove the extension, its settings and its stored data.") },
+            confirmButton = {
+                Button(onClick = {
+                    ExtensionManager.uninstall(ext.id)
+                    uninstallTarget = null
+                }) { Text(stringResource(R.string.extensions_uninstall)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { uninstallTarget = null }) {
+                    Text(stringResource(R.string.extensions_cancel))
+                }
+            },
+        )
+    }
+
+    if (showAddRepo) {
+        UrlEntryDialog(
+            title = stringResource(R.string.extensions_add_repository),
+            hint = stringResource(R.string.extensions_add_repository_hint),
+            warning = stringResource(R.string.extensions_add_repository_warning),
+            confirmLabel = stringResource(R.string.extensions_add),
+            onDismiss = { showAddRepo = false },
+            onConfirm = { url ->
+                ExtensionManager.addRepository(url).fold(
+                    onSuccess = {
+                        showAddRepo = false
+                        error = null
+                        scope.launch { ExtensionStore.refresh() }
+                    },
+                    onFailure = { error = it.message ?: "Invalid repository URL" },
+                )
+            },
+        )
+    }
+
+    if (showInstallUrl) {
+        UrlEntryDialog(
+            title = stringResource(R.string.extensions_install_url),
+            hint = stringResource(R.string.extensions_install_url_hint),
+            warning = null,
+            confirmLabel = stringResource(R.string.extensions_install),
+            onDismiss = { showInstallUrl = false },
+            onConfirm = { url ->
+                showInstallUrl = false
+                busyId = "url"
+                error = null
+                scope.launch {
+                    ExtensionManager.prepareFromUrl(url).fold(
+                        onSuccess = { pendingInstall = it },
+                        onFailure = { error = it.message ?: "Download failed" },
+                    )
+                    busyId = null
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CategoryChips(category: Category?, onSelect: (Category?) -> Unit) {
+    val labels = listOf(
+        null to R.string.extensions_category_all,
+        Category.LYRICS to R.string.extensions_category_lyrics,
+        Category.PLAYBACK to R.string.extensions_category_playback,
+        Category.DISCOVERY to R.string.extensions_category_discovery,
+        Category.STATS to R.string.extensions_category_stats,
+        Category.LOOK to R.string.extensions_category_look,
+        Category.SOCIAL to R.string.extensions_category_social,
+        Category.TOOLS to R.string.extensions_category_tools,
+        Category.OTHER to R.string.extensions_category_other,
+    )
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(labels) { (value, labelRes) ->
+            FilterChip(
+                selected = category == value,
+                onClick = { onSelect(value) },
+                label = { Text(stringResource(labelRes)) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun StoreTab(
+    repositories: List<RepositoryState>,
+    installed: List<InstalledExtension>,
+    query: String,
+    category: Category?,
+    refreshing: Boolean,
+    busyId: String?,
+    onRefresh: () -> Unit,
+    onAddRepository: () -> Unit,
+    onInstallFile: () -> Unit,
+    onInstallUrl: () -> Unit,
+    onRemoveRepository: (String) -> Unit,
+    onEntryAction: (RepositoryState, Catalog.Entry) -> Unit,
+) {
+    val installedCodes = installed.associate { it.id to it.manifest.versionCode }
+    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(onClick = onAddRepository) {
+                    Text(stringResource(R.string.extensions_add_repository))
+                }
+                IconButton(onClick = onRefresh, enabled = !refreshing) {
+                    if (refreshing) {
+                        CircularProgressIndicator(modifier = Modifier.width(20.dp).height(20.dp))
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.extensions_refresh))
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(onClick = onInstallFile) {
+                    Text(stringResource(R.string.extensions_install_file))
+                }
+                OutlinedButton(onClick = onInstallUrl) {
+                    Text(stringResource(R.string.extensions_install_url))
+                }
+            }
+        }
+        if (repositories.isEmpty()) {
+            item {
+                Text(
+                    text = stringResource(R.string.extensions_empty_store),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        }
+        repositories.forEach { repo ->
+            item(key = "repo:" + repo.url) {
+                Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = repo.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = stringResource(
+                                if (repo.isOfficial) R.string.extensions_official
+                                else R.string.extensions_added_by_you,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (!repo.isOfficial) {
+                            IconButton(onClick = { onRemoveRepository(repo.url) }) {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = stringResource(R.string.extensions_remove_repository),
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = repo.url,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    repo.error?.let { message ->
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (repo.loading && repo.catalog == null) {
+                        Text(
+                            text = stringResource(R.string.extensions_loading),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            val entries = repo.catalog?.extensions.orEmpty()
+                .filter { Store.matches(it, query, category) }
+            items(entries, key = { repo.url + ":" + it.id }) { entry ->
+                val action = Store.action(entry, installedCodes[entry.id], ExtensionManager.appVersion)
+                ExtensionEntryRow(
+                    name = entry.name,
+                    subtitle = "v${entry.version} · ${entry.author}",
+                    description = entry.description,
+                    needsP1 = entry.preview().actionSet()
+                        .any { it in PendingExtensionInstall.UNPORTED_ACTIONS },
+                    actionLabel = stringResource(
+                        when (action) {
+                            StoreAction.INSTALL -> R.string.extensions_install
+                            StoreAction.UPDATE -> R.string.extensions_update
+                            StoreAction.INSTALLED -> R.string.extensions_installed
+                            StoreAction.INCOMPATIBLE -> R.string.extensions_incompatible
+                        },
+                    ),
+                    actionEnabled = (action == StoreAction.INSTALL || action == StoreAction.UPDATE) &&
+                        busyId != entry.id,
+                    busy = busyId == entry.id,
+                    onAction = { onEntryAction(repo, entry) },
+                    onClick = null,
+                    trailing = null,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstalledTab(
+    installed: List<InstalledExtension>,
+    query: String,
+    category: Category?,
+    updates: Set<String>,
+    busyId: String?,
+    onOpenDetail: (String) -> Unit,
+    onUpdate: (InstalledExtension) -> Unit,
+) {
+    val shown = installed.filter { ext ->
+        (category == null || ext.manifest.category() == category) &&
+            (query.isBlank() || listOf(
+                ext.manifest.name, ext.manifest.author, ext.manifest.description, ext.id,
+            ).joinToString(" ").lowercase().contains(query.lowercase()))
+    }
+    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        if (shown.isEmpty()) {
+            item {
+                Text(
+                    text = stringResource(R.string.extensions_empty_installed),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        }
+        items(shown, key = { it.id }) { ext ->
+            ExtensionEntryRow(
+                name = ext.manifest.name,
+                subtitle = "v${ext.manifest.version} · ${ext.manifest.author}",
+                description = ext.manifest.description,
+                needsP1 = ext.manifest.actionSet()
+                    .any { it in PendingExtensionInstall.UNPORTED_ACTIONS },
+                actionLabel = if (ext.id in updates) stringResource(R.string.extensions_update) else null,
+                actionEnabled = busyId != ext.id,
+                busy = busyId == ext.id,
+                onAction = { onUpdate(ext) },
+                onClick = { onOpenDetail(ext.id) },
+                trailing = {
+                    Switch(
+                        checked = ext.enabled,
+                        onCheckedChange = { ExtensionManager.setEnabled(ext.id, it) },
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExtensionEntryRow(
+    name: String,
+    subtitle: String,
+    description: String,
+    needsP1: Boolean,
+    actionLabel: String?,
+    actionEnabled: Boolean,
+    busy: Boolean,
+    onAction: () -> Unit,
+    onClick: (() -> Unit)?,
+    trailing: (@Composable () -> Unit)?,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Rounded.Extension,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (description.isNotBlank()) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (needsP1) {
+                Text(
+                    text = stringResource(R.string.extensions_p1_badge),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        if (busy) {
+            CircularProgressIndicator(modifier = Modifier.width(20.dp).height(20.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        if (actionLabel != null) {
+            OutlinedButton(onClick = onAction, enabled = actionEnabled) { Text(actionLabel) }
+        }
+        trailing?.invoke()
+    }
+}
+
+/** Permission prompt: real action labels, critical highlighting, accept-risk gate. */
+@Composable
+fun ExtensionInstallDialog(
+    pending: PendingExtensionInstall,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val manifest = pending.pkg.manifest
+    var accepted by remember(pending) { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(stringResource(R.string.extensions_install_title, manifest.name))
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.extensions_version_by, manifest.version, manifest.author),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (manifest.description.isNotBlank()) {
+                    Text(text = manifest.description, style = MaterialTheme.typography.bodySmall)
+                }
+                pending.sourceUrl?.let { url ->
+                    Text(
+                        text = stringResource(R.string.extensions_source, url),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.extensions_permissions_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                manifest.asks().forEach { ask ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            text = ask.action?.label ?: ask.key,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (ask.level == Level.CRITICAL) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                        if (ask.hosts.isNotEmpty()) {
+                            Text(
+                                text = ask.hosts.joinToString(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            text = ask.why.ifBlank { ask.key },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                if (pending.unportedActions.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.extensions_p1_badge) + ": " +
+                            pending.unportedActions.joinToString { it.label },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = accepted, onCheckedChange = { accepted = it })
+                    Text(
+                        text = stringResource(R.string.extensions_accept_risk),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.clickable { accepted = !accepted },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm, enabled = accepted) {
+                Text(stringResource(R.string.extensions_install))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.extensions_cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun UrlEntryDialog(
+    title: String,
+    hint: String,
+    warning: String?,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var url by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (warning != null) {
+                    Text(text = warning, style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    placeholder = { Text(hint) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(url.trim()) }, enabled = url.isNotBlank()) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.extensions_cancel)) }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExtensionDetailSheet(
+    ext: InstalledExtension,
+    onDismiss: () -> Unit,
+    onUninstall: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = ext.manifest.name,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = stringResource(
+                    R.string.extensions_version_by, ext.manifest.version, ext.manifest.author,
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            if (ext.manifest.description.isNotBlank()) {
+                Text(text = ext.manifest.description, style = MaterialTheme.typography.bodySmall)
+            }
+            if (ext.manifest.actionSet().any { it in PendingExtensionInstall.UNPORTED_ACTIONS }) {
+                Text(
+                    text = stringResource(R.string.extensions_p1_badge),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            ToggleRow(
+                label = stringResource(R.string.extensions_enabled),
+                checked = ext.enabled,
+                onCheckedChange = { ExtensionManager.setEnabled(ext.id, it) },
+            )
+            if (ext.hasAudioSource) {
+                ToggleRow(
+                    label = stringResource(R.string.extensions_audio_streaming),
+                    checked = ext.audioEnabled,
+                    onCheckedChange = { ExtensionManager.setAudioEnabled(ext.id, it) },
+                )
+            }
+            if (ext.hasDownloadSource) {
+                ToggleRow(
+                    label = stringResource(R.string.extensions_downloads),
+                    checked = ext.downloadEnabled,
+                    onCheckedChange = { ExtensionManager.setDownloadEnabled(ext.id, it) },
+                )
+            }
+            Text(
+                text = stringResource(R.string.extensions_settings),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            if (ext.manifest.settings.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.extensions_no_settings),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            ext.manifest.settings.forEach { setting ->
+                ExtensionSettingEditor(ext = ext, setting = setting)
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onUninstall, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = stringResource(R.string.extensions_uninstall),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun ExtensionSettingEditor(ext: InstalledExtension, setting: Setting) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (setting.type != "toggle" && setting.type != "button") {
+            Text(text = setting.label, style = MaterialTheme.typography.bodyLarge)
+            if (setting.description.isNotBlank()) {
+                Text(
+                    text = setting.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (setting.splitsByNetwork) {
+            SettingCellEditor(
+                ext = ext,
+                setting = setting,
+                storedKey = setting.key,
+                cellLabel = stringResource(R.string.extensions_wifi_value),
+            )
+            SettingCellEditor(
+                ext = ext,
+                setting = setting,
+                storedKey = Setting.cellKey(setting.key),
+                cellLabel = stringResource(R.string.extensions_mobile_value),
+            )
+        } else {
+            SettingCellEditor(ext = ext, setting = setting, storedKey = setting.key, cellLabel = null)
+        }
+    }
+}
+
+@Composable
+private fun SettingCellEditor(
+    ext: InstalledExtension,
+    setting: Setting,
+    storedKey: String,
+    cellLabel: String?,
+) {
+    val stored = remember(ext.id, storedKey) { ExtensionManager.storedSetting(ext, setting, storedKey) }
+    val currentJson = stored ?: setting.default?.toString()
+    if (cellLabel != null) {
+        Text(
+            text = cellLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    when (setting.type) {
+        "toggle" -> {
+            var checked by remember(ext.id, storedKey) {
+                mutableStateOf(parseJsonBoolean(currentJson) ?: false)
+            }
+            ToggleRow(
+                label = if (cellLabel == null) setting.label else cellLabel,
+                checked = checked,
+                onCheckedChange = { value ->
+                    checked = value
+                    ExtensionManager.setSetting(ext, setting, storedKey, value.toString())
+                },
+            )
+            if (cellLabel == null && setting.description.isNotBlank()) {
+                Text(
+                    text = setting.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        "button" -> {
+            OutlinedButton(
+                onClick = { ExtensionManager.pressSettingButton(ext, setting) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(setting.label) }
+            if (setting.description.isNotBlank()) {
+                Text(
+                    text = setting.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        "choice" -> {
+            var selected by remember(ext.id, storedKey) {
+                mutableStateOf(parseJsonString(currentJson) ?: setting.options.firstOrNull().orEmpty())
+            }
+            setting.options.forEach { option ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        selected = option
+                        ExtensionManager.setSetting(
+                            ext, setting, storedKey, JsonPrimitive(option).toString(),
+                        )
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = selected == option,
+                        onClick = {
+                            selected = option
+                            ExtensionManager.setSetting(
+                                ext, setting, storedKey, JsonPrimitive(option).toString(),
+                            )
+                        },
+                    )
+                    Text(text = setting.optionLabel(option), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        else -> {
+            // text / secret / number
+            var text by remember(ext.id, storedKey) {
+                mutableStateOf(
+                    when (setting.type) {
+                        "number" -> parseJsonNumber(currentJson)?.let { formatNumber(it) }.orEmpty()
+                        else -> parseJsonString(currentJson).orEmpty()
+                    },
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = setting.type != "text",
+                    visualTransformation = if (setting.type == "secret") {
+                        PasswordVisualTransformation()
+                    } else {
+                        androidx.compose.ui.text.input.VisualTransformation.None
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = when (setting.type) {
+                            "number" -> KeyboardType.Number
+                            "secret" -> KeyboardType.Password
+                            else -> KeyboardType.Text
+                        },
+                    ),
+                )
+                Button(onClick = {
+                    val json = when (setting.type) {
+                        "number" -> text.toDoubleOrNull()?.let { formatNumber(it) }
+                        else -> JsonPrimitive(text).toString()
+                    }
+                    ExtensionManager.setSetting(ext, setting, storedKey, json)
+                }) { Text(stringResource(R.string.extensions_save)) }
+            }
+        }
+    }
+}
+
+private fun parseJsonString(json: String?): String? =
+    json?.let {
+        runCatching {
+            (kotlinx.serialization.json.Json.parseToJsonElement(it) as? JsonPrimitive)?.contentOrNull
+        }.getOrNull()
+    }
+
+private fun parseJsonBoolean(json: String?): Boolean? =
+    json?.let {
+        runCatching {
+            (kotlinx.serialization.json.Json.parseToJsonElement(it) as? JsonPrimitive)?.booleanOrNull
+        }.getOrNull()
+    }
+
+private fun parseJsonNumber(json: String?): Double? =
+    json?.let {
+        runCatching {
+            (kotlinx.serialization.json.Json.parseToJsonElement(it) as? JsonPrimitive)?.doubleOrNull
+        }.getOrNull()
+    }
+
+private fun formatNumber(value: Double): String =
+    if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()

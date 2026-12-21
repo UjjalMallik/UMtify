@@ -202,6 +202,7 @@ import com.music.bitchord.ui.TAB_SEARCH
 import com.music.bitchord.ui.resolveOfflineToggleTransition
 import com.music.bitchord.ui.resolveTabTap
 import com.music.bitchord.ui.screens.SourceEditorAlert
+import com.music.bitchord.ui.screens.ExtensionsScreen
 import com.music.bitchord.ui.screens.SourcesScreen
 import com.music.bitchord.ui.screens.SpotifyCanvasAuthScreen
 import com.music.bitchord.ui.screens.SpotifyLibraryScreen
@@ -884,6 +885,7 @@ private fun BitChordApp(
     val showAccountScrobblingState = rememberSaveable { mutableStateOf(false) }
     var showAccountScrobbling by showAccountScrobblingState
     var showSources by rememberSaveable { mutableStateOf(false) }
+    var showExtensions by rememberSaveable { mutableStateOf(false) }
     var showListenTogether by rememberSaveable { mutableStateOf(false) }
     var showWearOs by rememberSaveable { mutableStateOf(false) }
     var showEqualizer by rememberSaveable { mutableStateOf(false) }
@@ -3539,10 +3541,11 @@ private fun BitChordApp(
             showAccountScrobbling = false
             if (settingsSubScreen == "account_scrobbling") settingsSubScreen = null
         }
-        BackHandler(enabled = showSources) {
+        BackHandler(enabled = showSources && !showExtensions) {
             showSources = false
             if (settingsSubScreen == "sources") settingsSubScreen = null
         }
+        BackHandler(enabled = showExtensions) { showExtensions = false }
         BackHandler(enabled = showListenTogether) {
             showListenTogether = false
             if (settingsSubScreen == "listen_together") settingsSubScreen = null
@@ -3857,6 +3860,7 @@ private fun BitChordApp(
                             onEditWebDav = { showWebDavEditor = true },
                             onEditSmb = { showSmbEditor = true },
                             onConfirmJioSaavn = { confirmJioSaavn = true },
+                            onOpenExtensions = { showExtensions = true },
                         )
                     } else if (key == "wear_os") {
                         WearOsScreen(contentPadding = listPadding)
@@ -4864,6 +4868,7 @@ private fun BitChordApp(
                                 onEditWebDav = { showWebDavEditor = true },
                                 onEditSmb = { showSmbEditor = true },
                                 onConfirmJioSaavn = { confirmJioSaavn = true },
+                            onOpenExtensions = { showExtensions = true },
                             )
                         }
                     }
@@ -4978,6 +4983,15 @@ private fun BitChordApp(
                         .graphicsLayer { alpha = topFadeAlpha },
                 )
 
+                if (showExtensions) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
+                        ExtensionsScreen(contentPadding = listPadding)
+                    }
+                }
+
                 FrostedTopBar(
                     title = when {
                         // Matches the page target above: a player-origin
@@ -4988,6 +5002,7 @@ private fun BitChordApp(
                         showHistory -> stringResource(R.string.history)
                         libraryShowAll != null && detail == null -> libraryShowAll?.title.orEmpty()
                         showAccountScrobbling -> stringResource(R.string.account_scrobbling)
+                        showExtensions -> stringResource(R.string.extensions_title)
                         showSources -> stringResource(R.string.sources)
                         showListenTogether -> stringResource(R.string.listen_together)
                         showWearOs -> stringResource(R.string.wear_os_page_title)
@@ -5035,6 +5050,7 @@ private fun BitChordApp(
                             showAccountScrobbling = false
                             if (settingsSubScreen == "account_scrobbling") settingsSubScreen = null
                         })
+                        showExtensions -> ({ showExtensions = false })
                         showSources -> ({
                             showSources = false
                             if (settingsSubScreen == "sources") settingsSubScreen = null

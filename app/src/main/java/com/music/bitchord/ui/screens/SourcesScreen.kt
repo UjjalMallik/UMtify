@@ -142,6 +142,8 @@ fun SourcesScreen(
     onEditSmb: () -> Unit,
     /** Opens the full-window warning before JioSaavn is opted into. */
     onConfirmJioSaavn: () -> Unit,
+    /** Opens the Extensions store/installed screen. */
+    onOpenExtensions: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -328,6 +330,13 @@ fun SourcesScreen(
                     showInstallDialog = true
                 },
             )
+            RowDivider()
+            SettingsRow(
+                icon = Icons.Rounded.Extension,
+                title = stringResource(R.string.extensions_title),
+                subtitle = stringResource(R.string.extensions_subtitle),
+                onClick = onOpenExtensions,
+            )
         }
 
         // A personal library rather than a catalogue in the order above: it
@@ -441,7 +450,7 @@ fun SourcesScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Install an audio or download extension package (.zip) from device storage or a direct URL.",
+                        text = "Install an extension package (.zip) from device storage or a direct https URL.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -521,111 +530,12 @@ fun SourcesScreen(
     }
 
     pendingInstall?.let { pending ->
-        val manifest = pending.pkg.manifest
-        val asks = manifest.asks()
-        AlertDialog(
-            onDismissRequest = { pendingInstall = null },
-            title = {
-                Text(
-                    text = "Install \"${manifest.name}\"?",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 380.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "Version ${manifest.version}${manifest.author?.let { " by $it" }.orEmpty()}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    if (!manifest.description.isNullOrBlank()) {
-                        Text(
-                            text = manifest.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        text = "Requested Permissions & Capabilities:",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                    if (asks.isEmpty()) {
-                        Text(
-                            text = "• No external network hosts or special actions requested.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        asks.forEach { ask ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                    .padding(8.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = ask.action?.area?.name ?: ask.key,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (ask.level == com.music.bitchord.extensions.Level.CRITICAL) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                    )
-                                    if (ask.hosts.isNotEmpty()) {
-                                        Text(
-                                            text = "(${ask.hosts.joinToString()})",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = ask.why.ifBlank { ask.key },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = "Note: Extensions execute sandboxed JavaScript inside Rhino with no Java class access or Spotify token access. Only install extensions from sources you trust.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        ExtensionManager.confirmInstall(pending)
-                        pendingInstall = null
-                    },
-                ) {
-                    Text("Approve & Install")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingInstall = null }) {
-                    Text("Cancel")
-                }
+        ExtensionInstallDialog(
+            pending = pending,
+            onDismiss = { pendingInstall = null },
+            onConfirm = {
+                ExtensionManager.confirmInstall(pending)
+                pendingInstall = null
             },
         )
     }

@@ -127,6 +127,11 @@ enum class LyricsSource(
         detail = "Plain text fallback, massive web catalogue",
         wordSynced = false,
     ),
+    EXTENSION(
+        label = "Extensions",
+        detail = "Lyrics from your installed extensions",
+        wordSynced = true,
+    ),
     ;
 
     companion object {

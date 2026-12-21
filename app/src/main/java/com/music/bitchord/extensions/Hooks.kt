@@ -28,6 +28,76 @@ data class TrackInfo(
     fun toJson(): String = ExtJson.encodeToString(serializer(), this)
 }
 
+/**
+ * An extension's lyrics, checked: at most [MAX_LINES] lines, times in milliseconds. A line may add
+ * a [Line.translation] (in [translationLanguage]), a [Line.romanization], who sings it
+ * ([Line.voice]) and backing vocals ([Line.background]); a wrong type for one of them is ignored,
+ * never an error.
+ */
+data class LyricsResult(val provider: String, val synced: Boolean, val lines: List<Line>, val translationLanguage: String? = null) {
+    data class Line(
+        val startMs: Long, val endMs: Long?, val text: String, val words: List<Word>?,
+        val translation: String? = null, val romanization: String? = null, val voice: Int? = null, val background: String? = null,
+    )
+    data class Word(val startMs: Long, val endMs: Long?, val text: String)
+
+    val wordSynced: Boolean get() = synced && lines.any { !it.words.isNullOrEmpty() }
+
+    companion object {
+        const val MAX_LINES = 3_000
+
+        /**
+         * `{ provider?, synced?, translationLanguage?, lines: [{ time?, end?, text, words?: [{ time, end?, text }],
+         * translation?, romanization?, voice?, background? }] }`, or `{ provider?, plain: "text" }`.
+         * Null when there is nothing to show.
+         */
+        fun parse(json: String, fallbackProvider: String): LyricsResult? {
+            val o = runCatching { ExtJson.parseToJsonElement(json).jsonObject }.getOrNull() ?: throw ExtensionException("lyrics: not an object")
+            val provider = (o["provider"] as? JsonPrimitive)?.contentOrNull?.take(40)?.ifBlank { null } ?: fallbackProvider
+            val plain = (o["plain"] as? JsonPrimitive)?.contentOrNull
+            if (o["lines"] == null && plain != null) {
+                val lines = plain.lines().take(MAX_LINES).map { Line(0, null, it.take(500), null) }
+                return LyricsResult(provider, false, lines).takeIf { lines.any { it.text.isNotBlank() } }
+            }
+            val raw = (o["lines"] as? JsonArray) ?: throw ExtensionException("lyrics: \"lines\" (an array) or \"plain\" (a text)")
+            if (raw.size > MAX_LINES) throw ExtensionException("lyrics: more than $MAX_LINES lines")
+            val lines = raw.map { e ->
+                val l = e as? JsonObject ?: throw ExtensionException("lyrics: each line is an object { time, text }")
+                val words = (l["words"] as? JsonArray)?.take(200)?.map { w ->
+                    val wo = w.jsonObject
+                    Word(ms(wo["time"]) ?: throw ExtensionException("lyrics: a word without its time"), ms(wo["end"]), text(wo["text"]))
+                }
+                Line(
+                    ms(l["time"]) ?: 0, ms(l["end"]), text(l["text"]), words?.takeIf { it.isNotEmpty() },
+                    translation = optText(l["translation"]), romanization = optText(l["romanization"]),
+                    voice = voice(l["voice"]), background = optText(l["background"]),
+                )
+            }
+            val synced = (o["synced"] as? JsonPrimitive)?.booleanOrNull ?: raw.any { (it as JsonObject)["time"] != null }
+            val language = (o["translationLanguage"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { LANGUAGE.matches(it) }
+            return LyricsResult(provider, synced, lines, language).takeIf { lines.any { it.text.isNotBlank() } }
+        }
+
+        private val LANGUAGE = Regex("[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,2}")
+
+        /** An optional text: a string, trimmed, 500 characters at most; anything else is none. */
+        private fun optText(e: kotlinx.serialization.json.JsonElement?): String? =
+            (e as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.take(500)?.ifBlank { null }
+
+        /** Who sings: 1, 2... (0: together) as a number, "2" or "v2"; anything else is unknown. */
+        private fun voice(e: kotlinx.serialization.json.JsonElement?): Int? {
+            val p = e as? JsonPrimitive ?: return null
+            val n = p.longOrNull ?: p.contentOrNull?.trim()?.removePrefix("v")?.toLongOrNull() ?: return null
+            return n.takeIf { it in 0..99 }?.toInt()
+        }
+
+        private fun ms(e: kotlinx.serialization.json.JsonElement?): Long? =
+            (e as? JsonPrimitive)?.let { p -> p.longOrNull ?: p.contentOrNull?.toDoubleOrNull()?.toLong() }?.coerceAtLeast(0)
+
+        private fun text(e: kotlinx.serialization.json.JsonElement?): String = (e as? JsonPrimitive)?.contentOrNull?.take(500).orEmpty()
+    }
+}
+
 data class AudioStream(
     val url: String,
     val headers: Map<String, String>,

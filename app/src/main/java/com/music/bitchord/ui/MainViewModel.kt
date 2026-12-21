@@ -884,6 +884,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     providerFinished(generation, source, result)
                 },
                 onSourceCancelled = { source -> providerCancelled(generation, source) },
+                extensionLyrics = { isrc ->
+                    com.music.bitchord.extensions.ExtensionLyrics.lyrics(
+                        com.music.bitchord.extensions.ExtensionLyrics.trackInfo(
+                            id = videoId, title = title, artist = artist,
+                            album = album, durationMs = durationMs, isrc = isrc,
+                            uri = localUri.orEmpty(),
+                        ),
+                    )
+                },
             )
             val selected = selectedLyricsSource?.let(lyricsProviderResults::get) ?: found
             _lyrics.value = selected?.lines
@@ -936,6 +945,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     providerFinished(generation, provider, result)
                 },
                 onSourceCancelled = { provider -> providerCancelled(generation, provider) },
+                extensionLyrics = { isrc ->
+                    com.music.bitchord.extensions.ExtensionLyrics.lyrics(
+                        com.music.bitchord.extensions.ExtensionLyrics.trackInfo(
+                            id = request.videoId, title = request.title, artist = request.artist,
+                            album = request.album, durationMs = request.durationMs, isrc = isrc,
+                        ),
+                    )
+                },
             )
         }
     }
