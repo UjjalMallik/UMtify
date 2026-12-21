@@ -41,6 +41,8 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FileUpload
@@ -123,8 +125,10 @@ import java.util.Locale
  * identity the file doesn't carry, so those rows drop out regardless of
  * [signedIn].
  *
- * [showSleepTimer] and [onShare] are the player's extras: a sleep timer isn't a
- * property of some row in a list, so it only appears where it means something.
+ * [showSleepTimer] still arms the sleep-timer picker the player's moon opens
+ * straight into, and [onShare] serves list rows; neither gets a row in the
+ * player's own sheet any more, where both already live on the player itself
+ * (action bar and header), so the sheet stays short enough to take in at once.
  *
  * [onDownload] is only the *start* of a download — cancelling one and deleting
  * a saved file are answered here, because neither needs anything the caller
@@ -235,7 +239,15 @@ fun SongActionsSheet(
 ) {
     var pickingSleepTimer by remember { mutableStateOf(startWithSleepTimer && showSleepTimer) }
     var confirmingDeleteFromDevice by remember(song.videoId, song.localUri) { mutableStateOf(false) }
+    // The multi-artist picker inside the player's sheet. Keyed to the track so
+    // a song change collapses it; dismissal drops the whole composition, so
+    // reopening always starts collapsed too.
+    var pickingArtist by remember(song.videoId, song.localUri) { mutableStateOf(false) }
     val menu = presentation == SongActionsPresentation.Menu
+    // The player's 3-dot sheet is the one caller that passes the interface /
+    // seekbar quick actions. Only that sheet gets the compact paired layout;
+    // list sheets and the held-row popup keep their rows exactly as they were.
+    val playerSheet = !menu && onOpenPlayerInterface != null && onOpenSeekbarStyle != null
     // Read from the thumbnail the row that opened this sheet was already
     // showing, not a larger copy of it: the tint is a blur and a handful of
     // swatches, neither of which a bigger image improves, and going back for
@@ -285,6 +297,37 @@ fun SongActionsSheet(
             }
             GroupSeparator(palette)
         }
+        // The player's sheet pairs the rating into one row of two tonal
+        // buttons in the quick actions' own style. Same eligibility as the
+        // rows below (signed in, catalogue track), same handlers, and the
+        // filled glyph in the accent is the state, so the labels stay the
+        // short Like / Dislike either way. A local/downloaded track shows
+        // neither — its Star lives on the player, never duplicated here.
+        if (playerSheet && signedIn && !isOffline) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PlayerQuickButton(
+                    icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    label = stringResource(R.string.like),
+                    accent = palette.accent,
+                    tint = if (liked) palette.accent else Color.White,
+                    onClick = onToggleLike,
+                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                )
+                PlayerQuickButton(
+                    icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
+                    label = stringResource(R.string.dislike),
+                    accent = palette.accent,
+                    tint = if (disliked) palette.accent else Color.White,
+                    onClick = onToggleDislike,
+                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                )
+            }
+        }
         // Leads the list whenever it's available: which recording is playing
         // is the one question that has to be answered before any of the rows
         // below mean anything — there is no point rating, queueing or
@@ -314,24 +357,30 @@ fun SongActionsSheet(
                     onClick = it,
                 )
             }
-            GroupSeparator(palette)
+            // The player's sheet is one compact run of rows; the divider
+            // after the quick actions is the only break it keeps.
+            if (!playerSheet) GroupSeparator(palette)
         }
 
         if (signedIn && !isOffline) {
-            ActionRow(
-                icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                label = if (liked) stringResource(R.string.remove_from_liked) else stringResource(R.string.like),
-                tint = if (liked) palette.accent else null,
-                accent = palette.accent,
-                onClick = onToggleLike,
-            )
-            ActionRow(
-                icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
-                label = if (disliked) stringResource(R.string.undo_dislike) else stringResource(R.string.dislike),
-                tint = if (disliked) palette.accent else null,
-                accent = palette.accent,
-                onClick = onToggleDislike,
-            )
+            // On the player's sheet the rating already happened in the
+            // paired row above; everywhere else it is these two rows.
+            if (!playerSheet) {
+                ActionRow(
+                    icon = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    label = if (liked) stringResource(R.string.remove_from_liked) else stringResource(R.string.like),
+                    tint = if (liked) palette.accent else null,
+                    accent = palette.accent,
+                    onClick = onToggleLike,
+                )
+                ActionRow(
+                    icon = if (disliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
+                    label = if (disliked) stringResource(R.string.undo_dislike) else stringResource(R.string.dislike),
+                    tint = if (disliked) palette.accent else null,
+                    accent = palette.accent,
+                    onClick = onToggleDislike,
+                )
+            }
             ActionRow(
                 icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                 label = stringResource(R.string.add_to_playlist),
@@ -346,7 +395,7 @@ fun SongActionsSheet(
                     onClick = it,
                 )
             }
-            GroupSeparator(palette)
+            if (!playerSheet) GroupSeparator(palette)
         }
 
         DownloadRow(song, palette, isOffline, onDownload)
@@ -402,47 +451,148 @@ fun SongActionsSheet(
             accent = palette.accent,
             onClick = onStartRadio,
         )
-        ActionRow(
-            icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-            label = stringResource(R.string.play_next),
-            accent = palette.accent,
-            onClick = onPlayNext,
-        )
-        ActionRow(
-            icon = Icons.AutoMirrored.Rounded.QueueMusic,
-            label = stringResource(R.string.add_to_queue),
-            accent = palette.accent,
-            onClick = onAddToQueue,
-        )
+        if (playerSheet) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PlayerQuickButton(
+                    icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                    label = stringResource(R.string.play_next),
+                    accent = palette.accent,
+                    onClick = onPlayNext,
+                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                )
+                PlayerQuickButton(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    label = stringResource(R.string.add_to_queue),
+                    accent = palette.accent,
+                    onClick = onAddToQueue,
+                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                )
+            }
+        } else {
+            ActionRow(
+                icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                label = stringResource(R.string.play_next),
+                accent = palette.accent,
+                onClick = onPlayNext,
+            )
+            ActionRow(
+                icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                label = stringResource(R.string.add_to_queue),
+                accent = palette.accent,
+                onClick = onAddToQueue,
+            )
+        }
         // Navigation rows follow names, not ids: an unlinked album or
         // credit opens by name and resolves on its own page, so a local
         // file's tags offer the same rows a catalogue row does. Only a
         // track that names neither has nothing to open.
         val albumName = song.albumName?.takeIf { it.isNotBlank() }
-        if (albumName != null || !song.albumId.isNullOrBlank()) {
-            ActionRow(
-                Icons.Rounded.Album,
-                stringResource(R.string.open_album),
-                value = albumName,
-                accent = palette.accent,
-            ) { onOpenAlbum(song.albumId, albumName.orEmpty()) }
-        } else if (resolvingLinks) {
-            LoadingActionRow(Icons.Rounded.Album, stringResource(R.string.open_album), palette)
-        }
         val credits = songArtistCredits(song)
-        if (credits.isNotEmpty()) {
-            credits.forEach { credit ->
-                ActionRow(
-                    Icons.Rounded.Person,
-                    stringResource(R.string.open_artist),
-                    value = credit.name.takeIf { credits.size > 1 },
+        if (playerSheet) {
+            // One Album | Artist pair instead of a row per credit. Album
+            // opens straight away and simply sits disabled when the track
+            // names none; Artist does the same for a lone credit, and for
+            // several it carries the count and a chevron and unfolds the
+            // picker below rather than stacking a row per co-artist. While
+            // the player's link lookup is still running, a side with
+            // nothing yet shows a spinner instead of reading as decided.
+            val hasAlbum = albumName != null || !song.albumId.isNullOrBlank()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PlayerQuickButton(
+                    icon = Icons.Rounded.Album,
+                    label = stringResource(R.string.album)
+                        .replaceFirstChar { it.titlecase(Locale.ROOT) },
                     accent = palette.accent,
-                ) { onOpenArtist(credit.browseId, credit.name) }
+                    enabled = hasAlbum,
+                    loading = !hasAlbum && resolvingLinks,
+                    onClick = { onOpenAlbum(song.albumId, albumName.orEmpty()) },
+                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                )
+                PlayerQuickButton(
+                    icon = Icons.Rounded.Person,
+                    label = stringResource(R.string.artist)
+                        .replaceFirstChar { it.titlecase(Locale.ROOT) } +
+                        if (credits.size > 1) " (${credits.size})" else "",
+                    accent = palette.accent,
+                    enabled = credits.isNotEmpty(),
+                    loading = credits.isEmpty() && resolvingLinks,
+                    trailingIcon = if (credits.size > 1) {
+                        if (pickingArtist) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        if (credits.size == 1) {
+                            onOpenArtist(credits[0].browseId, credits[0].name)
+                        } else if (credits.size > 1) {
+                            pickingArtist = !pickingArtist
+                        }
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                )
             }
-        } else if (resolvingLinks) {
-            LoadingActionRow(Icons.Rounded.Person, stringResource(R.string.open_artist), palette)
+            if (pickingArtist && credits.size > 1) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .border(1.dp, palette.accent.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                        .padding(vertical = 4.dp),
+                ) {
+                    credits.forEach { credit ->
+                        ActionRow(
+                            Icons.Rounded.Person,
+                            credit.name,
+                            accent = palette.accent,
+                        ) {
+                            // Collapse first, then hand over: the caller's
+                            // handler closes the sheet and navigates.
+                            pickingArtist = false
+                            onOpenArtist(credit.browseId, credit.name)
+                        }
+                    }
+                }
+            }
+        } else {
+            if (albumName != null || !song.albumId.isNullOrBlank()) {
+                ActionRow(
+                    Icons.Rounded.Album,
+                    stringResource(R.string.open_album),
+                    value = albumName,
+                    accent = palette.accent,
+                ) { onOpenAlbum(song.albumId, albumName.orEmpty()) }
+            } else if (resolvingLinks) {
+                LoadingActionRow(Icons.Rounded.Album, stringResource(R.string.open_album), palette)
+            }
+            if (credits.isNotEmpty()) {
+                credits.forEach { credit ->
+                    ActionRow(
+                        Icons.Rounded.Person,
+                        stringResource(R.string.open_artist),
+                        value = credit.name.takeIf { credits.size > 1 },
+                        accent = palette.accent,
+                    ) { onOpenArtist(credit.browseId, credit.name) }
+                }
+            } else if (resolvingLinks) {
+                LoadingActionRow(Icons.Rounded.Person, stringResource(R.string.open_artist), palette)
+            }
         }
-        if (showSleepTimer) {
+        // No sleep-timer row in the player's sheet: the moon in its action
+        // bar opens the picker directly, and a second door here only made
+        // the sheet taller. The picker itself is untouched.
+        if (showSleepTimer && !playerSheet) {
             ActionRow(
                 icon = Icons.Rounded.Bedtime,
                 label = stringResource(R.string.sleep_timer),
@@ -462,7 +612,9 @@ fun SongActionsSheet(
                 onClick = it,
             )
         }
-        if (!isOffline) {
+        // Likewise no Share row in the player's sheet — Share sits in the
+        // player's own header. List sheets keep theirs.
+        if (!isOffline && !playerSheet) {
             onShare?.let {
                 ActionRow(Icons.Rounded.Share, stringResource(R.string.share), accent = palette.accent, onClick = it)
             }
@@ -490,12 +642,24 @@ fun SongActionsSheet(
 
         SheetTrackHeader(song, subtitleColor = palette.onBackgroundVariant)
         HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
-        rows()
-        Spacer(Modifier.height(24.dp))
+        if (playerSheet) {
+            CompositionLocalProvider(LocalActionRowStyle provides ActionRowStyle.PlayerSheet) {
+                rows()
+            }
+        } else {
+            rows()
+        }
+        Spacer(Modifier.height(if (playerSheet) 12.dp else 24.dp))
     }
 }
 
-/** One tonal pill in the player's quick-action row. */
+/**
+ * One tonal pill in the player's quick-action row, and — with the defaults
+ * left alone at the top of the sheet — every paired button below it, so the
+ * pairs read as the same control. [tint] carries state (a liked heart);
+ * [trailingIcon] is the multi-artist chevron; [loading] swaps it for a
+ * spinner while the player's link lookup is still deciding.
+ */
 @Composable
 private fun PlayerQuickButton(
     icon: ImageVector,
@@ -503,13 +667,18 @@ private fun PlayerQuickButton(
     accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    tint: Color? = null,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    trailingIcon: ImageVector? = null,
 ) {
+    val alpha = if (enabled || loading) 1f else 0.45f
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(Color.White.copy(alpha = 0.10f))
-            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(50))
-            .clickable(onClick = onClick)
+            .background(Color.White.copy(alpha = 0.10f * alpha))
+            .border(1.dp, accent.copy(alpha = 0.35f * alpha), RoundedCornerShape(50))
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -517,17 +686,34 @@ private fun PlayerQuickButton(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = accent,
+            tint = (tint ?: accent).copy(alpha = alpha),
             modifier = Modifier.size(18.dp),
         )
         Spacer(Modifier.width(7.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = Color.White,
+            color = Color.White.copy(alpha = alpha),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
+        if (loading) {
+            Spacer(Modifier.width(6.dp))
+            CircularProgressIndicator(
+                color = accent,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(14.dp),
+            )
+        } else if (trailingIcon != null) {
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = null,
+                tint = accent.copy(alpha = alpha),
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 
@@ -535,7 +721,7 @@ private fun PlayerQuickButton(
 enum class SongActionsPresentation { Sheet, Menu }
 
 /** Row density and layout, set by whichever surface the rows are drawn on. */
-internal enum class ActionRowStyle { Sheet, Menu }
+internal enum class ActionRowStyle { Sheet, Menu, PlayerSheet }
 
 internal val LocalActionRowStyle = staticCompositionLocalOf { ActionRowStyle.Sheet }
 
@@ -1065,7 +1251,13 @@ internal fun ActionRow(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val menu = LocalActionRowStyle.current == ActionRowStyle.Menu
+    val style = LocalActionRowStyle.current
+    val menu = style == ActionRowStyle.Menu
+    // The player's sheet runs tighter than a list sheet — 46dp single-line
+    // rows, so the whole menu fits a phone screen without scrolling — but
+    // never below a comfortable touch target, and the row still grows with
+    // the font scale rather than clipping it.
+    val compact = style == ActionRowStyle.PlayerSheet
     // The popup sits on a surface rather than the page background, so its
     // text follows the surface's colour; on the glassy frosted sheet it stays crisp white.
     val foreground = if (menu) MaterialTheme.colorScheme.onSurface else Color.White
@@ -1080,7 +1272,7 @@ internal fun ActionRow(
             imageVector = icon,
             contentDescription = null,
             tint = (tint ?: foreground).copy(alpha = alpha),
-            modifier = Modifier.size(if (menu) 20.dp else 22.dp),
+            modifier = Modifier.size(if (menu || compact) 20.dp else 22.dp),
         )
     }
     Row(
@@ -1088,10 +1280,10 @@ internal fun ActionRow(
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
             .then(
-                if (menu) {
-                    Modifier.heightIn(min = 46.dp).padding(horizontal = 18.dp, vertical = 11.dp)
-                } else {
-                    Modifier.padding(horizontal = 22.dp, vertical = 15.dp)
+                when {
+                    menu -> Modifier.heightIn(min = 46.dp).padding(horizontal = 18.dp, vertical = 11.dp)
+                    compact -> Modifier.heightIn(min = 46.dp).padding(horizontal = 18.dp, vertical = 9.dp)
+                    else -> Modifier.padding(horizontal = 22.dp, vertical = 15.dp)
                 },
             ),
         verticalAlignment = Alignment.CenterVertically,
@@ -1100,13 +1292,17 @@ internal fun ActionRow(
         // the sheet keeps the glyph leading, like every other list in the app.
         if (!menu) {
             iconView()
-            Spacer(Modifier.width(18.dp))
+            Spacer(Modifier.width(if (compact) 14.dp else 18.dp))
         }
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge.copy(shadow = textShadow),
             color = foreground.copy(alpha = alpha),
-            maxLines = if (menu) 2 else Int.MAX_VALUE,
+            maxLines = when {
+                menu -> 2
+                compact -> 1
+                else -> Int.MAX_VALUE
+            },
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
@@ -1117,6 +1313,7 @@ internal fun ActionRow(
                 style = MaterialTheme.typography.bodyLarge.copy(shadow = textShadow),
                 color = accent.copy(alpha = alpha),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (menu) {
