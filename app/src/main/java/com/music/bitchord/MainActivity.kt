@@ -5937,6 +5937,14 @@ private fun BitChordApp(
                     songActions = null
                     songMenuStartsWithSleepTimer = false
                 },
+                // The player's sheet opens fully expanded, anchored to
+                // the bottom: with the default partially-expanded state
+                // its tall content opened half-open and the footer row
+                // sat clipped below the fold. List sheets keep the
+                // default behaviour.
+                sheetState = rememberModalBottomSheetState(
+                    skipPartiallyExpanded = menuFromPlayer,
+                ),
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 containerColor = Color.Black.copy(alpha = 0.55f),
                 dragHandle = null,
