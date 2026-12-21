@@ -45,6 +45,8 @@ data class InstalledExtension(
     val order: Int = 0,
     val sha256: String = "",
     val sourceUrl: String? = null,
+    /** Repository slug (`owner/name`, `gitlab:…`, `codeberg:…`) when installed from discovery. */
+    val originRepo: String? = null,
     val installedAtMs: Long = System.currentTimeMillis(),
 ) {
     val hasAudioSource: Boolean get() = manifest.declares(Action.AUDIO_SOURCE)
@@ -60,6 +62,7 @@ data class PendingExtensionInstall(
     val pkg: ExtensionPackage,
     val sourceUrl: String? = null,
     val replacesExisting: Boolean = false,
+    val originRepo: String? = null,
 ) {
     /** Actions this package needs that UMtify cannot run yet (P1), for an honest install prompt. */
     val unportedActions: List<Action> get() = pkg.manifest.actionSet().filter { it in UNPORTED_ACTIONS }
@@ -258,6 +261,7 @@ object ExtensionManager {
             order = previous?.order ?: current.size,
             sha256 = pkg.sha256,
             sourceUrl = pending.sourceUrl ?: previous?.sourceUrl,
+            originRepo = pending.originRepo ?: previous?.originRepo,
         )
         if (existingIdx >= 0) current[existingIdx] = entry else current.add(entry)
         if (uninstalledBundledIds.remove(id) && ::prefs.isInitialized) {
@@ -644,6 +648,120 @@ object ExtensionManager {
         }.orEmpty()
     }
 
+
+
+    /** One HTTP answer: status kept, so rate limits can keep stale cache instead of wiping lists. */
+    internal data class HttpAnswer(val status: Int, val body: ByteArray?)
+
+    internal fun fetchBytes(url: String, maxBytes: Int): HttpAnswer {
+        requireInstallUrl(url)
+        mediaHttp.open(
+            url = url,
+            fixed = mapOf(
+                "User-Agent" to "UMtify-ExtensionStore/1.0",
+                "Accept" to "application/vnd.github+json, application/json",
+            ),
+            timeoutMs = 20_000,
+        ).use { opened ->
+            val code = opened.response.code
+            if (code !in 200..299) return HttpAnswer(code, null)
+            val out = ByteArrayOutputStream()
+            opened.response.body.source().let { src ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = src.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > maxBytes) {
+                        throw ExtensionException("Download larger than ${maxBytes / 1024 / 1024} MB")
+                    }
+                }
+            }
+            return HttpAnswer(code, out.toByteArray())
+        }
+    }
+
+    /** A cached text answer; [staleReason] is set when a rate limit/failure kept the old copy. */
+    data class CachedText(val text: String?, val staleReason: String? = null)
+
+    /**
+     * Orpheon's 6-hour disk cache with 403/429 stale-keep: a rate limit keeps
+     * the old copy even on a forced refresh, and says so instead of failing.
+     */
+    fun cachedText(url: String, maxAgeMs: Long, maxBytes: Int, force: Boolean): CachedText {
+        val dir = File(rootDir, "cache").apply { mkdirs() }
+        val file = File(dir, ExtensionPackage.sha256(url.toByteArray()).take(24))
+        val fresh = file.isFile && System.currentTimeMillis() - file.lastModified() < maxAgeMs
+        if (!force && fresh) return CachedText(file.readText().ifEmpty { null })
+        val answer = runCatching { fetchBytes(url, maxBytes) }.getOrElse { error ->
+            if (file.isFile) {
+                return CachedText(
+                    file.readText().ifEmpty { null },
+                    staleReason = error.message ?: "network error",
+                )
+            }
+            throw error
+        }
+        if (answer.status == 404) {
+            writeCache(file, "")
+            return CachedText(null)
+        }
+        if (answer.status !in 200..299) {
+            val limited = answer.status == 403 || answer.status == 429
+            if (file.isFile) {
+                return CachedText(
+                    file.readText().ifEmpty { null },
+                    staleReason = if (limited) "rate limited (${answer.status})" else "answered ${answer.status}",
+                )
+            }
+            val host = runCatching { java.net.URI(url).host }.getOrNull() ?: "the host"
+            throw ExtensionException(
+                "$host answered ${answer.status}" +
+                    if (limited) " (rate limited: try again in a few minutes)" else "",
+            )
+        }
+        val text = answer.body?.decodeToString().orEmpty()
+        writeCache(file, text)
+        return CachedText(text)
+    }
+
+    private fun writeCache(file: File, text: String) {
+        runCatching {
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(file)) {
+                file.writeText(text)
+                tmp.delete()
+            }
+        }
+    }
+
+    /**
+     * Downloads a discovered repository's archive, cuts it to a package with
+     * [ExtensionPackage.packFiles] (via [Archive]), and runs the same checks
+     * as every other install. The repo slug is kept for update matching.
+     */
+    suspend fun prepareFromDiscovery(entry: Catalog.Entry): Result<PendingExtensionInstall> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                requireInstallUrl(entry.url)
+                val answer = fetchBytes(entry.url, GitHub.MAX_ARCHIVE)
+                if (answer.status !in 200..299 || answer.body == null) {
+                    throw ExtensionException("Archive download failed: HTTP ${answer.status}")
+                }
+                val pkg = ExtensionPackage.read(Archive.toPackage(answer.body))
+                require(pkg.manifest.id == entry.id) {
+                    "Package id ${pkg.manifest.id} does not match discovered entry ${entry.id}"
+                }
+                checkInstallable(pkg.manifest)
+                PendingExtensionInstall(
+                    pkg = pkg,
+                    sourceUrl = entry.url,
+                    replacesExisting = _installed.value.any { it.id == pkg.manifest.id },
+                    originRepo = entry.repo,
+                )
+            }
+        }
 
     // ---- Repositories (index.json packs) ----
 

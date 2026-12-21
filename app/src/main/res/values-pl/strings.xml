@@ -1638,4 +1638,7 @@
     <string name="extensions_add">Add</string>
     <string name="extensions_loading">Loading…</string>
     <string name="extensions_source">Source: %1$s</string>
+    <string name="extensions_community">Community (GitHub, GitLab, Codeberg)</string>
+    <string name="extensions_discovering">Discovering community extensions…</string>
+    <string name="extensions_no_extensions_found">No extensions found</string>
 </resources>

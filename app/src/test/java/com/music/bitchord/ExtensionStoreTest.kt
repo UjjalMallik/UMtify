@@ -1,6 +1,9 @@
 package com.music.bitchord
 
 import com.music.bitchord.extensions.Catalog
+import com.music.bitchord.extensions.CodeHost
+import com.music.bitchord.extensions.Discovery
+import com.music.bitchord.extensions.Manifest
 import com.music.bitchord.extensions.Category
 import com.music.bitchord.extensions.LyricsResult
 import com.music.bitchord.extensions.Romanize
@@ -99,5 +102,43 @@ class ExtensionStoreTest {
             mapOf(1 to "konnichiwa"),
             Romanize.parse("""{"lines":[{"index":1,"romanization":" konnichiwa "},{"index":1,"romanization":"dupe"}]}"""),
         )
+    }
+
+    @Test
+    fun `discovery parses github gitlab codeberg searches`() {
+        val github = Discovery.parse(
+            CodeHost.GITHUB,
+            """{"items":[{"full_name":"you/qobuz","owner":{"login":"you","id":7},"description":"d","html_url":"https://github.com/you/qobuz","default_branch":"main","id":42}]}""",
+        )
+        assertEquals("you/qobuz", github.single().repo?.slug)
+        assertEquals(
+            "https://raw.githubusercontent.com/you/qobuz/main/manifest.json",
+            github.single().manifestUrl(),
+        )
+        val gitlab = Discovery.parse(
+            CodeHost.GITLAB,
+            """[{"path_with_namespace":"group/sub/ext","web_url":"https://gitlab.com/group/sub/ext","default_branch":"main","id":9,"namespace":{"id":3}}]""",
+        )
+        assertEquals("gitlab:group/sub/ext", gitlab.single().repo?.slug)
+        val codeberg = Discovery.parse(
+            CodeHost.CODEBERG,
+            """{"data":[{"full_name":"you/ext","html_url":"https://codeberg.org/you/ext","default_branch":"main","id":5,"owner":{"id":2}}]}""",
+        )
+        assertEquals("codeberg:you/ext", codeberg.single().repo?.slug)
+    }
+
+    @Test
+    fun `discovery entry carries repo slug and archive url`() {
+        val found = Discovery.parse(
+            CodeHost.GITHUB,
+            """{"items":[{"full_name":"you/qobuz","owner":{"login":"you","id":7},"default_branch":"main","id":42}]}""",
+        ).single()
+        val manifest = Manifest.parse(
+            """{"id":"io.github.you.qobuz","name":"Qobuz","version":"1.0.4","versionCode":5,"author":"you","actions":[{"name":"audio.source","why":"plays"}]}""",
+        )
+        val entry = Discovery.entry(found, manifest)
+        assertEquals("you/qobuz", entry.repo)
+        assertEquals("https://codeload.github.com/you/qobuz/zip/refs/heads/main", entry.url)
+        assertEquals("", entry.sha256)
     }
 }

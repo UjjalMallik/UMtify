@@ -90,6 +90,7 @@ import kotlinx.serialization.json.doubleOrNull
 fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) {
     val installed by ExtensionManager.installed.collectAsStateWithLifecycle()
     val repositories by ExtensionStore.repositories.collectAsStateWithLifecycle()
+    val community by ExtensionStore.community.collectAsStateWithLifecycle()
     val refreshing by ExtensionStore.refreshing.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
@@ -166,18 +167,31 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
         if (tab == 0) {
             StoreTab(
                 repositories = repositories.filter { ExtensionStore.visible(it) },
+                community = community,
                 installed = installed,
                 query = query,
                 category = category,
                 refreshing = refreshing,
                 busyId = busyId,
-                onRefresh = { scope.launch { ExtensionStore.refresh() } },
+                onRefresh = { scope.launch { ExtensionStore.refresh(force = true) } },
                 onAddRepository = { showAddRepo = true },
                 onInstallFile = { zipPicker.launch("*/*") },
                 onInstallUrl = { showInstallUrl = true },
                 onRemoveRepository = { url ->
                     ExtensionManager.removeRepository(url)
                     scope.launch { ExtensionStore.refresh() }
+                },
+                onOpenDetail = { detailId = it },
+                onCommunityAction = { entry ->
+                    busyId = entry.id
+                    error = null
+                    scope.launch {
+                        ExtensionManager.prepareFromDiscovery(entry).fold(
+                            onSuccess = { pendingInstall = it },
+                            onFailure = { error = it.message ?: "Download failed" },
+                        )
+                        busyId = null
+                    }
                 },
                 onEntryAction = { repo, entry ->
                     busyId = entry.id
@@ -205,7 +219,12 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                         busyId = ext.id
                         error = null
                         scope.launch {
-                            ExtensionManager.prepareFromCatalog(newest.first, newest.second).fold(
+                            val prepared = if (newest.second.repo != null) {
+                                ExtensionManager.prepareFromDiscovery(newest.second)
+                            } else {
+                                ExtensionManager.prepareFromCatalog(newest.first, newest.second)
+                            }
+                            prepared.fold(
                                 onSuccess = { pendingInstall = it },
                                 onFailure = { error = it.message ?: "Download failed" },
                             )
@@ -333,6 +352,7 @@ private fun CategoryChips(category: Category?, onSelect: (Category?) -> Unit) {
 @Composable
 private fun StoreTab(
     repositories: List<RepositoryState>,
+    community: ExtensionStore.CommunityState,
     installed: List<InstalledExtension>,
     query: String,
     category: Category?,
@@ -344,8 +364,18 @@ private fun StoreTab(
     onInstallUrl: () -> Unit,
     onRemoveRepository: (String) -> Unit,
     onEntryAction: (RepositoryState, Catalog.Entry) -> Unit,
+    onCommunityAction: (Catalog.Entry) -> Unit,
+    onOpenDetail: (String) -> Unit,
 ) {
     val installedCodes = installed.associate { it.id to it.manifest.versionCode }
+    // An id listed by a repository index is shown there (sha256-checked);
+    // the discovered copy of the same id is not listed twice.
+    val indexIds = repositories.flatMap { it.catalog?.extensions.orEmpty() }.map { it.id }.toSet()
+    val communityEntries = community.entries
+        .filter { it.id !in indexIds && Store.matches(it, query, category) }
+    val indexShown = repositories.sumOf { repo ->
+        repo.catalog?.extensions.orEmpty().count { Store.matches(it, query, category) }
+    }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
             Row(
@@ -376,14 +406,20 @@ private fun StoreTab(
                 }
             }
         }
-        if (repositories.isEmpty()) {
-            item {
-                Text(
-                    text = stringResource(R.string.extensions_empty_store),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(16.dp),
-                )
+        if (community.loading && community.entries.isEmpty()) {
+            item(key = "discovering") {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.width(20.dp).height(20.dp))
+                    Text(
+                        text = stringResource(R.string.extensions_discovering),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
         repositories.forEach { repo ->
@@ -454,12 +490,82 @@ private fun StoreTab(
                             StoreAction.INCOMPATIBLE -> R.string.extensions_incompatible
                         },
                     ),
-                    actionEnabled = (action == StoreAction.INSTALL || action == StoreAction.UPDATE) &&
-                        busyId != entry.id,
+                    actionEnabled = action != StoreAction.INCOMPATIBLE && busyId != entry.id,
                     busy = busyId == entry.id,
-                    onAction = { onEntryAction(repo, entry) },
-                    onClick = null,
+                    onAction = {
+                        if (action == StoreAction.INSTALLED) onOpenDetail(entry.id)
+                        else onEntryAction(repo, entry)
+                    },
+                    onClick = if (action == StoreAction.INSTALLED) {
+                        { onOpenDetail(entry.id) }
+                    } else {
+                        null
+                    },
                     trailing = null,
+                )
+            }
+        }
+        item(key = "community:header") {
+            Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp)) {
+                Text(
+                    text = stringResource(R.string.extensions_community),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                community.warnings.forEach { warning ->
+                    Text(
+                        text = warning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (community.loading && community.entries.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.extensions_discovering),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        items(communityEntries, key = { "community:" + it.id }) { entry ->
+            val action = Store.action(entry, installedCodes[entry.id], ExtensionManager.appVersion)
+            ExtensionEntryRow(
+                name = entry.name,
+                subtitle = "v${entry.version} · ${entry.author}" +
+                    (entry.repo?.let { " · $it" } ?: ""),
+                description = entry.description,
+                needsP1 = entry.preview().actionSet()
+                    .any { it in PendingExtensionInstall.UNPORTED_ACTIONS },
+                actionLabel = stringResource(
+                    when (action) {
+                        StoreAction.INSTALL -> R.string.extensions_install
+                        StoreAction.UPDATE -> R.string.extensions_update
+                        StoreAction.INSTALLED -> R.string.extensions_installed
+                        StoreAction.INCOMPATIBLE -> R.string.extensions_incompatible
+                    },
+                ),
+                actionEnabled = action != StoreAction.INCOMPATIBLE && busyId != entry.id,
+                busy = busyId == entry.id,
+                onAction = {
+                    if (action == StoreAction.INSTALLED) onOpenDetail(entry.id)
+                    else onCommunityAction(entry)
+                },
+                onClick = if (action == StoreAction.INSTALLED) {
+                    { onOpenDetail(entry.id) }
+                } else {
+                    null
+                },
+                trailing = null,
+            )
+        }
+        if (!community.loading && community.loaded && indexShown == 0 && communityEntries.isEmpty()) {
+            item(key = "store:empty") {
+                Text(
+                    text = stringResource(R.string.extensions_no_extensions_found),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
                 )
             }
         }
