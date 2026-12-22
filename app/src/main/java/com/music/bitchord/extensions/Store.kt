@@ -111,6 +111,18 @@ object Store {
     fun updates(catalogs: List<Pair<String, Catalog>>, installed: Map<String, Int>, appVersion: String): Set<String> =
         newest(catalogs).filter { (id, p) -> installed[id]?.let { action(p.second, it, appVersion) == StoreAction.UPDATE } == true }.keys
 
+    /**
+     * Actions for the P1 badge: the entry's own plus every same-id twin's
+     * (discovered, curated, installed). A repository index entry that omits
+     * or misspells `actions` must not hide a twin's unported actions.
+     */
+    fun mergedActions(entry: Catalog.Entry, twins: List<Set<Action>>): Set<Action> =
+        entry.preview().actionSet() + twins.flatten()
+
+    /** True when neither the entry nor any twin declares usable actions. */
+    fun actionsUnknown(entry: Catalog.Entry, twins: List<Set<Action>>): Boolean =
+        mergedActions(entry, twins).isEmpty()
+
     /** Whether [entry] is in [category] (null: any) and every word of [query] is in its name, author, description, id or tags. */
     fun matches(entry: Catalog.Entry, query: String, category: Category?): Boolean {
         if (category != null && category != entry.category()) return false

@@ -1,6 +1,9 @@
 package com.music.bitchord
 
+import com.music.bitchord.extensions.Action
 import com.music.bitchord.extensions.Catalog
+import com.music.bitchord.extensions.CuratedCatalog
+import com.music.bitchord.extensions.ExtensionManager
 import com.music.bitchord.extensions.CodeHost
 import com.music.bitchord.extensions.Discovery
 import com.music.bitchord.extensions.ExtensionStore
@@ -199,5 +202,62 @@ class ExtensionStoreTest {
         assertFalse(ExtensionStore.discoveryFresh(false, 0, now - hour, now))
         assertFalse(ExtensionStore.discoveryFresh(false, 20, 0, now))
         assertFalse(ExtensionStore.discoveryFresh(false, 20, now + hour, now))
+    }
+
+    @Test
+    fun `curated catalog parses dedupes and badges honestly`() {
+        val catalog = CuratedCatalog.parse(
+            """{"format":1,"entries":[
+              {"key":"a","id":"x.a","name":"A","version":"1.0","tier":"recommended","actions":["audio.source"]},
+              {"key":"a","name":"A dupe","version":"1.0"},
+              {"key":"b","name":"Never Play","version":"1.1.0","tier":"optional","actions":["menu.items","player.buttons"]}
+            ]}""",
+        )
+        assertEquals(2, catalog.entries.size)
+        assertFalse(catalog.entries[0].needsFutureUpdate())
+        assertTrue(catalog.entries[1].needsFutureUpdate())
+        assertTrue(CuratedCatalog.matches(catalog.entries[1], "never", null))
+        assertTrue(CuratedCatalog.isDeniedCommunity("Solid Source"))
+        assertFalse(CuratedCatalog.isDeniedCommunity("Qobuz"))
+    }
+
+    @Test
+    fun `index entry without actions inherits twin badge`() {
+        val entry = Catalog.parse(index).extensions.single().copy(actions = emptyList())
+        val twins = listOf(setOf(Action.MENU_ITEMS, Action.PLAYER_BUTTONS))
+        assertTrue(Action.MENU_ITEMS in Store.mergedActions(entry, twins))
+        assertFalse(Store.actionsUnknown(entry, twins))
+        assertTrue(Store.actionsUnknown(entry, emptyList()))
+    }
+
+    @Test
+    fun `minAppVersion warns but never blocks install`() {
+        val entry = Catalog.parse(index).extensions.single()
+            .copy(minAppVersion = "99.0.0")
+        assertEquals(StoreAction.INSTALL, Store.action(entry, null, "2.9"))
+        assertTrue(entry.minAppVersionWarning("2.9") != null)
+        assertNull(entry.copy(minAppVersion = "1.0").minAppVersionWarning("2.9"))
+        // checkInstallable must not throw for a Myspoti-numbered minimum.
+        ExtensionManager.checkInstallable(entry.preview())
+    }
+
+    @Test
+    fun `seed list is explicit and discovery is not unsolicited`() {
+        assertEquals(
+            setOf(
+                "io.github.you.qobuz",
+                "audio.lossless.flac",
+                "io.github.tscadden.scadify.soundcloud",
+            ),
+            ExtensionManager.BUNDLED_SEED_IDS,
+        )
+        val now = 1_700_000_000_000L
+        val hour = 3600_000L
+        // First visit: no snapshot, no discovery until Browse Community.
+        assertFalse(ExtensionStore.shouldDiscover(false, false, 0, 0, now))
+        assertTrue(ExtensionStore.shouldDiscover(true, false, 0, 0, now))
+        // Fresh snapshot: no background discovery. Stale snapshot: refresh.
+        assertFalse(ExtensionStore.shouldDiscover(false, true, 20, now - hour, now))
+        assertTrue(ExtensionStore.shouldDiscover(false, true, 20, now - 7 * hour, now))
     }
 }

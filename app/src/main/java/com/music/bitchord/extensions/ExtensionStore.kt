@@ -93,6 +93,21 @@ object ExtensionStore {
     internal fun discoveryFresh(force: Boolean, entryCount: Int, updatedAtMs: Long, nowMs: Long): Boolean =
         !force && entryCount > 0 && updatedAtMs > 0 && nowMs - updatedAtMs in 0 until Discovery.CACHE_MS
 
+    /**
+     * Discovery never runs unsolicited on entry: only an explicit Browse
+     * Community / Check for updates ([includeDiscovery]), or a background
+     * refresh of an already-persisted snapshot that has gone stale. A first
+     * visit (no snapshot) shows the curated catalog and waits for the tap.
+     */
+    internal fun shouldDiscover(
+        includeDiscovery: Boolean,
+        loaded: Boolean,
+        entryCount: Int,
+        updatedAtMs: Long,
+        nowMs: Long,
+    ): Boolean = includeDiscovery ||
+        (loaded && entryCount > 0 && updatedAtMs > 0 && !discoveryFresh(false, entryCount, updatedAtMs, nowMs))
+
     /** Publishes the persisted snapshot once, before any network work. IO thread only. */
     private fun loadSnapshotIfNeeded() {
         if (_community.value.loaded) return
@@ -120,7 +135,7 @@ object ExtensionStore {
      * and persists the snapshot for the next entry; every network call is
      * bounded by its call timeout, so this cannot hang indefinitely.
      */
-    suspend fun refresh(force: Boolean = false) {
+    suspend fun refresh(force: Boolean = false, includeDiscovery: Boolean = false) {
         if (!refreshGate.compareAndSet(false, true)) return
         _refreshing.value = true
         try {
@@ -150,7 +165,14 @@ object ExtensionStore {
                     }.awaitAll()
                 }
                 _repositories.value = results
-                discover(force)
+                val communityNow = _community.value
+                if (shouldDiscover(
+                        includeDiscovery, communityNow.loaded, communityNow.entries.size,
+                        communityNow.updatedAtMs, System.currentTimeMillis(),
+                    )
+                ) {
+                    discover(force)
+                }
             }
         } finally {
             _refreshing.value = false
@@ -229,7 +251,7 @@ object ExtensionStore {
                     }
                 }.awaitAll().filterNotNull()
             }
-            val merged = entries.distinctBy { it.id }
+            val merged = entries.filterNot { CuratedCatalog.isDeniedCommunity(it.name) }.distinctBy { it.id }
                 .ifEmpty { if (warnings.isNotEmpty()) previous.entries else emptyList() }
             // A run that produced entries (or a clean empty result) starts a
             // fresh 6-hour window; a failed run keeps the old timestamp so

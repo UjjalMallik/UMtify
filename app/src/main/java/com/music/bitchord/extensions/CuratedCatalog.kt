@@ -1,0 +1,78 @@
+package com.music.bitchord.extensions
+
+import kotlinx.serialization.Serializable
+
+/**
+ * UMtify's curated extension catalog, shipped in
+ * `assets/extensions/curated-catalog.json` and rendered on the first frame
+ * with no network. Entries come from the 2026-12-22 Orpheon audit shortlist;
+ * bundled entries carry the exact id/version/actions of the zip in the APK.
+ * Entries without a bundled zip deliberately have no invented id, repository
+ * slug, URL or checksum: they are listed honestly and become installable
+ * only when Browse Community / a repository actually finds them (or, for
+ * Lyrics Romanizer, from its release zip via Install from file).
+ */
+@Serializable
+data class CuratedCatalog(
+    val format: Int = 1,
+    val entries: List<Entry> = emptyList(),
+) {
+    @Serializable
+    data class Entry(
+        /** Stable local key for list identity; not an extension id. */
+        val key: String,
+        /** Real manifest id, only when verified from a bundled package. */
+        val id: String? = null,
+        val name: String,
+        val version: String,
+        val versionCode: Int = 0,
+        val author: String = "",
+        /** recommended | needs-auth | optional */
+        val tier: String = "recommended",
+        val note: String = "",
+        /** Zip in `assets/extensions/`, when this entry ships in the APK. */
+        val bundledAsset: String? = null,
+        val category: String? = null,
+        val minAppVersion: String? = null,
+        /** Declared action keys, for the honest P1 badge before download. */
+        val actions: List<String> = emptyList(),
+    ) {
+        fun actionSet(): Set<Action> = actions.mapNotNull { Action.of(it) }.toSet()
+
+        fun needsFutureUpdate(): Boolean =
+            actionSet().any { it in PendingExtensionInstall.UNPORTED_ACTIONS }
+
+        fun category(): Category = Category.of(category, actionSet())
+    }
+
+    companion object {
+        const val ASSET_NAME = "curated-catalog.json"
+
+        /** Audit SKIP/DROP names: never in the default or community list. */
+        val COMMUNITY_DENYLIST: Set<String> = setOf(
+            "melzo upgrade", "melzo — jiosaavn", "fresh home", "soundcloud",
+            "melzo — spotify pro", "dj mode", "reysi music",
+            "youtube music download helper", "solid source",
+            "youtube music per myspoti",
+        )
+
+        fun parse(text: String): CuratedCatalog {
+            val catalog = ExtJson.decodeFromString(serializer(), text)
+            if (catalog.format != 1) {
+                throw ExtensionException("curated catalog format ${catalog.format}: this UMtify reads format 1")
+            }
+            return catalog.copy(entries = catalog.entries.distinctBy { it.key })
+        }
+
+        fun isDeniedCommunity(name: String): Boolean =
+            name.trim().lowercase() in COMMUNITY_DENYLIST
+
+        /** Search/category match, same word rule as [Store.matches]. */
+        fun matches(entry: Entry, query: String, category: Category?): Boolean {
+            if (category != null && category != entry.category()) return false
+            val hay = listOf(entry.name, entry.author, entry.note, entry.id.orEmpty(), entry.tier)
+                .joinToString(" ").lowercase()
+            return query.lowercase().split(' ').filter { it.isNotBlank() }.all { it in hay }
+        }
+    }
+}

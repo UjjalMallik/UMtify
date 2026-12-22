@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.extensions.Catalog
+import com.music.bitchord.extensions.CuratedCatalog
 import com.music.bitchord.extensions.Category
 import com.music.bitchord.extensions.ExtensionManager
 import com.music.bitchord.extensions.ExtensionStore
@@ -104,6 +105,9 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
     var showAddRepo by remember { mutableStateOf(false) }
     var showInstallUrl by remember { mutableStateOf(false) }
     var uninstallTarget by remember { mutableStateOf<InstalledExtension?>(null) }
+    var verifyStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // Curated catalog ships in assets: first frame, no network.
+    val curated = remember { ExtensionManager.curatedCatalog() }
 
     LaunchedEffect(Unit) { ExtensionStore.refresh() }
 
@@ -173,7 +177,44 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                 category = category,
                 refreshing = refreshing,
                 busyId = busyId,
-                onRefresh = { scope.launch { ExtensionStore.refresh(force = true) } },
+                curated = curated,
+                verifyStatus = verifyStatus,
+                onCheckUpdates = {
+                    scope.launch { ExtensionStore.refresh(force = true, includeDiscovery = true) }
+                },
+                onBrowseCommunity = {
+                    scope.launch { ExtensionStore.refresh(force = true, includeDiscovery = true) }
+                },
+                onCuratedAction = { entry ->
+                    val installedCopy = installed.firstOrNull {
+                        (entry.id != null && it.id == entry.id) ||
+                            it.manifest.name.equals(entry.name, true)
+                    }
+                    if (installedCopy != null) {
+                        detailId = installedCopy.id
+                    } else if (entry.bundledAsset != null) {
+                        busyId = entry.key
+                        error = null
+                        scope.launch {
+                            ExtensionManager.prepareFromBundled(entry).fold(
+                                onSuccess = { pendingInstall = it },
+                                onFailure = { error = it.message ?: "Download failed" },
+                            )
+                            busyId = null
+                        }
+                    }
+                },
+                onVerify = { entry ->
+                    busyId = entry.key
+                    scope.launch {
+                        val result = ExtensionManager.verifyCurated(entry)
+                        verifyStatus = verifyStatus + (entry.key to result.fold(
+                            onSuccess = { it },
+                            onFailure = { it.message ?: "Verify failed" },
+                        ))
+                        busyId = null
+                    }
+                },
                 onAddRepository = { showAddRepo = true },
                 onInstallFile = { zipPicker.launch("*/*") },
                 onInstallUrl = { showInstallUrl = true },
@@ -351,6 +392,12 @@ private fun CategoryChips(category: Category?, onSelect: (Category?) -> Unit) {
 
 @Composable
 private fun StoreTab(
+    curated: CuratedCatalog,
+    verifyStatus: Map<String, String>,
+    onCheckUpdates: () -> Unit,
+    onBrowseCommunity: () -> Unit,
+    onCuratedAction: (CuratedCatalog.Entry) -> Unit,
+    onVerify: (CuratedCatalog.Entry) -> Unit,
     repositories: List<RepositoryState>,
     community: ExtensionStore.CommunityState,
     installed: List<InstalledExtension>,
@@ -358,7 +405,6 @@ private fun StoreTab(
     category: Category?,
     refreshing: Boolean,
     busyId: String?,
-    onRefresh: () -> Unit,
     onAddRepository: () -> Unit,
     onInstallFile: () -> Unit,
     onInstallUrl: () -> Unit,
@@ -371,8 +417,23 @@ private fun StoreTab(
     // An id listed by a repository index is shown there (sha256-checked);
     // the discovered copy of the same id is not listed twice.
     val indexIds = repositories.flatMap { it.catalog?.extensions.orEmpty() }.map { it.id }.toSet()
+    val curatedIds = curated.entries.mapNotNull { it.id }.toSet()
     val communityEntries = community.entries
-        .filter { it.id !in indexIds && Store.matches(it, query, category) }
+        .filter {
+            it.id !in indexIds && it.id !in curatedIds &&
+                !CuratedCatalog.isDeniedCommunity(it.name) && Store.matches(it, query, category)
+        }
+    // Same-id twins whose declared actions must merge into every badge, so an
+    // index entry omitting actions cannot hide unported hooks.
+    val twinActions: Map<String, List<Set<com.music.bitchord.extensions.Action>>> = buildMap {
+        fun add(id: String?, actions: Set<com.music.bitchord.extensions.Action>) {
+            if (id != null) put(id, (get(id).orEmpty() + listOf(actions)))
+        }
+        community.entries.forEach { add(it.id, it.preview().actionSet()) }
+        curated.entries.forEach { add(it.id, it.actionSet()) }
+        installed.forEach { add(it.id, it.manifest.actionSet()) }
+    }
+    val curatedShown = curated.entries.filter { CuratedCatalog.matches(it, query, category) }
     val indexShown = repositories.sumOf { repo ->
         repo.catalog?.extensions.orEmpty().count { Store.matches(it, query, category) }
     }
@@ -386,7 +447,7 @@ private fun StoreTab(
                 OutlinedButton(onClick = onAddRepository) {
                     Text(stringResource(R.string.extensions_add_repository))
                 }
-                IconButton(onClick = onRefresh, enabled = !refreshing) {
+                IconButton(onClick = onCheckUpdates, enabled = !refreshing) {
                     if (refreshing) {
                         CircularProgressIndicator(modifier = Modifier.width(20.dp).height(20.dp))
                     } else {
@@ -405,6 +466,76 @@ private fun StoreTab(
                     Text(stringResource(R.string.extensions_install_url))
                 }
             }
+        }
+        item(key = "curated:controls") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(onClick = onCheckUpdates, enabled = !refreshing) {
+                    Text(stringResource(R.string.extensions_check_updates))
+                }
+                OutlinedButton(onClick = onBrowseCommunity, enabled = !refreshing) {
+                    Text(stringResource(R.string.extensions_browse_community))
+                }
+            }
+            Text(
+                text = when {
+                    community.loading -> stringResource(R.string.extensions_discovering)
+                    community.updatedAtMs > 0 -> stringResource(
+                        R.string.extensions_community_updated,
+                        ((System.currentTimeMillis() - community.updatedAtMs) / 3600_000L)
+                            .coerceAtLeast(0).toString(),
+                    )
+                    else -> stringResource(R.string.extensions_curated_hint)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
+        item(key = "curated:header") {
+            Text(
+                text = stringResource(R.string.extensions_curated),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp),
+            )
+        }
+        items(curatedShown, key = { "curated:" + it.key }) { entry ->
+            val installedCopy = installed.firstOrNull {
+                (entry.id != null && it.id == entry.id) ||
+                    it.manifest.name.equals(entry.name, true)
+            }
+            ExtensionEntryRow(
+                name = entry.name,
+                subtitle = "v${entry.version} · ${entry.author} · " + stringResource(
+                    when (entry.tier) {
+                        "optional" -> R.string.extensions_tier_optional
+                        "needs-auth" -> R.string.extensions_tier_needs_auth
+                        else -> R.string.extensions_tier_recommended
+                    },
+                ),
+                description = entry.note,
+                needsP1 = entry.needsFutureUpdate(),
+                actionLabel = when {
+                    installedCopy != null -> stringResource(R.string.extensions_installed)
+                    entry.bundledAsset != null -> stringResource(R.string.extensions_install)
+                    else -> null
+                },
+                actionEnabled = busyId != entry.key,
+                busy = busyId == entry.key,
+                onAction = { onCuratedAction(entry) },
+                onClick = if (installedCopy != null) {
+                    { onOpenDetail(installedCopy.id) }
+                } else {
+                    null
+                },
+                trailing = null,
+                secondaryLabel = stringResource(R.string.extensions_verify),
+                onSecondary = { onVerify(entry) },
+                statusText = verifyStatus[entry.key],
+            )
         }
         if (community.loading && community.entries.isEmpty()) {
             item(key = "discovering") {
@@ -480,8 +611,9 @@ private fun StoreTab(
                     name = entry.name,
                     subtitle = "v${entry.version} · ${entry.author}",
                     description = entry.description,
-                    needsP1 = entry.preview().actionSet()
+                    needsP1 = Store.mergedActions(entry, twinActions[entry.id].orEmpty())
                         .any { it in PendingExtensionInstall.UNPORTED_ACTIONS },
+                    actionsUnknown = Store.actionsUnknown(entry, twinActions[entry.id].orEmpty()),
                     actionLabel = stringResource(
                         when (action) {
                             StoreAction.INSTALL -> R.string.extensions_install
@@ -535,8 +667,9 @@ private fun StoreTab(
                 subtitle = "v${entry.version} · ${entry.author}" +
                     (entry.repo?.let { " · $it" } ?: ""),
                 description = entry.description,
-                needsP1 = entry.preview().actionSet()
+                needsP1 = Store.mergedActions(entry, twinActions[entry.id].orEmpty())
                     .any { it in PendingExtensionInstall.UNPORTED_ACTIONS },
+                actionsUnknown = Store.actionsUnknown(entry, twinActions[entry.id].orEmpty()),
                 actionLabel = stringResource(
                     when (action) {
                         StoreAction.INSTALL -> R.string.extensions_install
@@ -559,7 +692,7 @@ private fun StoreTab(
                 trailing = null,
             )
         }
-        if (!community.loading && community.loaded && indexShown == 0 && communityEntries.isEmpty()) {
+        if (!community.loading && indexShown == 0 && communityEntries.isEmpty() && curatedShown.isEmpty()) {
             item(key = "store:empty") {
                 Text(
                     text = stringResource(R.string.extensions_no_extensions_found),
@@ -634,6 +767,10 @@ private fun ExtensionEntryRow(
     onAction: () -> Unit,
     onClick: (() -> Unit)?,
     trailing: (@Composable () -> Unit)?,
+    actionsUnknown: Boolean = false,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null,
+    statusText: String? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth()
@@ -663,6 +800,13 @@ private fun ExtensionEntryRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (actionsUnknown) {
+                Text(
+                    text = stringResource(R.string.extensions_actions_unknown),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (needsP1) {
                 Text(
                     text = stringResource(R.string.extensions_p1_badge),
@@ -675,8 +819,20 @@ private fun ExtensionEntryRow(
             CircularProgressIndicator(modifier = Modifier.width(20.dp).height(20.dp))
             Spacer(Modifier.width(8.dp))
         }
-        if (actionLabel != null) {
-            OutlinedButton(onClick = onAction, enabled = actionEnabled) { Text(actionLabel) }
+        Column(horizontalAlignment = Alignment.End) {
+            if (actionLabel != null) {
+                OutlinedButton(onClick = onAction, enabled = actionEnabled) { Text(actionLabel) }
+            }
+            if (secondaryLabel != null && onSecondary != null) {
+                TextButton(onClick = onSecondary, enabled = !busy) { Text(secondaryLabel) }
+            }
+            statusText?.let { status ->
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
         trailing?.invoke()
     }
@@ -753,6 +909,13 @@ fun ExtensionInstallDialog(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                }
+                ExtensionManager.minAppVersionWarning(manifest)?.let { warning ->
+                    Text(
+                        text = warning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
                 if (pending.unportedActions.isNotEmpty()) {
                     Text(

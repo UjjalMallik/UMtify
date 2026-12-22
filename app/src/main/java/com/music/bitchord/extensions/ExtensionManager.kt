@@ -199,14 +199,24 @@ object ExtensionManager {
         }
     }
 
-    /** `minAppVersion` is a real gate, not just a format check. */
+    /**
+     * Install gate: only an unsupported extension API blocks. Community
+     * `minAppVersion` values are Myspoti/Orpheon numbers and must not
+     * false-block against UMtify versioning; they surface as the
+     * non-blocking [minAppVersionWarning] in the install prompt instead.
+     */
     fun checkInstallable(manifest: Manifest) {
-        if (!AppVersion.atLeast(appVersion, manifest.minAppVersion)) {
+        if (manifest.apiVersion < 1 || manifest.apiVersion > API_VERSION) {
             throw ExtensionException(
-                "\"${manifest.name}\" needs UMtify ${manifest.minAppVersion} or newer (this is $appVersion)",
+                "\"${manifest.name}\" needs extension API ${manifest.apiVersion} (this UMtify supports $API_VERSION)",
             )
         }
     }
+
+    /** Warning shown (never enforced) when a manifest declares a newer-looking minimum. */
+    fun minAppVersionWarning(manifest: Manifest): String? =
+        if (AppVersion.atLeast(appVersion, manifest.minAppVersion)) null
+        else "Declares minAppVersion ${manifest.minAppVersion} (a Myspoti/Orpheon number); installing anyway on UMtify $appVersion."
 
     internal fun downloadBytes(url: String, maxBytes: Int, callTimeoutMs: Int = 30_000): ByteArray {
         requireInstallUrl(url)
@@ -286,7 +296,7 @@ object ExtensionManager {
                 val bytes = appContext.assets.open("extensions/$fileName").use { it.readBytes() }
                 val pkg = ExtensionPackage.read(bytes)
                 val id = pkg.manifest.id
-                if (isBundledSeedExcluded(id, pkg.manifest.name)) return@runCatching
+                if (id !in BUNDLED_SEED_IDS) return@runCatching
                 if (id in uninstalledBundledIds) return@runCatching
                 val existing = _installed.value.firstOrNull { it.id == id }
                 val shouldInstall = when {
@@ -324,22 +334,83 @@ object ExtensionManager {
     }
 
     /**
-     * Packages that ship in `assets/extensions/` but are not auto-seeded.
-     * No security reason was ever recorded for this list (no comment in code
-     * or history); it reads as an unfinished de-bundling. It therefore only
-     * gates first-run seeding: a copy the user installs by hand is a normal
-     * install and persists across restarts like any other.
+     * The explicit first-run seed list: exactly these bundled packages
+     * auto-install. SoundCloud for Scadify is seeded deliberately (it fills
+     * the SoundCloud substitution gap); FLAC Bridge Multi ships unseeded
+     * until website sign-in (openAuth) lands. Anything else in
+     * `assets/extensions/` is ignored here, and a copy the user installs by
+     * hand is a normal install that persists across restarts.
      */
-    private fun isBundledSeedExcluded(id: String, name: String): Boolean {
-        val lowId = id.lowercase(java.util.Locale.ROOT)
-        val lowName = name.lowercase(java.util.Locale.ROOT)
-        return "flacbridge" in lowId ||
-            "scadify" in lowId ||
-            "melzo" in lowId ||
-            "flac bridge" in lowName ||
-            "soundcloud for scadify" in lowName ||
-            "melzo" in lowName
+    internal val BUNDLED_SEED_IDS: Set<String> = setOf(
+        "io.github.you.qobuz",
+        "audio.lossless.flac",
+        "io.github.tscadden.scadify.soundcloud",
+    )
+
+    @Volatile private var curatedCache: CuratedCatalog? = null
+
+    /** Curated catalog from assets; tiny and local, safe for the first frame. */
+    fun curatedCatalog(): CuratedCatalog {
+        curatedCache?.let { return it }
+        val loaded = runCatching {
+            val text = appContext.assets.open("extensions/${CuratedCatalog.ASSET_NAME}")
+                .use { it.readBytes().decodeToString() }
+            CuratedCatalog.parse(text)
+        }.getOrDefault(CuratedCatalog())
+        curatedCache = loaded
+        return loaded
     }
+
+    /** Prepares a curated bundled zip for the normal permission prompt. */
+    suspend fun prepareFromBundled(entry: CuratedCatalog.Entry): Result<PendingExtensionInstall> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val asset = entry.bundledAsset
+                    ?: throw ExtensionException("\"${entry.name}\" is not bundled with UMtify")
+                val bytes = appContext.assets.open("extensions/$asset").use { it.readBytes() }
+                val pkg = ExtensionPackage.read(bytes)
+                if (entry.id != null) {
+                    require(pkg.manifest.id == entry.id) {
+                        "Bundled package id ${pkg.manifest.id} does not match catalog entry ${entry.id}"
+                    }
+                }
+                checkInstallable(pkg.manifest)
+                PendingExtensionInstall(
+                    pkg = pkg,
+                    sourceUrl = null,
+                    replacesExisting = _installed.value.any { it.id == pkg.manifest.id },
+                )
+            }
+        }
+
+    /**
+     * Verifies a curated entry against what UMtify actually has: the bundled
+     * package's manifest for shipped entries, the installed copy otherwise.
+     * Local only; network verification is Browse Community / Check for updates.
+     */
+    suspend fun verifyCurated(entry: CuratedCatalog.Entry): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val asset = entry.bundledAsset
+                if (asset != null) {
+                    val bytes = appContext.assets.open("extensions/$asset").use { it.readBytes() }
+                    val manifest = ExtensionPackage.read(bytes).manifest
+                    require(entry.id == null || manifest.id == entry.id) { "id mismatch" }
+                    require(manifest.version == entry.version) {
+                        "catalog says ${entry.version}, bundled package is ${manifest.version}"
+                    }
+                    "Verified bundled v${manifest.version}"
+                } else {
+                    val installedCopy = entry.id?.let { id -> _installed.value.firstOrNull { it.id == id } }
+                        ?: _installed.value.firstOrNull { it.manifest.name.equals(entry.name, true) }
+                    if (installedCopy != null) {
+                        "Installed v${installedCopy.manifest.version} (catalog lists v${entry.version})"
+                    } else {
+                        "Not bundled; use Browse Community or Install from file"
+                    }
+                }
+            }
+        }
 
     private fun compareVersions(a: String, b: String): Int {
         val partsA = a.trim().split('.').map { it.toIntOrNull() ?: 0 }

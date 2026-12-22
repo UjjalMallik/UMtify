@@ -1602,4 +1602,14 @@
     <string name="extensions_community">Community (GitHub, GitLab, Codeberg)</string>
     <string name="extensions_discovering">Discovering community extensions…</string>
     <string name="extensions_no_extensions_found">No extensions found</string>
+    <string name="extensions_curated">Curated for UMtify</string>
+    <string name="extensions_curated_hint">Curated list shown instantly. Community discovery runs only when you tap Browse Community.</string>
+    <string name="extensions_check_updates">Check for updates</string>
+    <string name="extensions_browse_community">Browse Community</string>
+    <string name="extensions_verify">Verify</string>
+    <string name="extensions_community_updated">Community list updated %1$s h ago</string>
+    <string name="extensions_tier_recommended">Recommended</string>
+    <string name="extensions_tier_optional">Optional</string>
+    <string name="extensions_tier_needs_auth">Needs sign-in support</string>
+    <string name="extensions_actions_unknown">Capabilities unknown — may need a future UMtify update</string>
 </resources>

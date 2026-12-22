@@ -79,8 +79,18 @@ data class Catalog(
 
         fun category(): Category = Category.of(category, preview().actionSet())
 
-        /** Whether this UMtify ([appVersion]) can install it: its API and its minimum version. */
-        fun compatible(appVersion: String): Boolean = apiVersion <= API_VERSION && AppVersion.atLeast(appVersion, minAppVersion)
+        /**
+         * Whether this UMtify can install it. Only the extension API gates:
+         * `minAppVersion` values in community manifests are Myspoti/Orpheon
+         * numbers, meaningless against UMtify versioning, so they warn
+         * ([minAppVersionWarning]) instead of false-blocking an install.
+         */
+        fun compatible(appVersion: String): Boolean = apiVersion <= API_VERSION
+
+        /** Non-blocking warning when [minAppVersion] looks newer than this UMtify. */
+        fun minAppVersionWarning(appVersion: String): String? =
+            if (AppVersion.atLeast(appVersion, minAppVersion)) null
+            else "Declares minAppVersion $minAppVersion (a Myspoti/Orpheon number); installing anyway on UMtify $appVersion."
     }
 
     /** An extension every UMtify turns off: all of its versions, or the packages listed. */
