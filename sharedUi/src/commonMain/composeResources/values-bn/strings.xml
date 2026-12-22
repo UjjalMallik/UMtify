@@ -57,6 +57,7 @@
     <string name="listen_together_open">একসাথে শুনুন</string>
     <string name="listen_together_open_count">একসাথে শুনছেন · %1$d</string>
     <string name="listen_together_you">আপনি</string>
+    <string name="local_quality">লোকাল</string>
     <string name="mixing">মিক্সিং হচ্ছে</string>
     <string name="lossless">লসলেস</string>
     <string name="lyrics_already_in_language">লিরিক্স ইতিমধ্যে %1$s ভাষায় আছে</string>

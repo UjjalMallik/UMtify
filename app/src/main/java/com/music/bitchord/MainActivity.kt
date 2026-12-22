@@ -5732,10 +5732,18 @@ private fun BitChordApp(
                 onPlayNext = { playNext(song); songActions = null },
                 onAddToQueue = { addToQueue(song); songActions = null },
                 onStartRadio = { startRadio(song); songActions = null },
-                // Stays open: the row it replaces itself with is the
-                // progress, and closing the sheet would hide the only
-                // answer to "did that work?".
-                onDownload = { downloadSong(song) },
+                // The format picker is the next step, not a second sheet
+                // stacked on this one — the same rule the playlist picker
+                // follows. Leaving the menu composed underneath stacked
+                // two ModalBottomSheets: the picker flashed over the menu,
+                // and Back had to be pressed twice (once per sheet)
+                // before the track list was reachable again. Close the
+                // menu first so the picker is the only sheet and a single
+                // Back closes it cleanly.
+                onDownload = {
+                    songActions = null
+                    downloadSong(song)
+                },
                 // The other direction: a device file going up to the
                 // server. Closed first, unlike a download — progress and
                 // the summary notice live outside the sheet.

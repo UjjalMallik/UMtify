@@ -809,6 +809,10 @@ internal fun PlaybackQualityLabel(
         isLoading = isLoading,
         stillRacing = song.videoId in racingLossless,
         losslessRequested = effectiveQuality == AudioQuality.LOSSLESS,
+        requestedQuality = effectiveQuality,
+        isLocal = !song.localUri.isNullOrBlank() ||
+            !song.localPath.isNullOrBlank() ||
+            song.downloadFormat != null,
         nerdStats = nerdStats,
         modifier = modifier,
     )
@@ -2785,45 +2789,105 @@ private fun formatTime(ms: Long): String {
 }
 
 /**
- * The gap between the two timestamps under the seek bar: just the "Lossless"
- * badge when one applies, and nothing otherwise. The stats line that used to
- * fall back to lives inside the sleeve now (see the bottom-centre overlay on
- * the artwork Box above), so there is no tap here to swap it in — the two say
- * the same thing at different resolutions, both read off the stream being
- * decoded rather than off what a source offered to send.
+ * Every state the quality badge between the timestamps can be in. There is
+ * deliberately no blank state: a track that is loading, switching sources,
+ * playing a medium/low lossy stream, or playing from a local file whose
+ * format was never measured still names its quality, instead of leaving
+ * the gap empty and reading as if quality were unknown or broken.
+ */
+internal enum class PlaybackQualityBadge {
+    UPGRADING,
+    HI_RES_LOSSLESS,
+    LOSSLESS,
+    DOLBY_ATMOS,
+    HIGH,
+    MEDIUM,
+    DATA_SAVER,
+    LOCAL,
+}
+
+/**
+ * Which badge to show, measured truth first.
+ *
+ * A measured snapshot always wins over intent: lossless/hi-res/Atmos only
+ * from the decoder-fed [NerdStats.Snapshot] (never from a source claim, so
+ * a lossy stream can never wear a lossless label), then the measured lossy
+ * tiers. Only when nothing has been measured yet — loading, a source
+ * switch with the snapshot nulled, a local file with no snapshot — does
+ * the badge fall back to what was asked for ([requestedQuality]), or to
+ * [PlaybackQualityBadge.LOCAL] for an on-device file. That fallback is a
+ * statement of intent and is replaced the moment a measurement lands.
+ */
+internal fun playbackQualityBadge(
+    isLoading: Boolean,
+    stillRacing: Boolean,
+    losslessRequested: Boolean,
+    requestedQuality: AudioQuality,
+    isLocal: Boolean,
+    nerdStats: NerdStats.Snapshot?,
+): PlaybackQualityBadge = when {
+    // Still resolving a possible lossless copy: either a module is racing
+    // YouTube for this track in the background (see
+    // [NerdStats.racingLossless]) even though YouTube already won and is
+    // audible, or the player is buffering a track lossless was requested
+    // for with nothing measured yet. [stillRacing] is not gated on the
+    // lossless preference: a module outranks YouTube on source order
+    // alone, so the lookup runs — and can come back lossless — with that
+    // switch off. The [isLoading] half is gated on `nerdStats == null`
+    // rather than `nerdStats?.isLossless != true`: `isLoading` is just
+    // STATE_BUFFERING, which a seek trips for a track whose quality
+    // question was already settled, and gating on `!= true` flashed
+    // "Upgrading Quality" over a track already known to be lossy.
+    (stillRacing && nerdStats?.isLossless != true) ||
+        (isLoading && losslessRequested && nerdStats == null) ->
+        PlaybackQualityBadge.UPGRADING
+    nerdStats?.isLossless == true ->
+        if (nerdStats.isHiRes) PlaybackQualityBadge.HI_RES_LOSSLESS
+        else PlaybackQualityBadge.LOSSLESS
+    nerdStats?.isDolbyAtmos == true -> PlaybackQualityBadge.DOLBY_ATMOS
+    nerdStats?.isHiQuality == true -> PlaybackQualityBadge.HIGH
+    nerdStats?.isMediumQuality == true -> PlaybackQualityBadge.MEDIUM
+    nerdStats?.isLowQuality == true -> PlaybackQualityBadge.DATA_SAVER
+    // Nothing measured (or a snapshot with no usable rate): never blank.
+    isLocal -> PlaybackQualityBadge.LOCAL
+    else -> when (requestedQuality) {
+        AudioQuality.LOW -> PlaybackQualityBadge.DATA_SAVER
+        AudioQuality.MEDIUM -> PlaybackQualityBadge.MEDIUM
+        AudioQuality.HIGH -> PlaybackQualityBadge.HIGH
+        // Lossless was asked for but no race/buffering state above caught
+        // it (e.g. playing a fallback while the hunt continues detached):
+        // keep saying so calmly rather than claiming a tier not measured.
+        AudioQuality.LOSSLESS -> PlaybackQualityBadge.UPGRADING
+    }
+}
+
+/**
+ * The gap between the two timestamps under the seek bar: the quality
+ * badge, always. The stats line lives inside the sleeve (see the
+ * bottom-centre overlay on the artwork Box above); the two say the same
+ * thing at different resolutions, both read off the stream being decoded
+ * rather than off what a source offered to send.
  */
 @Composable
 private fun LosslessOrStats(
     isLoading: Boolean,
     stillRacing: Boolean,
     losslessRequested: Boolean,
+    requestedQuality: AudioQuality,
+    isLocal: Boolean,
     nerdStats: NerdStats.Snapshot?,
     modifier: Modifier = Modifier,
 ) {
-    when {
-        // Still resolving — either the player itself is buffering, or a
-        // module is still racing YouTube for this track in the background
-        // (see [NerdStats.racingLossless]) even though YouTube already won
-        // and is audible. Either way nothing measured yet to confirm with,
-        // so this is a statement of intent, not a result — no shimmer, so
-        // it never reads as "confirmed" before it is.
-        // [stillRacing] on its own, not gated on the lossless preference: a
-        // module outranks YouTube on the strength of the source order alone,
-        // so the lookup runs — and can come back lossless — with that switch
-        // off. Gating this on it left the badge blank through the wait and
-        // then jumped straight to "Hi-Res Lossless".
-        // The [isLoading] half is gated on `nerdStats == null` rather than
-        // `nerdStats?.isLossless != true`: `isLoading` is just
-        // `STATE_BUFFERING`, which a seek trips for a track whose quality
-        // question was already settled — swallowing back into cache still
-        // rebuffers. Gating on `!= true` read that rebuffer as "resolving"
-        // again and flashed "Upgrading Quality" over a track already known
-        // to be, say, Hi-Quality with no lossless copy anywhere. Once
-        // [nerdStats] exists there is something measured to show instead, so
-        // only a genuinely unmeasured track — or a real race via
-        // [stillRacing] — earns this label.
-        (stillRacing && nerdStats?.isLossless != true) ||
-            (isLoading && losslessRequested && nerdStats == null) -> LosslessLabel(
+    val badge = playbackQualityBadge(
+        isLoading = isLoading,
+        stillRacing = stillRacing,
+        losslessRequested = losslessRequested,
+        requestedQuality = requestedQuality,
+        isLocal = isLocal,
+        nerdStats = nerdStats,
+    )
+    when (badge) {
+        PlaybackQualityBadge.UPGRADING -> LosslessLabel(
             text = stringResource(Res.string.upgrading_quality),
             iconPainter = painterResource(Res.drawable.ic_lossless),
             // Breathes for as long as the search runs: a wait, not a result,
@@ -2832,10 +2896,17 @@ private fun LosslessOrStats(
             animated = false,
             modifier = modifier,
         )
-        nerdStats?.isLossless == true -> LosslessLabel(
+        PlaybackQualityBadge.HI_RES_LOSSLESS,
+        PlaybackQualityBadge.LOSSLESS -> LosslessLabel(
             // Same line Tidal, Qobuz and Apple Music draw it at — see
             // [NerdStats.Snapshot.isHiRes].
-            text = stringResource(if (nerdStats.isHiRes) Res.string.hi_res_lossless else Res.string.lossless),
+            text = stringResource(
+                if (badge == PlaybackQualityBadge.HI_RES_LOSSLESS) {
+                    Res.string.hi_res_lossless
+                } else {
+                    Res.string.lossless
+                },
+            ),
             iconPainter = painterResource(Res.drawable.ic_lossless),
             // Shimmer is reserved for the thing that was asked for and
             // confirmed. It is what makes the badge read as an achievement
@@ -2843,26 +2914,34 @@ private fun LosslessOrStats(
             animated = true,
             modifier = modifier,
         )
-        nerdStats?.isDolbyAtmos == true -> LosslessLabel(
+        PlaybackQualityBadge.DOLBY_ATMOS -> LosslessLabel(
             text = "Dolby Atmos",
             animated = true,
             iconPainter = painterResource(Res.drawable.ic_dolby_atmos),
             modifier = modifier,
         )
-        // Lossy, but the good end of lossy — a module's 320kbps tier, which
-        // for a great many tracks is the best copy that exists anywhere the
-        // app can reach. See [NerdStats.Snapshot.isHiQuality].
-        nerdStats?.isHiQuality == true -> LosslessLabel(
-            text = stringResource(Res.string.high_quality),
+        // The lossy tiers and the local fallback: named plainly, never
+        // dressed as lossless. A module's 320kbps tier, YouTube's ~160kbps
+        // Opus, a data-saver stream and an unmeasured local file each say
+        // what they are instead of leaving the badge blank.
+        PlaybackQualityBadge.HIGH,
+        PlaybackQualityBadge.MEDIUM,
+        PlaybackQualityBadge.DATA_SAVER,
+        PlaybackQualityBadge.LOCAL -> LosslessLabel(
+            text = stringResource(
+                when (badge) {
+                    PlaybackQualityBadge.HIGH -> Res.string.high_quality
+                    PlaybackQualityBadge.MEDIUM -> Res.string.medium_quality
+                    PlaybackQualityBadge.DATA_SAVER -> Res.string.data_saver
+                    else -> Res.string.local_quality
+                },
+            ),
             animated = false,
             iconPainter = rememberVectorPainter(Icons.Rounded.Headphones),
             // A Material glyph's own size is 24dp; the badge's are drawn small.
             iconSize = 13.dp,
             modifier = modifier,
         )
-        // Below that, no badge: "Medium Quality" and "Data Saver" are gone.
-        // The space under the bar is kept for what is worth announcing.
-        else -> {}
     }
 }
 

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -296,7 +297,7 @@ fun DownloadFormatSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(170.dp),
+                        .height(FORMAT_LIST_MIN_HEIGHT),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
@@ -323,6 +324,7 @@ fun DownloadFormatSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = FORMAT_LIST_MIN_HEIGHT)
                         .padding(vertical = 28.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -333,16 +335,30 @@ fun DownloadFormatSheet(
                     )
                 }
             } else {
-                // Sort workable formats first, failed formats last
+                // Sort workable formats first, failed formats last, and
+                // guarantee unique LazyColumn keys whatever a cached or
+                // merged snapshot handed us — a duplicate key throws
+                // inside the sheet and takes the whole picker down.
                 val sortedFormats = remember(formats, failedFormatIds) {
-                    formats.sortedBy { if (it.id in failedFormatIds) 1 else 0 }
+                    downloadFormatRows(formats, failedFormatIds)
                 }
 
+                // A stable height band, not weight(1f, fill = false):
+                // with a wrap-content column the sheet's expanded anchor
+                // is measured off the content, so rows arriving (or the
+                // loading box swapping for the list) changed the content
+                // height under an already-expanded sheet and left it
+                // anchored part-way down — formats flashed, then the
+                // sheet sat hidden below its own anchor. A fixed band
+                // keeps the anchor still while rows update in place.
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false),
+                        .heightIn(
+                            min = FORMAT_LIST_MIN_HEIGHT,
+                            max = FORMAT_LIST_MAX_HEIGHT,
+                        ),
                 ) {
                     items(sortedFormats, key = { it.id }) { option ->
                         val isFailed = option.id in failedFormatIds
@@ -760,7 +776,10 @@ fun BatchDownloadFormatSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false),
+                        .heightIn(
+                            min = FORMAT_LIST_MIN_HEIGHT,
+                            max = FORMAT_LIST_MAX_HEIGHT,
+                        ),
                 ) {
                     items(tiers, key = { it.kind.name }) { tier ->
                         BatchTierRow(
@@ -880,3 +899,21 @@ private fun BatchTierRow(
         }
     }
 }
+
+/** Stable height band for the format list; see the LazyColumn above. */
+private val FORMAT_LIST_MIN_HEIGHT = 240.dp
+private val FORMAT_LIST_MAX_HEIGHT = 440.dp
+
+/**
+ * Rows as the sheet lists them: workable formats first, failed ones last,
+ * and at most one row per id. The resolver already mints unique ids, but
+ * a cached snapshot or a merged progressive update must never be able to
+ * hand the LazyColumn a duplicate key.
+ */
+internal fun downloadFormatRows(
+    formats: List<DownloadFormatOption>,
+    failedFormatIds: Set<String>,
+): List<DownloadFormatOption> =
+    formats
+        .distinctBy { it.id }
+        .sortedBy { if (it.id in failedFormatIds) 1 else 0 }
