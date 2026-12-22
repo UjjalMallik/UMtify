@@ -208,12 +208,13 @@ object ExtensionManager {
         }
     }
 
-    internal fun downloadBytes(url: String, maxBytes: Int): ByteArray {
+    internal fun downloadBytes(url: String, maxBytes: Int, callTimeoutMs: Int = 30_000): ByteArray {
         requireInstallUrl(url)
         mediaHttp.open(
             url = url,
             fixed = mapOf("User-Agent" to "UMtify-ExtensionInstaller/1.0"),
             timeoutMs = 20_000,
+            callTimeoutMs = callTimeoutMs,
         ).use { opened ->
             if (opened.response.code !in 200..299) {
                 throw ExtensionException("Download failed: HTTP ${opened.response.code}")
@@ -234,7 +235,8 @@ object ExtensionManager {
         }
     }
 
-    private fun downloadPackageBytes(url: String): ByteArray = downloadBytes(url, ExtensionPackage.MAX_ZIP)
+    private fun downloadPackageBytes(url: String): ByteArray =
+        downloadBytes(url, ExtensionPackage.MAX_ZIP, callTimeoutMs = 120_000)
 
     /** Completes installation after the user explicitly approves all requested permissions. */
     fun confirmInstall(pending: PendingExtensionInstall): InstalledExtension {
@@ -650,10 +652,14 @@ object ExtensionManager {
 
 
 
-    /** One HTTP answer: status kept, so rate limits can keep stale cache instead of wiping lists. */
-    internal data class HttpAnswer(val status: Int, val body: ByteArray?)
+    /**
+     * One HTTP answer: status kept, so rate limits can keep stale cache
+     * instead of wiping lists; [retryAfterMs] is the host's own backoff
+     * hint on a 403/429, when it sent one.
+     */
+    internal data class HttpAnswer(val status: Int, val body: ByteArray?, val retryAfterMs: Long? = null)
 
-    internal fun fetchBytes(url: String, maxBytes: Int): HttpAnswer {
+    internal fun fetchBytes(url: String, maxBytes: Int, callTimeoutMs: Int = 30_000): HttpAnswer {
         requireInstallUrl(url)
         mediaHttp.open(
             url = url,
@@ -662,9 +668,21 @@ object ExtensionManager {
                 "Accept" to "application/vnd.github+json, application/json",
             ),
             timeoutMs = 20_000,
+            callTimeoutMs = callTimeoutMs,
         ).use { opened ->
             val code = opened.response.code
-            if (code !in 200..299) return HttpAnswer(code, null)
+            if (code !in 200..299) {
+                val hint = if (code == 403 || code == 429) {
+                    RateLimitBackoff.hintMs(
+                        opened.response.header("Retry-After"),
+                        opened.response.header("X-RateLimit-Reset"),
+                        System.currentTimeMillis(),
+                    )
+                } else {
+                    null
+                }
+                return HttpAnswer(code, null, hint)
+            }
             val out = ByteArrayOutputStream()
             opened.response.body.source().let { src ->
                 val buf = ByteArray(16 * 1024)
@@ -687,12 +705,27 @@ object ExtensionManager {
     /**
      * Orpheon's 6-hour disk cache with 403/429 stale-keep: a rate limit keeps
      * the old copy even on a forced refresh, and says so instead of failing.
+     * A 403/429 also persists a per-URL backoff marker (the host's
+     * Retry-After / rate-limit reset when sent, else 30 minutes); until it
+     * expires the host is not re-hit at all — forced refresh included — so
+     * re-entering the store cannot prolong a rate limit. Blocking: callers
+     * must already be off the Main thread ([ExtensionStore.refresh] is).
      */
     fun cachedText(url: String, maxAgeMs: Long, maxBytes: Int, force: Boolean): CachedText {
         val dir = File(rootDir, "cache").apply { mkdirs() }
         val file = File(dir, ExtensionPackage.sha256(url.toByteArray()).take(24))
-        val fresh = file.isFile && System.currentTimeMillis() - file.lastModified() < maxAgeMs
+        val backoffFile = File(dir, file.name + ".backoff")
+        val now = System.currentTimeMillis()
+        val fresh = file.isFile && now - file.lastModified() < maxAgeMs
         if (!force && fresh) return CachedText(file.readText().ifEmpty { null })
+        val backoff = runCatching {
+            if (backoffFile.isFile) RateLimitBackoff.decode(backoffFile.readText()) else null
+        }.getOrNull()
+        if (backoff != null && now < backoff.first) {
+            val reason = RateLimitBackoff.reason(backoff.second, backoff.first, now)
+            if (file.isFile) return CachedText(file.readText().ifEmpty { null }, staleReason = reason)
+            throw ExtensionException(reason)
+        }
         val answer = runCatching { fetchBytes(url, maxBytes) }.getOrElse { error ->
             if (file.isFile) {
                 return CachedText(
@@ -703,31 +736,50 @@ object ExtensionManager {
             throw error
         }
         if (answer.status == 404) {
+            runCatching { backoffFile.delete() }
             writeCache(file, "")
             return CachedText(null)
         }
         if (answer.status !in 200..299) {
             val limited = answer.status == 403 || answer.status == 429
+            val reason = if (limited) {
+                val until = System.currentTimeMillis() +
+                    (answer.retryAfterMs ?: RateLimitBackoff.DEFAULT_MS)
+                writeCache(backoffFile, RateLimitBackoff.encode(until, answer.status))
+                RateLimitBackoff.reason(answer.status, until, System.currentTimeMillis())
+            } else {
+                "answered ${answer.status}"
+            }
             if (file.isFile) {
-                return CachedText(
-                    file.readText().ifEmpty { null },
-                    staleReason = if (limited) "rate limited (${answer.status})" else "answered ${answer.status}",
-                )
+                return CachedText(file.readText().ifEmpty { null }, staleReason = reason)
             }
             val host = runCatching { java.net.URI(url).host }.getOrNull() ?: "the host"
-            throw ExtensionException(
-                "$host answered ${answer.status}" +
-                    if (limited) " (rate limited: try again in a few minutes)" else "",
-            )
+            throw ExtensionException(if (limited) reason else "$host $reason")
         }
+        runCatching { backoffFile.delete() }
         val text = answer.body?.decodeToString().orEmpty()
         writeCache(file, text)
         return CachedText(text)
     }
 
+    /** A small persisted store document (the discovery snapshot); null when absent/unreadable. */
+    internal fun readStoreCache(name: String): String? {
+        if (!::rootDir.isInitialized) return null
+        val file = File(File(rootDir, "cache"), "store-$name")
+        return runCatching { if (file.isFile) file.readText().ifEmpty { null } else null }.getOrNull()
+    }
+
+    internal fun writeStoreCache(name: String, text: String) {
+        if (!::rootDir.isInitialized) return
+        val dir = File(rootDir, "cache").apply { mkdirs() }
+        writeCache(File(dir, "store-$name"), text)
+    }
+
     private fun writeCache(file: File, text: String) {
         runCatching {
-            val tmp = File(file.parentFile, file.name + ".tmp")
+            // Unique tmp name: parallel discovery writes distinct cache files,
+            // and a duplicate URL must not tear another writer's tmp file.
+            val tmp = File(file.parentFile, file.name + ".tmp-" + System.nanoTime())
             tmp.writeText(text)
             if (!tmp.renameTo(file)) {
                 file.writeText(text)
@@ -745,7 +797,7 @@ object ExtensionManager {
         withContext(Dispatchers.IO) {
             runCatching {
                 requireInstallUrl(entry.url)
-                val answer = fetchBytes(entry.url, GitHub.MAX_ARCHIVE)
+                val answer = fetchBytes(entry.url, GitHub.MAX_ARCHIVE, callTimeoutMs = 180_000)
                 if (answer.status !in 200..299 || answer.body == null) {
                     throw ExtensionException("Archive download failed: HTTP ${answer.status}")
                 }
@@ -813,7 +865,7 @@ object ExtensionManager {
             runCatching {
                 val url = Catalog.resolve(indexUrl, entry.url)
                 requireInstallUrl(url)
-                val bytes = downloadBytes(url, ExtensionPackage.MAX_ZIP)
+                val bytes = downloadBytes(url, ExtensionPackage.MAX_ZIP, callTimeoutMs = 120_000)
                 if (entry.sha256.isNotBlank()) {
                     val actual = ExtensionPackage.sha256(bytes)
                     require(actual.equals(entry.sha256, ignoreCase = true)) {
@@ -1002,5 +1054,47 @@ object ExtensionManager {
                 file.writeText(ExtJson.encodeToString(ser, map.toMap()))
             }
         }
+    }
+}
+
+/**
+ * Persisted 403/429 backoff for store discovery: how long to leave a
+ * rate-limited host alone, and how to say so. The host's own hint wins
+ * (`Retry-After` seconds, else GitHub's `X-RateLimit-Reset` epoch seconds),
+ * clamped so a bogus hint can neither hammer the host nor lock discovery
+ * out for longer than the 6-hour cache it protects.
+ */
+internal object RateLimitBackoff {
+    const val DEFAULT_MS = 30 * 60_000L
+    const val MIN_MS = 60_000L
+    const val MAX_MS = 6 * 3600_000L
+
+    /** The host's backoff hint in milliseconds, or null when it sent none usable. */
+    fun hintMs(retryAfter: String?, rateLimitReset: String?, nowMs: Long): Long? {
+        retryAfter?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let { seconds ->
+            if (seconds >= MAX_MS / 1000) return MAX_MS
+            return (seconds * 1000).coerceIn(MIN_MS, MAX_MS)
+        }
+        rateLimitReset?.trim()?.toLongOrNull()?.takeIf { it > 0 }?.let { resetEpochSec ->
+            if (resetEpochSec >= (nowMs + MAX_MS) / 1000) return MAX_MS
+            return (resetEpochSec * 1000 - nowMs).coerceIn(MIN_MS, MAX_MS)
+        }
+        return null
+    }
+
+    fun encode(untilMs: Long, status: Int): String = "$untilMs $status"
+
+    /** (retry-at epoch ms, HTTP status), or null when the marker is unreadable. */
+    fun decode(text: String): Pair<Long, Int>? {
+        val parts = text.trim().split(' ')
+        if (parts.size != 2) return null
+        val until = parts[0].toLongOrNull() ?: return null
+        val status = parts[1].toIntOrNull() ?: return null
+        return until to status
+    }
+
+    fun reason(status: Int, untilMs: Long, nowMs: Long): String {
+        val minutes = ((untilMs - nowMs).coerceAtLeast(0) + 59_999) / 60_000
+        return "rate limited ($status), retry in ~$minutes min"
     }
 }

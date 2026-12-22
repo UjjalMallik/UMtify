@@ -20,7 +20,7 @@ class ExtensionMediaHttp(
 ) {
     fun interface Transport {
         @Throws(IOException::class)
-        fun execute(request: Request, timeoutMs: Int): Response
+        fun execute(request: Request, timeoutMs: Int, callTimeoutMs: Int): Response
     }
 
     class Opened(val response: Response, val url: HttpUrl, val redirects: Int, val elapsedMs: Long) : Closeable {
@@ -29,6 +29,12 @@ class ExtensionMediaHttp(
 
     class Refused(message: String) : IOException(message)
 
+    /**
+     * [timeoutMs] bounds each connect/read stall; [callTimeoutMs] bounds the
+     * whole call (DNS, connect, TLS, headers and body) so a slow-drip host
+     * cannot hold a thread indefinitely. Zero derives twice [timeoutMs].
+     * Each redirect hop is its own call with its own budget.
+     */
     @Throws(IOException::class)
     fun open(
         url: String,
@@ -36,7 +42,9 @@ class ExtensionMediaHttp(
         headers: Map<String, String> = emptyMap(),
         fixed: Map<String, String> = emptyMap(),
         timeoutMs: Int = 15_000,
+        callTimeoutMs: Int = 0,
     ): Opened {
+        val callBudgetMs = if (callTimeoutMs > 0) callTimeoutMs else timeoutMs * 2
         val t0 = clock()
         var current = url.toHttpUrlOrNull() ?: throw refuse(null, "not an http(s) address")
         var sent = headers
@@ -45,7 +53,7 @@ class ExtensionMediaHttp(
             checkHop(current)
             val request = Request.Builder().url(current).method(method, null).headers(build(sent, fixed)).build()
             val response = try {
-                transport.execute(request, timeoutMs)
+                transport.execute(request, timeoutMs, callBudgetMs)
             } catch (e: IOException) {
                 if (SafeNet.isRefusal(e)) log("media: refused ${SafeNet.redact(current)}: ${e.message}")
                 throw e
@@ -86,10 +94,11 @@ class ExtensionMediaHttp(
             return b.build()
         }
 
-        val DefaultTransport = Transport { request, timeoutMs ->
+        val DefaultTransport = Transport { request, timeoutMs, callTimeoutMs ->
             SafeNet.client.newBuilder()
                 .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
                 .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .callTimeout(callTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
                 .build()
                 .newCall(request).execute()
         }

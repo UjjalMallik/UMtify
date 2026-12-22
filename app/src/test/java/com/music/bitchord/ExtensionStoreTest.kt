@@ -3,7 +3,9 @@ package com.music.bitchord
 import com.music.bitchord.extensions.Catalog
 import com.music.bitchord.extensions.CodeHost
 import com.music.bitchord.extensions.Discovery
+import com.music.bitchord.extensions.ExtensionStore
 import com.music.bitchord.extensions.Manifest
+import com.music.bitchord.extensions.RateLimitBackoff
 import com.music.bitchord.extensions.Category
 import com.music.bitchord.extensions.LyricsResult
 import com.music.bitchord.extensions.Romanize
@@ -140,5 +142,62 @@ class ExtensionStoreTest {
         assertEquals("you/qobuz", entry.repo)
         assertEquals("https://codeload.github.com/you/qobuz/zip/refs/heads/main", entry.url)
         assertEquals("", entry.sha256)
+    }
+
+    @Test
+    fun `rate limit backoff honors host hints and clamps them`() {
+        val now = 1_700_000_000_000L
+        // Retry-After seconds win, clamped to [1 min, 6 h].
+        assertEquals(120_000L, RateLimitBackoff.hintMs("120", null, now))
+        assertEquals(RateLimitBackoff.MIN_MS, RateLimitBackoff.hintMs("5", null, now))
+        assertEquals(RateLimitBackoff.MAX_MS, RateLimitBackoff.hintMs("99999999", null, now))
+        // GitHub's reset epoch is the fallback hint.
+        assertEquals(600_000L, RateLimitBackoff.hintMs(null, ((now / 1000) + 600).toString(), now))
+        assertEquals(RateLimitBackoff.MIN_MS, RateLimitBackoff.hintMs(null, "1", now))
+        // No usable hint: caller falls back to the 30-minute default.
+        assertNull(RateLimitBackoff.hintMs(null, null, now))
+        assertNull(RateLimitBackoff.hintMs("soon", "never", now))
+        assertEquals(30 * 60_000L, RateLimitBackoff.DEFAULT_MS)
+    }
+
+    @Test
+    fun `rate limit backoff marker round trips and says when to retry`() {
+        val until = 1_700_000_000_000L
+        assertEquals(until to 429, RateLimitBackoff.decode(RateLimitBackoff.encode(until, 429)))
+        assertNull(RateLimitBackoff.decode("garbage"))
+        assertNull(RateLimitBackoff.decode(""))
+        assertEquals(
+            "rate limited (429), retry in ~25 min",
+            RateLimitBackoff.reason(429, until, until - 25 * 60_000L),
+        )
+        assertEquals(
+            "rate limited (403), retry in ~1 min",
+            RateLimitBackoff.reason(403, until, until - 30_000L),
+        )
+    }
+
+    @Test
+    fun `discovery snapshot round trips and corrupt text is ignored`() {
+        val entry = Catalog.parse(index).extensions.single()
+        val snapshot = ExtensionStore.DiscoverySnapshot(
+            entries = listOf(entry),
+            warnings = listOf("Codeberg: rate limited (429), retry in ~25 min (showing cached)"),
+            savedAtMs = 1_700_000_000_000L,
+        )
+        assertEquals(snapshot, ExtensionStore.decodeSnapshot(ExtensionStore.encodeSnapshot(snapshot)))
+        assertNull(ExtensionStore.decodeSnapshot(null))
+        assertNull(ExtensionStore.decodeSnapshot("{not json"))
+    }
+
+    @Test
+    fun `fresh discovery is skipped on entry but never when forced or empty`() {
+        val now = 1_700_000_000_000L
+        val hour = 3600_000L
+        assertTrue(ExtensionStore.discoveryFresh(false, 20, now - hour, now))
+        assertFalse(ExtensionStore.discoveryFresh(true, 20, now - hour, now))
+        assertFalse(ExtensionStore.discoveryFresh(false, 20, now - 7 * hour, now))
+        assertFalse(ExtensionStore.discoveryFresh(false, 0, now - hour, now))
+        assertFalse(ExtensionStore.discoveryFresh(false, 20, 0, now))
+        assertFalse(ExtensionStore.discoveryFresh(false, 20, now + hour, now))
     }
 }
