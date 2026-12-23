@@ -426,8 +426,9 @@ class LosslessStreamingUpgradeTest {
                 AudioStream("https://x/stream?id=1", emptyMap(), null, null, codec = "FLAC"),
             ),
         )
+        // Stated depth alone is claimed-lossless, never stamped FLAC.
         assertEquals(
-            "flac",
+            "lossless",
             audioCodec(
                 AudioStream(
                     "https://x/stream?id=1", emptyMap(), null, null, bitDepth = 16,

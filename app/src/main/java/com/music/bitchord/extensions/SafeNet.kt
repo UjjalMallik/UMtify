@@ -182,7 +182,7 @@ object SafeNet {
             val exempt = state?.initialExempt == true && exemptHost(request.url.host)
             if (!exempt) {
                 checkUrlHost(request.url.host)
-                val remote = chain.connection()?.route()?.socketAddress()?.address
+                val remote = chain.connection()?.route()?.socketAddress?.address
                 if (remote != null && isPrivateAddress(remote.address) != false) {
                     throw LocalAddress("${request.url.host} resolves to a local address")
                 }
