@@ -342,11 +342,47 @@ class LosslessStreamingUpgradeTest {
     fun `extension hooks are sub-budgeted download first`() {
         val (downloadMs, audioMs) = LosslessPolicy.hookBudgets(10_000L, true, true)
         assertTrue("download hook gets the larger share", downloadMs > audioMs)
-        assertTrue("audio hook is capped", audioMs <= 4_000L)
+        assertTrue("audio hook reserve is capped", audioMs <= 6_000L)
         assertTrue(downloadMs + audioMs <= 10_000L)
+        // The old 4,000ms reserve cap killed Lossless FLAC's audio
+        // hook on 12s+ searches; the reserve now scales past it
+        // while the download hook keeps at least twice the share.
+        val (slowDownloadMs, slowAudioMs) =
+            LosslessPolicy.hookBudgets(15_000L, true, true)
+        assertTrue("audio reserve past the old cap", slowAudioMs > 4_000L)
+        assertTrue("download keeps the larger share", slowDownloadMs >= slowAudioMs * 2)
+        assertTrue(slowDownloadMs + slowAudioMs <= 15_000L)
         // A lone hook gets the full budget.
         assertEquals(10_000L to 0L, LosslessPolicy.hookBudgets(10_000L, false, true))
         assertEquals(0L to 10_000L, LosslessPolicy.hookBudgets(10_000L, true, false))
+    }
+
+    @Test
+    fun `audio hook may spend idle deadline but never past it`() {
+        // Download hook answered in 1s of a 12s search: the audio
+        // hook gets the idle remainder up to its ceiling, not the
+        // old 4,000ms reserve with seconds unused.
+        assertEquals(
+            8_000L,
+            LosslessPolicy.audioHookBudgetMs(reservedMs = 4_000L, remainingMs = 11_000L),
+        )
+        // Download hook used its share: only the remainder is left.
+        assertEquals(
+            4_000L,
+            LosslessPolicy.audioHookBudgetMs(reservedMs = 4_000L, remainingMs = 4_000L),
+        )
+        // Deadline exhausted: nothing, never negative.
+        assertEquals(
+            0L,
+            LosslessPolicy.audioHookBudgetMs(reservedMs = 4_000L, remainingMs = 0L),
+        )
+        // Stage 3 hi-res-only keeps the short reserved tail.
+        assertEquals(
+            2_000L,
+            LosslessPolicy.audioHookBudgetMs(
+                reservedMs = 2_000L, remainingMs = 9_000L, hiResOnly = true,
+            ),
+        )
     }
 
     @Test

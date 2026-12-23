@@ -48,12 +48,21 @@ data class CuratedCatalog(
     companion object {
         const val ASSET_NAME = "curated-catalog.json"
 
-        /** Audit SKIP/DROP names: never in the default or community list. */
+        /**
+         * Audit SKIP/DROP names plus the 2026-12-23 removals (broken,
+         * redundant or non-working: Melzo — Spotify Pro, Stream Bridge,
+         * NullBeat, Soundlink, SoundCloud for Scadify): never in the
+         * curated, community or repository-index list. Name-exact, so a
+         * renamed re-upload can still surface; a copy the user installed
+         * by hand is untouched and stays under Installed.
+         */
         val COMMUNITY_DENYLIST: Set<String> = setOf(
             "melzo upgrade", "melzo — jiosaavn", "fresh home", "soundcloud",
             "melzo — spotify pro", "dj mode", "reysi music",
             "youtube music download helper", "solid source",
             "youtube music per myspoti",
+            "stream bridge", "nullbeat", "soundlink",
+            "soundcloud for scadify",
         )
 
         fun parse(text: String): CuratedCatalog {

@@ -448,7 +448,12 @@ private fun StoreTab(
     }
     val curatedShown = curated.entries.filter { CuratedCatalog.matches(it, query, category) }
     val indexShown = repositories.sumOf { repo ->
-        repo.catalog?.extensions.orEmpty().count { Store.matches(it, query, category) }
+        repo.catalog?.extensions.orEmpty().count {
+            // Denylisted removals stay out of repository lists too,
+            // not only discovery: an index row resurfaced Melzo.
+            !CuratedCatalog.isDeniedCommunity(it.name) &&
+                Store.matches(it, query, category)
+        }
     }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
@@ -617,7 +622,10 @@ private fun StoreTab(
                 }
             }
             val entries = repo.catalog?.extensions.orEmpty()
-                .filter { Store.matches(it, query, category) }
+                .filter {
+                    !CuratedCatalog.isDeniedCommunity(it.name) &&
+                        Store.matches(it, query, category)
+                }
             items(entries, key = { repo.url + ":" + it.id }) { entry ->
                 val action = Store.action(entry, installedCodes[entry.id], ExtensionManager.appVersion)
                 ExtensionEntryRow(

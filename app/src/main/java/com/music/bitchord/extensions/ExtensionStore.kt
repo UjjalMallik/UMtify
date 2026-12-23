@@ -158,7 +158,11 @@ object ExtensionStore {
         if (_community.value.loaded || _community.value.loading) return
         val snapshot = decodeSnapshot(ExtensionManager.readStoreCache(SNAPSHOT_NAME)) ?: return
         _community.value = CommunityState(
-            entries = snapshot.entries,
+            // A snapshot persisted before a removal must not resurrect
+            // denylisted extensions on entry.
+            entries = snapshot.entries.filterNot {
+                CuratedCatalog.isDeniedCommunity(it.name)
+            },
             warnings = snapshot.warnings,
             loading = false,
             loaded = true,

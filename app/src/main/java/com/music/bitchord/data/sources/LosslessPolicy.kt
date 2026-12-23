@@ -727,12 +727,47 @@ object LosslessPolicy {
                 (timeoutMs - audio).coerceAtLeast(2_000L) to audio
             }
             hasAudio && hasDownload -> {
-                val audio = (timeoutMs / 3).coerceIn(1_500L, 4_000L)
+                // Reserve cap raised 4s -> 6s: Lossless FLAC's audio
+                // hook races several providers internally and was
+                // timing out at the old 4,000ms cap on searches of
+                // 12s+, while its download hook kept the rest. The
+                // download hook still gets at least twice the audio
+                // share at every realistic budget.
+                val audio = (timeoutMs / 3).coerceIn(1_500L, 6_000L)
                 (timeoutMs - audio).coerceAtLeast(2_000L) to audio
             }
             hasDownload -> timeoutMs to 0L
             hasAudio -> 0L to timeoutMs
             else -> 0L to 0L
+        }
+
+    /** Ceiling for the audio hook when the job has time to spare. */
+    const val AUDIO_HOOK_MAX_MS = 8_000L
+
+    /**
+     * The audio hook's real budget once the download hook has
+     * finished: [reservedMs] is the [hookBudgets] share, but when
+     * the download hook answered (or failed) early, the job still
+     * has [remainingMs] of its search deadline genuinely idle —
+     * capping the audio hook at the reserve then killed a healthy
+     * Lossless FLAC answer at 4,000ms with seconds unused. The
+     * audio hook may spend the idle remainder up to
+     * [AUDIO_HOOK_MAX_MS]; it can never push the job past its
+     * deadline, and a ready answer from any provider is still
+     * emitted first and settles on the existing grace, so nothing
+     * here delays instant-start. Hi-Res-only (Stage 3) keeps the
+     * short reserved tail: there the download hook is the hunt.
+     */
+    fun audioHookBudgetMs(
+        reservedMs: Long,
+        remainingMs: Long,
+        hiResOnly: Boolean = false,
+    ): Long =
+        if (hiResOnly) {
+            minOf(reservedMs, remainingMs).coerceAtLeast(0L)
+        } else {
+            minOf(remainingMs, maxOf(reservedMs, AUDIO_HOOK_MAX_MS))
+                .coerceAtLeast(0L)
         }
 
     /** How many ranked candidates an audition failure may fall through. */

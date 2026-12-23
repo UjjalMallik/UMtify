@@ -5,6 +5,7 @@ import com.music.bitchord.extensions.Catalog
 import com.music.bitchord.extensions.CuratedCatalog
 import com.music.bitchord.extensions.ExtensionManager
 import com.music.bitchord.extensions.ExtensionPackage
+import com.music.bitchord.extensions.ExtensionRuntime
 import com.music.bitchord.extensions.CodeHost
 import com.music.bitchord.extensions.Discovery
 import com.music.bitchord.extensions.ExtensionStore
@@ -220,6 +221,15 @@ class ExtensionStoreTest {
         assertTrue(CuratedCatalog.matches(catalog.entries[1], "never", null))
         assertTrue(CuratedCatalog.isDeniedCommunity("Solid Source"))
         assertFalse(CuratedCatalog.isDeniedCommunity("Qobuz"))
+        // 2026-12-23 removals: broken/redundant extensions stay out of
+        // curated, community and index lists alike.
+        assertTrue(CuratedCatalog.isDeniedCommunity("Melzo — Spotify Pro"))
+        assertTrue(CuratedCatalog.isDeniedCommunity("Stream Bridge"))
+        assertTrue(CuratedCatalog.isDeniedCommunity("NullBeat"))
+        assertTrue(CuratedCatalog.isDeniedCommunity("Soundlink"))
+        assertTrue(CuratedCatalog.isDeniedCommunity("SoundCloud for Scadify"))
+        assertFalse(CuratedCatalog.isDeniedCommunity("Lossless FLAC"))
+        assertFalse(CuratedCatalog.isDeniedCommunity("Never Play"))
     }
 
     @Test
@@ -244,11 +254,13 @@ class ExtensionStoreTest {
 
     @Test
     fun `seed list is explicit and discovery is not unsolicited`() {
+        // Only the two reliably-lossless bundled extensions seed;
+        // SoundCloud for Scadify was removed (built-in SoundCloud
+        // already covers it, its search hook is unported).
         assertEquals(
             setOf(
                 "io.github.you.qobuz",
                 "audio.lossless.flac",
-                "io.github.tscadden.scadify.soundcloud",
             ),
             ExtensionManager.BUNDLED_SEED_IDS,
         )
@@ -341,5 +353,22 @@ class ExtensionStoreTest {
         // A row that declares no actions cannot hide any: the install
         // prompt shows the real manifest, so binding still passes.
         ExtensionManager.checkEntryBinding(entry.copy(actions = emptyList()), entry.preview())
+    }
+
+    @Test
+    fun `queue event registers under playback events instead of crashing`() {
+        // NullBeat died at load on unknown event "queue" (prelude
+        // mayListen). Queue is a playback event: registration is
+        // accepted under the declared playback.events action, which
+        // stays badged unported until events are actually emitted.
+        assertEquals(
+            Action.PLAYBACK_EVENTS,
+            ExtensionRuntime.EVENTS[ExtensionRuntime.EVENT_QUEUE],
+        )
+        assertEquals("queue", ExtensionRuntime.EVENT_QUEUE)
+        assertTrue(
+            Action.PLAYBACK_EVENTS in
+                com.music.bitchord.extensions.PendingExtensionInstall.UNPORTED_ACTIONS,
+        )
     }
 }

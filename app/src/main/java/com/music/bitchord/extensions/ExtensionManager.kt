@@ -376,16 +376,17 @@ object ExtensionManager {
 
     /**
      * The explicit first-run seed list: exactly these bundled packages
-     * auto-install. SoundCloud for Scadify is seeded deliberately (it fills
-     * the SoundCloud substitution gap); FLAC Bridge Multi ships unseeded
-     * until website sign-in (openAuth) lands. Anything else in
-     * `assets/extensions/` is ignored here, and a copy the user installs by
-     * hand is a normal install that persists across restarts.
+     * auto-install — the two that reliably return lossless. FLAC Bridge
+     * Multi ships unseeded until website sign-in (openAuth) lands.
+     * SoundCloud for Scadify was removed 2026-12-23: its search hook is
+     * unported and its audio/download hooks duplicate the built-in
+     * SoundCloud source. Anything else in `assets/extensions/` is
+     * ignored here, and a copy already installed (seeded or by hand)
+     * is a normal install that persists across restarts.
      */
     internal val BUNDLED_SEED_IDS: Set<String> = setOf(
         "io.github.you.qobuz",
         "audio.lossless.flac",
-        "io.github.tscadden.scadify.soundcloud",
     )
 
     @Volatile private var curatedCache: CuratedCatalog? = null

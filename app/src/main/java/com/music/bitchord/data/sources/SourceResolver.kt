@@ -1544,14 +1544,21 @@ object SourceResolver {
                                     emptyList()
                                 } else {
                                     // Whatever of the job's budget is
-                                    // genuinely left, capped by the
-                                    // audio sub-budget: a fast download
-                                    // answer leaves the audio hook its
-                                    // full cap, a slow one cannot push
-                                    // the job past the search deadline.
+                                    // genuinely left: a fast download
+                                    // answer leaves idle deadline the
+                                    // audio hook may spend (up to the
+                                    // LosslessPolicy ceiling) instead
+                                    // of dying at its reserved cap with
+                                    // seconds unused; a slow download
+                                    // hook still cannot push the job
+                                    // past the search deadline.
                                     val elapsedMs = System.currentTimeMillis() - startedMs
                                     val remainingMs = (timeoutMs - elapsedMs).coerceAtLeast(0L)
-                                    val budgetMs = minOf(audioBudgetMs, remainingMs)
+                                    val budgetMs = LosslessPolicy.audioHookBudgetMs(
+                                        reservedMs = audioBudgetMs,
+                                        remainingMs = remainingMs,
+                                        hiResOnly = hiResOnly,
+                                    )
                                     if (budgetMs < 1_000L) {
                                         // Not asked is not "none":
                                         // name the skipped hook.
