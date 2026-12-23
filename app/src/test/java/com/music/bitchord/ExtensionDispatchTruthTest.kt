@@ -332,7 +332,7 @@ class ExtensionDispatchTruthTest {
             ?.getResourceAsStream(
                 "com/music/bitchord/extensions/prelude.js",
             )?.readBytes()?.decodeToString()
-            ?: fail("prelude.js not on test classpath")
+            ?: throw AssertionError("prelude.js not on test classpath")
         val featuresLine = text.lineSequence()
             .first { it.contains("features:") }
         for (unbacked in listOf(
