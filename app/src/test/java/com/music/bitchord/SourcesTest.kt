@@ -22,6 +22,7 @@ import com.music.bitchord.data.sources.addon.AddonStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -1307,9 +1308,15 @@ class SourcesTest {
      * Answers that arrive together are still ranked. Racing gives up ordering
      * between a fast source and a slow one; it does not give up ordering
      * between two that answered at the same moment.
+     *
+     * Virtual time ([runTest]), not real timers: two equal real delays do not
+     * complete simultaneously under load, so the sweep could fold in only the
+     * worse answer — that scheduling coin flip is what failed CI #492. On the
+     * test scheduler both answers land at the same virtual instant, and the
+     * ranking is what decides.
      */
     @Test
-    fun `prefers the better of two answers that arrive together`() = runBlocking {
+    fun `prefers the better of two answers that arrive together`() = runTest {
         val worse = FakeSource("Ricky's Addon", answerAfterMs = 5, format = StreamFormat("mp3", kbps = 128))
         val better = FakeSource("JioSaavn", answerAfterMs = 5, format = StreamFormat("mp4", kbps = 320))
         val (source, stream) = SourceResolver.bestAcross(
