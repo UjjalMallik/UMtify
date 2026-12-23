@@ -1285,7 +1285,7 @@ object ExtensionManager {
                             note("error (${e.message ?: "lyrics hook failed"})")
                             null
                         } ?: run {
-                            if (ext.id !in outcomes) note("none")
+                            if (!outcomes.containsKey(ext.id)) note("none")
                             return@async null
                         }
                         val outcome = Outcome.parse(Hook.LYRICS, out)
@@ -1304,7 +1304,7 @@ object ExtensionManager {
                             null
                         }
                         if (parsed == null) {
-                            if (ext.id !in outcomes) note("none")
+                            if (!outcomes.containsKey(ext.id)) note("none")
                             null
                         } else {
                             note("returned lyrics")
