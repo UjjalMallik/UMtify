@@ -82,10 +82,12 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 
 /**
- * Extension Store + Installed, in UMtify branding. The store is repository
- * `index.json` packs (official index plus user-added ones); topic discovery
- * and ratings are P1. Extensions needing unported hooks are badged, never
- * silently presented as fully working.
+ * Extension Store + Installed, in UMtify branding. Entry is instant and
+ * offline: curated catalog plus the cached discovery snapshot, no network.
+ * Repository indexes and topic discovery run only from the explicit
+ * Check for updates / Browse Community controls (ratings are still P1).
+ * Extensions needing unported hooks are badged, never silently presented
+ * as fully working.
  */
 @Composable
 fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) {
@@ -109,7 +111,7 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
     // Curated catalog ships in assets: first frame, no network.
     val curated = remember { ExtensionManager.curatedCatalog() }
 
-    LaunchedEffect(Unit) { ExtensionStore.refresh() }
+    LaunchedEffect(Unit) { ExtensionStore.loadCached() }
 
     val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -220,7 +222,7 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                 onInstallUrl = { showInstallUrl = true },
                 onRemoveRepository = { url ->
                     ExtensionManager.removeRepository(url)
-                    scope.launch { ExtensionStore.refresh() }
+                    ExtensionStore.forgetRepository(url)
                 },
                 onOpenDetail = { detailId = it },
                 onCommunityAction = { entry ->
@@ -282,8 +284,8 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
             pending = pending,
             onDismiss = { pendingInstall = null },
             onConfirm = {
-                ExtensionManager.confirmInstall(pending)
                 pendingInstall = null
+                scope.launch { ExtensionManager.confirmInstall(pending) }
             },
         )
     }
@@ -308,8 +310,8 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
             text = { Text("This will remove the extension, its settings and its stored data.") },
             confirmButton = {
                 Button(onClick = {
-                    ExtensionManager.uninstall(ext.id)
                     uninstallTarget = null
+                    scope.launch { ExtensionManager.uninstall(ext.id) }
                 }) { Text(stringResource(R.string.extensions_uninstall)) }
             },
             dismissButton = {
@@ -332,7 +334,7 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                     onSuccess = {
                         showAddRepo = false
                         error = null
-                        scope.launch { ExtensionStore.refresh() }
+                        scope.launch { ExtensionStore.refresh(includeDiscovery = false) }
                     },
                     onFailure = { error = it.message ?: "Invalid repository URL" },
                 )

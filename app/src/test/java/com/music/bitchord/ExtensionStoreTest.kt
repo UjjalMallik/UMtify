@@ -4,6 +4,7 @@ import com.music.bitchord.extensions.Action
 import com.music.bitchord.extensions.Catalog
 import com.music.bitchord.extensions.CuratedCatalog
 import com.music.bitchord.extensions.ExtensionManager
+import com.music.bitchord.extensions.ExtensionPackage
 import com.music.bitchord.extensions.CodeHost
 import com.music.bitchord.extensions.Discovery
 import com.music.bitchord.extensions.ExtensionStore
@@ -251,13 +252,94 @@ class ExtensionStoreTest {
             ),
             ExtensionManager.BUNDLED_SEED_IDS,
         )
-        val now = 1_700_000_000_000L
-        val hour = 3600_000L
-        // First visit: no snapshot, no discovery until Browse Community.
-        assertFalse(ExtensionStore.shouldDiscover(false, false, 0, 0, now))
-        assertTrue(ExtensionStore.shouldDiscover(true, false, 0, 0, now))
-        // Fresh snapshot: no background discovery. Stale snapshot: refresh.
-        assertFalse(ExtensionStore.shouldDiscover(false, true, 20, now - hour, now))
-        assertTrue(ExtensionStore.shouldDiscover(false, true, 20, now - 7 * hour, now))
+        // Discovery is explicit-only: entry never starts it, however stale
+        // the cached snapshot is; Browse Community / Check for updates do.
+        assertFalse(ExtensionStore.shouldDiscover(false))
+        assertTrue(ExtensionStore.shouldDiscover(true))
+    }
+
+    @Test
+    fun `failed host keeps its cached entries when another host succeeds`() {
+        val base = Catalog.parse(index).extensions.single()
+        val githubOld = base.copy(id = "example.github", name = "GitHub Old", repo = "you/old")
+        val codebergOld = base.copy(
+            id = "example.codeberg", name = "Codeberg Old", repo = "codeberg:you/old",
+        )
+        val githubNew = base.copy(id = "example.github", name = "GitHub New", repo = "you/old")
+        val merged = ExtensionStore.mergeHostEntries(
+            previous = listOf(githubOld, codebergOld),
+            freshByHost = mapOf(CodeHost.GITHUB to listOf(githubNew)),
+            failedHosts = setOf(CodeHost.CODEBERG),
+        )
+        // Fresh GitHub row wins its id; failed Codeberg keeps its cached row.
+        assertEquals(listOf("GitHub New", "Codeberg Old"), merged.map { it.name })
+        // A host that answered fresh with nothing drops its old rows.
+        val emptied = ExtensionStore.mergeHostEntries(
+            previous = listOf(githubOld, codebergOld),
+            freshByHost = mapOf(CodeHost.GITHUB to emptyList(), CodeHost.CODEBERG to emptyList()),
+            failedHosts = emptySet(),
+        )
+        assertTrue(emptied.isEmpty())
+    }
+
+    @Test
+    fun `blocked hides only the repository own rows`() {
+        val catalog = Catalog.parse(index)
+        val withBlockedRow = catalog.copy(
+            extensions = catalog.extensions + catalog.extensions.single().copy(
+                id = "example.bad", name = "Bad", sha256 = "deadbeef",
+            ),
+        )
+        val shown = withBlockedRow.withoutBlockedEntries()
+        assertEquals(listOf("example.lyrics"), shown.extensions.map { it.id })
+        // The blocked list itself is preserved for parsing compatibility;
+        // nothing here touches installed extensions.
+        assertEquals(1, shown.blocked.size)
+    }
+
+    @Test
+    fun `index checksum is required and must match`() {
+        val entry = Catalog.parse(index).extensions.single()
+        val bytes = "package-bytes".toByteArray()
+        // Empty sha256 refuses instead of skipping verification.
+        assertTrue(
+            runCatching { ExtensionManager.checkIndexChecksum(entry.copy(sha256 = ""), bytes) }
+                .isFailure,
+        )
+        // Mismatch refuses; the real hash passes.
+        assertTrue(
+            runCatching { ExtensionManager.checkIndexChecksum(entry, bytes) }.isFailure,
+        )
+        ExtensionManager.checkIndexChecksum(
+            entry.copy(sha256 = ExtensionPackage.sha256(bytes)), bytes,
+        )
+    }
+
+    @Test
+    fun `catalog row is bound to package version and actions`() {
+        val entry = Catalog.parse(index).extensions.single()
+        // Exact match passes.
+        ExtensionManager.checkEntryBinding(entry, entry.preview())
+        // Version drift refuses.
+        assertTrue(
+            runCatching {
+                ExtensionManager.checkEntryBinding(entry, entry.preview().copy(versionCode = 13))
+            }.isFailure,
+        )
+        // A package declaring more actions than its row refuses.
+        assertTrue(
+            runCatching {
+                ExtensionManager.checkEntryBinding(
+                    entry,
+                    entry.preview().copy(
+                        actions = entry.actions +
+                            com.music.bitchord.extensions.ActionRequest("network", "calls home"),
+                    ),
+                )
+            }.isFailure,
+        )
+        // A row that declares no actions cannot hide any: the install
+        // prompt shows the real manifest, so binding still passes.
+        ExtensionManager.checkEntryBinding(entry.copy(actions = emptyList()), entry.preview())
     }
 }

@@ -41,7 +41,7 @@
 | :--- | :--- |
 | **Lossless & Hi-Res streaming** | Network-gated quality ceilings per connection; 16-bit Lossless or 24-bit Hi-Res tier, with a fast lossy start that upgrades in the background at the exact playback position. |
 | **Float32 DSP engine** | Manual 7-band EQ, Dynamic Tone pad, full PEQ with AutoEQ import/export, 7-preset 3D Surround, Spatial audio, Studio Master Clarity, loudness normalization and a −1.0 dBTP true-peak limiter. |
-| **Sources & extensions** | YouTube Music and SoundCloud built in; JioSaavn, Internet Archive and Jamendo optional; addons, JS modules and bundled lossless extensions (Qobuz, Lossless FLAC, FLAC Bridge Multi, Melzo) queried in parallel. |
+| **Sources & extensions** | YouTube Music and SoundCloud built in; JioSaavn, Internet Archive and Jamendo optional; addons, JS modules and bundled lossless extensions (Qobuz and Lossless FLAC, seeded on first run) queried in parallel. |
 | **Player, your way** | 5 player interfaces, 9 seekbar styles, 9 player colour variants, a customizable bottom action bar, and a dedicated Offline page with Offline Star. |
 | **Lyrics that keep up** | 15 selectable providers, word/syllable-synced and multicolor lyrics, translation and romanization, floating lyrics and shareable lyric cards. |
 | **Dark, glassy, personal** | Dark / AMOLED / Dynamic Material 3 themes with 9 curated seeds or cover-art colour, Liquid Glass surfaces, custom fonts, font & display scaling, widgets and Android Auto. |
@@ -88,7 +88,7 @@ Moving presets keep the bass anchored in the centre. 3D Surround pauses on the p
 - **Strict lossless tiers** — *Lossless* means stated 16-bit FLAC only; *Hi-Res Lossless* prioritizes valid 24-bit, keeps hunting across all enabled sources after a fast 16-bit start, and hot-swaps seamlessly when a valid 24-bit file passes verification.
 - **Built-in sources** — YouTube Music and SoundCloud enabled out of the box; JioSaavn, Internet Archive and Jamendo available to switch on in Sources.
 - **Addons, extensions & modules** — point UMtify at addon servers, install audio/download extensions, or load compatible JS modules. Every enabled source is queried **in parallel** for both streaming and download format picking — a fast answer never cancels the rest — with per-source diagnostics instead of silent absence.
-- **Bundled lossless extensions** — Qobuz, Lossless FLAC, FLAC Bridge Multi and Melzo ship with the app (plus a SoundCloud extension), so Hi-Res works before you configure anything.
+- **Bundled extensions** — Qobuz, Lossless FLAC and a SoundCloud extension (SoundCloud for Scadify) ship with the app and are seeded on first run; a curated catalog in Sources → Extensions lists more, and community extensions are discovered only when you tap Browse Community. FLAC Bridge Multi also ships in the APK but is not seeded: it needs website sign-in support (openAuth), which is not in UMtify yet, so it cannot work today.
 - **Downloads with real tags** — pick the exact format and size per track; files land in `Music/UMtify` with embedded artwork, metadata and lyrics (FLAC/MP4/WebM taggers), at their own quality setting, with an optional Wi-Fi-only guard.
 - **Dedicated Offline page** — Downloads, Local Music, Cached songs and Offline Star in one place; turning Offline Mode on cleanly stops online playback and takes you there, while local playback keeps playing.
 - **Your own servers** — browse and stream from **WebDAV** and **SMB** shares, covers included.

@@ -534,8 +534,8 @@ fun SourcesScreen(
             pending = pending,
             onDismiss = { pendingInstall = null },
             onConfirm = {
-                ExtensionManager.confirmInstall(pending)
                 pendingInstall = null
+                coroutineScope.launch { ExtensionManager.confirmInstall(pending) }
             },
         )
     }
@@ -560,8 +560,8 @@ fun SourcesScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        ExtensionManager.uninstall(ext.id)
                         uninstallConfirmExt = null
+                        coroutineScope.launch { ExtensionManager.uninstall(ext.id) }
                     },
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,

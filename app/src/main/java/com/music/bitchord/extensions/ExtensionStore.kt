@@ -94,23 +94,68 @@ object ExtensionStore {
         !force && entryCount > 0 && updatedAtMs > 0 && nowMs - updatedAtMs in 0 until Discovery.CACHE_MS
 
     /**
-     * Discovery never runs unsolicited on entry: only an explicit Browse
-     * Community / Check for updates ([includeDiscovery]), or a background
-     * refresh of an already-persisted snapshot that has gone stale. A first
-     * visit (no snapshot) shows the curated catalog and waits for the tap.
+     * Discovery never runs unsolicited: only an explicit Browse Community /
+     * Check for updates ([includeDiscovery]) may start it. Entry renders the
+     * curated catalog plus the persisted snapshot ([loadCached]) and waits
+     * for the tap, however stale that snapshot is.
      */
-    internal fun shouldDiscover(
-        includeDiscovery: Boolean,
-        loaded: Boolean,
-        entryCount: Int,
-        updatedAtMs: Long,
-        nowMs: Long,
-    ): Boolean = includeDiscovery ||
-        (loaded && entryCount > 0 && updatedAtMs > 0 && !discoveryFresh(false, entryCount, updatedAtMs, nowMs))
+    internal fun shouldDiscover(includeDiscovery: Boolean): Boolean = includeDiscovery
+
+    /** Which code host a discovered entry came from, by its repository slug. */
+    internal fun hostOf(entry: Catalog.Entry): CodeHost? {
+        val repo = entry.repo ?: return null
+        return when {
+            repo.startsWith(CodeHost.GITLAB.key + ":") -> CodeHost.GITLAB
+            repo.startsWith(CodeHost.CODEBERG.key + ":") -> CodeHost.CODEBERG
+            else -> CodeHost.GITHUB
+        }
+    }
+
+    /**
+     * Per-host stale-keep merge: fresh entries win by id; a host whose
+     * search failed (or answered from a stale cache) keeps its previous
+     * entries instead of vanishing because another host succeeded.
+     */
+    internal fun mergeHostEntries(
+        previous: List<Catalog.Entry>,
+        freshByHost: Map<CodeHost, List<Catalog.Entry>>,
+        failedHosts: Set<CodeHost>,
+    ): List<Catalog.Entry> {
+        val fresh = CodeHost.entries.flatMap { freshByHost[it].orEmpty() }
+        val kept = previous.filter { hostOf(it) in failedHosts }
+        return (fresh + kept)
+            .filterNot { CuratedCatalog.isDeniedCommunity(it.name) }
+            .distinctBy { it.id }
+    }
+
+    /**
+     * Entry load: publish the persisted discovery snapshot and placeholder
+     * repository rows (so a user repository can still be removed) with
+     * zero network. Index fetches happen only in [refresh], which callers
+     * invoke from explicit controls (Check for updates / Browse Community /
+     * add-repository), never from screen entry.
+     */
+    suspend fun loadCached() {
+        withContext(Dispatchers.IO) {
+            loadSnapshotIfNeeded()
+            // Never clobber an explicit refresh that raced ahead of entry.
+            val current = _repositories.value
+            if (current.none { it.loading || it.catalog != null }) {
+                val urls = sources(ExtensionManager.repositories.value)
+                val previous = current.associateBy { it.url }
+                _repositories.value = urls.map { url -> previous[url] ?: RepositoryState(url) }
+            }
+        }
+    }
+
+    /** Drops one repository row locally; removing a repository needs no network. */
+    fun forgetRepository(url: String) {
+        _repositories.value = _repositories.value.filterNot { it.url == url }
+    }
 
     /** Publishes the persisted snapshot once, before any network work. IO thread only. */
     private fun loadSnapshotIfNeeded() {
-        if (_community.value.loaded) return
+        if (_community.value.loaded || _community.value.loading) return
         val snapshot = decodeSnapshot(ExtensionManager.readStoreCache(SNAPSHOT_NAME)) ?: return
         _community.value = CommunityState(
             entries = snapshot.entries,
@@ -122,10 +167,12 @@ object ExtensionStore {
     }
 
     /**
-     * Reads every repository index and runs topic discovery in parallel;
-     * one source failing leaves the others standing. [force] (manual
-     * refresh) bypasses the 6-hour discovery cache, still keeping stale
-     * entries on a 403/429.
+     * Explicit refresh only (Check for updates / Browse Community /
+     * add-repository): reads every repository index and, when
+     * [includeDiscovery], runs topic discovery in parallel; one source
+     * failing leaves the others standing. [force] bypasses the 6-hour
+     * discovery cache, still keeping stale entries on a 403/429. Screen
+     * entry must call [loadCached] instead, never this.
      *
      * All of it — cache-file reads, the blocking OkHttp calls inside
      * [ExtensionManager.cachedText], JSON parsing — runs on
@@ -165,12 +212,7 @@ object ExtensionStore {
                     }.awaitAll()
                 }
                 _repositories.value = results
-                val communityNow = _community.value
-                if (shouldDiscover(
-                        includeDiscovery, communityNow.loaded, communityNow.entries.size,
-                        communityNow.updatedAtMs, System.currentTimeMillis(),
-                    )
-                ) {
+                if (shouldDiscover(includeDiscovery)) {
                     discover(force)
                 }
             }
@@ -207,62 +249,85 @@ object ExtensionStore {
             return
         }
         _community.value = previous.copy(loading = true)
-        val warnings = mutableListOf<String>()
         try {
-            val found = coroutineScope {
+            // One result per host, so a failed host can keep its own cached
+            // entries instead of being wiped by another host's success.
+            data class HostSearch(
+                val host: CodeHost,
+                val found: List<Discovery.Found>,
+                val warning: String?,
+                val failed: Boolean,
+            )
+            val searches = coroutineScope {
                 CodeHost.entries.map { host ->
                     async(Dispatchers.IO) {
                         runCatching {
                             val cached = ExtensionManager.cachedText(
                                 Discovery.searchUrl(host), Discovery.CACHE_MS, MAX_SEARCH, force,
                             )
-                            cached.staleReason?.let {
-                                synchronized(warnings) { warnings += "${host.label}: $it (showing cached)" }
-                            }
-                            cached.text?.let { Discovery.parse(host, it) }.orEmpty()
+                            HostSearch(
+                                host = host,
+                                found = cached.text?.let { Discovery.parse(host, it) }.orEmpty(),
+                                warning = cached.staleReason?.let {
+                                    "${host.label}: $it (showing cached)"
+                                },
+                                // A stale-cache answer is not a fresh success:
+                                // it must not start a new 6-hour window.
+                                failed = cached.staleReason != null,
+                            )
                         }.getOrElse { e ->
                             if (e is CancellationException) throw e
-                            synchronized(warnings) {
-                                warnings += "${host.label}: ${e.message ?: "search failed"}"
-                            }
-                            emptyList()
+                            HostSearch(
+                                host = host,
+                                found = emptyList(),
+                                warning = "${host.label}: ${e.message ?: "search failed"}",
+                                failed = true,
+                            )
                         }
                     }
-                }.awaitAll().flatten()
+                }.awaitAll()
             }
+            val warnings = searches.mapNotNull { it.warning }
+            val failedHosts = searches.filter { it.failed }.map { it.host }.toSet()
             val gate = Semaphore(8)
-            val entries = coroutineScope {
-                found.map { repo ->
+            val freshByHost = coroutineScope {
+                searches.map { search ->
                     async(Dispatchers.IO) {
-                        gate.withPermit {
-                            runCatching {
-                                val url = repo.manifestUrl() ?: return@runCatching null
-                                val text = ExtensionManager.cachedText(
-                                    url, Discovery.CACHE_MS, MAX_MANIFEST, force,
-                                ).text ?: return@runCatching null
-                                Manifest.parse(text)
-                                    .takeIf { it.problems().isEmpty() }
-                                    ?.let { Discovery.entry(repo, it) }
-                            }.getOrElse { e ->
-                                if (e is CancellationException) throw e
-                                null
+                        val entries = search.found.map { repo ->
+                            async(Dispatchers.IO) {
+                                gate.withPermit {
+                                    runCatching {
+                                        val url = repo.manifestUrl() ?: return@runCatching null
+                                        val text = ExtensionManager.cachedText(
+                                            url, Discovery.CACHE_MS, MAX_MANIFEST, force,
+                                        ).text ?: return@runCatching null
+                                        Manifest.parse(text)
+                                            .takeIf { it.problems().isEmpty() }
+                                            ?.let { Discovery.entry(repo, it) }
+                                    }.getOrElse { e ->
+                                        if (e is CancellationException) throw e
+                                        null
+                                    }
+                                }
                             }
-                        }
+                        }.awaitAll().filterNotNull()
+                        search.host to entries
                     }
-                }.awaitAll().filterNotNull()
+                }.awaitAll().toMap()
             }
-            val merged = entries.filterNot { CuratedCatalog.isDeniedCommunity(it.name) }.distinctBy { it.id }
+            val merged = mergeHostEntries(previous.entries, freshByHost, failedHosts)
                 .ifEmpty { if (warnings.isNotEmpty()) previous.entries else emptyList() }
-            // A run that produced entries (or a clean empty result) starts a
-            // fresh 6-hour window; a failed run keeps the old timestamp so
-            // the next entry retries instead of sitting on the failure.
-            val succeeded = entries.isNotEmpty() || warnings.isEmpty()
+            // Only a complete run (every host answered fresh, even with a
+            // clean empty result) starts a fresh 6-hour window. A partial
+            // run keeps the old timestamp: its merged list still contains
+            // stale entries and must not pose as fully updated.
+            val complete = failedHosts.isEmpty()
             val state = CommunityState(
                 entries = merged,
-                warnings = warnings.toList(),
+                warnings = warnings,
                 loading = false,
                 loaded = true,
-                updatedAtMs = if (succeeded) System.currentTimeMillis() else previous.updatedAtMs,
+                updatedAtMs = if (complete) System.currentTimeMillis() else previous.updatedAtMs,
             )
             _community.value = state
             if (merged.isNotEmpty() || warnings.isEmpty()) {

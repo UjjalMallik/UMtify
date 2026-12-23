@@ -8,9 +8,10 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
- * A repository's `index.json`: the extensions it offers, and the ones it asks every UMtify to
- * turn off. The official repository is reviewed (each extension is added by a pull request);
- * another one is added by the user, at their own risk.
+ * A repository's `index.json`: the extensions it offers, and the ones it no longer offers
+ * (`blocked` hides this repository's own rows only; it never disables an installed or
+ * hand-installed extension). The official repository is reviewed (each extension is added
+ * by a pull request); another one is added by the user, at their own risk.
  *
  * An entry's store fields (`icon_url`, `updated_at`, `category`, `tags`, `min_app_version`,
  * `changelog`) are optional: an index without them is read as before, and an older UMtify
@@ -93,12 +94,20 @@ data class Catalog(
             else "Declares minAppVersion $minAppVersion (a Myspoti/Orpheon number); installing anyway on UMtify $appVersion."
     }
 
-    /** An extension every UMtify turns off: all of its versions, or the packages listed. */
+    /** An extension this repository no longer offers: all versions, or the packages listed. */
     @Serializable
     data class Block(val id: String, val sha256: List<String> = emptyList(), val reason: String = "")
 
-    /** Whether this repository asks to turn off [id] in the package [sha256]. */
+    /** Whether this repository blocks [id] in the package [sha256] from its own listing. */
     fun blocks(id: String, sha256: String?): Block? = blocked.firstOrNull { b -> b.id == id && (b.sha256.isEmpty() || sha256 in b.sha256) }
+
+    /**
+     * This catalog with its own blocked rows removed. Installed extensions
+     * are untouched: a repository gets no kill-switch over hand installs.
+     */
+    fun withoutBlockedEntries(): Catalog =
+        if (blocked.isEmpty()) this
+        else copy(extensions = extensions.filterNot { blocks(it.id, it.sha256) != null })
 
     companion object {
         fun parse(text: String): Catalog {

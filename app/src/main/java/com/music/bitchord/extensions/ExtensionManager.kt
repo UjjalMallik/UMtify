@@ -248,8 +248,16 @@ object ExtensionManager {
     private fun downloadPackageBytes(url: String): ByteArray =
         downloadBytes(url, ExtensionPackage.MAX_ZIP, callTimeoutMs = 120_000)
 
-    /** Completes installation after the user explicitly approves all requested permissions. */
-    fun confirmInstall(pending: PendingExtensionInstall): InstalledExtension {
+    /**
+     * Completes installation after the user explicitly approves all
+     * requested permissions. File writes and prefs encoding run on
+     * [Dispatchers.IO], never on the caller's (Main) thread.
+     */
+    suspend fun confirmInstall(pending: PendingExtensionInstall): InstalledExtension =
+        withContext(Dispatchers.IO) { confirmInstallBlocking(pending) }
+
+    /** Blocking core of [confirmInstall]; seeding already runs off Main. */
+    private fun confirmInstallBlocking(pending: PendingExtensionInstall): InstalledExtension {
         val pkg = pending.pkg
         val id = pkg.manifest.id
         closeRuntime(id)
@@ -289,6 +297,9 @@ object ExtensionManager {
      */
     fun seedBundledExtensionsIfNeeded() {
         if (!::appContext.isInitialized) return
+        // Warm the curated catalog here (background startup) so Store entry
+        // reads the cache instead of parsing assets on the Main thread.
+        curatedCatalog()
         val assetFiles = runCatching { appContext.assets.list("extensions") }.getOrNull() ?: return
         for (fileName in assetFiles) {
             if (!fileName.endsWith(".zip", ignoreCase = true)) continue
@@ -307,7 +318,7 @@ object ExtensionManager {
                 if (shouldInstall) {
                     val prevAudio = existing?.audioEnabled
                     val prevDownload = existing?.downloadEnabled
-                    val installed = confirmInstall(
+                    val installed = confirmInstallBlocking(
                         PendingExtensionInstall(
                             pkg = pkg,
                             sourceUrl = null,
@@ -459,7 +470,10 @@ object ExtensionManager {
         persist(reordered + missing)
     }
 
-    fun uninstall(id: String) {
+    /** Removes an extension; recursive delete and prefs work run on [Dispatchers.IO]. */
+    suspend fun uninstall(id: String) = withContext(Dispatchers.IO) { uninstallBlocking(id) }
+
+    private fun uninstallBlocking(id: String) {
         closeRuntime(id)
         storages.remove(id)
         settingsStores.remove(id)
@@ -873,9 +887,11 @@ object ExtensionManager {
                     throw ExtensionException("Archive download failed: HTTP ${answer.status}")
                 }
                 val pkg = ExtensionPackage.read(Archive.toPackage(answer.body))
-                require(pkg.manifest.id == entry.id) {
-                    "Package id ${pkg.manifest.id} does not match discovered entry ${entry.id}"
-                }
+                // No sha256 exists for a host-built archive, so bind the row
+                // to the package by id, version and declared actions: a
+                // repository that changed since discovery must be re-browsed,
+                // not silently installed as the row the user tapped.
+                checkEntryBinding(entry, pkg.manifest)
                 checkInstallable(pkg.manifest)
                 PendingExtensionInstall(
                     pkg = pkg,
@@ -912,21 +928,59 @@ object ExtensionManager {
         }
     }
 
-    /** Fetches and parses one repository `index.json` (https only, 1 MB cap). */
+    /**
+     * Fetches and parses one repository `index.json` (https only, 1 MB cap).
+     *
+     * A repository's `blocked` list only hides that repository's own rows
+     * ([Catalog.withoutBlockedEntries]). It never disables an installed or
+     * hand-installed extension: no repository, official or user-added, has
+     * a silent kill-switch over the user's installs. Turning an extension
+     * off stays the user's own toggle in Installed.
+     */
     suspend fun fetchCatalog(indexUrl: String): Result<Catalog> = withContext(Dispatchers.IO) {
         runCatching {
             val bytes = downloadBytes(indexUrl, MAX_INDEX_BYTES)
-            val catalog = Catalog.parse(bytes.decodeToString())
-            // A repository can ask every UMtify to turn an extension off.
-            catalog.blocked.forEach { block ->
-                _installed.value.firstOrNull { it.id == block.id }
-                    ?.takeIf { it.enabled && (block.sha256.isEmpty() || it.sha256 in block.sha256) }
-                    ?.let {
-                        Log.w(TAG, "Disabling ${it.id}: blocked by ${catalog.name}: ${block.reason}")
-                        setEnabled(it.id, false)
-                    }
+            Catalog.parse(bytes.decodeToString()).withoutBlockedEntries()
+        }
+    }
+
+    /**
+     * Binds a store row to the package actually downloaded: same id, same
+     * version/versionCode, and, when the row declares actions, exactly
+     * those actions. A mismatch refuses the install instead of presenting
+     * a different package than the row the user tapped.
+     */
+    internal fun checkEntryBinding(entry: Catalog.Entry, manifest: Manifest) {
+        require(manifest.id == entry.id) {
+            "Package id ${manifest.id} does not match catalog entry ${entry.id}"
+        }
+        require(manifest.versionCode == entry.versionCode && manifest.version == entry.version) {
+            "Package ${manifest.name} v${manifest.version} (${manifest.versionCode}) does not match " +
+                "catalog entry v${entry.version} (${entry.versionCode}); check for updates and try again"
+        }
+        val rowActions = entry.preview().actionSet()
+        if (rowActions.isNotEmpty()) {
+            // A legacy manifest implicitly declares settings/storage, which
+            // its row (built without settings) cannot show; accept either
+            // representation, refuse anything else.
+            val manifestActions = manifest.actionSet()
+            val withoutImplicit = manifestActions - setOf(Action.SETTINGS_PAGE, Action.STORAGE)
+            require(manifestActions == rowActions || withoutImplicit == rowActions) {
+                "Package ${manifest.name} declares different actions than its catalog entry; " +
+                    "check for updates and try again"
             }
-            catalog
+        }
+    }
+
+    /** Index installs require a checksum: an empty sha256 is a refusal, not a skip. */
+    internal fun checkIndexChecksum(entry: Catalog.Entry, bytes: ByteArray) {
+        require(entry.sha256.isNotBlank()) {
+            "\"${entry.name}\" has no sha256 in its repository index, so UMtify cannot verify " +
+                "the download; refusing to install it from the index"
+        }
+        val actual = ExtensionPackage.sha256(bytes)
+        require(actual.equals(entry.sha256, ignoreCase = true)) {
+            "Package checksum mismatch for \"${entry.name}\" (index says ${entry.sha256.take(12)}…, got ${actual.take(12)}…)"
         }
     }
 
@@ -934,19 +988,16 @@ object ExtensionManager {
     suspend fun prepareFromCatalog(indexUrl: String, entry: Catalog.Entry): Result<PendingExtensionInstall> =
         withContext(Dispatchers.IO) {
             runCatching {
+                require(entry.sha256.isNotBlank()) {
+                    "\"${entry.name}\" has no sha256 in its repository index, so UMtify cannot " +
+                        "verify the download; refusing to install it from the index"
+                }
                 val url = Catalog.resolve(indexUrl, entry.url)
                 requireInstallUrl(url)
                 val bytes = downloadBytes(url, ExtensionPackage.MAX_ZIP, callTimeoutMs = 120_000)
-                if (entry.sha256.isNotBlank()) {
-                    val actual = ExtensionPackage.sha256(bytes)
-                    require(actual.equals(entry.sha256, ignoreCase = true)) {
-                        "Package checksum mismatch for \"${entry.name}\" (index says ${entry.sha256.take(12)}…, got ${actual.take(12)}…)"
-                    }
-                }
+                checkIndexChecksum(entry, bytes)
                 val pkg = ExtensionPackage.read(bytes)
-                require(pkg.manifest.id == entry.id) {
-                    "Package id ${pkg.manifest.id} does not match catalog entry ${entry.id}"
-                }
+                checkEntryBinding(entry, pkg.manifest)
                 checkInstallable(pkg.manifest)
                 PendingExtensionInstall(
                     pkg = pkg,
