@@ -59,6 +59,15 @@ import kotlin.math.max
  * recoverable by the person it happens to.
  */
 internal object OfflineDash {
+    /** Guarded segment/manifest fetches — see Downloader.downloadClient. */
+    private val guardedClient by lazy {
+        com.music.bitchord.extensions.SafeNet.guardedClient(
+            Http.client,
+            exemptHost =
+                com.music.bitchord.data.sources.SourceRegistry::isUserConfiguredMediaHost,
+        )
+    }
+
 
     /** Whether [url] is a manifest this can save, judged the way the app judges every other one — on the extension. */
     fun handles(url: String): Boolean =
@@ -84,12 +93,18 @@ internal object OfflineDash {
             fun request(target: String) = Request.Builder().url(target).apply {
                 headers.forEach { (name, value) -> header(name, value) }
             }.build()
-            val manifest = Http.client.newCall(request(url)).execute().use { response ->
+            val manifest = guardedClient.newCall(request(url)).execute().use { response ->
                 if (!response.isSuccessful) error("DASH manifest failed (HTTP ${response.code})")
                 response.body?.string() ?: error("Empty DASH manifest")
             }
             val plan = parse(manifest)
-            val base = url.toHttpUrlOrNull() ?: error("Invalid DASH URL")
+            // Segment references resolve against the manifest's
+            // <BaseURL> chain when it declares one (guarded fetch
+            // below refuses a private target), else the manifest URL.
+            val base = com.music.bitchord.extensions.DashManifest
+                .effectiveBase(manifest)
+                ?: url.toHttpUrlOrNull()
+                ?: error("Invalid DASH URL")
 
             // The initialisation segment is segment-00000 so the numbering
             // matches what OfflineHls produces for the same stream — the
@@ -98,7 +113,7 @@ internal object OfflineDash {
             remotes.forEachIndexed { index, remote ->
                 coroutineContext.ensureActive()
                 val target = base.resolve(remote)?.toString() ?: error("Invalid DASH segment")
-                Http.client.newCall(request(target)).execute().use { response ->
+                guardedClient.newCall(request(target)).execute().use { response ->
                     if (!response.isSuccessful) error("DASH segment failed (HTTP ${response.code})")
                     val body = response.body?.byteStream() ?: error("Empty DASH segment")
                     body.use { input -> File(root, localName(index)).outputStream().use(input::copyTo) }

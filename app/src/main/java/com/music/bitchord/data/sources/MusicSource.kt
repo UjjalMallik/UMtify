@@ -54,6 +54,14 @@ data class SourceStream(
     val sourceConfigId: String? = null,
     /** Authoritative source/provider display name (e.g. "Archive.org", "Jamendo", "SoundCloud"). */
     val sourceName: String? = null,
+    /**
+     * Absolute epoch ms after which this URL must not be reused,
+     * when the source stated an expiry (extension `expiresInMs`).
+     * Null = no stated expiry; caches apply their own TTL. This is
+     * what backs the prelude's `audio.expires` feature: the stated
+     * expiry bounds caching instead of being parsed and dropped.
+     */
+    val expiresAtMs: Long? = null,
 )
 
 /**

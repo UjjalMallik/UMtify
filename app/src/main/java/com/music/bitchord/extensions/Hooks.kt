@@ -12,6 +12,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Serializable
 data class TrackInfo(
@@ -142,22 +143,21 @@ data class AudioStream(
             fun str(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
                 (o[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
             }
-            fun flag(vararg keys: String): Boolean = keys.any { k ->
-                (o[k] as? JsonPrimitive)?.booleanOrNull == true
-            }
             val mime = str("mimeType", "mime", "contentType", "mediaType")
             val duration = long("durationMs", "duration_ms")
                 ?: long("durationSec", "duration")?.takeIf { it in 1..7_200 }?.times(1_000L)
             val source = str("source", "provider", "providerName", "sourceName")
                 ?.replace(Regex("\\s+"), " ")?.trim()
                 ?.take(MAX_SOURCE)?.ifBlank { null }
-            val hiRes = flag("hiRes", "hi_res", "isHiRes", "hires")
+            // A bare hiRes:true is a tier claim, not a stated bit
+            // depth: it never synthesizes 24-bit (Hi-Res selection
+            // needs a stated depth over 16); depth stays as stated
+            // or unknown.
             val base = AudioStream(
                 "", headersOf(o["headers"]), mime, duration, source = source,
                 expiresInMs = long("expiresInMs")?.coerceAtLeast(0),
                 bitDepth = long("bitDepth", "bit_depth", "bitsPerSample", "bits")
-                    ?.toInt()?.takeIf { it in 8..32 }
-                    ?: if (hiRes) 24 else null,
+                    ?.toInt()?.takeIf { it in 8..32 },
                 sampleRate = long("sampleRate", "sampleRateHz", "sample_rate", "samplingRate")
                     ?.toInt()?.let { if (it in 8..768) it * 1_000 else it }
                     ?.takeIf { it in 8_000..768_000 },
@@ -173,10 +173,10 @@ data class AudioStream(
             val manifest = (o["manifest"] as? JsonPrimitive)?.contentOrNull
             if (manifest != null) {
                 if (manifest.length > MAX_MANIFEST) throw ExtensionException("audio-source: manifest over 1 MB")
-                val mpd = runCatching { String(java.util.Base64.getMimeDecoder().decode(manifest)) }.getOrNull()
-                if (mpd == null || !mpd.contains("<MPD")) throw ExtensionException("audio-source: manifest is not a base64 MPEG-DASH manifest")
-                Regex("(?:initialization|media)=\"([^\"]+)\"").findAll(mpd).forEach { checkUrl("audio-source", it.groupValues[1].replace("&amp;", "&")) }
-                return base.copy(manifest = manifest)
+                val mpd = DashManifest.decodeBase64(manifest)
+                    ?: throw ExtensionException("audio-source: manifest is not a base64 MPEG-DASH manifest")
+                DashManifest.validate("audio-source", mpd)
+                return base.copy(manifest = DashManifest.stripDataWrapper(manifest))
             }
             val url = listOf("url", "streamUrl", "stream_url", "streamURL", "audioUrl")
                 .firstNotNullOfOrNull { k ->
@@ -199,11 +199,25 @@ private fun refuseTransform(o: JsonObject) {
     if (o["transform"] != null) throw ExtensionException("transform: the app does not decrypt media")
 }
 
+/**
+ * An extension-returned media URL, checked strictly: http(s) only,
+ * parseable by the same parser the fetch will use (OkHttp — an
+ * encoded/IDN/IPv6 host is judged in its canonical form, not the
+ * spelling the extension chose), no embedded credentials (headers
+ * are the mechanism for those), and no private/loopback/link-local/
+ * metadata literal host. DNS resolution and redirect targets are
+ * guarded again at fetch time by [SafeNet.guardedClient]; this is
+ * the early, diagnostic-carrying refusal.
+ */
 internal fun checkUrl(hook: String, url: String) {
-    val scheme = url.substringBefore(':').lowercase()
-    if (scheme != "https" && scheme != "http") throw ExtensionException("$hook: the url must be http(s)")
-    val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull() ?: throw ExtensionException("$hook: not a URL")
-    if (ExtensionRuntime.isPrivate(host)) throw ExtensionException("$hook: $host is a local address")
+    val parsed = url.trim().toHttpUrlOrNull()
+        ?: throw ExtensionException("$hook: not an http(s) URL")
+    if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
+        throw ExtensionException("$hook: the url must not embed credentials")
+    }
+    if (SafeNet.isPrivateHost(parsed.host)) {
+        throw ExtensionException("$hook: ${parsed.host} is a local address")
+    }
 }
 
 private val MEDIA_FORBIDDEN_HEADERS = setOf("host", "content-length", "connection", "cookie", "set-cookie", "transfer-encoding", "proxy-authorization", "upgrade", "x-forwarded-for")
@@ -245,29 +259,39 @@ data class DownloadFile(
     /** Stated encoded bitrate, when the extension reports one. */
     val bitrateKbps: Int? = null,
 ) {
-    val lossless get() = format in setOf("flac", "dash-flac", "alac", "wav")
+    val lossless get() = format in setOf("flac", "dash-flac", "alac", "wav", "lossless")
 
     companion object {
         val FORMATS = setOf(
-            "flac", "dash-flac", "alac", "wav", "m4a", "mp3", "opus", "aac",
+            "flac", "dash-flac", "alac", "wav", "lossless",
+            "m4a", "mp3", "opus", "aac",
         )
 
         /**
          * A download file's format as extensions actually spell it —
-         * `FLAC`, `audio/flac`, `flac-24`, `lossless`, `dash` — folded
-         * to the canonical set. The exact-match check this replaces
-         * threw on the first variant spelling, discarding the whole
-         * list: one `FLAC` row made an enabled extension vanish from
-         * the picker entirely.
+         * `FLAC`, `audio/flac`, `flac-24` — folded to the canonical
+         * set. The exact-match check this replaces threw on the
+         * first variant spelling, discarding the whole list: one
+         * `FLAC` row made an enabled extension vanish from the
+         * picker entirely.
+         *
+         * Codec truth: `lossless` / `hi-res` name a tier, not a
+         * codec, so they fold to `lossless` (claimed lossless,
+         * codec unstated) — never to `flac`, which would stamp an
+         * ALAC/WAV/unknown file as FLAC in the picker, the pill
+         * and the saved file's extension. A bare `dash` likewise
+         * says nothing about the codec inside, so only an explicit
+         * `dash-flac` spelling is the DASH-FLAC format.
          */
         fun normalizeFormat(raw: String?): String? {
             val value = raw?.trim()?.lowercase()?.substringAfterLast('/')
                 ?.replace('_', '-')?.takeIf { it.isNotBlank() } ?: return null
             return when {
                 value in FORMATS -> value
-                value.startsWith("dash") -> "dash-flac"
-                value.startsWith("flac") || value == "lossless" ||
-                    value.startsWith("hi-res") || value.startsWith("hires") -> "flac"
+                value == "flac-dash" || value.startsWith("dash-flac") -> "dash-flac"
+                value == "lossless" || value.startsWith("hi-res") ||
+                    value.startsWith("hires") -> "lossless"
+                value.startsWith("flac") -> "flac"
                 value.startsWith("alac") -> "alac"
                 value.startsWith("wav") || value == "wave" -> "wav"
                 value.startsWith("mp4a") || value.startsWith("aac") -> "aac"
@@ -306,9 +330,6 @@ data class DownloadFile(
                     p.longOrNull ?: p.contentOrNull?.toDoubleOrNull()?.toLong()
                 }
             }
-            fun flag(vararg keys: String): Boolean = keys.any { k ->
-                (o[k] as? JsonPrimitive)?.booleanOrNull == true
-            }
             val format = normalizeFormat(str("format", "codec", "container", "mimeType"))
                 ?: return null
             val url = str("url", "streamUrl", "stream_url", "streamURL", "downloadUrl")
@@ -316,19 +337,33 @@ data class DownloadFile(
             if (format == "dash-flac") {
                 if (manifest == null) throw ExtensionException("download-source: dash-flac needs \"manifest\" (base64)")
                 if (manifest.length > MAX_MANIFEST) throw ExtensionException("download-source: manifest over 1 MB")
+                // The manifest is base64 MPD text, never a URL or a
+                // data: URI passed verbatim to the player/downloader:
+                // "http://169.254.169.254/..." as a manifest used to
+                // become a fetchable picker row. A data: base64
+                // wrapper is unwrapped and validated the same way.
+                val mpd = DashManifest.decodeBase64(manifest)
+                    ?: throw ExtensionException(
+                        "download-source: manifest is not a base64 MPEG-DASH manifest",
+                    )
+                DashManifest.validate("download-source", mpd)
             } else {
                 url ?: return null
                 checkUrl("download-source", url)
             }
-            val hiRes = flag("hiRes", "hi_res", "isHiRes", "hires")
+            // Bare hiRes:true never synthesizes 24-bit — see the
+            // audio hook. Stated depth or unknown.
             return DownloadFile(
                 url = if (format == "dash-flac") null else url,
-                manifest = if (format == "dash-flac") manifest else null,
+                manifest = if (format == "dash-flac") {
+                    DashManifest.stripDataWrapper(manifest!!)
+                } else {
+                    null
+                },
                 headers = headersOf(o["headers"]),
                 format = format,
                 bitDepth = int("bitDepth", "bit_depth", "bitsPerSample", "bits")
-                    ?.toInt()?.takeIf { it in 8..32 }
-                    ?: if (hiRes) 24 else null,
+                    ?.toInt()?.takeIf { it in 8..32 },
                 sampleRate = int("sampleRate", "sampleRateHz", "sample_rate", "samplingRate")
                     ?.toInt()?.let { if (it in 8..768) it * 1_000 else it }
                     ?.takeIf { it in 8_000..768_000 },
@@ -342,5 +377,133 @@ data class DownloadFile(
                     ?.toInt()?.takeIf { it in 16..20_000 },
             )
         }
+    }
+}
+
+/**
+ * Extension-supplied MPEG-DASH manifests: decoding and the URL
+ * surface inside them. A manifest is an index of fetchable URLs —
+ * `<BaseURL>` elements, `initialization`/`media` segment templates,
+ * `SegmentURL` entries, a `<Location>` update URL — and every one
+ * of them reaches the player/downloader, so every one is checked
+ * like a returned media URL. Relative references resolve against
+ * the `<BaseURL>` chain (the only base a `data:` manifest has);
+ * a relative reference with no base is refused rather than handed
+ * to a fetcher that would guess.
+ */
+internal object DashManifest {
+
+    private const val DATA_PREFIX = "data:application/dash+xml;base64,"
+
+    /** The base64 payload with any `data:` wrapper removed. */
+    fun stripDataWrapper(manifest: String): String =
+        manifest.trim().removePrefix(DATA_PREFIX).trim()
+
+    /** Decoded MPD text, or null when [manifest] is not base64 MPD. */
+    fun decodeBase64(manifest: String): String? {
+        val payload = stripDataWrapper(manifest)
+        // A URL or raw XML is not the contract; refusing here is
+        // what stops a manifest field becoming a fetchable row.
+        if (payload.startsWith("http", ignoreCase = true) || payload.contains('<')) {
+            return null
+        }
+        return runCatching {
+            String(java.util.Base64.getMimeDecoder().decode(payload))
+        }.getOrNull()?.takeIf { it.contains("<MPD") }
+    }
+
+    private fun unescape(value: String): String = value
+        .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&apos;", "'")
+
+    /** `<BaseURL>` texts in document order, unescaped. */
+    fun baseUrls(mpd: String): List<String> =
+        Regex("""<BaseURL[^>]*>([^<]+)</BaseURL>""", RegexOption.IGNORE_CASE)
+            .findAll(mpd).map { unescape(it.groupValues[1].trim()) }.toList()
+
+    /**
+     * The effective base relative references resolve against: the
+     * `<BaseURL>` chain folded in order, or null when the manifest
+     * declares none (or one that is not an absolute http(s) URL).
+     */
+    fun effectiveBase(mpd: String): okhttp3.HttpUrl? {
+        var base: okhttp3.HttpUrl? = null
+        for (raw in baseUrls(mpd)) {
+            base = if (base == null) {
+                raw.toHttpUrlOrNull()
+            } else {
+                base.resolve(raw)
+            } ?: return null
+        }
+        return base
+    }
+
+    /** Segment-template placeholders filled with a sample value. */
+    private fun sampleTemplate(template: String): String =
+        Regex("""\$[A-Za-z]+(?:%[^$]*)?\$""").replace(template, "1")
+            .replace("$$", "$")
+
+    /**
+     * Every fetchable reference in [mpd], resolved to absolute
+     * http(s) URLs: BaseURL chain, initialization/media templates,
+     * SegmentURL media/index, Location. Throws [ExtensionException]
+     * on a reference that cannot be resolved or is not http(s).
+     */
+    fun resolvedReferences(hook: String, mpd: String): List<String> {
+        val base = effectiveBase(mpd)
+        val refs = mutableListOf<String>()
+        fun add(rawValue: String, template: Boolean = false) {
+            val raw = unescape(rawValue.trim())
+            if (raw.isEmpty()) return
+            val sampled = if (template) sampleTemplate(raw) else raw
+            val absolute = sampled.toHttpUrlOrNull()
+                ?: base?.resolve(sampled)
+                ?: throw ExtensionException(
+                    "$hook: manifest reference \"$raw\" is not an absolute http(s) URL " +
+                        "and the manifest declares no usable BaseURL",
+                )
+            refs += absolute.toString()
+        }
+        baseUrls(mpd).forEach { add(it) }
+        Regex("""\b(?:initialization|media|sourceURL|index)\s*=\s*"([^"]+)"""")
+            .findAll(mpd).forEach { add(it.groupValues[1], template = true) }
+        Regex("""<Location[^>]*>([^<]+)</Location>""", RegexOption.IGNORE_CASE)
+            .findAll(mpd).forEach { add(it.groupValues[1]) }
+        return refs.distinct()
+    }
+
+    /** Refuses the manifest when any reference is private/malformed. */
+    fun validate(hook: String, mpd: String) {
+        resolvedReferences(hook, mpd).forEach { checkUrl(hook, it) }
+    }
+
+    /**
+     * The initialization/media templates resolved against the
+     * BaseURL chain, for fetchers that walk segments themselves.
+     * Null when either template is missing or unresolvable.
+     */
+    fun segmentTemplates(mpd: String): Pair<String, String>? {
+        val base = effectiveBase(mpd)
+        fun template(name: String): String? {
+            val raw = Regex("""\b$name\s*=\s*"([^"]+)"""")
+                .find(mpd)?.groupValues?.get(1)?.let(::unescape) ?: return null
+            if (raw.toHttpUrlOrNull() != null) return raw
+            base?.resolve(sampleTemplate(raw)) ?: return null
+            // Rebuild the template on the resolved origin/path: the
+            // sampled placeholder became "1" in the last segment,
+            // so resolve the raw template's directory instead and
+            // re-attach its file part verbatim.
+            val dir = raw.substringBeforeLast('/', "")
+            val file = raw.substringAfterLast('/')
+            val resolvedDir = if (dir.isEmpty()) {
+                base.toString()
+            } else {
+                base.resolve("$dir/")?.toString() ?: return null
+            }
+            return resolvedDir.trimEnd('/') + "/" + file
+        }
+        val init = template("initialization") ?: return null
+        val media = template("media") ?: return null
+        return init to media
     }
 }

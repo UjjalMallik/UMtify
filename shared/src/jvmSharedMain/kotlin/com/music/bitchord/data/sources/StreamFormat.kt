@@ -79,7 +79,13 @@ data class StreamFormat(
         ).joinToString(" · ").ifEmpty { "Unknown format" }
 
     private companion object {
-        val LOSSLESS_CODECS = setOf("flac", "alac", "wav", "aiff", "ape", "wv", "dsf", "dff")
+        // "lossless" is a claimed-lossless rendition whose codec
+        // was never stated (an extension answering format:
+        // "lossless"/"hi-res"): lossless for tier purposes, but it
+        // must never be relabelled FLAC — summary reads LOSSLESS.
+        val LOSSLESS_CODECS = setOf(
+            "flac", "alac", "wav", "aiff", "ape", "wv", "dsf", "dff", "lossless",
+        )
         val DOLBY_ATMOS_CODECS = setOf("eac3-joc", "ec3-joc", "dolby-atmos", "ac4", "ac-4")
         val DOLBY_DIGITAL_PLUS_CODECS = setOf("eac3", "ec-3", "ec3")
     }
@@ -275,10 +281,11 @@ object SourceLabels {
             ?: return false
         return c in setOf(
             "flac", "alac", "wav", "aiff", "ape", "wv", "dsf", "dff", "raw",
+            "lossless",
         ) || c.startsWith("dsd")
     }
 
-    /** One label segment with format words stripped from both ends. */
+    /** One label segment with format words stripped wherever they sit. */
     private fun stripFormatWords(segment: String): String {
         // "Lossless FLAC (Qobuz)": the parenthetical is the upstream.
         val paren = Regex("\\(([^)]+)\\)").find(segment)
@@ -290,15 +297,17 @@ object SourceLabels {
     }
 
     private fun stripTokens(text: String): String {
+        // Format words anywhere in the segment, not only at the
+        // ends: "NetEase Lossless FLAC" and "Qobuz Hi-Res" on a
+        // lossy rendition kept their quality words mid-name when
+        // only the ends were stripped, and a lossy row must never
+        // show Lossless FLAC / Hi-Res / Lossless in picker, pill
+        // or pipeline. What remains is the provider.
         val tokens = text.split(Regex("\\s+"))
-            .filter { it.isNotBlank() }
-            .toMutableList()
-        while (tokens.isNotEmpty() && isFormatWord(tokens.first())) {
-            tokens.removeAt(0)
-        }
-        while (tokens.isNotEmpty() && isFormatWord(tokens.last())) {
-            tokens.removeAt(tokens.lastIndex)
-        }
+            .filter { token ->
+                token.isNotBlank() &&
+                    !token.split('-', '/').all { isFormatWord(it) }
+            }
         return tokens.joinToString(" ")
             .trim(' ', '·', '•', '|', '-', '–', '—')
     }

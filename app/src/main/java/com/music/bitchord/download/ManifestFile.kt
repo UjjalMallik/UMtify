@@ -46,6 +46,15 @@ import java.io.OutputStream
  *    ([Mp4Sidx]).
  */
 internal object ManifestFile {
+    /** Guarded segment/manifest fetches — see Downloader.downloadClient. */
+    private val guardedClient by lazy {
+        com.music.bitchord.extensions.SafeNet.guardedClient(
+            Http.client,
+            exemptHost =
+                com.music.bitchord.data.sources.SourceRegistry::isUserConfiguredMediaHost,
+        )
+    }
+
 
     /** The extensions this can produce; a manifest bound for anything else stays declined. */
     val EXTENSIONS = setOf("flac", "m4a")
@@ -79,7 +88,21 @@ internal object ManifestFile {
         sink: OutputStream,
         onProgress: (Long, Long) -> Unit,
     ): Unit = withContext(Dispatchers.IO) {
-        val base = url.toHttpUrlOrNull() ?: error("Invalid manifest URL")
+        // An inline data: DASH manifest (extension dash-flac) has
+        // no manifest URL: its segment references resolve against
+        // its <BaseURL> chain, validated when the extension
+        // answered and guarded again at fetch.
+        val inlineIndex = if (url.startsWith("data:application/dash+xml;base64,")) {
+            com.music.bitchord.extensions.DashManifest.decodeBase64(url)
+                ?: error("Invalid inline DASH manifest")
+        } else {
+            null
+        }
+        val base = url.toHttpUrlOrNull()
+            ?: inlineIndex?.let {
+                com.music.bitchord.extensions.DashManifest.effectiveBase(it)
+            }
+            ?: error("Invalid manifest URL")
         fun fetch(target: HttpUrl, maxBytes: Long, what: String): ByteArray {
             // The caller's headers (which may carry credentials) go only to
             // the manifest's own origin. A segment reference can point at
@@ -92,7 +115,7 @@ internal object ManifestFile {
                     headers.forEach { (name, value) -> header(name, value) }
                 }
             }.build()
-            return Http.client.newCall(request).execute().use { response ->
+            return guardedClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) error("Segment failed (HTTP ${response.code})")
                 val body = response.body ?: error("Empty segment")
                 // Refuse up front when the length is declared, and count
@@ -122,7 +145,16 @@ internal object ManifestFile {
             }
         }
 
-        val index = String(fetch(base, MAX_MANIFEST_BYTES, "Manifest"), Charsets.UTF_8)
+        val index = inlineIndex
+            ?: String(fetch(base, MAX_MANIFEST_BYTES, "Manifest"), Charsets.UTF_8)
+        // DASH segment references resolve against the <BaseURL>
+        // chain when declared, not only the manifest URL.
+        val segmentBase = if (dash) {
+            com.music.bitchord.extensions.DashManifest.effectiveBase(index)
+                ?: base
+        } else {
+            base
+        }
         val (initRef, mediaRefs) = if (dash) {
             OfflineDash.parse(index).let { it.initialization to it.media }
         } else {
@@ -131,7 +163,7 @@ internal object ManifestFile {
         if (mediaRefs.size > MAX_SEGMENTS) {
             error("Manifest has too many segments (${mediaRefs.size}, cap $MAX_SEGMENTS)")
         }
-        fun resolve(ref: String): HttpUrl = base.resolve(ref) ?: error("Invalid segment URL")
+        fun resolve(ref: String): HttpUrl = segmentBase.resolve(ref) ?: error("Invalid segment URL")
         val total = mediaRefs.size + 1L
 
         var fetchedBytes = 0L

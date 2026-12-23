@@ -107,8 +107,8 @@ data class ModuleStreamTrack(
     @SerialName("hiRes") val hiRes: Boolean? = null,
 ) {
     val effectiveBitDepth: Int?
+        // Bare hiRes:true never synthesizes 24-bit; unstated is unknown.
         get() = (bitDepth ?: bitDepthSnake)?.takeIf { it > 0 }
-            ?: if (hiRes == true) 24 else null
 
     val effectiveSampleRate: Double?
         get() = sampleRate ?: sampleRateHzField

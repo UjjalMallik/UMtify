@@ -2296,15 +2296,22 @@ object Downloads {
                         durationMs = track.durationMillis(),
                         isrc = track.isrc,
                     )
-                    ExtensionManager.queryDownloadSources(trackInfo, quality = "hi-res", timeoutMs = 5500L)
+                    ExtensionManager.queryDownloadSources(
+                        trackInfo, quality = "hi-res", timeoutMs = 5500L,
+                        onDiagnostic = { line ->
+                            Log.w(TAG, "extension download: $line")
+                        },
+                    )
                 }
-            }.getOrNull()?.firstOrNull()?.second?.firstOrNull { it.lossless }
+            }.getOrNull()?.let { answers -> bestExtensionDownloadFile(answers) }
             if (extStream != null) {
                 val manifest = extStream.manifest
                 val url = extStream.url
                 if (extStream.format == "dash-flac" && !manifest.isNullOrBlank()) {
-                    val streamUrl = if (manifest.startsWith("data:") || manifest.startsWith("http")) manifest else "data:application/dash+xml;base64,$manifest"
-                    val badge = if ((extStream.bitDepth ?: 16) > 16) "FLAC ${extStream.bitDepth}-bit" else "FLAC"
+                    // Parser-validated base64 MPD only; a manifest
+                    // URL is never passed verbatim to a fetcher.
+                    val streamUrl = "data:application/dash+xml;base64,$manifest"
+                    val badge = extensionFileBadge(extStream)
                     return Route(
                         extension = "flac",
                         mimeType = "audio/flac",
@@ -2339,14 +2346,19 @@ object Downloads {
                         },
                     )
                 } else if (!url.isNullOrBlank()) {
-                    val badge = if ((extStream.bitDepth ?: 16) > 16) "FLAC ${extStream.bitDepth}-bit" else "FLAC"
+                    // Format-true badge/extension/mime: an ALAC or
+                    // WAV or claimed-lossless file is never filed
+                    // or badged as FLAC.
+                    val badge = extensionFileBadge(extStream)
+                    val fileExt = extensionFileExtension(extStream, url)
+                    val fileMime = DownloadStore.mimeForExtension(fileExt)
                     if (isLocalDownloadUrl(url)) {
                         val localFile = allowedLocalFile(context, url)
                         if (localFile != null) {
                             return Route(
-                                extension = "flac",
-                                mimeType = "audio/flac",
-                                describe = "FLAC from extension",
+                                extension = fileExt,
+                                mimeType = fileMime,
+                                describe = "$badge from extension",
                                 downloadFormat = badge,
                                 taggable = true,
                                 write = { sink, onProgress ->
@@ -2357,9 +2369,9 @@ object Downloads {
                         Log.w(TAG, "declining extension local file outside app storage for ${track.videoId}")
                     } else {
                         return Route(
-                            extension = "flac",
-                            mimeType = "audio/flac",
-                            describe = "FLAC from extension",
+                            extension = fileExt,
+                            mimeType = fileMime,
+                            describe = "$badge from extension",
                             downloadFormat = badge,
                             taggable = true,
                             directUrl = url,
@@ -2464,6 +2476,81 @@ object Downloads {
         } catch (e: Throwable) {
             Result.failure(e)
         }
+
+    /**
+     * The best lossless extension download file across every
+     * answer, by the existing quality rules ([LosslessPolicy]
+     * tier rank, then installed order, then format comparison) —
+     * not the first lossless file in installed order. The bulk
+     * query already keeps completed answers when one extension
+     * hangs; this picks the winner among them.
+     */
+    internal fun bestExtensionDownloadFile(
+        answers: List<Pair<
+            com.music.bitchord.extensions.InstalledExtension,
+            List<com.music.bitchord.extensions.DownloadFile>,
+            >>,
+    ): com.music.bitchord.extensions.DownloadFile? {
+        val candidates = answers.flatMapIndexed { index, (_, files) ->
+            files.filter { it.lossless }.map { file ->
+                com.music.bitchord.data.sources.LosslessPolicy.Candidate(
+                    stream = SourceStream(
+                        url = file.url ?: file.manifest.orEmpty(),
+                        format = StreamFormat(
+                            codec = if (file.format == "dash-flac") {
+                                "flac"
+                            } else {
+                                file.format
+                            },
+                            kbps = file.bitrateKbps,
+                            bitDepth = file.bitDepth,
+                            sampleRateHz = file.sampleRate,
+                            sizeBytes = file.sizeHint,
+                        ),
+                    ),
+                    sourceRank = index,
+                ) to file
+            }
+        }
+        if (candidates.isEmpty()) return null
+        val best = com.music.bitchord.data.sources.LosslessPolicy.best(
+            candidates.map { it.first },
+            wantsAtmos = false,
+            prefersHiRes = true,
+        ) ?: return null
+        return candidates.first { it.first === best }.second
+    }
+
+    /** Format-true badge for an extension download file. */
+    internal fun extensionFileBadge(
+        file: com.music.bitchord.extensions.DownloadFile,
+    ): String {
+        val codecBadge = when (file.format) {
+            "dash-flac" -> "FLAC"
+            "lossless" -> "Lossless"
+            else -> file.format.uppercase(java.util.Locale.ROOT)
+        }
+        return if ((file.bitDepth ?: 0) > 16) {
+            "$codecBadge ${file.bitDepth}-bit"
+        } else {
+            codecBadge
+        }
+    }
+
+    /** File extension for an extension download file, format-true. */
+    internal fun extensionFileExtension(
+        file: com.music.bitchord.extensions.DownloadFile,
+        url: String,
+    ): String = when (file.format) {
+        "dash-flac" -> "flac"
+        "alac" -> "m4a"
+        "lossless" -> url.substringBefore('?')
+            .substringAfterLast('.', "")
+            .lowercase(java.util.Locale.ROOT)
+            .takeIf { it in setOf("flac", "m4a", "wav", "aiff", "ape", "wv") }
+            ?: "lossless"
+        else -> file.format
+    }
 
     /** Whether [raw] names a local file rather than a network stream. */
     internal fun isLocalDownloadUrl(raw: String): Boolean {
@@ -2649,8 +2736,19 @@ object Downloads {
         val mime = DownloadStore.mimeForExtension(ext)
         val badge = when {
             option.isDolbyAtmos || option.id.startsWith("dolby_atmos") -> "Dolby Atmos"
-            option.isLossless && (option.bitDepth ?: 16) > 16 -> "FLAC ${option.bitDepth}-bit"
-            option.isLossless -> "FLAC"
+            // Codec-true: ALAC/WAV/claimed-lossless never badge FLAC,
+            // and a depth is named only when stated.
+            option.isLossless -> {
+                val codecBadge = when (option.codec.lowercase(java.util.Locale.ROOT)) {
+                    "lossless" -> "Lossless"
+                    else -> option.codec.uppercase(java.util.Locale.ROOT)
+                }
+                if ((option.bitDepth ?: 0) > 16) {
+                    "$codecBadge ${option.bitDepth}-bit"
+                } else {
+                    codecBadge
+                }
+            }
             // Known kbps only; never stamp a default rate on a
             // file whose bitrate nobody measured.
             ext == "m4a" -> option.bitrateKbps?.takeIf { it > 0 }

@@ -95,6 +95,7 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
     val repositories by ExtensionStore.repositories.collectAsStateWithLifecycle()
     val community by ExtensionStore.community.collectAsStateWithLifecycle()
     val refreshing by ExtensionStore.refreshing.collectAsStateWithLifecycle()
+    val lyricsDiagnostics by ExtensionManager.lyricsDiagnostics.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     var tab by remember { mutableStateOf(0) }
@@ -168,6 +169,16 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
+        // Lyrics-hook outcomes from the last lyrics query: a broken
+        // lyrics extension is visible here instead of log-only.
+        lyricsDiagnostics.forEach { line ->
+            Text(
+                text = line,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
             )
         }
         if (tab == 0) {

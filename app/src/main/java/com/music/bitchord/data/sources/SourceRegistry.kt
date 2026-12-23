@@ -456,6 +456,28 @@ object SourceRegistry {
     fun config(configId: String): SourceConfig? = configs.value.firstOrNull { it.id == configId }
 
     /**
+     * Whether [host] is an endpoint the user configured themselves —
+     * their WebDAV server or an addon/module base URL they typed in.
+     * Such a host may legitimately be on the LAN, so the media
+     * private-address guard ([com.music.bitchord.extensions.SafeNet])
+     * exempts it by exact host. Extension-returned hosts are never
+     * exempt through this: an extension cannot add a config.
+     */
+    fun isUserConfiguredMediaHost(host: String): Boolean {
+        val h = host.trim().trimEnd('.').lowercase(java.util.Locale.ROOT)
+        if (h.isEmpty()) return false
+        if (com.music.bitchord.data.webdav.WebDavAuth.host
+                ?.trim()?.trimEnd('.')?.lowercase(java.util.Locale.ROOT) == h
+        ) {
+            return true
+        }
+        return configs.value.any { config ->
+            config.baseUrl.isNotBlank() &&
+                config.baseUrl.toHttpUrlOrNull()?.host == h
+        }
+    }
+
+    /**
      * Drops completed addon track answers for an explicit quality retry.
      *
      * Empty responses are normally legitimate and cached, but an addon whose

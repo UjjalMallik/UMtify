@@ -2720,12 +2720,24 @@ class PlaybackService : MediaLibraryService() {
         // DNS/IP family binding (required by googlevideo) and WebDAV auth. The longer
         // read timeout keeps high-bitrate FLAC/ALAC ranges from failing during a
         // transient mobile-network stall while connect failures stay fast.
-        val playbackHttpClient = Http.client.newBuilder()
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
-            .build()
+        // Guarded against private-address media targets: extension/
+        // addon/module-returned URLs, their redirect hops, and DASH
+        // BaseURL/segment URLs all fetch through this client (the
+        // media source factory below), so DNS rebinding and
+        // redirect-to-LAN are refused here. Hosts the user
+        // configured themselves (WebDAV/addon/module endpoint on
+        // the LAN) are exempt by exact host; local/downloaded
+        // files never reach this client.
+        val playbackHttpClient =
+            com.music.bitchord.extensions.SafeNet.guardedClient(
+                Http.client.newBuilder()
+                    .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(20, TimeUnit.SECONDS)
+                    .writeTimeout(20, TimeUnit.SECONDS)
+                    .build(),
+                exemptHost = SourceRegistry::isUserConfiguredMediaHost,
+            )
         val okHttpChunkedFactory = ChunkedDataSource.Factory(
             OkHttpDataSource.Factory(playbackHttpClient),
             STREAM_CHUNK_BYTES,

@@ -80,7 +80,11 @@ object SourceResolver {
         if (title.isBlank() || streams.isEmpty()) return
         val key = umtifyCacheKey(title, artist)
         if (key == "|") return
+        val nowForExpiry = System.currentTimeMillis()
         val usable = streams.filter {
+            // A stated expiry (extension expiresInMs) bounds reuse:
+            // an already-expired answer is never cached.
+            (it.expiresAtMs == null || it.expiresAtMs > nowForExpiry) &&
             it.url.isNotBlank() && (
                 it.format.isLossless == true ||
                     it.format.isDolbyAtmos ||
@@ -151,6 +155,11 @@ object SourceResolver {
             return emptyList()
         }
         return entry.streams.filter { stream ->
+            if (stream.expiresAtMs != null &&
+                stream.expiresAtMs <= System.currentTimeMillis()
+            ) {
+                return@filter false
+            }
             val cfgId = stream.sourceConfigId
             val sourceAllowed = if (cfgId != null && cfgId.startsWith("ext:")) {
                 val extId = cfgId.removePrefix("ext:")
@@ -1050,6 +1059,29 @@ object SourceResolver {
             headers + ("User-Agent" to LosslessAudioProvider.BROWSER_USER_AGENT)
         }
 
+
+    /**
+     * The codec a base64 DASH manifest's `codecs` attribute names
+     * (`fLaC`, `mp4a.40.2`, `alac`), or null when it names none.
+     */
+    internal fun manifestCodec(manifestBase64: String?): String? {
+        val mpd = manifestBase64?.let {
+            runCatching {
+                String(java.util.Base64.getMimeDecoder().decode(it))
+            }.getOrNull()
+        } ?: return null
+        val codecs = Regex("codecs\\s*=\\s*\"([^\"]+)\"")
+            .find(mpd)?.groupValues?.get(1)?.lowercase(java.util.Locale.ROOT)
+            ?: return null
+        return when {
+            codecs.contains("flac") -> "flac"
+            codecs.contains("alac") -> "alac"
+            codecs.contains("mp4a") || codecs.contains("aac") -> "aac"
+            codecs.contains("opus") -> "opus"
+            else -> null
+        }
+    }
+
     /**
      * The codec an `audio.source` answer is carrying, inferred the
      * same way the download sheet's `draftFromStream` infers it.
@@ -1079,6 +1111,7 @@ object SourceResolver {
             stated.contains("aiff") -> "aiff"
             stated.contains("flac") -> "flac"
             stated.isNotBlank() && stated != "lossless" &&
+                !stated.startsWith("hi-res") && !stated.startsWith("hires") &&
                 !stated.contains("mp4") && stated != "m4a" ->
                 stated.substringAfterLast('/')
             // Then mime, then URL: "lossless" alone, a manifest,
@@ -1092,17 +1125,25 @@ object SourceResolver {
             // ALAC lives in an mp4/m4a container; a lossless
             // claim with stated depth in that container is ALAC.
             mp4Container && (stated == "lossless" ||
+                stated.startsWith("hi-res") || stated.startsWith("hires") ||
                 (stream.bitDepth ?: 0) >= 16) -> "alac"
             // The mp4/m4a container JioSaavn (and most AAC
             // catalogues) serve: the codec inside is AAC, and
             // naming the container instead failed the pill's
             // codec-match check against measured AAC.
             mp4Container -> "aac"
-            stream.manifest != null -> "flac"
-            // Bit depth is only ever stated for a lossless rendition;
-            // a lossy stream describes itself by bitrate instead.
-            stream.bitDepth != null && (stream.bitDepth ?: 0) >= 16 -> "flac"
-            stated == "lossless" -> "flac"
+            // A DASH manifest names its codec in the codecs
+            // attribute when it names one; the dash-flac contract
+            // is FLAC only when nothing contradicts it.
+            stream.manifest != null -> manifestCodec(stream.manifest) ?: "flac"
+            // Codec truth: a lossless/hi-res tier claim or a stated
+            // bit depth alone never stamps `flac` — the codec is
+            // unstated, so the candidate is claimed-lossless
+            // ("lossless"), and ALAC/WAV/unknown files keep their
+            // honest label until the decoder measures them.
+            stated == "lossless" || stated.startsWith("hi-res") ||
+                stated.startsWith("hires") -> "lossless"
+            stream.bitDepth != null && (stream.bitDepth ?: 0) >= 16 -> "lossless"
             else -> "aac"
         }
     }
@@ -1132,6 +1173,10 @@ object SourceResolver {
             ),
             headers = withPlaybackHeaders(stream.headers),
             durationSec = stream.durationMs?.let { (it / 1000L).toInt() } ?: target.durationSec,
+            // Stated expiry bounds cache reuse (audio.expires).
+            expiresAtMs = stream.expiresInMs?.let {
+                System.currentTimeMillis() + it
+            },
             sourceConfigId = "ext:${ext.id}",
             // Display name only: a lossy answer from an extension
             // named "Lossless FLAC" must not carry those words —
@@ -1153,7 +1198,7 @@ object SourceResolver {
         files: List<com.music.bitchord.extensions.DownloadFile>,
         target: TrackMatcher.Target,
     ): List<SourceStream> = files.mapNotNull { file ->
-        val lossless = file.format in setOf("flac", "dash-flac", "alac", "wav")
+        val lossless = file.format in setOf("flac", "dash-flac", "alac", "wav", "lossless")
         // m4a/aac/mp3/opus files from a "Lossless FLAC" hook are
         // lossy rows; only its flac/alac/wav files keep the name.
         // A saavncdn file is "JioSaavn (Ext)" from its URL host
@@ -1173,9 +1218,10 @@ object SourceResolver {
                 // whose bitrate nobody stated; unknown stays unknown
                 // until size/duration or the stream itself measures it.
                 kbps = file.bitrateKbps,
-                bitDepth = if (lossless) file.bitDepth ?: 16 else file.bitDepth,
-                sampleRateHz = file.sampleRate
-                    ?: if (file.format == "opus") 48_000 else 44_100,
+                // Stated depth/rate only: unstated stays unknown,
+                // never stamped 16-bit / 44.1-48 kHz.
+                bitDepth = file.bitDepth,
+                sampleRateHz = file.sampleRate,
                 sizeBytes = file.sizeHint,
             ),
             headers = withPlaybackHeaders(file.headers),
@@ -1185,19 +1231,18 @@ object SourceResolver {
         )
         when (file.format) {
             "dash-flac" -> file.manifest?.takeIf { it.isNotBlank() }?.let { manifest ->
+                // The parser already validated base64 MPD and its
+                // references; the candidate URL is always the
+                // inline manifest, never a manifest URL verbatim.
                 candidate(
-                    url = if (manifest.startsWith("data:") || manifest.startsWith("http")) {
-                        manifest
-                    } else {
-                        "data:application/dash+xml;base64,$manifest"
-                    },
-                    codec = "flac",
+                    url = "data:application/dash+xml;base64,$manifest",
+                    codec = manifestCodec(manifest) ?: "flac",
                 )
             }
             // Every format the hook contract now admits converts; the
             // old three-format whitelist silently dropped ALAC/WAV/
             // Opus/AAC files an enabled extension had returned.
-            "flac", "alac", "wav", "m4a", "mp3", "opus", "aac" ->
+            "flac", "alac", "wav", "lossless", "m4a", "mp3", "opus", "aac" ->
                 file.url?.takeIf { it.isNotBlank() }?.let { url ->
                     // m4a is the container; the codec inside an
                     // extension's lossy m4a file is AAC.
@@ -1213,6 +1258,13 @@ object SourceResolver {
     private class ProviderJob(
         val rank: Int,
         val label: String,
+        /**
+         * Stable identity for diagnostics (`ext:<id>`, a source
+         * config id): display labels are not identity — two
+         * same-name extensions merged into one diagnostics line
+         * when lines were keyed by label.
+         */
+        val id: String = label,
         val run: suspend () -> List<SourceStream> = { emptyList() },
         /**
          * Per-hook delivery: a job that can hand over candidates as
@@ -1258,7 +1310,7 @@ object SourceResolver {
         allowLossy: Boolean,
         includeCooldownSources: Boolean = false,
         hiResOnly: Boolean = false,
-        onJobError: ((String, String) -> Unit)? = null,
+        onJobError: ((String, String, String) -> Unit)? = null,
     ): List<ProviderJob> {
         val playback = purpose == LosslessPurpose.PLAYBACK
         val losslessAllowed = !playback || losslessAllowedNow()
@@ -1292,7 +1344,7 @@ object SourceResolver {
                 SourceRegistry.downloadableAddonSources()
             }
             addons.forEach { addon ->
-                jobs += ProviderJob(rankOf(addon.configId, 100), addon.displayName) {
+                jobs += ProviderJob(rankOf(addon.configId, 100), addon.displayName, id = addon.configId) {
                     val results = mutableListOf<SourceStream>()
                     if (!playback) {
                         // The picker's exact addon walk: best rendition
@@ -1317,7 +1369,7 @@ object SourceResolver {
                                     !best.format.isDolbyAtmos && best.format.kbps == null
                                 ) {
                                     best.format.copy(
-                                        codec = losslessCodecFromUrl(best.url) ?: "flac",
+                                        codec = losslessCodecFromUrl(best.url) ?: "lossless",
                                     )
                                 } else {
                                     best.format
@@ -1357,7 +1409,7 @@ object SourceResolver {
                                     !s.format.isDolbyAtmos && s.format.kbps == null
                                 ) {
                                     s.format.copy(
-                                        codec = losslessCodecFromUrl(s.url) ?: "flac",
+                                        codec = losslessCodecFromUrl(s.url) ?: "lossless",
                                     )
                                 } else {
                                     s.format
@@ -1398,7 +1450,7 @@ object SourceResolver {
                                 !SourceHealthTracker.isInErrorCooldown(it.configId))
                     }
                     .forEach { source ->
-                        jobs += ProviderJob(rankOf(source.configId, 200), source.displayName) {
+                        jobs += ProviderJob(rankOf(source.configId, 200), source.displayName, id = source.configId) {
                             listOfNotNull(
                                 matchAndStream(source, target, StreamRequest.Lossless, waitForAll = true)
                                     ?.let { s ->
@@ -1441,6 +1493,7 @@ object SourceResolver {
                 jobs += ProviderJob(
                     rankOf("ext:${ext.id}", 300),
                     ext.manifest.name,
+                    id = "ext:${ext.id}",
                     streamingRun = { emit ->
                         // Download hook first, audio hook second, each
                         // emitted as soon as it finishes. One JS thread
@@ -1481,7 +1534,7 @@ object SourceResolver {
                                             TAG,
                                             "${ext.manifest.name} download hook: $hookError",
                                         )
-                                        onJobError?.invoke(ext.manifest.name, hookError)
+                                        onJobError?.invoke("ext:${ext.id}", ext.manifest.name, "download hook: $hookError")
                                     }
                                     extensionDownloadCandidates(ext, files, target)
                                 }
@@ -1500,6 +1553,13 @@ object SourceResolver {
                                     val remainingMs = (timeoutMs - elapsedMs).coerceAtLeast(0L)
                                     val budgetMs = minOf(audioBudgetMs, remainingMs)
                                     if (budgetMs < 1_000L) {
+                                        // Not asked is not "none":
+                                        // name the skipped hook.
+                                        onJobError?.invoke(
+                                            "ext:${ext.id}",
+                                            ext.manifest.name,
+                                            "audio hook not asked (budget exhausted)",
+                                        )
                                         emptyList()
                                     } else {
                                         val (stream, hookError) = runCatching {
@@ -1515,7 +1575,7 @@ object SourceResolver {
                                                 TAG,
                                                 "${ext.manifest.name} audio hook: $hookError",
                                             )
-                                            onJobError?.invoke(ext.manifest.name, hookError)
+                                            onJobError?.invoke("ext:${ext.id}", ext.manifest.name, "audio hook: $hookError")
                                         }
                                         listOfNotNull(
                                             stream?.let { extensionAudioCandidate(ext, it, target) },
@@ -1547,6 +1607,7 @@ object SourceResolver {
                     }.getOrElse { failure ->
                         if (failure is CancellationException) throw failure
                         onJobError?.invoke(
+                            "Lossless mirrors",
                             "Lossless mirrors",
                             failure.message ?: "mirror lookup failed",
                         )
@@ -1589,7 +1650,7 @@ object SourceResolver {
                         it.configId != servedBy
                 }
                 .forEach { source ->
-                    jobs += ProviderJob(rankOf(source.configId, 400), source.displayName) {
+                    jobs += ProviderJob(rankOf(source.configId, 400), source.displayName, id = source.configId) {
                         listOfNotNull(
                             matchAndStream(source, target, requestForNow(), waitForAll = false)
                                 ?.let { s ->
@@ -1617,20 +1678,40 @@ object SourceResolver {
         done: Boolean,
         timedOut: Boolean,
         timeoutMs: Long,
+        /** Answers returned but rejected by tier/duration/gate filters. */
+        filteredCount: Int = 0,
     ): String {
         val best = when {
-            answers.any { LosslessPolicy.is24BitHiRes(it.format) } -> "returned 24-bit"
-            answers.any { it.format.isLossless == true } -> "returned 16-bit"
+            answers.any { LosslessPolicy.is24BitHiRes(it.format) } ->
+                "returned 24-bit"
+            // Stated 16-bit only: an unstated-depth lossless answer
+            // is "returned lossless", never stamped 16-bit.
+            answers.any {
+                it.format.isLossless == true && it.format.bitDepth == 16
+            } -> "returned 16-bit"
+            answers.any { it.format.isLossless == true } ->
+                "returned lossless"
             answers.any { it.format.isDolbyAtmos } -> "returned Atmos"
             answers.isNotEmpty() -> "returned lossy only"
             else -> null
         }
-        return when {
+        val base = when {
             best != null -> "$label: $best"
+            // Returned files that every filter rejected is not a
+            // plain "none": the provider answered, selection said no.
+            filteredCount > 0 ->
+                "$label: returned files, all filtered"
             timedOut -> "$label: timeout after ${timeoutMs / 1000}s"
             error != null -> "$label: error ($error)"
             done -> "$label: none"
             else -> "$label: waiting"
+        }
+        // A recorded error is never hidden by a non-empty answer
+        // (one hook returned a file, the other errored): both show.
+        return if (error != null && best != null) {
+            "$base; error ($error)"
+        } else {
+            base
         }
     }
 
@@ -1678,26 +1759,38 @@ object SourceResolver {
         if (purpose == LosslessPurpose.PLAYBACK && !losslessAllowedNow() && !allowLossy && !wantsAtmos) {
             return emptyList()
         }
-        // Per-provider diagnostics state, keyed by job label. Written
-        // from provider IO threads (hook errors) and the collection
-        // loop alike, hence the lock; emitted in Sources order.
+        // Per-provider diagnostics state, keyed by stable job id
+        // (never the display label: same-name extensions merged).
+        // Written from provider IO threads (hook errors) and the
+        // collection loop alike, hence the lock; emitted in
+        // Sources order. Errors accumulate per id so both hooks'
+        // failures show, not only the first.
         val diagLock = Any()
         val diagAnswers = mutableMapOf<String, MutableList<SourceStream>>()
-        val diagErrors = mutableMapOf<String, String>()
+        val diagErrors = mutableMapOf<String, MutableList<String>>()
+        val diagFiltered = mutableMapOf<String, Int>()
         val diagDone = mutableSetOf<String>()
         val diagTimedOut = mutableSetOf<String>()
-        var diagOrder: List<String> = emptyList()
+        var diagOrder: List<ProviderJob> = emptyList()
+        fun recordDiagError(id: String, reason: String) {
+            synchronized(diagLock) {
+                val errors = diagErrors.getOrPut(id) { mutableListOf() }
+                if (reason !in errors) errors += reason
+            }
+        }
         fun emitDiagnostics() {
             val callback = onProviderDiagnostics ?: return
             val lines = synchronized(diagLock) {
-                diagOrder.map { label ->
+                diagOrder.map { job ->
                     providerOutcomeText(
-                        label = label,
-                        answers = diagAnswers[label].orEmpty(),
-                        error = diagErrors[label],
-                        done = label in diagDone,
-                        timedOut = label in diagTimedOut,
+                        label = job.label,
+                        answers = diagAnswers[job.id].orEmpty(),
+                        error = diagErrors[job.id]
+                            ?.joinToString("; ")?.ifBlank { null },
+                        done = job.id in diagDone,
+                        timedOut = job.id in diagTimedOut,
                         timeoutMs = timeoutMs,
+                        filteredCount = diagFiltered[job.id] ?: 0,
                     )
                 }
             }
@@ -1706,13 +1799,13 @@ object SourceResolver {
         val jobs = losslessProviderJobs(
             target, timeoutMs, wantsAtmos, purpose, trackIdHint, servedBy, allowLossy,
             includeCooldownSources, hiResOnly = hiResOnly,
-            onJobError = { label, reason ->
-                synchronized(diagLock) { diagErrors.putIfAbsent(label, reason) }
+            onJobError = { id, _, reason ->
+                recordDiagError(id, reason)
                 emitDiagnostics()
             },
         )
         if (jobs.isEmpty()) return emptyList()
-        synchronized(diagLock) { diagOrder = jobs.map { it.label } }
+        synchronized(diagLock) { diagOrder = jobs }
         emitDiagnostics()
         val prefersHiRes = LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value)
         val atmosWanted = wantsAtmos
@@ -1794,12 +1887,10 @@ object SourceResolver {
                             val answers = runCatching { job.run() }.getOrElse { failure ->
                                 if (failure is CancellationException) throw failure
                                 TrackLog.w(TAG, "${job.label} lossless lookup failed: ${failure.message}")
-                                synchronized(diagLock) {
-                                    diagErrors.putIfAbsent(
-                                        job.label,
-                                        failure.message ?: "lookup failed",
-                                    )
-                                }
+                                recordDiagError(
+                                    job.id,
+                                    failure.message ?: "lookup failed",
+                                )
                                 emptyList()
                             }
                             channel.trySend(job to answers)
@@ -1808,12 +1899,10 @@ object SourceResolver {
                         throw failure
                     } catch (failure: Exception) {
                         TrackLog.w(TAG, "${job.label} lossless lookup failed: ${failure.message}")
-                        synchronized(diagLock) {
-                            diagErrors.putIfAbsent(
-                                job.label,
-                                failure.message ?: "lookup failed",
-                            )
-                        }
+                        recordDiagError(
+                            job.id,
+                            failure.message ?: "lookup failed",
+                        )
                     } finally {
                         channel.trySend(job to null)
                     }
@@ -1845,18 +1934,26 @@ object SourceResolver {
                     val arrived = withTimeoutOrNull(wakeMs) { channel.receive() }
                     if (arrived != null) {
                         val (job, answers) = arrived
+                        val usable = answers?.filter(::acceptable).orEmpty()
                         synchronized(diagLock) {
                             if (answers == null) {
-                                diagDone += job.label
-                            } else if (answers.isNotEmpty()) {
-                                diagAnswers.getOrPut(job.label) { mutableListOf() }
-                                    .addAll(answers)
+                                diagDone += job.id
+                            } else {
+                                if (usable.isNotEmpty()) {
+                                    diagAnswers.getOrPut(job.id) { mutableListOf() }
+                                        .addAll(usable)
+                                }
+                                val filtered = answers.size - usable.size
+                                if (filtered > 0) {
+                                    diagFiltered[job.id] =
+                                        (diagFiltered[job.id] ?: 0) + filtered
+                                }
                             }
                         }
                         emitDiagnostics()
                         if (answers == null) {
                             pendingJobs.remove(job)
-                        } else answers.filter(::acceptable).forEach { stream ->
+                        } else usable.forEach { stream ->
                             candidates += LosslessPolicy.Candidate(
                                 stream = stream.copy(
                                     durationSec = stream.durationSec ?: target.durationSec,
@@ -1871,8 +1968,11 @@ object SourceResolver {
                                         !stream.format.isDolbyAtmos
                                     ) {
                                         stream.format.copy(
+                                            // Unstated codec is
+                                            // claimed-lossless at most,
+                                            // never stamped FLAC.
                                             codec = losslessCodecFromUrl(stream.url)
-                                                ?: "flac",
+                                                ?: "lossless",
                                         )
                                     } else {
                                         stream.format
@@ -1939,20 +2039,29 @@ object SourceResolver {
                                                     channel.receive()
                                                 } ?: break
                                                 val (lateJob, lateAnswers) = late
+                                                val usable = lateAnswers
+                                                    ?.filter(::acceptable).orEmpty()
                                                 synchronized(diagLock) {
                                                     if (lateAnswers == null) {
-                                                        diagDone += lateJob.label
-                                                    } else if (lateAnswers.isNotEmpty()) {
-                                                        diagAnswers.getOrPut(lateJob.label) {
-                                                            mutableListOf()
-                                                        }.addAll(lateAnswers)
+                                                        diagDone += lateJob.id
+                                                    } else {
+                                                        if (usable.isNotEmpty()) {
+                                                            diagAnswers.getOrPut(lateJob.id) {
+                                                                mutableListOf()
+                                                            }.addAll(usable)
+                                                        }
+                                                        val filtered =
+                                                            lateAnswers.size - usable.size
+                                                        if (filtered > 0) {
+                                                            diagFiltered[lateJob.id] =
+                                                                (diagFiltered[lateJob.id] ?: 0) +
+                                                                    filtered
+                                                        }
                                                     }
                                                 }
                                                 if (lateAnswers == null) {
                                                     drainPending.remove(lateJob)
                                                 } else {
-                                                    val usable = lateAnswers
-                                                        .filter(::acceptable)
                                                     if (usable.isNotEmpty()) {
                                                         rememberUMtifyStreams(
                                                             target.title,
@@ -1966,7 +2075,7 @@ object SourceResolver {
                                             if (drainPending.isNotEmpty()) {
                                                 synchronized(diagLock) {
                                                     drainPending.forEach {
-                                                        diagTimedOut += it.label
+                                                        diagTimedOut += it.id
                                                     }
                                                 }
                                                 emitDiagnostics()
@@ -1995,7 +2104,7 @@ object SourceResolver {
                         System.currentTimeMillis() >= deadlineMs
                     ) {
                         synchronized(diagLock) {
-                            pendingJobs.forEach { diagTimedOut += it.label }
+                            pendingJobs.forEach { diagTimedOut += it.id }
                         }
                     }
                     emitDiagnostics()
@@ -2130,11 +2239,16 @@ object SourceResolver {
                 withPlaybackHeaders(stream.headers).forEach { (k, v) -> builder.header(k, v) }
                 builder.header("Range", "bytes=0-1023")
                 builder.header("Accept", "*/*")
-                val client = com.music.bitchord.data.Http.client.newBuilder()
-                    .connectTimeout(urlTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    .readTimeout(urlTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    .callTimeout(urlTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    .build()
+                // Guarded like playback: a probe is a fetch of an
+                // extension/addon-returned URL, redirects included.
+                val client = com.music.bitchord.extensions.SafeNet.guardedClient(
+                    com.music.bitchord.data.Http.client.newBuilder()
+                        .connectTimeout(urlTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        .readTimeout(urlTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        .callTimeout(urlTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        .build(),
+                    exemptHost = SourceRegistry::isUserConfiguredMediaHost,
+                )
                 client.newCall(builder.build()).execute().use { response ->
                     // Drain nothing: headers alone classify the answer.
                     // 200 (range ignored) and 206 are both playable,
@@ -2148,11 +2262,22 @@ object SourceResolver {
                     )
                 }
             }.getOrElse { failure ->
-                ProbeOutcome(
-                    LosslessPolicy.ProbeVerdict.INCONCLUSIVE,
-                    "${stream.sourceName ?: "source"} probe failed: " +
-                        (failure.message ?: failure.javaClass.simpleName),
-                )
+                // A private-address refusal is definitive, not
+                // inconclusive: the candidate must not be kept for
+                // an audition that would fetch the same target.
+                if (com.music.bitchord.extensions.SafeNet.isRefusal(failure)) {
+                    ProbeOutcome(
+                        LosslessPolicy.ProbeVerdict.REJECTED,
+                        "${stream.sourceName ?: "source"} refused: " +
+                            (failure.message ?: "local address"),
+                    )
+                } else {
+                    ProbeOutcome(
+                        LosslessPolicy.ProbeVerdict.INCONCLUSIVE,
+                        "${stream.sourceName ?: "source"} probe failed: " +
+                            (failure.message ?: failure.javaClass.simpleName),
+                    )
+                }
             }
             last = outcome
             // Only a definitive rejection earns the https retry; an
@@ -3212,11 +3337,13 @@ object SourceResolver {
         if (candidate.isDolbyAtmos != current.isDolbyAtmos) return candidate.isDolbyAtmos
         if (candidate.isLossless != current.isLossless) return candidate.isLossless == true
         if (candidate.isLossless == true && current.isLossless == true) {
-            val candBits = candidate.bitDepth ?: 16
-            val curBits = current.bitDepth ?: 16
+            // Stated facts only: an unstated depth/rate is unknown
+            // (0), not a defaulted 16-bit/44.1 kHz claim.
+            val candBits = candidate.bitDepth ?: 0
+            val curBits = current.bitDepth ?: 0
             if (candBits != curBits) return candBits > curBits
-            val candRate = candidate.sampleRateHz ?: 44_100
-            val curRate = current.sampleRateHz ?: 44_100
+            val candRate = candidate.sampleRateHz ?: 0
+            val curRate = current.sampleRateHz ?: 0
             if (candRate != curRate) return candRate > curRate
             return false
         }

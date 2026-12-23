@@ -93,9 +93,14 @@
     sources: Object.freeze({ race: function (hook, query, lanes) {
       return parse(host.sourceRace(String(hook), JSON.stringify(query), JSON.stringify(lanes)));
     } }),
-    // Only what this UMtify actually honours: no 'status' probing and no
-    // hardware attestation yet, so neither is advertised.
-    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'results', 'sources.race', 'settings.section', 'util.sleep', 'lyrics.romanize']),
+    // Only what this UMtify actually honours. Not advertised, because
+    // not backed: 'status' probing, hardware attestation,
+    // 'audio.ahead' (no caller ever asks ahead; the query field is
+    // always false), 'settings.section' (settings render flat) and
+    // 'results' (undefined). 'audio.expires' is backed: a stated
+    // expiresInMs bounds how long the answer may be cached/reused.
+    // 'audio.quality' is the download hook's quality argument.
+    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'http.all', 'sources.race', 'util.sleep', 'lyrics.romanize']),
 
     auth: Object.freeze({
       open: function (r) {

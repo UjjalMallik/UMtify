@@ -17,6 +17,20 @@ object SafeNet {
     fun isPrivateHost(host: String): Boolean {
         val h = host.trim().trimEnd('.').lowercase()
         if (h.isEmpty()) return true
+        // An encoded or otherwise non-canonical host is refused, never
+        // decoded-and-trusted: percent-escapes in a host are how a
+        // literal private address hides from a string check while a
+        // lenient resolver still honours it. (A zone id on a link-local
+        // IPv6 literal arrives percent-encoded too, and is refused by
+        // the address check below either way.)
+        if (h.any { it == '%' || it.isWhitespace() || it.isISOControl() }) {
+            // Zone ids (fe80::1%eth0, fe80::1%25eth0) still get the
+            // address verdict; anything else encoded is refused.
+            val bare = h.removePrefix("[").removeSuffix("]")
+            if (!bare.contains(':')) return true
+            literal(bare)?.let { return isPrivateAddress(it) ?: true }
+            return true
+        }
         if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan") || h.endsWith(".home.arpa")) return true
         literal(h)?.let { return isPrivateAddress(it) ?: true }
         return false
@@ -59,7 +73,10 @@ object SafeNet {
             val a = u(0); val b = u(1)
             return a == 0 || a == 10 || a == 127 || a >= 224 ||
                 (a == 100 && b in 64..127) || (a == 169 && b == 254) || (a == 172 && b in 16..31) ||
-                (a == 192 && b == 168) || (a == 192 && b == 0 && u(2) == 0) || (a == 198 && b in 18..19)
+                (a == 192 && b == 168) || (a == 192 && b == 0 && u(2) == 0) || (a == 198 && b in 18..19) ||
+                // Documentation ranges are not public media hosts either.
+                (a == 192 && b == 0 && u(2) == 2) || (a == 198 && b == 51 && u(2) == 100) ||
+                (a == 203 && b == 0 && u(2) == 113)
         }
         if (address.size != 16) return null
         if ((0..9).all { address[it].toInt() == 0 }) {
@@ -74,13 +91,24 @@ object SafeNet {
             (first and 0xffc0) == 0xfe80 ||
             (first and 0xffc0) == 0xfec0 ||
             (first and 0xff00) == 0xff00 ||
+            (first == 0x2001 && u(2) == 0x0d && u(3) == 0xb8) ||
             first == 0x0100 && (0..5).all { address[2 + it].toInt() == 0 }
     }
 
     class LocalAddress(message: String) : UnknownHostException(message)
 
-    class CheckedDns(private val upstream: Dns = Dns.SYSTEM) : Dns {
+    class CheckedDns(
+        private val upstream: Dns = Dns.SYSTEM,
+        /**
+         * Hosts the user configured themselves (their WebDAV server,
+         * their addon/module endpoint): a LAN address there is the
+         * user's own choice, not an extension's. Exact-host only, as
+         * supplied by the caller.
+         */
+        private val exemptHost: (String) -> Boolean = { false },
+    ) : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
+            if (exemptHost(hostname)) return upstream.lookup(hostname)
             if (isPrivateHost(hostname)) throw LocalAddress("$hostname is a local address")
             val all = upstream.lookup(hostname)
             for (a in all) {
@@ -108,6 +136,63 @@ object SafeNet {
             .readTimeout(15, TimeUnit.SECONDS)
             .build()
     }
+
+    /** Per-call state the redirect hops share through the request tag. */
+    private class GuardState(val initialScheme: String, val initialExempt: Boolean)
+
+    /**
+     * [base] with the private-address guard on every hop, for media
+     * fetches (playback, downloads, probes, manifest segments).
+     *
+     * Three checks, because each alone has a hole: [CheckedDns]
+     * refuses a public name resolving to a private address (DNS
+     * rebinding); the network interceptor refuses a private literal
+     * host on any redirect hop and — load-bearing when [base] shares
+     * a connection pool with an unguarded client — refuses a pooled
+     * connection whose actual remote address is private, whatever
+     * name it was opened for; and an https-to-http redirect downgrade
+     * is refused so extension-supplied headers never leak onto a
+     * plaintext hop.
+     *
+     * [exemptHost] names hosts the user configured themselves (their
+     * WebDAV/addon/module endpoint may legitimately be on the LAN).
+     * The exemption only applies when the call *started* at an exempt
+     * host: a public or extension-supplied URL redirecting onto the
+     * user's LAN server is refused like any other private target, so
+     * the exemption cannot be borrowed by a redirect.
+     */
+    fun guardedClient(
+        base: OkHttpClient,
+        exemptHost: (String) -> Boolean = { false },
+    ): OkHttpClient = base.newBuilder()
+        .dns(CheckedDns(exemptHost = exemptHost))
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val tagged = request.newBuilder()
+                .tag(
+                    GuardState::class.java,
+                    GuardState(request.url.scheme, exemptHost(request.url.host)),
+                )
+                .build()
+            chain.proceed(tagged)
+        }
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val state = request.tag(GuardState::class.java)
+            val exempt = state?.initialExempt == true && exemptHost(request.url.host)
+            if (!exempt) {
+                checkUrlHost(request.url.host)
+                val remote = chain.connection()?.route()?.socketAddress()?.address
+                if (remote != null && isPrivateAddress(remote.address) != false) {
+                    throw LocalAddress("${request.url.host} resolves to a local address")
+                }
+            }
+            if (state != null && state.initialScheme == "https" && !request.url.isHttps) {
+                throw LocalAddress("redirect from https to http refused for ${request.url.host}")
+            }
+            chain.proceed(request)
+        }
+        .build()
 
     fun checkUrlHost(host: String) {
         if (isPrivateHost(host)) throw LocalAddress("$host is a local address")

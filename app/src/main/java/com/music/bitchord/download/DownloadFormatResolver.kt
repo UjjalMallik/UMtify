@@ -72,10 +72,16 @@ object DownloadFormatResolver {
      * pool and dispatcher are reused) instead of a fresh builder per probe.
      */
     private val probeClient: okhttp3.OkHttpClient by lazy {
-        Http.client.newBuilder()
-            .connectTimeout(1500, TimeUnit.MILLISECONDS)
-            .readTimeout(1500, TimeUnit.MILLISECONDS)
-            .build()
+        // Guarded like playback/downloads: a size probe is a fetch
+        // of a provider-returned URL, redirect hops included.
+        com.music.bitchord.extensions.SafeNet.guardedClient(
+            Http.client.newBuilder()
+                .connectTimeout(1500, TimeUnit.MILLISECONDS)
+                .readTimeout(1500, TimeUnit.MILLISECONDS)
+                .build(),
+            exemptHost =
+                com.music.bitchord.data.sources.SourceRegistry::isUserConfiguredMediaHost,
+        )
     }
 
     /** Cheap fingerprint of the enabled download providers for cache keys. */
@@ -354,32 +360,43 @@ object DownloadFormatResolver {
         a: DownloadFormatOption,
         b: DownloadFormatOption,
     ): Boolean {
-        // Identity, in order: the stable source id when both rows
-        // carry one (one extension's hooks label themselves
-        // differently for the same file), the provider label, or a
-        // generic format label against a named provider.
+        // Identity: the stable source id when both rows carry one
+        // (one extension's hooks label themselves differently for
+        // the same file). Distinct enabled sources are NEVER twins
+        // — not for an identical stream URL, not for a generic
+        // format label: Lossless FLAC, Deezer, Qobuz and a JS
+        // module each keep their own row even when two of them
+        // return the same CDN file.
         val sameSourceId = a.sourceConfigId != null &&
             a.sourceConfigId == b.sourceConfigId
-        // The identical stream URL is the identical rendition,
-        // however the two hooks labelled it.
+        val distinctSourceIds = a.sourceConfigId != null &&
+            b.sourceConfigId != null && a.sourceConfigId != b.sourceConfigId
+        if (distinctSourceIds) return false
         val sameStreamUrl = a.streamUrl.isNotBlank() &&
             a.streamUrl == b.streamUrl
         val genericVsNamed = isGenericFormatLabel(a.sourceName) !=
             isGenericFormatLabel(b.sourceName)
-        // Distinct enabled sources are never twins, however similar
-        // their rows look: Lossless FLAC, Deezer, Qobuz and a JS
-        // module each keep their own row. Collapse is only for exact
-        // twin representations from the same source/provider (the
-        // Qobuz PCM-rate vs compressed-rate pair, duplicate JioSaavn
-        // 320 kbps rows) — or the identical stream URL.
-        val distinctSourceIds = a.sourceConfigId != null &&
-            b.sourceConfigId != null && a.sourceConfigId != b.sourceConfigId
-        if (distinctSourceIds && !sameStreamUrl) return false
-        if (!sameSourceId && !sameStreamUrl &&
-            !sameProvider(a.sourceName, b.sourceName) &&
-            !genericVsNamed
-        ) {
-            return false
+        if (!sameSourceId) {
+            // Without a shared id, collapse needs provider identity
+            // (same upstream label) — or a generic-labelled row
+            // (the active stream wearing its codec as a name)
+            // against a named row with file-identity proof: the
+            // identical URL, or identical size with a PCM-rate /
+            // sample-rate twin relationship. A generic label alone
+            // never collapses a distinct provider's row.
+            val genericTwinProof = genericVsNamed && (
+                sameStreamUrl || isPcmRateTwin(a, b) ||
+                    isSampleRateTwin(a, b) ||
+                    ((a.sizeBytes ?: 0L) > 0L &&
+                        a.sizeBytes == b.sizeBytes &&
+                        (a.bitrateKbps ?: 0) > 0 &&
+                        a.bitrateKbps == b.bitrateKbps)
+                )
+            if (!sameProvider(a.sourceName, b.sourceName) &&
+                !genericTwinProof
+            ) {
+                return false
+            }
         }
         if (codecFamily(a.codec) != codecFamily(b.codec)) return false
         if ((a.bitDepth ?: 0) != (b.bitDepth ?: 0)) return false
@@ -570,7 +587,7 @@ object DownloadFormatResolver {
         fun sortOptions(list: List<DownloadFormatOption>): List<DownloadFormatOption> =
             dedupeDownloadOptions(list).sortedWith(
                 compareByDescending<DownloadFormatOption> { it.isDolbyAtmos }
-                    .thenByDescending { it.isLossless && (it.bitDepth ?: 16) > 16 }
+                    .thenByDescending { it.isLossless && (it.bitDepth ?: 0) > 16 }
                     .thenByDescending { it.isLossless }
                     .thenByDescending { it.fileExtension.equals("m4a", ignoreCase = true) && (it.bitrateKbps ?: 0) >= 256 }
                     .thenByDescending { it.bitrateKbps ?: 0 },
@@ -711,11 +728,14 @@ object DownloadFormatResolver {
                         sourceConfigId = draft.sourceConfigId,
                     )
                     val slug = providerSlug(opt.sourceName ?: providerName ?: "source")
-                    // Dedup by (provider, codec, bitDepth, kbps, url) AND (provider, url)
-                    // so active 24-bit UMtify stream emitted in step 1 prevents step 2 from
-                    // adding a duplicate 16-bit copy of the exact same URL.
-                    val tierKey = "${slug}_${opt.codec}_${opt.bitDepth ?: 0}_${opt.bitrateKbps ?: 0}_${opt.streamUrl}"
-                    val urlKey = "url:${slug}:${opt.streamUrl}"
+                    // Dedup keys carry the stable source id when the
+                    // row has one: slug+URL keys dropped a distinct
+                    // same-name extension's row before dedupe ever
+                    // saw it. The slug remains only for rows with no
+                    // id (built-ins, the active stream).
+                    val identity = opt.sourceConfigId ?: slug
+                    val tierKey = "${identity}_${opt.codec}_${opt.bitDepth ?: 0}_${opt.bitrateKbps ?: 0}_${opt.streamUrl}"
+                    val urlKey = "url:${identity}:${opt.streamUrl}"
                     // Identical row through another hook/URL of the same
                     // source: same display identity, one row.
                     val displayKey =
@@ -873,8 +893,8 @@ object DownloadFormatResolver {
                                 },
                                 codec = "aac",
                                 bitrateKbps = kbps,
-                                sampleRateHz = 44100,
-                                bitDepth = 16,
+                                sampleRateHz = null,
+                                bitDepth = null,
                                 streamUrl = LosslessAudioProvider.forceHttps(stream.url),
                                 fileExtension = "m4a",
                                 isLossless = false,
@@ -910,8 +930,8 @@ object DownloadFormatResolver {
                                 label = "Opus • High (${opusHigh.kbps} kbps)",
                                 codec = "opus",
                                 bitrateKbps = opusHigh.kbps,
-                                sampleRateHz = 48000,
-                                bitDepth = 16,
+                                sampleRateHz = null,
+                                bitDepth = null,
                                 streamUrl = LosslessAudioProvider.forceHttps(opusHigh.url),
                                 fileExtension = "opus",
                                 isLossless = false,
@@ -926,8 +946,8 @@ object DownloadFormatResolver {
                                 label = "M4A / AAC • Standard (${m4a.kbps} kbps)",
                                 codec = "aac",
                                 bitrateKbps = m4a.kbps,
-                                sampleRateHz = 44100,
-                                bitDepth = 16,
+                                sampleRateHz = null,
+                                bitDepth = null,
                                 streamUrl = LosslessAudioProvider.forceHttps(m4a.url),
                                 fileExtension = "m4a",
                                 isLossless = false,
@@ -942,8 +962,8 @@ object DownloadFormatResolver {
                                 label = "Opus • Medium (${opusMed.kbps} kbps)",
                                 codec = "opus",
                                 bitrateKbps = opusMed.kbps,
-                                sampleRateHz = 48000,
-                                bitDepth = 16,
+                                sampleRateHz = null,
+                                bitDepth = null,
                                 streamUrl = LosslessAudioProvider.forceHttps(opusMed.url),
                                 fileExtension = "opus",
                                 isLossless = false,
@@ -1058,8 +1078,8 @@ object DownloadFormatResolver {
                     label = "Dolby Atmos • E-AC-3 ($srcName)",
                     codec = stream.format.codec ?: "eac3-joc",
                     bitrateKbps = kbps,
-                    sampleRateHz = stream.format.sampleRateHz ?: 48000,
-                    bitDepth = 16,
+                    sampleRateHz = stream.format.sampleRateHz,
+                    bitDepth = stream.format.bitDepth,
                     streamUrl = safeUrl,
                     fileExtension = "m4a",
                     isLossless = false,
@@ -1073,28 +1093,54 @@ object DownloadFormatResolver {
             !isKnownLossyCodec &&
                 (stream.format.isLossless == true || looksLikeFlacUrl ||
                     safeUrl.startsWith("data:application/dash+xml", ignoreCase = true)) -> {
-                val bd = stream.format.bitDepth ?: 16
-                val sr = stream.format.sampleRateHz ?: if (bd > 16) 96000 else 44100
-                val khz = String.format(Locale.US, "%.1f", sr / 1000.0)
+                // Stated depth/rate only: unstated stays unknown in
+                // the label and the row, never stamped 16-bit /
+                // 44.1 kHz (or 96 kHz for a stated 24-bit).
+                val bd = stream.format.bitDepth
+                val sr = stream.format.sampleRateHz
                 val statedKbps = stream.format.kbps ?: 0
                 // The stated codec, else the URL's own extension:
                 // an ALAC/WAV/AIFF row is never relabelled FLAC
-                // just because its codec field was blank.
+                // just because its codec field was blank, and a
+                // claimed-lossless row with no codec anywhere is
+                // "lossless", not FLAC.
                 val fmtCodec = when {
                     codecLower.contains("alac") || urlPathLower.endsWith(".alac") -> "alac"
                     codecLower.contains("wav") || urlPathLower.endsWith(".wav") -> "wav"
                     codecLower.contains("aiff") || urlPathLower.endsWith(".aiff") -> "aiff"
-                    else -> "flac"
+                    codecLower.contains("flac") || urlPathLower.endsWith(".flac") ||
+                        safeUrl.startsWith(
+                            "data:application/dash+xml", ignoreCase = true,
+                        ) -> "flac"
+                    else -> "lossless"
                 }
-                val fmtBadge = fmtCodec.uppercase(Locale.ROOT)
-                val fmtExt = if (fmtCodec == "alac") "m4a" else fmtCodec
-                OptionDraft(
-                    id = "${pSlug}_${fmtCodec}_${bd}_$idSuffix",
-                    label = if (statedKbps > 0) {
-                        "$fmtBadge • $bd-bit • $khz kHz • $statedKbps kbps ($srcName)"
-                    } else {
-                        "$fmtBadge • $bd-bit • $khz kHz ($srcName)"
+                val fmtBadge = if (fmtCodec == "lossless") {
+                    "Lossless"
+                } else {
+                    fmtCodec.uppercase(Locale.ROOT)
+                }
+                val fmtExt = when (fmtCodec) {
+                    "alac" -> "m4a"
+                    // Unknown container: file under the URL's own
+                    // suffix when it names one, else an honest
+                    // .lossless rather than a fabricated .flac.
+                    "lossless" -> urlPathLower.substringAfterLast('.', "")
+                        .takeIf { it in setOf("flac", "m4a", "wav", "aiff", "ape", "wv") }
+                        ?: "lossless"
+                    else -> fmtCodec
+                }
+                val labelParts = listOfNotNull(
+                    fmtBadge,
+                    bd?.let { "$it-bit" },
+                    sr?.let {
+                        String.format(Locale.US, "%.1f", it / 1000.0)
+                            .removeSuffix(".0") + " kHz"
                     },
+                    statedKbps.takeIf { it > 0 }?.let { "$it kbps" },
+                )
+                OptionDraft(
+                    id = "${pSlug}_${fmtCodec}_${bd ?: 0}_$idSuffix",
+                    label = labelParts.joinToString(" • ") + " ($srcName)",
                     codec = fmtCodec,
                     bitrateKbps = statedKbps,
                     sampleRateHz = sr,
@@ -1120,8 +1166,8 @@ object DownloadFormatResolver {
                     },
                     codec = "opus",
                     bitrateKbps = kbps,
-                    sampleRateHz = stream.format.sampleRateHz ?: 48000,
-                    bitDepth = 16,
+                    sampleRateHz = stream.format.sampleRateHz,
+                    bitDepth = null,
                     streamUrl = safeUrl,
                     fileExtension = "opus",
                     isLossless = false,
@@ -1143,8 +1189,8 @@ object DownloadFormatResolver {
                     },
                     codec = "mp3",
                     bitrateKbps = kbps,
-                    sampleRateHz = stream.format.sampleRateHz ?: 44100,
-                    bitDepth = 16,
+                    sampleRateHz = stream.format.sampleRateHz,
+                    bitDepth = null,
                     streamUrl = safeUrl,
                     fileExtension = "mp3",
                     isLossless = false,
@@ -1159,9 +1205,15 @@ object DownloadFormatResolver {
                 // AAC, and every unknown-codec / unstated-kbps answer
                 // an enabled addon returned: list it under its real
                 // source name instead of silently dropping the file.
+                // An unstated codec is "unknown", never stamped AAC.
                 val kbps = stream.format.kbps ?: 0
-                val codec = stream.format.codec?.takeIf { it.isNotBlank() } ?: "aac"
-                val badge = codec.uppercase(Locale.ROOT)
+                val codec = stream.format.codec?.takeIf { it.isNotBlank() }
+                    ?: "unknown"
+                val badge = if (codec == "unknown") {
+                    "Unknown format"
+                } else {
+                    codec.uppercase(Locale.ROOT)
+                }
                 OptionDraft(
                     id = "${pSlug}_${codec}_${kbps}_$idSuffix",
                     label = if (kbps > 0) {
@@ -1171,12 +1223,19 @@ object DownloadFormatResolver {
                     },
                     codec = codec,
                     bitrateKbps = kbps,
-                    sampleRateHz = stream.format.sampleRateHz ?: 44100,
-                    bitDepth = 16,
+                    sampleRateHz = stream.format.sampleRateHz,
+                    bitDepth = null,
                     streamUrl = safeUrl,
                     fileExtension = when {
                         codec.contains("mp3") -> "mp3"
                         codec.contains("opus") || codec.contains("ogg") -> "opus"
+                        codec == "unknown" -> urlPathLower
+                            .substringAfterLast('.', "")
+                            .takeIf {
+                                it in setOf(
+                                    "m4a", "mp3", "opus", "ogg", "aac", "webm",
+                                )
+                            } ?: "m4a"
                         else -> "m4a"
                     },
                     isLossless = false,
@@ -1308,8 +1367,10 @@ object DownloadFormatResolver {
         val label: String,
         val codec: String,
         val bitrateKbps: Int,
-        val sampleRateHz: Int,
-        val bitDepth: Int,
+        /** Stated sample rate, or null when nobody stated one. */
+        val sampleRateHz: Int?,
+        /** Stated bit depth, or null when nobody stated one. */
+        val bitDepth: Int?,
         val streamUrl: String,
         val fileExtension: String,
         val isLossless: Boolean,

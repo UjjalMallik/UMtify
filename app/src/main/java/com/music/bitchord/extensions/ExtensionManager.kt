@@ -17,8 +17,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -113,7 +111,35 @@ object ExtensionManager {
     private val _repositories = MutableStateFlow<List<String>>(emptyList())
     /** User-added repository index URLs, in the order added (official index is added by [ExtensionStore]). */
     val repositories: StateFlow<List<String>> = _repositories.asStateFlow()
-    private val runtimeLock = Any()
+    /**
+     * One start lock per extension id. The single global lock this
+     * replaces held across script read + compile + load for ALL
+     * extensions, so one slow first start (up to the compile/load
+     * budgets) blocked every other extension's first query despite
+     * parallel dispatch. Lock ordering: at most one per-extension
+     * lock is ever held, and no other lock is taken inside it
+     * (closeRuntime is lock-free), so there is no ordering to
+     * deadlock on.
+     */
+    private val runtimeLocks = ConcurrentHashMap<String, Any>()
+
+    /** Fault quarantine per extension id — see [RuntimeQuarantine]. */
+    private val quarantine =
+        ConcurrentHashMap<String, RuntimeQuarantine.Record>()
+
+    /** Why the last start attempt for an id failed, for diagnostics. */
+    private val startErrors = ConcurrentHashMap<String, String>()
+
+    private val _lyricsDiagnostics = MutableStateFlow<List<String>>(emptyList())
+
+    /**
+     * Per-extension lyrics-hook outcome lines from the most recent
+     * lyrics query, keyed by extension id in the line itself.
+     * Lyrics failures used to be log-only; the Extensions screen
+     * renders these so a broken lyrics provider is visible.
+     */
+    val lyricsDiagnostics: StateFlow<List<String>> =
+        _lyricsDiagnostics.asStateFlow()
 
     private val mediaHttp = ExtensionMediaHttp(log = { Log.d(TAG, it) })
 
@@ -261,6 +287,10 @@ object ExtensionManager {
         val pkg = pending.pkg
         val id = pkg.manifest.id
         closeRuntime(id)
+        // Reinstall/update is a quarantine recovery event: the new
+        // package gets a clean start attempt.
+        quarantine.remove(id)
+        startErrors.remove(id)
 
         val dir = extensionDir(id).apply { mkdirs() }
         File(dir, "manifest.json").writeText(ExtJson.encodeToString(Manifest.serializer(), pkg.manifest))
@@ -438,10 +468,20 @@ object ExtensionManager {
     /** Master switch: off stops the sandbox and every hook; on lets it start on next use. */
     fun setEnabled(id: String, enabled: Boolean) {
         persist(_installed.value.map { ext -> if (ext.id == id) ext.copy(enabled = enabled) else ext })
-        if (!enabled) closeRuntime(id)
+        if (!enabled) {
+            closeRuntime(id)
+        } else {
+            // Toggling back on is a quarantine recovery event.
+            quarantine.remove(id)
+            startErrors.remove(id)
+        }
     }
 
     fun setAudioEnabled(id: String, enabled: Boolean) {
+        if (enabled) {
+            quarantine.remove(id)
+            startErrors.remove(id)
+        }
         val updated = _installed.value.map { ext ->
             if (ext.id == id) ext.copy(audioEnabled = enabled) else ext
         }
@@ -453,6 +493,10 @@ object ExtensionManager {
     }
 
     fun setDownloadEnabled(id: String, enabled: Boolean) {
+        if (enabled) {
+            quarantine.remove(id)
+            startErrors.remove(id)
+        }
         val updated = _installed.value.map { ext ->
             if (ext.id == id) ext.copy(downloadEnabled = enabled) else ext
         }
@@ -475,6 +519,9 @@ object ExtensionManager {
 
     private fun uninstallBlocking(id: String) {
         closeRuntime(id)
+        quarantine.remove(id)
+        startErrors.remove(id)
+        runtimeLocks.remove(id)
         storages.remove(id)
         settingsStores.remove(id)
         if (::prefs.isInitialized) {
@@ -519,20 +566,73 @@ object ExtensionManager {
             it.enabled && it.audioEnabled && (it.hasAudioSource || it.hasDownloadSource)
         }
 
+    /**
+     * The diagnostic for an extension whose runtime is unavailable
+     * (quarantined or failed to start), or null. Query outcomes
+     * surface this instead of a generic "failed to start".
+     */
+    internal fun runtimeUnavailableReason(id: String): String? =
+        RuntimeQuarantine.diagnostic(quarantine[id], System.currentTimeMillis())
+            ?: startErrors[id]
+
+    private fun recordFault(id: String, reason: String) {
+        val record = RuntimeQuarantine.onFault(
+            quarantine[id], reason, System.currentTimeMillis(),
+        )
+        quarantine[id] = record
+        startErrors[id] = RuntimeQuarantine.diagnostic(
+            record, System.currentTimeMillis(),
+        ) ?: reason
+        Log.w(TAG, "Extension $id faulted (${record.consecutiveFaults}x): $reason")
+    }
+
     private fun getOrStartRuntime(ext: InstalledExtension): ExtensionRuntime? {
         if (!ext.isAnyEnabled) return null
         runtimes[ext.id]?.let { existing ->
             if (!existing.closed && existing.faulted == null) return existing
-            closeRuntime(ext.id)
+            // A faulted runtime is quarantined with backoff instead
+            // of being silently restarted (recompiled and re-crashed)
+            // on the next query. Only the thread that actually
+            // removes it records the fault, so racing queries do
+            // not double-count one crash.
+            if (runtimes.remove(ext.id, existing)) {
+                existing.faulted?.let { recordFault(ext.id, it) }
+                runCatching { existing.close() }
+            }
         }
-        synchronized(runtimeLock) {
+        if (RuntimeQuarantine.isQuarantined(
+                quarantine[ext.id], System.currentTimeMillis(),
+            )
+        ) {
+            return null
+        }
+        // Per-extension lock: this extension's compile/load never
+        // blocks another extension's first start.
+        val lock = runtimeLocks.computeIfAbsent(ext.id) { Any() }
+        synchronized(lock) {
             runtimes[ext.id]?.let { existing ->
                 if (!existing.closed && existing.faulted == null) return existing
-                closeRuntime(ext.id)
+                if (runtimes.remove(ext.id, existing)) {
+                    existing.faulted?.let { recordFault(ext.id, it) }
+                    runCatching { existing.close() }
+                }
+            }
+            if (RuntimeQuarantine.isQuarantined(
+                    quarantine[ext.id], System.currentTimeMillis(),
+                )
+            ) {
+                return null
             }
             val scriptFile = File(extensionDir(ext.id), ext.manifest.main)
-            if (!scriptFile.isFile) return null
-            val script = runCatching { scriptFile.readText() }.getOrNull() ?: return null
+            if (!scriptFile.isFile) {
+                startErrors[ext.id] = "extension script file is missing"
+                return null
+            }
+            val script = runCatching { scriptFile.readText() }.getOrNull()
+                ?: run {
+                    startErrors[ext.id] = "extension script could not be read"
+                    return null
+                }
             val runtime = ExtensionRuntime(
                 manifest = ext.manifest,
                 script = script,
@@ -541,11 +641,26 @@ object ExtensionManager {
             )
             return try {
                 runtime.start()
+                // The extension may have been disabled/uninstalled
+                // while it compiled (closeRuntime is lock-free so a
+                // toggle never blocks behind a start): do not
+                // resurrect a runtime nobody wants.
+                val current = _installed.value.firstOrNull { it.id == ext.id }
+                if (current == null || !current.isAnyEnabled) {
+                    runCatching { runtime.close() }
+                    return null
+                }
                 runtimes[ext.id] = runtime
+                // The quarantine record stays (its backoff has
+                // expired) so a runtime that faults again on its
+                // first call continues the backoff streak instead
+                // of resetting to the shortest wait every search.
+                startErrors.remove(ext.id)
                 runtime
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to start extension ${ext.id}: ${e.message}")
                 runCatching { runtime.close() }
+                recordFault(ext.id, e.message ?: "failed to start")
                 null
             }
         }
@@ -601,7 +716,8 @@ object ExtensionManager {
         val startedMs = System.currentTimeMillis()
         val stream = withTimeoutOrNull(perExtTimeout + 250L) {
             val rt = getOrStartRuntime(ext) ?: run {
-                failure = "extension runtime failed to start"
+                failure = runtimeUnavailableReason(ext.id)
+                    ?: "extension runtime failed to start"
                 return@withTimeoutOrNull null
             }
             val out = runCatching {
@@ -663,7 +779,8 @@ object ExtensionManager {
         val startedMs = System.currentTimeMillis()
         val files = withTimeoutOrNull(perExtTimeout + 250L) {
             val rt = getOrStartRuntime(ext) ?: run {
-                failure = "extension runtime failed to start"
+                failure = runtimeUnavailableReason(ext.id)
+                    ?: "extension runtime failed to start"
                 return@withTimeoutOrNull null
             }
             val out = runCatching {
@@ -693,47 +810,118 @@ object ExtensionManager {
     }
 
     /**
-     * Queries all enabled `audio.source` extensions in parallel within [timeoutMs].
-     * Disabled extensions are never called.
+     * Collects [deferreds] until all complete or [timeoutMs]
+     * passes, keeping every answer that did complete. The
+     * `awaitAll` + timeout this replaces discarded all answers
+     * when one extension hung: a fast Qobuz answer vanished
+     * because a slow extension never returned. Incomplete
+     * deferreds are cancelled and reported through [onTimeout]
+     * with their index, so the caller can name the extension.
+     */
+    internal suspend fun <T> awaitPartial(
+        deferreds: List<kotlinx.coroutines.Deferred<T>>,
+        timeoutMs: Long,
+        onTimeout: (Int) -> Unit = {},
+    ): List<T> {
+        val deadlineMs = System.currentTimeMillis() + timeoutMs
+        while (deferreds.any { !it.isCompleted }) {
+            val leftMs = deadlineMs - System.currentTimeMillis()
+            if (leftMs <= 0L) break
+            kotlinx.coroutines.delay(minOf(leftMs, 25L))
+        }
+        val completed = mutableListOf<T>()
+        deferreds.forEachIndexed { index, deferred ->
+            if (deferred.isCompleted && !deferred.isCancelled) {
+                // A completed-but-failed deferred rethrows here;
+                // per-extension queries already convert failures
+                // to outcomes, so anything reaching this is a bug
+                // in one extension's job and must not lose the rest.
+                runCatching { deferred.getCompleted() }
+                    .onSuccess { completed += it }
+            } else {
+                deferred.cancel()
+                onTimeout(index)
+            }
+        }
+        return completed
+    }
+
+    /**
+     * Queries all enabled `audio.source` extensions in parallel
+     * within [timeoutMs], keeping completed answers when one
+     * hangs (see [awaitPartial]). Disabled extensions are never
+     * called. [onDiagnostic] receives one line per extension
+     * that timed out or errored, keyed by id.
      */
     suspend fun queryAudioSources(
         track: TrackInfo,
         timeoutMs: Long,
         ahead: Boolean = false,
+        onDiagnostic: ((String) -> Unit)? = null,
     ): List<Pair<InstalledExtension, AudioStream>> = withContext(Dispatchers.IO) {
         val enabled = activeAudioExtensions()
         if (enabled.isEmpty()) return@withContext emptyList()
-        withTimeoutOrNull(timeoutMs + 250L) {
-            coroutineScope {
-                enabled.map { ext ->
-                    async { queryAudioSource(ext, track, timeoutMs, ahead)?.let { ext to it } }
-                }.awaitAll().filterNotNull()
+        kotlinx.coroutines.supervisorScope {
+            val deferreds = enabled.map { ext ->
+                async {
+                    val (stream, error) =
+                        queryAudioSourceOutcome(ext, track, timeoutMs, ahead)
+                    if (stream == null && error != null) {
+                        onDiagnostic?.invoke(
+                            "${ext.manifest.name} (${ext.id}): $error",
+                        )
+                    }
+                    stream?.let { ext to it }
+                }
             }
-        }.orEmpty()
+            awaitPartial(deferreds, timeoutMs + 250L) { index ->
+                val ext = enabled[index]
+                onDiagnostic?.invoke(
+                    "${ext.manifest.name} (${ext.id}): " +
+                        "timeout after ${timeoutMs / 1000}s",
+                )
+            }.filterNotNull()
+        }
     }
 
     /**
-     * Queries all enabled `download.source` extensions in parallel within [timeoutMs].
-     * Disabled extensions are never called.
+     * Queries all enabled `download.source` extensions in
+     * parallel within [timeoutMs], keeping completed answers
+     * when one hangs (see [awaitPartial]). Disabled extensions
+     * are never called.
      */
     suspend fun queryDownloadSources(
         track: TrackInfo,
         quality: String = "hi-res",
         timeoutMs: Long = HookBudgets.DOWNLOAD,
-    ): List<Pair<InstalledExtension, List<DownloadFile>>> = withContext(Dispatchers.IO) {
-        val enabled = activeDownloadExtensions()
-        if (enabled.isEmpty()) return@withContext emptyList()
-        withTimeoutOrNull(timeoutMs + 250L) {
-            coroutineScope {
-                enabled.map { ext ->
+        onDiagnostic: ((String) -> Unit)? = null,
+    ): List<Pair<InstalledExtension, List<DownloadFile>>> =
+        withContext(Dispatchers.IO) {
+            val enabled = activeDownloadExtensions()
+            if (enabled.isEmpty()) return@withContext emptyList()
+            kotlinx.coroutines.supervisorScope {
+                val deferreds = enabled.map { ext ->
                     async {
-                        queryDownloadSource(ext, track, quality, timeoutMs)
-                            .takeIf { it.isNotEmpty() }?.let { ext to it }
+                        val (files, error) = queryDownloadSourceOutcome(
+                            ext, track, quality, timeoutMs,
+                        )
+                        if (files.isEmpty() && error != null) {
+                            onDiagnostic?.invoke(
+                                "${ext.manifest.name} (${ext.id}): $error",
+                            )
+                        }
+                        files.takeIf { it.isNotEmpty() }?.let { ext to it }
                     }
-                }.awaitAll().filterNotNull()
+                }
+                awaitPartial(deferreds, timeoutMs + 250L) { index ->
+                    val ext = enabled[index]
+                    onDiagnostic?.invoke(
+                        "${ext.manifest.name} (${ext.id}): " +
+                            "timeout after ${timeoutMs / 1000}s",
+                    )
+                }.filterNotNull()
             }
-        }.orEmpty()
-    }
+        }
 
 
 
@@ -1060,29 +1248,79 @@ object ExtensionManager {
 
     // ---- Lyrics hooks ----
 
-    /** Every enabled `lyrics` provider, in installed order; first usable answer per extension. */
+    /**
+     * Every enabled `lyrics` provider, in installed order; first
+     * usable answer per extension. Each provider's outcome is
+     * recorded in [lyricsDiagnostics] (keyed by id) instead of
+     * being log-only, and one hanging provider no longer loses
+     * the answers that completed.
+     */
     suspend fun queryLyrics(track: TrackInfo): List<Pair<InstalledExtension, LyricsResult>> =
         withContext(Dispatchers.IO) {
             val providers = activeLyricsExtensions()
-            if (providers.isEmpty()) return@withContext emptyList()
-            coroutineScope {
-                providers.map { ext ->
+            if (providers.isEmpty()) {
+                _lyricsDiagnostics.value = emptyList()
+                return@withContext emptyList()
+            }
+            val outcomes = ConcurrentHashMap<String, String>()
+            val answers = kotlinx.coroutines.supervisorScope {
+                val deferreds = providers.map { ext ->
                     async {
-                        val rt = getOrStartRuntime(ext) ?: return@async null
-                        val out = runCatching { rt.call(Hook.LYRICS, track.toJson(), HookBudgets.LYRICS) }
-                            .getOrElse { e ->
-                                if (e is kotlinx.coroutines.CancellationException) throw e
-                                Log.w(TAG, "${ext.manifest.name} lyrics hook: ${e.message}")
-                                null
-                            } ?: return@async null
-                        if (Outcome.parse(Hook.LYRICS, out)?.let { it !is Outcome.Found } == true) {
+                        fun note(text: String) {
+                            outcomes[ext.id] =
+                                "Lyrics · ${ext.manifest.name} (${ext.id}): $text"
+                        }
+                        val rt = getOrStartRuntime(ext) ?: run {
+                            note(
+                                runtimeUnavailableReason(ext.id)
+                                    ?: "runtime failed to start",
+                            )
                             return@async null
                         }
-                        runCatching { LyricsResult.parse(out, ext.manifest.name) }.getOrNull()
-                            ?.let { ext to it }
+                        val out = runCatching {
+                            rt.call(Hook.LYRICS, track.toJson(), HookBudgets.LYRICS)
+                        }.getOrElse { e ->
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            Log.w(TAG, "${ext.manifest.name} lyrics hook: ${e.message}")
+                            note("error (${e.message ?: "lyrics hook failed"})")
+                            null
+                        } ?: run {
+                            if (ext.id !in outcomes) note("none")
+                            return@async null
+                        }
+                        val outcome = Outcome.parse(Hook.LYRICS, out)
+                        if (outcome != null && outcome !is Outcome.Found) {
+                            note(
+                                outcome.detail?.takeIf { it.isNotBlank() }
+                                    ?.let { "${outcome.key}: $it" }
+                                    ?: outcome.key,
+                            )
+                            return@async null
+                        }
+                        val parsed = runCatching {
+                            LyricsResult.parse(out, ext.manifest.name)
+                        }.getOrElse { e ->
+                            note("error (${e.message ?: "unparseable lyrics"})")
+                            null
+                        }
+                        if (parsed == null) {
+                            if (ext.id !in outcomes) note("none")
+                            null
+                        } else {
+                            note("returned lyrics")
+                            ext to parsed
+                        }
                     }
-                }.awaitAll().filterNotNull()
+                }
+                awaitPartial(deferreds, HookBudgets.LYRICS + 1_000L) { index ->
+                    val ext = providers[index]
+                    outcomes[ext.id] =
+                        "Lyrics · ${ext.manifest.name} (${ext.id}): timeout"
+                }.filterNotNull()
             }
+            _lyricsDiagnostics.value =
+                providers.mapNotNull { outcomes[it.id] }
+            answers
         }
 
     /**

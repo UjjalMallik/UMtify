@@ -422,12 +422,15 @@ data class AddonStream(
         } ?: KHZ_LABEL.find(qualityText)?.groupValues?.get(1)?.toDoubleOrNull()
             ?.takeIf { it > 0 }?.let { (it * 1000).toInt() }
 
-    /** As [sampleRateHz], for bit depth: the number in `24-bit` when there is no field. */
+    /**
+     * As [sampleRateHz], for bit depth: the number in `24-bit` when
+     * there is no field. A bare `hiRes: true` is a tier claim, not
+     * a stated depth, and never synthesizes 24-bit.
+     */
     val bits: Int?
         get() = (bitDepth ?: bitDepthSnake)?.takeIf { it > 0 }?.toInt()
             ?: BIT_DEPTH_LABEL.find(qualityText)?.groupValues?.get(1)?.toIntOrNull()
                 ?.takeIf { it in 8..32 }
-            ?: if (hiRes.asFlag() == true) 24 else null
 
     /**
      * The bitrate in kbps, whichever unit the addon used.

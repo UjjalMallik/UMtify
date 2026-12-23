@@ -202,6 +202,24 @@ object Downloader {
     }
 
     /**
+     * Guarded against private-address targets (extension/addon/
+     * module-returned URLs and their redirect hops); hosts the
+     * user configured themselves stay reachable on the LAN.
+     */
+    private val downloadClient by lazy {
+        com.music.bitchord.extensions.SafeNet.guardedClient(
+            Http.client.newBuilder()
+                .retryOnConnectionFailure(true)
+                .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                .build(),
+            exemptHost =
+                com.music.bitchord.data.sources.SourceRegistry::isUserConfiguredMediaHost,
+        )
+    }
+
+    /**
      * Fetch all of [url] into [sink], for a stream that isn't googlevideo's.
      *
      * Deliberately not a parameterised [fetch], on two counts that both matter:
@@ -229,15 +247,6 @@ object Downloader {
      *   indeterminate rather than dividing by zero.
      * @return how many bytes were written.
      */
-    private val downloadClient by lazy {
-        Http.client.newBuilder()
-            .retryOnConnectionFailure(true)
-            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-            .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-            .build()
-    }
-
     suspend fun fetchDirect(
         url: String,
         headers: Map<String, String>,
@@ -543,7 +552,7 @@ object Downloader {
                 .header("Range", "bytes=0-31")
                 .apply { headers.forEach { (name, value) -> header(name, value) } }
                 .build()
-            Http.client.newCall(request).execute().use { response ->
+            downloadClient.newCall(request).execute().use { response ->
                 if (response.code !in 200..299) return@use false
                 val type = response.header("Content-Type").orEmpty().lowercase()
                 if ("mpegurl" in type || "vnd.apple.mpegurl" in type) return@use false
@@ -562,7 +571,7 @@ object Downloader {
     private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
         size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
 
-    private fun open(url: String, position: Long, length: Long) = Http.client
+    private fun open(url: String, position: Long, length: Long) = downloadClient
         .newCall(
             Request.Builder()
                 .url(url)

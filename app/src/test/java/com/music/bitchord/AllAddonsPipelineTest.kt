@@ -201,7 +201,8 @@ class AllAddonsPipelineTest {
             """.trimIndent(),
         )
         assertEquals("/files/a.flac", answer.effectiveUrl)
-        assertEquals(24, answer.bits)
+        // Bare hiRes:true is a tier claim, not a stated depth.
+        assertNull(answer.bits)
         assertEquals(48_000, answer.sampleRateHz)
         assertEquals(2898, answer.kbps)
         assertEquals("UA", answer.headerMap["User-Agent"])

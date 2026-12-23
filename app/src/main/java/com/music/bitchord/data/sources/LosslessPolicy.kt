@@ -529,9 +529,14 @@ object LosslessPolicy {
         }
     }
 
+    /**
+     * Hi-Res only on stated facts: a stated depth over 16, or a
+     * stated rate over 48 kHz. Unstated depth/rate is unknown,
+     * never defaulted into a tier claim either way.
+     */
     fun isHiRes(format: StreamFormat): Boolean =
         format.isLossless == true &&
-            ((format.bitDepth ?: 16) > 16 || (format.sampleRateHz ?: 44_100) > 48_000)
+            ((format.bitDepth ?: 0) > 16 || (format.sampleRateHz ?: 0) > 48_000)
 
     /**
      * One candidate as selection sees it: its stream, where its source
@@ -733,9 +738,16 @@ object LosslessPolicy {
     /** How many ranked candidates an audition failure may fall through. */
     const val MAX_AUDITION_CANDIDATES = 3
 
-    /** Ranked candidates worth auditioning, duplicates by URL removed. */
+    /**
+     * Ranked candidates worth auditioning, exact same-source
+     * duplicates removed. Distinct providers are never collapsed
+     * for returning the identical URL: each enabled source keeps
+     * its own audition slot and its own identity in diagnostics.
+     */
     fun auditionOrder(candidates: List<SourceStream>): List<SourceStream> =
-        candidates.distinctBy { it.url }.take(MAX_AUDITION_CANDIDATES)
+        candidates.distinctBy {
+            (it.sourceConfigId ?: it.sourceName ?: "") to it.url
+        }.take(MAX_AUDITION_CANDIDATES)
 
     /**
      * The outer upgrade-job ceiling: the phases share one hard

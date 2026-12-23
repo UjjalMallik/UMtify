@@ -36,8 +36,13 @@ object DashFlacRemux {
         onProgress: ((Float) -> Unit)? = null,
     ): Boolean = runCatching {
         val mpd = mpdFromInput(streamUrlOrManifest) ?: return false
-        val initUrl = htmlUnescape(Regex("initialization=\"([^\"]+)\"").find(mpd)?.groupValues?.get(1) ?: return false)
-        val mediaTmpl = htmlUnescape(Regex("media=\"([^\"]+)\"").find(mpd)?.groupValues?.get(1) ?: return false)
+        // Every reference in the manifest (BaseURL chain included)
+        // is checked before any segment fetch; templates resolve
+        // against BaseURL instead of being fetched verbatim.
+        runCatching { DashManifest.validate("dash-flac", mpd) }
+            .onFailure { Log.w(TAG, "DASH manifest refused: ${it.message}") }
+            .getOrElse { return false }
+        val (initUrl, mediaTmpl) = DashManifest.segmentTemplates(mpd) ?: return false
         val startNumber = Regex("startNumber=\"(\\d+)\"").find(mpd)?.groupValues?.get(1)?.toIntOrNull() ?: 1
         val segCount = segmentCount(mpd)
         if (segCount <= 0) return false
@@ -144,8 +149,6 @@ object DashFlacRemux {
         }
     }.getOrNull()
 
-    private fun htmlUnescape(s: String): String =
-        s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
 
     private fun indexOf(haystack: ByteArray, needle: ByteArray): Int {
         outer@ for (i in 0..haystack.size - needle.size) {

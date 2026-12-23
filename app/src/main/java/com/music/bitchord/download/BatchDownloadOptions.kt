@@ -46,7 +46,7 @@ object BatchDownloadOptions {
 
     fun tierKindOf(option: DownloadFormatOption): TierKind = when {
         option.isDolbyAtmos || option.id.startsWith("dolby_atmos") -> TierKind.ATMOS
-        option.isLossless && ((option.bitDepth ?: 16) > 16 || (option.sampleRateHz ?: 0) > 48_000) ->
+        option.isLossless && ((option.bitDepth ?: 0) > 16 || (option.sampleRateHz ?: 0) > 48_000) ->
             TierKind.HI_RES_LOSSLESS
         option.isLossless -> TierKind.LOSSLESS
         option.codec.equals("opus", ignoreCase = true) ->
@@ -61,8 +61,23 @@ object BatchDownloadOptions {
 
     private fun labelFor(kind: TierKind, representative: DownloadFormatOption?): String = when (kind) {
         TierKind.ATMOS -> "Dolby Atmos • E-AC-3"
-        TierKind.HI_RES_LOSSLESS -> "FLAC • ${representative?.bitDepth ?: 24}-bit Hi-Res"
-        TierKind.LOSSLESS -> "FLAC Lossless"
+        // Codec-true, stated depth only: ALAC/WAV/claimed-lossless
+        // never label FLAC, and Hi-Res by stated rate alone does
+        // not invent a 24-bit depth.
+        TierKind.HI_RES_LOSSLESS -> {
+            val codec = representative?.codec?.uppercase(java.util.Locale.ROOT)
+                ?.takeIf { it != "LOSSLESS" } ?: "Lossless"
+            representative?.bitDepth?.takeIf { it > 16 }
+                ?.let { "$codec • $it-bit Hi-Res" } ?: "$codec Hi-Res"
+        }
+        TierKind.LOSSLESS -> {
+            val codec = representative?.codec?.uppercase(java.util.Locale.ROOT)
+            if (codec == null || codec == "LOSSLESS") {
+                "Lossless"
+            } else {
+                "$codec Lossless"
+            }
+        }
         // Representative kbps only when actually known; a tier
         // label must never stamp a fabricated 160/256/320.
         TierKind.OPUS_HIGH, TierKind.OPUS ->

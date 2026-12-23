@@ -134,15 +134,35 @@ class ExtensionRuntime(
             if (any || allowed.any { it != "*" && hostMatches(it, h) }) return
             fail("${hook.key}: $h is not one of the hosts this extension declared (network hosts, or media.hosts in the manifest)", null)
         }
+        // Every key spelling the hook parsers accept for a media
+        // URL, not only "url": a streamUrl to an undeclared host
+        // bypassed the media.hosts allowlist entirely.
+        val urlKeys = setOf(
+            "url", "image", "streamUrl", "stream_url", "streamURL",
+            "audioUrl", "downloadUrl",
+        )
         fun walk(e: kotlinx.serialization.json.JsonElement, key: String?) {
             when (e) {
                 is JsonObject -> e.forEach { (k, v) -> if (k != "headers") walk(v, k) }
                 is JsonArray -> e.forEach { walk(it, key) }
                 is JsonPrimitive -> if (e.isString) when {
-                    key == "url" || key == "image" -> if (e.content.startsWith("http", ignoreCase = true)) verify(e.content)
-                    key == "manifest" && sources -> runCatching { String(java.util.Base64.getMimeDecoder().decode(e.content)) }.getOrNull()
-                        ?.takeIf { it.contains("<MPD") }
-                        ?.let { mpd -> Regex("(?:initialization|media)=\"([^\"]+)\"").findAll(mpd).forEach { verify(it.groupValues[1].replace("&amp;", "&")) } }
+                    key in urlKeys -> if (e.content.startsWith("http", ignoreCase = true)) verify(e.content)
+                    key == "manifest" && sources -> {
+                        // Base64 MPD (data: wrapper tolerated): every
+                        // resolved reference — BaseURL chain, segment
+                        // templates, SegmentURL, Location — is held
+                        // to the declared hosts. A manifest that is
+                        // itself a URL is verified as one (and refused
+                        // later by the parser's base64 contract).
+                        val mpd = DashManifest.decodeBase64(e.content)
+                        if (mpd != null) {
+                            runCatching { DashManifest.resolvedReferences(hook.key, mpd) }
+                                .getOrDefault(emptyList())
+                                .forEach(::verify)
+                        } else if (e.content.startsWith("http", ignoreCase = true)) {
+                            verify(e.content)
+                        }
+                    }
                 }
             }
         }
@@ -270,7 +290,19 @@ class ExtensionRuntime(
             ScriptableObject.putProperty(o, name, LambdaFunction(s, name, length) { _, _, _, args -> fn(args) ?: Undefined.instance })
         fun str(args: Array<Any?>, i: Int): String = args.getOrNull(i)?.takeUnless { it is Undefined }?.let { Context.toString(it) }.orEmpty()
 
-        def("info", 0) { ExtJson.encodeToString(Info.serializer(), Info(manifest.id, manifest.name, manifest.version, has(Action.ATTEST))) }
+        def("info", 0) {
+            // Attestation is reported only when the host can
+            // actually make hardware-backed keys; granted-but-
+            // unbacked used to read true while every attest call
+            // threw.
+            ExtJson.encodeToString(
+                Info.serializer(),
+                Info(
+                    manifest.id, manifest.name, manifest.version,
+                    has(Action.ATTEST) && host.attestation() != null,
+                ),
+            )
+        }
         def("locale", 0) { runCatching { host.locale() }.getOrNull()?.takeIf { it.isNotBlank() } ?: java.util.Locale.getDefault().toLanguageTag() }
         def("mayProvide", 1) { a ->
             val key = str(a, 0)

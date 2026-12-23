@@ -527,7 +527,13 @@ object MediaTagger {
     private fun fetchCoverOnce(url: String, logId: String): Artwork? {
         return runCatching {
             val request = okhttp3.Request.Builder().url(url).build()
-            Http.client.newCall(request).execute().use { response ->
+            // Artwork URLs can be extension-supplied too: same
+            // private-address guard as media fetches.
+            com.music.bitchord.extensions.SafeNet.guardedClient(
+                Http.client,
+                exemptHost =
+                    com.music.bitchord.data.sources.SourceRegistry::isUserConfiguredMediaHost,
+            ).newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@runCatching null
                 val body = response.body ?: return@runCatching null
                 if (body.contentLength() > MAX_COVER_BYTES) return@runCatching null
