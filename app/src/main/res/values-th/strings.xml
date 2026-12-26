@@ -1540,11 +1540,25 @@
     <string name="extensions_curated_hint">Curated list shown instantly. Community discovery runs only when you tap Browse Community.</string>
     <string name="extensions_check_updates">Check for updates</string>
     <string name="extensions_browse_community">Browse Community</string>
-    <string name="extensions_verify">Verify</string>
+    <string name="extensions_verify">ยืนยัน</string>
+    <string name="extensions_sign_in">ลงชื่อเข้าใช้</string>
+    <string name="extensions_verified">ยืนยันแล้ว</string>
+    <string name="extensions_check_package">ตรวจสอบแพ็กเกจ</string>
+    <string name="extensions_auth_stays">หน้านี้อยู่ภายใน UMtify %1$s ขอให้เปิดหน้านี้</string>
+    <string name="extensions_auth_shared_profile">WebView ของอุปกรณ์นี้ไม่สามารถแยกการลงชื่อเข้าใช้ของส่วนขยายได้ คุกกี้จึงใช้ร่วมกับการลงชื่อเข้าใช้อื่นของ UMtify</string>
+    <string name="extensions_auth_page_error">โหลดหน้าไม่ได้ ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง</string>
+    <string name="extensions_auth_unavailable">อุปกรณ์นี้ไม่มี WebView จึงเปิดหน้าลงชื่อเข้าใช้ไม่ได้</string>
+    <string name="extensions_auth_requested">ขอการยืนยันสำหรับ %1$s หากต้องใช้หน้า หน้าจะเปิดที่นี่</string>
+    <string name="extensions_auth_no_button">%1$s ไม่มีปุ่มลงชื่อเข้าใช้ที่ UMtify กดได้ การเข้าสู่ระบบอาจอยู่ในหน้าเว็บหรือการตั้งค่าของตัวเอง ซึ่ง UMtify ยังเปิดไม่ได้</string>
+    <string name="extensions_auth_disabled">เปิด %1$s ก่อน แล้วแตะยืนยัน</string>
+    <string name="extensions_auth_cleared">ล้างเซสชันลงชื่อเข้าใช้ของ %1$s แล้ว</string>
+    <string name="extensions_auth_not_verified">ยังไม่ได้รับการยืนยัน</string>
+    <string name="extensions_auth_last_failed">การยืนยันครั้งล่าสุดไม่เสร็จสมบูรณ์</string>
+    <string name="extensions_auth_clear_session">ล้างเซสชันลงชื่อเข้าใช้</string>
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
-    <string name="extensions_tier_needs_auth">Needs sign-in support</string>
+    <string name="extensions_tier_needs_auth">ลงชื่อเข้าใช้เว็บไซต์</string>
     <string name="extensions_actions_unknown">Capabilities unknown — may need a future UMtify update</string>
     <string name="most_played">เล่นบ่อยที่สุด</string>
 </resources>

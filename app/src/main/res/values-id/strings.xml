@@ -1583,11 +1583,25 @@
     <string name="extensions_curated_hint">Curated list shown instantly. Community discovery runs only when you tap Browse Community.</string>
     <string name="extensions_check_updates">Check for updates</string>
     <string name="extensions_browse_community">Browse Community</string>
-    <string name="extensions_verify">Verify</string>
+    <string name="extensions_verify">Verifikasi</string>
+    <string name="extensions_sign_in">Masuk</string>
+    <string name="extensions_verified">Terverifikasi</string>
+    <string name="extensions_check_package">Periksa paket</string>
+    <string name="extensions_auth_stays">Halaman ini tetap di dalam UMtify. %1$s meminta membukanya.</string>
+    <string name="extensions_auth_shared_profile">WebView perangkat ini tidak dapat mengisolasi login ekstensi, jadi cookie dibagikan dengan login UMtify lainnya.</string>
+    <string name="extensions_auth_page_error">Halaman tidak dapat dimuat. Periksa koneksi Anda dan coba lagi.</string>
+    <string name="extensions_auth_unavailable">WebView tidak tersedia di perangkat ini, jadi halaman masuk tidak dapat dibuka.</string>
+    <string name="extensions_auth_requested">Verifikasi diminta untuk %1$s. Jika halaman diperlukan, halaman akan terbuka di sini.</string>
+    <string name="extensions_auth_no_button">%1$s tidak menyediakan tombol masuk yang dapat ditekan UMtify. Loginnya mungkin ada di halaman atau pengaturannya sendiri, yang belum dapat dibuka UMtify.</string>
+    <string name="extensions_auth_disabled">Aktifkan %1$s terlebih dahulu, lalu ketuk Verifikasi.</string>
+    <string name="extensions_auth_cleared">Sesi masuk %1$s dihapus.</string>
+    <string name="extensions_auth_not_verified">Belum terverifikasi</string>
+    <string name="extensions_auth_last_failed">Verifikasi terakhir tidak selesai.</string>
+    <string name="extensions_auth_clear_session">Hapus sesi masuk</string>
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
-    <string name="extensions_tier_needs_auth">Needs sign-in support</string>
+    <string name="extensions_tier_needs_auth">Masuk situs web</string>
     <string name="extensions_actions_unknown">Capabilities unknown — may need a future UMtify update</string>
     <string name="most_played">Paling Sering Diputar</string>
 </resources>

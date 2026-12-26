@@ -76,6 +76,7 @@ class ExtensionRuntime(
     private val attestSignTimes = ArrayDeque<Long>()
     private val attestEnrollTimes = ArrayDeque<Long>()
     @Volatile private var activePause: Pause? = null
+    @Volatile private var loading = false
 
     @Volatile var lastError: String? = null
         private set
@@ -89,7 +90,14 @@ class ExtensionRuntime(
             ScriptableObject.putProperty(s, "__host", hostObject(cx, s))
             prelude.exec(cx, s)
             scope = s
-            main.exec(cx, s)
+            // Sign-in pages are user-triggered only; a page opened
+            // while the script loads is by definition unprompted.
+            loading = true
+            try {
+                main.exec(cx, s)
+            } finally {
+                loading = false
+            }
             null
         }
     }
@@ -370,6 +378,10 @@ class ExtensionRuntime(
         }
         def("authOpen", 2) { a ->
             need(Action.WEBVIEW_AUTH)
+            if (loading) throw error(
+                "auth.open: sign-in pages cannot open while the extension " +
+                    "is loading; tap Verify or Sign in for it in UMtify",
+            )
             val request = try { AuthRequest(str(a, 0), str(a, 1), hidden = a.getOrNull(2) == true).checked() } catch (e: IllegalArgumentException) { throw error(e.message ?: "auth.open: refused") }
             runCatching { host.openAuth(id, request) }.getOrElse { throw error("auth.open: ${it.message ?: it.javaClass.simpleName}") }
         }

@@ -1547,11 +1547,25 @@
     <string name="extensions_curated_hint">Curated list shown instantly. Community discovery runs only when you tap Browse Community.</string>
     <string name="extensions_check_updates">Check for updates</string>
     <string name="extensions_browse_community">Browse Community</string>
-    <string name="extensions_verify">Verify</string>
+    <string name="extensions_verify">Verifica</string>
+    <string name="extensions_sign_in">Accedi</string>
+    <string name="extensions_verified">Verificato</string>
+    <string name="extensions_check_package">Controlla pacchetto</string>
+    <string name="extensions_auth_stays">Questa pagina resta dentro UMtify. %1$s ha chiesto di aprirla.</string>
+    <string name="extensions_auth_shared_profile">La WebView di questo dispositivo non può isolare l accesso delle estensioni, quindi i cookie sono condivisi con gli altri accessi UMtify.</string>
+    <string name="extensions_auth_page_error">Impossibile caricare la pagina. Controlla la connessione e riprova.</string>
+    <string name="extensions_auth_unavailable">WebView non è disponibile su questo dispositivo, quindi la pagina di accesso non può aprirsi.</string>
+    <string name="extensions_auth_requested">Verifica richiesta per %1$s. Se serve una pagina, si aprirà qui.</string>
+    <string name="extensions_auth_no_button">%1$s non fornisce un pulsante di accesso che UMtify possa premere. Il suo login potrebbe trovarsi nella sua pagina o nelle sue impostazioni, che UMtify non può ancora aprire.</string>
+    <string name="extensions_auth_disabled">Attiva prima %1$s, poi tocca Verifica.</string>
+    <string name="extensions_auth_cleared">Sessione di accesso di %1$s cancellata.</string>
+    <string name="extensions_auth_not_verified">Non ancora verificato</string>
+    <string name="extensions_auth_last_failed">L ultima verifica non è stata completata.</string>
+    <string name="extensions_auth_clear_session">Cancella sessione di accesso</string>
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
-    <string name="extensions_tier_needs_auth">Needs sign-in support</string>
+    <string name="extensions_tier_needs_auth">Accesso al sito</string>
     <string name="extensions_actions_unknown">Capabilities unknown — may need a future UMtify update</string>
     <string name="most_played">Più ascoltati</string>
 </resources>

@@ -15,7 +15,9 @@ object HookBudgets {
     const val TRACK = 3_000L
     const val ONLINE = 30_000L
     const val SETTING = 30_000L
-    const val AUTH = 10_000L
+    // The auth event handler exchanges the grant/code over HTTP;
+    // the user's time on the page itself is never inside a budget.
+    const val AUTH = 30_000L
 
     fun of(hook: Hook): Long = when (hook) {
         Hook.LYRICS -> LYRICS

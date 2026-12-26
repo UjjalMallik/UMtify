@@ -1638,11 +1638,25 @@
     <string name="extensions_curated_hint">Curated list shown instantly. Community discovery runs only when you tap Browse Community.</string>
     <string name="extensions_check_updates">Check for updates</string>
     <string name="extensions_browse_community">Browse Community</string>
-    <string name="extensions_verify">Verify</string>
+    <string name="extensions_verify">Проверить</string>
+    <string name="extensions_sign_in">Войти</string>
+    <string name="extensions_verified">Подтверждено</string>
+    <string name="extensions_check_package">Проверить пакет</string>
+    <string name="extensions_auth_stays">Эта страница остаётся внутри UMtify. %1$s запросило её открытие.</string>
+    <string name="extensions_auth_shared_profile">WebView этого устройства не может изолировать вход расширений, поэтому файлы cookie общие с другими входами UMtify.</string>
+    <string name="extensions_auth_page_error">Не удалось загрузить страницу. Проверьте соединение и попробуйте снова.</string>
+    <string name="extensions_auth_unavailable">WebView недоступен на этом устройстве, поэтому страница входа не может открыться.</string>
+    <string name="extensions_auth_requested">Запрошена проверка для %1$s. Если понадобится страница, она откроется здесь.</string>
+    <string name="extensions_auth_no_button">%1$s не предоставляет кнопку входа, которую UMtify может нажать. Вход может находиться на его собственной странице или в настройках, которые UMtify пока не может открыть.</string>
+    <string name="extensions_auth_disabled">Сначала включите %1$s, затем нажмите «Проверить».</string>
+    <string name="extensions_auth_cleared">Сеанс входа %1$s очищен.</string>
+    <string name="extensions_auth_not_verified">Ещё не подтверждено</string>
+    <string name="extensions_auth_last_failed">Последняя проверка не была завершена.</string>
+    <string name="extensions_auth_clear_session">Очистить сеанс входа</string>
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
-    <string name="extensions_tier_needs_auth">Needs sign-in support</string>
+    <string name="extensions_tier_needs_auth">Вход на сайте</string>
     <string name="extensions_actions_unknown">Capabilities unknown — may need a future UMtify update</string>
     <string name="most_played">Самые прослушиваемые</string>
 </resources>

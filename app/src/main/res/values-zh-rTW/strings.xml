@@ -1583,11 +1583,25 @@
     <string name="extensions_curated_hint">Curated list shown instantly. Community discovery runs only when you tap Browse Community.</string>
     <string name="extensions_check_updates">Check for updates</string>
     <string name="extensions_browse_community">Browse Community</string>
-    <string name="extensions_verify">Verify</string>
+    <string name="extensions_verify">驗證</string>
+    <string name="extensions_sign_in">登入</string>
+    <string name="extensions_verified">已驗證</string>
+    <string name="extensions_check_package">檢查套件</string>
+    <string name="extensions_auth_stays">此頁面保留在 UMtify 內。%1$s 請求開啟它。</string>
+    <string name="extensions_auth_shared_profile">此裝置的 WebView 無法隔離擴充功能登入，因此 Cookie 會與 UMtify 的其他登入共用。</string>
+    <string name="extensions_auth_page_error">頁面無法載入。請檢查連線後再試一次。</string>
+    <string name="extensions_auth_unavailable">此裝置沒有 WebView，無法開啟登入頁面。</string>
+    <string name="extensions_auth_requested">已請求驗證 %1$s。如需頁面，將在此開啟。</string>
+    <string name="extensions_auth_no_button">%1$s 沒有提供 UMtify 可以點按的登入按鈕。它的登入可能位於其自己的頁面或設定中，UMtify 尚無法開啟。</string>
+    <string name="extensions_auth_disabled">請先開啟 %1$s，然後點按驗證。</string>
+    <string name="extensions_auth_cleared">已清除 %1$s 的登入工作階段。</string>
+    <string name="extensions_auth_not_verified">尚未驗證</string>
+    <string name="extensions_auth_last_failed">上次驗證未完成。</string>
+    <string name="extensions_auth_clear_session">清除登入工作階段</string>
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
-    <string name="extensions_tier_needs_auth">Needs sign-in support</string>
+    <string name="extensions_tier_needs_auth">網站登入</string>
     <string name="extensions_actions_unknown">Capabilities unknown — may need a future UMtify update</string>
     <string name="most_played">播放最多</string>
 </resources>

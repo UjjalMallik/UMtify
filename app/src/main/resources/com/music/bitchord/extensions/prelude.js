@@ -100,7 +100,7 @@
     // 'results' (undefined). 'audio.expires' is backed: a stated
     // expiresInMs bounds how long the answer may be cached/reused.
     // 'audio.quality' is the download hook's quality argument.
-    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'http.all', 'sources.race', 'util.sleep', 'lyrics.romanize']),
+    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'http.all', 'sources.race', 'util.sleep', 'lyrics.romanize', 'webview.auth']),
 
     auth: Object.freeze({
       open: function (r) {

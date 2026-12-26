@@ -1563,11 +1563,25 @@
     <string name="extensions_curated_hint">Curated list shown instantly. Community discovery runs only when you tap Browse Community.</string>
     <string name="extensions_check_updates">Check for updates</string>
     <string name="extensions_browse_community">Browse Community</string>
-    <string name="extensions_verify">Verify</string>
+    <string name="extensions_verify">Doğrula</string>
+    <string name="extensions_sign_in">Oturum aç</string>
+    <string name="extensions_verified">Doğrulandı</string>
+    <string name="extensions_check_package">Paketi denetle</string>
+    <string name="extensions_auth_stays">Bu sayfa UMtify içinde kalır. %1$s açılmasını istedi.</string>
+    <string name="extensions_auth_shared_profile">Bu cihazın WebView bileşeni uzantı oturumunu yalıtamıyor; çerezler UMtify içindeki diğer oturumlarla paylaşılıyor.</string>
+    <string name="extensions_auth_page_error">Sayfa yüklenemedi. Bağlantınızı denetleyip yeniden deneyin.</string>
+    <string name="extensions_auth_unavailable">Bu cihazda WebView yok, oturum açma sayfası açılamıyor.</string>
+    <string name="extensions_auth_requested">%1$s için doğrulama istendi. Sayfa gerekirse burada açılacak.</string>
+    <string name="extensions_auth_no_button">%1$s, UMtify uygulamasının basabileceği bir oturum açma düğmesi sunmuyor. Girişi kendi sayfasında veya ayarlarında olabilir; UMtify bunları henüz açamıyor.</string>
+    <string name="extensions_auth_disabled">Önce %1$s öğesini açın, sonra Doğrula düğmesine dokunun.</string>
+    <string name="extensions_auth_cleared">%1$s oturumu temizlendi.</string>
+    <string name="extensions_auth_not_verified">Henüz doğrulanmadı</string>
+    <string name="extensions_auth_last_failed">Son doğrulama tamamlanmadı.</string>
+    <string name="extensions_auth_clear_session">Oturumu temizle</string>
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
-    <string name="extensions_tier_needs_auth">Needs sign-in support</string>
+    <string name="extensions_tier_needs_auth">Web sitesi oturumu</string>
     <string name="extensions_actions_unknown">Capabilities unknown — may need a future UMtify update</string>
     <string name="most_played">En Çok Çalınanlar</string>
 </resources>

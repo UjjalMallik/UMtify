@@ -1401,11 +1401,25 @@
     <string name="extensions_curated_hint">Curated list shown instantly. Community discovery runs only when you tap Browse Community.</string>
     <string name="extensions_check_updates">Check for updates</string>
     <string name="extensions_browse_community">Browse Community</string>
-    <string name="extensions_verify">Verify</string>
+    <string name="extensions_verify">যাচাই করুন</string>
+    <string name="extensions_sign_in">সাইন ইন করুন</string>
+    <string name="extensions_verified">যাচাই করা হয়েছে</string>
+    <string name="extensions_check_package">প্যাকেজ পরীক্ষা করুন</string>
+    <string name="extensions_auth_stays">এই পেজটি UMtify-এর ভেতরেই থাকে। %1$s এটি খুলতে বলেছে।</string>
+    <string name="extensions_auth_shared_profile">এই ডিভাইসের WebView এক্সটেনশনের সাইন-ইন আলাদা করতে পারে না, তাই কুকি UMtify-এর অন্য সাইন-ইনের সঙ্গে ভাগ হয়।</string>
+    <string name="extensions_auth_page_error">পেজটি লোড করা যায়নি। সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।</string>
+    <string name="extensions_auth_unavailable">এই ডিভাইসে WebView নেই, তাই সাইন-ইন পেজ খোলা যাবে না।</string>
+    <string name="extensions_auth_requested">%1$s-এর জন্য যাচাই চাওয়া হয়েছে। পেজ লাগলে এখানেই খুলবে।</string>
+    <string name="extensions_auth_no_button">%1$s এমন কোনো সাইন-ইন বোতাম দেয় না যা UMtify চাপতে পারে। এর লগইন নিজের পেজ বা সেটিংসে থাকতে পারে, যা UMtify এখনো খুলতে পারে না।</string>
+    <string name="extensions_auth_disabled">আগে %1$s চালু করুন, তারপর যাচাই করুন চাপুন।</string>
+    <string name="extensions_auth_cleared">%1$s-এর সাইন-ইন সেশন মুছে ফেলা হয়েছে।</string>
+    <string name="extensions_auth_not_verified">এখনো যাচাই হয়নি</string>
+    <string name="extensions_auth_last_failed">শেষ যাচাই সম্পূর্ণ হয়নি।</string>
+    <string name="extensions_auth_clear_session">সাইন-ইন সেশন মুছুন</string>
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
-    <string name="extensions_tier_needs_auth">Needs sign-in support</string>
+    <string name="extensions_tier_needs_auth">ওয়েবসাইট সাইন-ইন</string>
     <string name="extensions_actions_unknown">Capabilities unknown — may need a future UMtify update</string>
     <string name="most_played">সবচেয়ে বেশি শোনা</string>
 </resources>

@@ -203,6 +203,7 @@ import com.music.bitchord.ui.resolveOfflineToggleTransition
 import com.music.bitchord.ui.resolveTabTap
 import com.music.bitchord.ui.screens.SourceEditorAlert
 import com.music.bitchord.ui.screens.ExtensionsScreen
+import com.music.bitchord.ui.screens.ExtensionAuthOverlayHost
 import com.music.bitchord.ui.screens.SourcesScreen
 import com.music.bitchord.ui.screens.SpotifyCanvasAuthScreen
 import com.music.bitchord.ui.screens.SpotifyLibraryScreen
@@ -7291,6 +7292,10 @@ private fun BitChordRootSheets(
                 onNavigateUp = { showSpotifyCanvasAuth = false }
             )
         }
+
+        // Extension sign-in page (webview.auth), root overlay like the
+        // Discord/Spotify logins; renders only for a user-tapped Verify.
+        ExtensionAuthOverlayHost()
 
         discordDialog?.let { which ->
             DiscordDialogHost(
