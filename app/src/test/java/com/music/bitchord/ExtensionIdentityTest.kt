@@ -188,8 +188,15 @@ class ExtensionIdentityTest {
             isrc = isrc,
         )
         assertNull(TrackMatcher.score(song("3:18", "USUM72199999"), wanted))
-        // 60s drift is not a catalogue match for a non-video target.
-        assertNull(TrackMatcher.score(song("4:18", null), wanted))
+        // 60s drift with exact title and shared credit is the
+        // official-video shape and stays matchable; the same drift
+        // from another artist is not.
+        assertNotNull(TrackMatcher.score(song("4:18", null), wanted))
+        assertNull(
+            TrackMatcher.score(
+                song("4:18", null).copy(artist = "Someone Else"), wanted,
+            ),
+        )
         assertNotNull(TrackMatcher.score(song("3:20", "USUM72100001"), wanted))
     }
 }
