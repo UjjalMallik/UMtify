@@ -139,9 +139,9 @@ class ProviderRaceTest {
                 floorMs = 16_000,
             ),
         )
-        // Without the floor the old cap still binds.
+        // Without the floor the leg floor (3.5s) still binds.
         assertEquals(
-            4_500,
+            3_500,
             HookSoftDeadline.requestCapMs(
                 requestedMs = 3_400,
                 remainingMs = 17_000L,

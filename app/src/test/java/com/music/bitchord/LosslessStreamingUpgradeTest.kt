@@ -861,7 +861,7 @@ class LosslessStreamingUpgradeTest {
     }
 
     @Test
-    fun `upgrading quality always terminates inside the twenty second cap`() = runBlocking {
+    fun `upgrading quality always terminates inside the stage two cap`() = runBlocking {
         val mediaId = "cap-terminates"
         var searches = 0
         QualityUpgrade.candidateSearchForTest = { _, _, _ -> searches++; emptyList() }
@@ -872,9 +872,9 @@ class LosslessStreamingUpgradeTest {
                 playing = StreamFormat(codec = "aac", kbps = 326),
             )
             NerdStats.onLosslessRaceStart(mediaId)
-            // 19.5s of the cap already spent (slow search/audition):
+            // 26.5s of the 27s cap already spent (slow search/audition):
             // no new search, no retry, badge out, exact reason kept.
-            QualityUpgrade.ageStage2ForTest(mediaId, 19_500L)
+            QualityUpgrade.ageStage2ForTest(mediaId, 26_500L)
             assertTrue(QualityUpgrade.lookAgainCandidates(mediaId, 300).isEmpty())
             assertEquals(0, searches)
             assertTrue(QualityUpgrade.hasAnsweredFor(mediaId))
@@ -882,7 +882,7 @@ class LosslessStreamingUpgradeTest {
             assertFalse(mediaId in NerdStats.racingLossless.value)
             assertTrue(
                 NerdStats.losslessUpgradeStatusFor(mediaId)
-                    ?.contains("20s upgrade cap") == true,
+                    ?.contains("27s upgrade cap") == true,
             )
         } finally {
             QualityUpgrade.candidateSearchForTest = null

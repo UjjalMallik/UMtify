@@ -561,7 +561,7 @@ object QualityUpgrade {
             mediaId,
             if (capped) {
                 "Fallback reason: $reason " +
-                    "(20s upgrade cap reached; staying on High quality)"
+                    "(${LosslessPolicy.STAGE2_TOTAL_BUDGET_MS / 1000}s upgrade cap reached; staying on High quality)"
             } else {
                 "Fallback reason: $reason"
             },
