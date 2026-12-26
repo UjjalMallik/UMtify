@@ -596,7 +596,6 @@ object ListeningStats {
      * qualifies 30 seconds of playback or the full runtime of a shorter track.
      */
     fun record(song: Song, playedMs: Long, countsAsPlay: Boolean) {
-        if (!shouldRecordListening(AppSettings.listeningCountingPaused.value)) return
         if (!ready) return
         if (playedMs <= 0 && !countsAsPlay) return
         if (song.videoId.isBlank()) return
@@ -1120,111 +1119,6 @@ object ListeningStats {
         _mostPlayedByPeriod.value = emptyMap()
         _mostPlayedPeriodsLoaded.value = emptySet()
         writer.launch { runCatching { publishStats() } }
-    }
-
-    /**
-     * Removes one recording from Most Played: every bucket entry with
-     * the row's exact id, plus every entry that merges into the same
-     * recording (same [recordingKey]), across all month files. Artist
-     * and album aggregates are left alone — they cover other tracks
-     * too and cannot be unpicked reliably. Flows and the snapshot are
-     * republished after; all file work is off Main.
-     */
-    fun removeMostPlayed(song: Song) {
-        if (!ready) return
-        writer.launch {
-            runCatching {
-                publishMutex.withLock {
-                    flushAndAwait()
-                    val openKey = synchronized(lock) {
-                        val bucket = open
-                        if (bucket != null) {
-                            val before = bucket.tracks.size
-                            bucket.tracks.entries.removeAll { (_, entry) ->
-                                entryMatchesRecording(entry, song)
-                            }
-                            if (bucket.tracks.size != before) dirty = true
-                        }
-                        bucket?.key
-                    }
-                    // Closed months are edited in place under the write
-                    // lock; the open month goes through the normal flush
-                    // so its in-memory bucket stays the source of truth.
-                    writeLock.withLock {
-                        months().forEach { month ->
-                            val key = month.toString()
-                            if (key == openKey) return@forEach
-                            val stored = read(key) ?: return@forEach
-                            val kept = stored.tracks.filterNot { entry ->
-                                entryMatchesRecording(entry, song)
-                            }
-                            if (kept.size != stored.tracks.size) {
-                                val file = File(directory, "$key.json")
-                                val temporary = File(directory, "$key.json.tmp")
-                                temporary.writeText(
-                                    json.encodeToString(
-                                        StoredBucket.serializer(),
-                                        stored.copy(tracks = kept),
-                                    ),
-                                )
-                                if (!temporary.renameTo(file)) {
-                                    if (file.delete() && temporary.renameTo(file)) {
-                                        Unit
-                                    } else {
-                                        temporary.delete()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    synchronized(lock) {
-                        version++
-                        cachedByPeriod.clear()
-                    }
-                    flushAndAwait()
-                    publishStatsLocked()
-                }
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Could not remove Most Played entry", error)
-            }
-        }
-    }
-
-    /**
-     * Deletes the whole listening history: every month bucket and the
-     * Library snapshot. Flows republish empty; backup export after a
-     * reset exports nothing, and an import still restores normally.
-     */
-    fun resetHistory() {
-        if (!ready) return
-        writer.launch {
-            runCatching {
-                publishMutex.withLock {
-                    // Let any in-flight write land first so it cannot
-                    // resurrect a bucket after the delete.
-                    flushAndAwait()
-                    writeLock.withLock {
-                        months().forEach { month ->
-                            File(directory, "$month.json").delete()
-                            File(directory, "$month.json.tmp").delete()
-                        }
-                    }
-                    synchronized(lock) {
-                        open = null
-                        dirty = false
-                        version++
-                        cachedByPeriod.clear()
-                    }
-                    deleteSnapshotFile()
-                    _snapshotFlow.value = null
-                    publishStatsLocked()
-                }
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Could not reset listening history", error)
-            }
-        }
     }
 
     // ── Library snapshot (stale-while-revalidate) ───────────────────
@@ -2064,8 +1958,6 @@ internal fun MostPlayedPeriod.toReplayPeriod(): ReplayPeriod = when (this) {
     MostPlayedPeriod.ALL_TIME -> ReplayPeriod.ALL_TIME
 }
 
-/** Pause gate for listening-history counting. */
-internal fun shouldRecordListening(countingPaused: Boolean): Boolean = !countingPaused
 
 /**
  * The Most Played ranking as a pure function: at least [minPlays]
@@ -2146,14 +2038,3 @@ internal fun betterTrackArtist(current: String, candidate: String): String =
     } else {
         current
     }
-
-/**
- * Whether a bucket [entry] belongs to the recording [song] names:
- * the exact id, or the same merged recording under another id.
- */
-internal fun entryMatchesRecording(entry: TrackEntry, song: Song): Boolean {
-    if (entry.id == song.videoId) return true
-    val entryKey = recordingKey(entry.title, entry.artist) ?: return false
-    val songKey = recordingKey(song.title, song.artist) ?: return false
-    return entryKey == songKey
-}

@@ -234,17 +234,7 @@
     <string name="most_played_this_year">Este ano</string>
     <string name="most_played_all_time">Todo o período</string>
     <string name="most_played_history_window">O histórico cobre os últimos 3 anos.</string>
-    <string name="most_played_counting_paused">Contagem pausada — novas reproduções não estão sendo registradas.</string>
     <string name="most_played_shuffle">Aleatório</string>
-    <string name="most_played_pause_counting">Pausar contagem</string>
-    <string name="most_played_resume_counting">Retomar contagem</string>
-    <string name="most_played_reset">Redefinir histórico</string>
-    <string name="most_played_reset_title">Redefinir o histórico de escuta?</string>
-    <string name="most_played_reset_message">Isso exclui seu histórico de Mais tocadas e Replay neste dispositivo. Não é possível desfazer.</string>
-    <string name="most_played_remove">Remover</string>
-    <string name="most_played_remove_title">Remover de Mais tocadas?</string>
-    <string name="most_played_remove_message">“%1$s” será removido do seu histórico de escuta.</string>
-    <string name="most_played_remove_song">Remover %1$s de Mais tocadas</string>
     <string name="most_played_empty">As faixas aparecem aqui após duas reproduções qualificadas.</string>
     <string name="most_played_rank">%1$d</string>
 </resources>

@@ -12,8 +12,7 @@ import java.time.YearMonth
 /**
  * Most Played ranking and housekeeping rules: minimum plays, the 100
  * cap, plays-then-time-then-recency ordering, plays-first eviction,
- * metadata refresh, remove matching, the pause gate, and the period
- * windows behind the detail chips.
+ * metadata refresh, and the period windows behind the detail chips.
  */
 class MostPlayedTest {
 
@@ -134,51 +133,5 @@ class MostPlayedTest {
             "Real Artist",
             betterTrackArtist("Real Artist", "Someone Else"),
         )
-    }
-
-    @Test
-    fun removeMatchingCoversExactIdAndMergedRecordingOnly() {
-        val song = Song(
-            videoId = "abcdefghijk",
-            title = "Mast Kalander",
-            artist = "Artist One",
-            thumbnailUrl = null,
-        )
-        assertTrue(
-            entryMatchesRecording(
-                TrackEntry(id = "abcdefghijk", title = "Anything", artist = "Whoever"),
-                song,
-            ),
-        )
-        // Same recording under a device id merges, so it removes too.
-        assertTrue(
-            entryMatchesRecording(
-                TrackEntry(
-                    id = "content://media/external/audio/42",
-                    title = "Mast Kalander",
-                    artist = "Artist One",
-                ),
-                song,
-            ),
-        )
-        // A remix and a same-title cover are different recordings.
-        assertFalse(
-            entryMatchesRecording(
-                TrackEntry(id = "bbbbbbbbbbb", title = "Mast Kalander (Remix)", artist = "Artist One"),
-                song,
-            ),
-        )
-        assertFalse(
-            entryMatchesRecording(
-                TrackEntry(id = "ccccccccccc", title = "Mast Kalander", artist = "Artist Two"),
-                song,
-            ),
-        )
-    }
-
-    @Test
-    fun pauseGateStopsCountingOnly() {
-        assertTrue(shouldRecordListening(countingPaused = false))
-        assertFalse(shouldRecordListening(countingPaused = true))
     }
 }

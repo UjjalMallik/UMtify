@@ -234,17 +234,7 @@
     <string name="most_played_this_year">ปีนี้</string>
     <string name="most_played_all_time">ตลอดเวลา</string>
     <string name="most_played_history_window">ประวัติครอบคลุม 3 ปีที่ผ่านมา</string>
-    <string name="most_played_counting_paused">การนับหยุดชั่วคราว — การเล่นใหม่จะไม่ถูกบันทึก</string>
     <string name="most_played_shuffle">สุ่ม</string>
-    <string name="most_played_pause_counting">หยุดการนับชั่วคราว</string>
-    <string name="most_played_resume_counting">นับต่อ</string>
-    <string name="most_played_reset">รีเซ็ตประวัติ</string>
-    <string name="most_played_reset_title">รีเซ็ตประวัติการฟังหรือไม่?</string>
-    <string name="most_played_reset_message">การดำเนินการนี้จะลบประวัติเล่นบ่อยที่สุดและ Replay ในอุปกรณ์นี้ ไม่สามารถยกเลิกได้</string>
-    <string name="most_played_remove">นำออก</string>
-    <string name="most_played_remove_title">นำออกจากเล่นบ่อยที่สุดหรือไม่?</string>
-    <string name="most_played_remove_message">“%1$s” จะถูกนำออกจากประวัติการฟังของคุณ</string>
-    <string name="most_played_remove_song">นำ %1$s ออกจากเล่นบ่อยที่สุด</string>
     <string name="most_played_empty">เพลงจะปรากฏที่นี่หลังจากเล่นครบเงื่อนไขสองครั้ง</string>
     <string name="most_played_rank">%1$d</string>
 </resources>

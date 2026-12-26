@@ -234,17 +234,7 @@
     <string name="most_played_this_year">This year</string>
     <string name="most_played_all_time">All time</string>
     <string name="most_played_history_window">History covers the last 3 years.</string>
-    <string name="most_played_counting_paused">Counting is paused — new plays are not being recorded.</string>
     <string name="most_played_shuffle">Shuffle</string>
-    <string name="most_played_pause_counting">Pause counting</string>
-    <string name="most_played_resume_counting">Resume counting</string>
-    <string name="most_played_reset">Reset history</string>
-    <string name="most_played_reset_title">Reset listening history?</string>
-    <string name="most_played_reset_message">This deletes your Most Played and Replay history on this device. This cannot be undone.</string>
-    <string name="most_played_remove">Remove</string>
-    <string name="most_played_remove_title">Remove from Most Played?</string>
-    <string name="most_played_remove_message">“%1$s” will be removed from your listening history.</string>
-    <string name="most_played_remove_song">Remove %1$s from Most Played</string>
     <string name="most_played_empty">Tracks appear here after two qualified plays.</string>
     <string name="most_played_rank">%1$d</string>
 </resources>

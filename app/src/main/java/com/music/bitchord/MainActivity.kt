@@ -1307,8 +1307,6 @@ private fun BitChordApp(
     val mostPlayedByPeriod by ListeningStats.mostPlayedByPeriod.collectAsStateWithLifecycle()
     val mostPlayedPeriodsLoaded by ListeningStats.mostPlayedPeriodsLoaded
         .collectAsStateWithLifecycle()
-    val listeningCountingPaused by AppSettings.listeningCountingPaused
-        .collectAsStateWithLifecycle()
     // (play request, row index) while a Most Played tap resolves its
     // selected entry; held as the state object so async completions
     // clear exactly their own request.
@@ -4945,18 +4943,6 @@ private fun BitChordApp(
                             mostPlayedPeriodsLoaded = mostPlayedPeriodsLoaded,
                             mostPlayedResolvingIndex =
                                 mostPlayedResolvingState.value?.second,
-                            listeningCountingPaused = listeningCountingPaused,
-                            onRemoveMostPlayed = { song ->
-                                ListeningStats.removeMostPlayed(song)
-                            },
-                            onToggleListeningCounting = {
-                                AppSettings.setListeningCountingPaused(
-                                    !AppSettings.listeningCountingPaused.value,
-                                )
-                            },
-                            onResetListeningHistory = {
-                                ListeningStats.resetHistory()
-                            },
                             snapshotShelves = librarySnapshotShelves,
                             onMostPlayedSongMenu = openSongMenu,
                             onPlayMostPlayed = { songs, index ->

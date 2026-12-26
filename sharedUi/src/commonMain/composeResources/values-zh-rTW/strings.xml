@@ -234,17 +234,7 @@
     <string name="most_played_this_year">今年</string>
     <string name="most_played_all_time">所有時間</string>
     <string name="most_played_history_window">歷史記錄涵蓋最近3年。</string>
-    <string name="most_played_counting_paused">計數已暫停 — 新的播放不會被記錄。</string>
     <string name="most_played_shuffle">隨機播放</string>
-    <string name="most_played_pause_counting">暫停計數</string>
-    <string name="most_played_resume_counting">恢復計數</string>
-    <string name="most_played_reset">重設歷史記錄</string>
-    <string name="most_played_reset_title">重設收聽歷史記錄？</string>
-    <string name="most_played_reset_message">這將刪除此裝置上的播放最多和Replay歷史記錄，無法復原。</string>
-    <string name="most_played_remove">移除</string>
-    <string name="most_played_remove_title">從播放最多中移除？</string>
-    <string name="most_played_remove_message">「%1$s」將從你的收聽歷史記錄中移除。</string>
-    <string name="most_played_remove_song">將%1$s從播放最多中移除</string>
     <string name="most_played_empty">歌曲在兩次有效播放後會顯示在這裡。</string>
     <string name="most_played_rank">%1$d</string>
 </resources>

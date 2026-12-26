@@ -234,17 +234,7 @@
     <string name="most_played_this_year">השנה</string>
     <string name="most_played_all_time">כל הזמנים</string>
     <string name="most_played_history_window">ההיסטוריה מכסה את 3 השנים האחרונות.</string>
-    <string name="most_played_counting_paused">הספירה מושהית — השמעות חדשות אינן נרשמות.</string>
     <string name="most_played_shuffle">ערבוב</string>
-    <string name="most_played_pause_counting">השהיית הספירה</string>
-    <string name="most_played_resume_counting">חידוש הספירה</string>
-    <string name="most_played_reset">איפוס ההיסטוריה</string>
-    <string name="most_played_reset_title">לאפס את היסטוריית ההאזנה?</string>
-    <string name="most_played_reset_message">פעולה זו מוחקת את היסטוריית המושמעים ביותר ו-Replay במכשיר זה. לא ניתן לבטל.</string>
-    <string name="most_played_remove">הסרה</string>
-    <string name="most_played_remove_title">להסיר מהמושמעים ביותר?</string>
-    <string name="most_played_remove_message">„%1$s“ יוסר מהיסטוריית ההאזנה שלך.</string>
-    <string name="most_played_remove_song">הסרת %1$s מהמושמעים ביותר</string>
     <string name="most_played_empty">שירים מופיעים כאן אחרי שתי השמעות מזכות.</string>
     <string name="most_played_rank">%1$d</string>
 </resources>

@@ -234,17 +234,7 @@
     <string name="most_played_this_year">今年</string>
     <string name="most_played_all_time">全期間</string>
     <string name="most_played_history_window">履歴は過去3年分です。</string>
-    <string name="most_played_counting_paused">カウントは一時停止中です — 新しい再生は記録されません。</string>
     <string name="most_played_shuffle">シャッフル</string>
-    <string name="most_played_pause_counting">カウントを一時停止</string>
-    <string name="most_played_resume_counting">カウントを再開</string>
-    <string name="most_played_reset">履歴をリセット</string>
-    <string name="most_played_reset_title">再生履歴をリセットしますか？</string>
-    <string name="most_played_reset_message">この端末の「最も再生した曲」とReplayの履歴が削除されます。元に戻せません。</string>
-    <string name="most_played_remove">削除</string>
-    <string name="most_played_remove_title">最も再生した曲から削除しますか？</string>
-    <string name="most_played_remove_message">「%1$s」は再生履歴から削除されます。</string>
-    <string name="most_played_remove_song">%1$sを最も再生した曲から削除</string>
     <string name="most_played_empty">2回の対象再生の後に曲がここに表示されます。</string>
     <string name="most_played_rank">%1$d</string>
 </resources>

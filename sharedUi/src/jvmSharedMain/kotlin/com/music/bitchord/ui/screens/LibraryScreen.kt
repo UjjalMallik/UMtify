@@ -48,11 +48,9 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -178,11 +176,6 @@ fun LibraryScreen(
     mostPlayedPeriodsLoaded: Set<MostPlayedPeriod> = emptySet(),
     /** Row index currently resolving before playback, if any. */
     mostPlayedResolvingIndex: Int? = null,
-    /** Listening-history counting is paused (detail toggle state). */
-    listeningCountingPaused: Boolean = false,
-    onRemoveMostPlayed: ((Song) -> Unit)? = null,
-    onToggleListeningCounting: (() -> Unit)? = null,
-    onResetListeningHistory: (() -> Unit)? = null,
     /**
      * Offline: no Replay, no sign-in prompt, no network shelves and no
      * pull-to-refresh (there is nothing to refresh from) — just the device
@@ -242,14 +235,10 @@ fun LibraryScreen(
             songsByPeriod = mostPlayedByPeriod,
             periodsLoaded = mostPlayedPeriodsLoaded,
             resolvingIndex = mostPlayedResolvingIndex,
-            countingPaused = listeningCountingPaused,
             onBack = { showingMostPlayed = false },
             onPlay = { songs, index -> onPlayMostPlayed(songs, index) },
             onShuffle = { songs -> onShuffleMostPlayed(songs) },
             onSongMenu = onMostPlayedSongMenu,
-            onRemove = onRemoveMostPlayed,
-            onToggleCounting = onToggleListeningCounting,
-            onResetHistory = onResetListeningHistory,
         )
         return
     }
@@ -718,14 +707,10 @@ private fun MostPlayedDetailScreen(
     songsByPeriod: Map<MostPlayedPeriod, List<MostPlayedSong>>,
     periodsLoaded: Set<MostPlayedPeriod>,
     resolvingIndex: Int?,
-    countingPaused: Boolean,
     onBack: () -> Unit,
     onPlay: (List<Song>, Int) -> Unit,
     onShuffle: (List<Song>) -> Unit,
     onSongMenu: ((Song) -> Unit)? = null,
-    onRemove: ((Song) -> Unit)? = null,
-    onToggleCounting: (() -> Unit)? = null,
-    onResetHistory: (() -> Unit)? = null,
 ) {
     var periodName by rememberSaveable { mutableStateOf(MostPlayedPeriod.ALL_TIME.name) }
     val period = MostPlayedPeriod.entries.firstOrNull { it.name == periodName }
@@ -734,67 +719,7 @@ private fun MostPlayedDetailScreen(
         ?: if (period == MostPlayedPeriod.ALL_TIME) allTimeSongs else emptyList()
     val loaded = period in periodsLoaded ||
         (period == MostPlayedPeriod.ALL_TIME && allTimeLoaded)
-    var pendingRemoval by remember { mutableStateOf<Song?>(null) }
-    var confirmingReset by remember { mutableStateOf(false) }
     val resolving = resolvingIndex != null
-
-    pendingRemoval?.let { song ->
-        AlertDialog(
-            onDismissRequest = { pendingRemoval = null },
-            title = { Text(stringResource(Res.string.most_played_remove_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        Res.string.most_played_remove_message,
-                        song.title,
-                    ),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingRemoval = null
-                        onRemove?.invoke(song)
-                    },
-                ) {
-                    Text(
-                        stringResource(Res.string.most_played_remove),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingRemoval = null }) {
-                    Text(stringResource(Res.string.cancel))
-                }
-            },
-        )
-    }
-    if (confirmingReset) {
-        AlertDialog(
-            onDismissRequest = { confirmingReset = false },
-            title = { Text(stringResource(Res.string.most_played_reset_title)) },
-            text = { Text(stringResource(Res.string.most_played_reset_message)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmingReset = false
-                        onResetHistory?.invoke()
-                    },
-                ) {
-                    Text(
-                        stringResource(Res.string.most_played_reset),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmingReset = false }) {
-                    Text(stringResource(Res.string.cancel))
-                }
-            },
-        )
-    }
 
     Column(
         modifier = Modifier
@@ -870,14 +795,6 @@ private fun MostPlayedDetailScreen(
                 modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 2.dp),
             )
         }
-        if (countingPaused) {
-            Text(
-                text = stringResource(Res.string.most_played_counting_paused),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 2.dp),
-            )
-        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -908,38 +825,6 @@ private fun MostPlayedDetailScreen(
                 Icon(BitChordIcons.Shuffle, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(Res.string.most_played_shuffle))
-            }
-        }
-        if (onToggleCounting != null || onResetHistory != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PAGE_GUTTER, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (onToggleCounting != null) {
-                    FilledTonalButton(onClick = onToggleCounting) {
-                        Text(
-                            stringResource(
-                                if (countingPaused) {
-                                    Res.string.most_played_resume_counting
-                                } else {
-                                    Res.string.most_played_pause_counting
-                                },
-                            ),
-                        )
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                if (onResetHistory != null) {
-                    TextButton(onClick = { confirmingReset = true }) {
-                        Text(
-                            stringResource(Res.string.most_played_reset),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -977,8 +862,8 @@ private fun MostPlayedDetailScreen(
                     ) { index, entry ->
                         // The whole card is one tap target that plays the
                         // song: no nested click (artist credit included)
-                        // may navigate away instead. Only the remove
-                        // button and long-press menu act differently.
+                        // may navigate away instead. Only a long-press
+                        // (the track menu) acts differently.
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1047,21 +932,6 @@ private fun MostPlayedDetailScreen(
                                     modifier = Modifier.size(22.dp),
                                     strokeWidth = 2.dp,
                                 )
-                            } else if (onRemove != null) {
-                                IconButton(
-                                    onClick = { pendingRemoval = entry.song },
-                                ) {
-                                    Icon(
-                                        BitChordIcons.Plus,
-                                        contentDescription = stringResource(
-                                            Res.string.most_played_remove_song,
-                                            entry.song.title,
-                                        ),
-                                        tint = MaterialTheme.colorScheme
-                                            .onSurfaceVariant,
-                                        modifier = Modifier.rotate(45f),
-                                    )
-                                }
                             }
                         }
                     }

@@ -234,17 +234,7 @@
     <string name="most_played_this_year">Bu yıl</string>
     <string name="most_played_all_time">Tüm zamanlar</string>
     <string name="most_played_history_window">Geçmiş son 3 yılı kapsar.</string>
-    <string name="most_played_counting_paused">Sayım duraklatıldı — yeni çalmalar kaydedilmiyor.</string>
     <string name="most_played_shuffle">Karıştır</string>
-    <string name="most_played_pause_counting">Sayımı duraklat</string>
-    <string name="most_played_resume_counting">Sayımı sürdür</string>
-    <string name="most_played_reset">Geçmişi sıfırla</string>
-    <string name="most_played_reset_title">Dinleme geçmişi sıfırlansın mı?</string>
-    <string name="most_played_reset_message">Bu, bu cihazdaki En Çok Çalınanlar ve Replay geçmişini siler. Geri alınamaz.</string>
-    <string name="most_played_remove">Kaldır</string>
-    <string name="most_played_remove_title">En Çok Çalınanlardan kaldırılsın mı?</string>
-    <string name="most_played_remove_message">“%1$s” dinleme geçmişinden kaldırılacak.</string>
-    <string name="most_played_remove_song">%1$s şarkısını En Çok Çalınanlardan kaldır</string>
     <string name="most_played_empty">Parçalar, iki geçerli çalmadan sonra burada görünür.</string>
     <string name="most_played_rank">%1$d</string>
 </resources>

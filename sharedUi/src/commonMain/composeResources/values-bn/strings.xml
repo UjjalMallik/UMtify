@@ -234,17 +234,7 @@
     <string name="most_played_this_year">এই বছর</string>
     <string name="most_played_all_time">সব সময়</string>
     <string name="most_played_history_window">ইতিহাসে গত ৩ বছর ধরা আছে।</string>
-    <string name="most_played_counting_paused">গণনা বন্ধ আছে — নতুন প্লে রেকর্ড হচ্ছে না।</string>
     <string name="most_played_shuffle">শাফল</string>
-    <string name="most_played_pause_counting">গণনা বন্ধ করুন</string>
-    <string name="most_played_resume_counting">গণনা আবার শুরু করুন</string>
-    <string name="most_played_reset">ইতিহাস রিসেট করুন</string>
-    <string name="most_played_reset_title">শোনার ইতিহাস রিসেট করবেন?</string>
-    <string name="most_played_reset_message">এতে এই ডিভাইসে আপনার সবচেয়ে বেশি শোনা ও Replay ইতিহাস মুছে যাবে। এটি ফেরানো যাবে না।</string>
-    <string name="most_played_remove">সরান</string>
-    <string name="most_played_remove_title">সবচেয়ে বেশি শোনা থেকে সরাবেন?</string>
-    <string name="most_played_remove_message">“%1$s” আপনার শোনার ইতিহাস থেকে সরানো হবে।</string>
-    <string name="most_played_remove_song">%1$s সবচেয়ে বেশি শোনা থেকে সরান</string>
     <string name="most_played_empty">দুটি যোগ্য প্লের পর গান এখানে আসবে।</string>
     <string name="most_played_rank">%1$d</string>
 </resources>
