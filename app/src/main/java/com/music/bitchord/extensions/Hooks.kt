@@ -25,6 +25,9 @@ data class TrackInfo(
     val durationMs: Long,
     val isrc: String? = null,
     val cover: String? = null,
+    /** User Track length tolerance, seconds. */
+    val matchToleranceSec: Int = 8,
+    val isVideo: Boolean = false,
 ) {
     fun toJson(): String = ExtJson.encodeToString(serializer(), this)
 }
@@ -119,6 +122,7 @@ data class AudioStream(
     val title: String? = null,
     val artist: String? = null,
     val isrc: String? = null,
+    val isrcMatched: Boolean = false,
 ) {
     fun keepMs(maxMs: Long): Long = expiresInMs?.coerceIn(0, maxMs) ?: maxMs
 
@@ -154,7 +158,7 @@ data class AudioStream(
             // seconds fallback.
             val duration = long("durationMs", "duration_ms")
                 ?.takeIf { it in 1_000L..7_200_000L }
-                ?: long("durationSec", "duration")?.takeIf { it in 1..7_200 }?.times(1_000L)
+                ?: long("durationSec", "durationSeconds", "lengthSec", "duration")?.takeIf { it in 1..7_200 }?.times(1_000L)
             val identity = identityOf(o)
             val source = str("source", "provider", "providerName", "sourceName")
                 ?.replace(Regex("\\s+"), " ")?.trim()
@@ -182,6 +186,8 @@ data class AudioStream(
                 title = identity.title,
                 artist = identity.artist,
                 isrc = identity.isrc,
+                isrcMatched = (o["isrcMatched"] as? JsonPrimitive)
+                    ?.booleanOrNull ?: false,
             )
             val manifest = (o["manifest"] as? JsonPrimitive)?.contentOrNull
             if (manifest != null) {
@@ -222,13 +228,33 @@ internal data class ClaimedIdentity(
 )
 
 internal fun identityOf(o: JsonObject): ClaimedIdentity {
-    fun str(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
-        (o[k] as? JsonPrimitive)?.contentOrNull
-            ?.replace(Regex("\\s+"), " ")?.trim()?.take(300)
-            ?.takeIf { it.isNotBlank() }
-    }
-    var title = str("title", "trackTitle", "track_title")
-    var artist = str("artist", "artists", "performer", "artistName")
+    // Identity may be top-level, nested under track/matched/
+    // metadata, an artists array, or a performer object. Reading
+    // only top-level string primitives made correct third-party
+    // answers look identity-less to the gate.
+    val scopes = listOfNotNull(
+        o,
+        o["track"] as? JsonObject,
+        o["matched"] as? JsonObject,
+        o["match"] as? JsonObject,
+        o["metadata"] as? JsonObject,
+    )
+    fun nameOf(v: kotlinx.serialization.json.JsonElement?): String? = when (v) {
+        is JsonPrimitive -> v.contentOrNull
+        is JsonArray -> v.mapNotNull { nameOf(it) }
+            .joinToString(", ").takeIf { it.isNotBlank() }
+        is JsonObject -> nameOf(v["name"]) ?: nameOf(v["title"])
+        else -> null
+    }?.replace(Regex("\\s+"), " ")?.trim()?.take(300)
+        ?.takeIf { it.isNotBlank() }
+    fun str(vararg keys: String): String? =
+        scopes.firstNotNullOfOrNull { scope ->
+            keys.firstNotNullOfOrNull { k -> nameOf(scope[k]) }
+        }
+    var title = str("title", "trackTitle", "track_title", "name")
+    var artist = str(
+        "artist", "artists", "performer", "artistName", "artistNames",
+    )
     if (title == null) {
         str("matchedTrack", "matched_track")?.let { matched ->
             val dash = matched.indexOf(" - ")
@@ -465,7 +491,7 @@ data class DownloadFile(
                 isrc = identityOf(o).isrc,
                 durationMs = int("durationMs", "duration_ms")
                     ?.takeIf { it in 1_000L..7_200_000L }
-                    ?: int("durationSec", "duration")
+                    ?: int("durationSec", "durationSeconds", "lengthSec", "duration")
                         ?.takeIf { it in 1..7_200 }?.times(1_000L),
             )
         }

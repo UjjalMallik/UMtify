@@ -6,6 +6,7 @@ import com.music.bitchord.extensions.AudioStream
 import com.music.bitchord.extensions.DownloadFile
 import com.music.bitchord.extensions.ExtensionIdentity
 import com.music.bitchord.extensions.TrackInfo
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -198,5 +199,71 @@ class ExtensionIdentityTest {
             ),
         )
         assertNotNull(TrackMatcher.score(song("3:20", "USUM72100001"), wanted))
+    }
+
+    @Test
+    fun `edition isrc mismatch passes on strong evidence`() {
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Peaches", "Justin Bieber", "USUM72199999", 198_000),
+                target,
+            ),
+        )
+        // Weak evidence: mismatch still vetoes.
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim(isrc = "USUM72199999", durationMs = 198_000), target,
+            ),
+        )
+    }
+
+    @Test
+    fun `unidentified verdict needs host measurement`() {
+        assertEquals(
+            ExtensionIdentity.Verdict.UNIDENTIFIED,
+            ExtensionIdentity.verdict(claim(), target),
+        )
+        assertEquals(
+            ExtensionIdentity.Verdict.REJECT,
+            ExtensionIdentity.verdict(
+                claim("Stay", "The Kid Laroi", durationMs = 141_000), target,
+            ),
+        )
+    }
+
+    @Test
+    fun `nested and array identity parses`() {
+        val stream = AudioStream.parse(
+            """{"url":"https://x/t.flac","track":{"title":"Peaches",""" +
+                """"artists":[{"name":"Justin Bieber"}]},"durationSeconds":198}""",
+        )
+        assertNotNull(stream)
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                ExtensionIdentity.claimOf(stream!!), target,
+            ),
+        )
+    }
+
+    @Test
+    fun `flac streaminfo duration measures exactly`() {
+        val b = ByteArray(42)
+        b[0] = 'f'.code.toByte(); b[1] = 'L'.code.toByte()
+        b[2] = 'a'.code.toByte(); b[3] = 'C'.code.toByte()
+        val rate = 48_000
+        val total = rate * 198L
+        b[18] = (rate shr 12).toByte()
+        b[19] = (rate shr 4).toByte()
+        b[20] = ((rate and 0xf) shl 4).toByte()
+        b[21] = ((total shr 32) and 0x0f).toByte()
+        b[22] = (total shr 24).toByte()
+        b[23] = (total shr 16).toByte()
+        b[24] = (total shr 8).toByte()
+        b[25] = total.toByte()
+        assertEquals(
+            198_000L,
+            com.music.bitchord.extensions.CandidateDurationProbe
+                .flacDurationMs(b),
+        )
     }
 }

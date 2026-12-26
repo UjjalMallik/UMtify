@@ -993,6 +993,8 @@ object SourceResolver {
             album = target.album.orEmpty(),
             durationMs = (target.durationSec ?: 0) * 1000L,
             isrc = target.isrc,
+            matchToleranceSec = lengthToleranceSec(),
+            isVideo = target.isVideo,
         )
     }
 

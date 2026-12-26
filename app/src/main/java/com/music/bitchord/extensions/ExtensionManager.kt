@@ -955,6 +955,89 @@ object ExtensionManager {
         }
     }
 
+
+    /**
+     * Identity gate with host-side rescue: ACCEPT passes, REJECT
+     * is a named no-match, UNIDENTIFIED is measured by the host
+     * (CandidateDurationProbe) and passes only when the measured
+     * duration is within the user's Track length tolerance. The
+     * measured duration is stamped on the answer so downstream
+     * conversion re-gating sees the same evidence.
+     */
+    private fun verifiedAudio(
+        stream: AudioStream,
+        track: TrackInfo,
+    ): Pair<AudioStream?, String?> =
+        when (ExtensionIdentity.verdict(
+            ExtensionIdentity.claimOf(stream), track,
+        )) {
+            ExtensionIdentity.Verdict.ACCEPT -> stream to null
+            ExtensionIdentity.Verdict.REJECT -> null to
+                ExtensionIdentity.rejectionReason(
+                    ExtensionIdentity.claimOf(stream), track,
+                )
+            ExtensionIdentity.Verdict.UNIDENTIFIED -> {
+                val measured = CandidateDurationProbe.measureMs(
+                    stream.url, stream.headers, stream.manifest,
+                    stream.sizeBytes, stream.bitrateKbps,
+                )
+                if (measured != null &&
+                    CandidateDurationProbe.withinTolerance(
+                        measured, track.durationMs,
+                        track.matchToleranceSec,
+                    )
+                ) {
+                    stream.copy(durationMs = measured) to null
+                } else {
+                    null to ("rejected wrong track: no identity and " +
+                        "host-measured duration " +
+                        (measured?.let { "${it / 1000}s" } ?: "unverifiable") +
+                        " vs target ${track.durationMs / 1000}s")
+                }
+            }
+        }
+
+    private fun verifiedFiles(
+        files: List<DownloadFile>,
+        track: TrackInfo,
+    ): Pair<List<DownloadFile>, String?> {
+        val kept = mutableListOf<DownloadFile>()
+        var reason: String? = null
+        for (file in files) {
+            when (ExtensionIdentity.verdict(
+                ExtensionIdentity.claimOf(file), track,
+            )) {
+                ExtensionIdentity.Verdict.ACCEPT -> kept += file
+                ExtensionIdentity.Verdict.REJECT -> if (reason == null) {
+                    reason = ExtensionIdentity.rejectionReason(
+                        ExtensionIdentity.claimOf(file), track,
+                    )
+                }
+                ExtensionIdentity.Verdict.UNIDENTIFIED -> {
+                    val measured = CandidateDurationProbe.measureMs(
+                        file.url, file.headers, file.manifest,
+                        file.sizeHint, file.bitrateKbps,
+                    )
+                    if (measured != null &&
+                        CandidateDurationProbe.withinTolerance(
+                            measured, track.durationMs,
+                            track.matchToleranceSec,
+                        )
+                    ) {
+                        kept += file.copy(durationMs = measured)
+                    } else if (reason == null) {
+                        reason = "rejected wrong track: no identity and " +
+                            "host-measured duration " +
+                            (measured?.let { "${it / 1000}s" }
+                                ?: "unverifiable") +
+                            " vs target ${track.durationMs / 1000}s"
+                    }
+                }
+            }
+        }
+        return kept to reason
+    }
+
     private class LaneResult(
         val lane: ProviderLane,
         val out: String?,
@@ -1229,9 +1312,9 @@ object ExtensionManager {
                 outcomeFailure(Outcome.parse(Hook.AUDIO_SOURCE, out)) == null &&
                     runCatching { AudioStream.parse(out) }.getOrNull()
                         ?.let {
-                            ExtensionIdentity.rejectionReason(
+                            ExtensionIdentity.verdict(
                                 ExtensionIdentity.claimOf(it), track,
-                            ) == null
+                            ) != ExtensionIdentity.Verdict.REJECT
                         } == true
             },
             rejectionReason = { out ->
@@ -1243,11 +1326,14 @@ object ExtensionManager {
                     }
             },
         )?.let { (out, diagnostic) ->
-            val stream = out?.let {
+            val parsed = out?.let {
                 runCatching { AudioStream.parse(it) }.getOrNull()
-                    ?.copy(providerId = ext.id)
             }
-            return@withContext stream to diagnostic
+            val (stream, reason) = parsed?.let { verifiedAudio(it, track) }
+                ?: (null to null)
+            return@withContext stream?.copy(providerId = ext.id) to
+                listOfNotNull(diagnostic, reason).joinToString("; ")
+                    .ifBlank { null }
         }
         var failure: String? = null
         var hostNote: String? = null
@@ -1273,14 +1359,11 @@ object ExtensionManager {
             runCatching { AudioStream.parse(out) }.getOrElse { error ->
                 failure = error.message ?: "audio hook answer unparseable"
                 null
-            }?.also { stream ->
-                // Strict identity gate: a wrong-track answer is a
-                // no-match with a named reason, never a candidate.
-                ExtensionIdentity.rejectionReason(
-                    ExtensionIdentity.claimOf(stream), track,
-                )?.let { failure = it }
-            }?.takeIf { failure == null }
-                ?.copy(providerId = ext.id)
+            }?.let { stream ->
+                val (verified, reason) = verifiedAudio(stream, track)
+                if (verified == null) failure = reason
+                verified
+            }?.copy(providerId = ext.id)
         }
         // Host-cut legs ride beside a usable answer too, so a
         // lossy-only diagnostic can name them.
@@ -1340,9 +1423,9 @@ object ExtensionManager {
                     runCatching { DownloadFile.parseList(out) }
                         .getOrDefault(emptyList())
                         .any {
-                            ExtensionIdentity.rejectionReason(
+                            ExtensionIdentity.verdict(
                                 ExtensionIdentity.claimOf(it), track,
-                            ) == null
+                            ) != ExtensionIdentity.Verdict.REJECT
                         }
             },
             rejectionReason = { out ->
@@ -1355,15 +1438,14 @@ object ExtensionManager {
                     }
             },
         )?.let { (out, diagnostic) ->
-            val files = out?.let {
+            val parsed = out?.let {
                 runCatching { DownloadFile.parseList(it) }
                     .getOrDefault(emptyList())
-            }.orEmpty().filter {
-                ExtensionIdentity.rejectionReason(
-                    ExtensionIdentity.claimOf(it), track,
-                ) == null
-            }
-            return@withContext files to diagnostic
+            }.orEmpty()
+            val (files, reason) = verifiedFiles(parsed, track)
+            return@withContext files to
+                listOfNotNull(diagnostic, reason.takeIf { files.isEmpty() })
+                    .joinToString("; ").ifBlank { null }
         }
         var failure: String? = null
         var hostNote: String? = null
@@ -1390,18 +1472,8 @@ object ExtensionManager {
                 failure = error.message ?: "download hook answer unparseable"
                 null
             }?.let { parsed ->
-                val kept = parsed.filter {
-                    ExtensionIdentity.rejectionReason(
-                        ExtensionIdentity.claimOf(it), track,
-                    ) == null
-                }
-                if (kept.isEmpty() && parsed.isNotEmpty()) {
-                    failure = parsed.firstNotNullOfOrNull {
-                        ExtensionIdentity.rejectionReason(
-                            ExtensionIdentity.claimOf(it), track,
-                        )
-                    }
-                }
+                val (kept, reason) = verifiedFiles(parsed, track)
+                if (kept.isEmpty() && parsed.isNotEmpty()) failure = reason
                 kept
             }?.takeIf { it.isNotEmpty() }
         }

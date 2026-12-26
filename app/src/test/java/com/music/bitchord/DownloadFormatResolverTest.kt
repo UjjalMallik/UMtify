@@ -842,4 +842,21 @@ class DownloadFormatResolverTest {
             ).size,
         )
     }
+
+    @Test
+    fun `jiosaavn ext and built-in identical rows collapse`() {
+        val ext = lossyOption(
+            "ext", "Lossless FLAC", "ext:audio.lossless.flac",
+            "https://aac.saavncdn.com/123/track_320.mp4?sig=ext",
+        )
+        val builtIn = lossyOption(
+            "builtin", "JioSaavn", null,
+            "https://aac.saavncdn.com/123/track_320.mp4?sig=builtin",
+        ).copy(sampleRateHz = null)
+        val deduped = DownloadFormatResolver.dedupeDownloadOptions(
+            listOf(ext, builtIn),
+        )
+        assertEquals(1, deduped.size)
+        assertEquals("JioSaavn", deduped[0].displaySourceName)
+    }
 }

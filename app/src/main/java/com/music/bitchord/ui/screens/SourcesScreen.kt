@@ -255,7 +255,12 @@ fun SourcesScreen(
                 ?: Int.MAX_VALUE
         }
     }
-    val anyLosslessSource = streamingSources.any { it.enabled && it.isComplete && it.kind.canServeLossless }
+    val anyLosslessSource = streamingSources.any {
+        it.enabled && it.isComplete && it.kind.canServeLossless
+    } || installedExtensions.any {
+        it.enabled && it.audioEnabled &&
+            (it.hasAudioSource || it.hasDownloadSource)
+    }
 
     Column(
         modifier = modifier

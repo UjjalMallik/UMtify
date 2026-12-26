@@ -426,6 +426,12 @@ object DownloadFormatResolver {
         return true
     }
 
+    private fun exactlyOneUnstatedRate(
+        a: DownloadFormatOption,
+        b: DownloadFormatOption,
+    ): Boolean =
+        ((a.sampleRateHz ?: 0) <= 0) != ((b.sampleRateHz ?: 0) <= 0)
+
     internal fun isDuplicateDownloadOption(
         a: DownloadFormatOption,
         b: DownloadFormatOption,
@@ -483,7 +489,13 @@ object DownloadFormatResolver {
         // rate, the other a default or nothing. Rate equality
         // alone kept both rows.
         if ((a.sampleRateHz ?: 0) != (b.sampleRateHz ?: 0) &&
-            !isSampleRateTwin(a, b)
+            !isSampleRateTwin(a, b) &&
+            // Lossy ext-vs-built-in twin: extension states 44.1 kHz,
+            // built-in states nothing. Unstated is unknown, not a
+            // different rate, when provider/codec match and the
+            // kbps/size tolerances below prove the same file.
+            !(exactlyOneUnstatedRate(a, b) && !a.isLossless &&
+                !b.isLossless && sameProvider(a.sourceName, b.sourceName))
         ) {
             return false
         }
@@ -532,6 +544,11 @@ object DownloadFormatResolver {
                 providerIdentity(option.sourceName) ==
                 canonicalProviderName(option.sourceName ?: "")
         val base = when {
+            // Built-in row beats its "(Ext)" twin of the same file.
+            a.displaySourceName?.contains("(Ext)") == true &&
+                b.displaySourceName?.contains("(Ext)") != true -> b
+            b.displaySourceName?.contains("(Ext)") == true &&
+                a.displaySourceName?.contains("(Ext)") != true -> a
             isGenericFormatLabel(a.sourceName) &&
                 !isGenericFormatLabel(b.sourceName) -> b
             isGenericFormatLabel(b.sourceName) &&

@@ -66,6 +66,13 @@ data class ExtensionBadge(
             Action.TRACKINFO_PROVIDE,
             Action.WEBVIEW_PAGE,
             Action.WEBVIEW_AUTH,
+            // Removed by the same audio-only decision: an audio
+            // extension declaring these is working as intended.
+            Action.PLAYBACK_EVENTS,
+            Action.PLAYBACK_CONTROL,
+            Action.HOME_SECTIONS,
+            Action.MENU_ITEMS,
+            Action.PLAYER_BUTTONS,
         )
 
         fun of(

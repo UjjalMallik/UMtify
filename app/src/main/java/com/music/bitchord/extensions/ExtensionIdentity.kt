@@ -54,7 +54,25 @@ object ExtensionIdentity {
         artist = stream.artist,
         isrc = stream.isrc,
         durationMs = stream.durationMs,
+        isrcMatched = stream.isrcMatched,
     )
+
+    enum class Verdict { ACCEPT, REJECT, UNIDENTIFIED }
+
+    /**
+     * [Verdict.UNIDENTIFIED] = no contradiction, but no positive
+     * evidence either: the host must measure the candidate itself
+     * (CandidateDurationProbe) before it may stand in. Everything
+     * else is decided here.
+     */
+    fun verdict(claim: Claim, target: TrackInfo): Verdict =
+        when {
+            rejectionReason(claim, target) == null -> Verdict.ACCEPT
+            claim.title.isNullOrBlank() && claim.artist.isNullOrBlank() &&
+                claim.isrc.isNullOrBlank() && !claim.isrcMatched &&
+                claim.durationMs == null -> Verdict.UNIDENTIFIED
+            else -> Verdict.REJECT
+        }
 
     fun claimOf(file: DownloadFile) = Claim(
         title = file.title,
@@ -81,9 +99,11 @@ object ExtensionIdentity {
 
         val targetIsrc = normalizeIsrc(target.isrc)
         val claimIsrc = normalizeIsrc(claim.isrc)
-        if (targetIsrc != null && claimIsrc != null && targetIsrc != claimIsrc) {
-            return "rejected wrong track: ISRC ${claim.isrc} is not ${target.isrc}"
-        }
+        // Edition ISRCs (single vs album, explicit vs clean) differ
+        // for the same recording: mismatch vetoes only when title/
+        // artist/duration evidence is not already strong (below).
+        val isrcMismatch = targetIsrc != null && claimIsrc != null &&
+            targetIsrc != claimIsrc
         val isrcProven = (targetIsrc != null && targetIsrc == claimIsrc) ||
             (claim.isrcMatched && targetIsrc != null)
         if (isrcProven) {
@@ -107,7 +127,26 @@ object ExtensionIdentity {
             return "rejected wrong track: artist \"$claimedArtist\" " +
                 "is not \"${target.artist}\""
         }
-        if (durationDrift != null && durationDrift > DURATION_LIMIT_SEC) {
+        val titleCoreMatches = claimedTitle?.let {
+            val wanted = TrackMatcher.parseTitle(target.title, target.artist)
+            val got = TrackMatcher.parseTitle(it, claimedArtist.orEmpty())
+            wanted.core.isNotBlank() && (wanted.core == got.core ||
+                TrackMatcher.romajiOf(wanted.core) ==
+                TrackMatcher.romajiOf(got.core)) &&
+                wanted.versions == got.versions
+        } == true
+        val strongEvidence = titleCoreMatches && claimedArtist != null &&
+            (durationDrift == null || durationDrift <= DURATION_LIMIT_SEC)
+        if (isrcMismatch && !strongEvidence) {
+            return "rejected wrong track: ISRC ${claim.isrc} is not ${target.isrc}"
+        }
+        // Video timing includes intros/outros: exact title + shared
+        // artist ranks by duration, never vetoes on it.
+        val videoExempt = target.isVideo && titleCoreMatches &&
+            claimedArtist != null
+        if (durationDrift != null && durationDrift > DURATION_LIMIT_SEC &&
+            !videoExempt
+        ) {
             return "rejected wrong track: duration " +
                 "${claimDurSec}s vs ${targetDurSec}s"
         }
@@ -138,14 +177,17 @@ object ExtensionIdentity {
 
         // No claimed title: only a tight stated duration (with the
         // artist check above already passed) is positive evidence.
-        return if (durationDrift != null &&
-            durationDrift <= UNIDENTIFIED_DURATION_LIMIT_SEC
-        ) {
+        val limit = target.matchToleranceSec
+            .coerceIn(1, UNIDENTIFIED_DURATION_LIMIT_SEC + 5)
+        return if (durationDrift != null && durationDrift <= limit) {
             null
         } else {
-            "rejected wrong track: no title/artist/ISRC identity and " +
-                "no duration within ${UNIDENTIFIED_DURATION_LIMIT_SEC}s " +
-                "of the target"
+            "rejected wrong track: no identity " +
+                "(claim title=${claim.title ?: "∅"} " +
+                "artist=${claim.artist ?: "∅"} isrc=${claim.isrc ?: "∅"} " +
+                "dur=${claimDurSec?.let { "${it}s" } ?: "∅"} " +
+                "targetDur=${targetDurSec?.let { "${it}s" } ?: "∅"}) and " +
+                "no duration within ${limit}s of the target"
         }
     }
 
