@@ -1370,6 +1370,9 @@ class PlaybackService : MediaLibraryService() {
             val activePlayer = this@PlaybackService.player ?: return
             if (player === activePlayer) {
                 updateAudioEffectSession(activePlayer)
+                // Orpheon playback events: snapshots are deduplicated
+                // into transitions by ExtensionManager, off this thread.
+                ExtensionPlaybackBridge.publish(activePlayer)
             }
         }
 
@@ -2010,6 +2013,9 @@ class PlaybackService : MediaLibraryService() {
         com.music.bitchord.StartupInit.awaitDeferred()
         isServiceRunning = true
         currentService = this
+        ExtensionPlaybackBridge.installControl {
+            mediaSession?.player ?: player
+        }
         playbackSpeedFlow.value = AppSettings.playbackSpeed.value
 
         if (com.music.bitchord.data.innertube.Innertube.cookie == null) {

@@ -69,10 +69,12 @@ data class PendingExtensionInstall(
     val unportedActions: List<Action> get() = pkg.manifest.actionSet().filter { it in UNPORTED_ACTIONS }
 
     companion object {
+        // Playback events/control and the home/menu/player/trackinfo
+        // blocks are wired (Patch B) and no longer badged. What
+        // remains genuinely unported: search results, webview pages,
+        // ui.style and attestation.
         val UNPORTED_ACTIONS: Set<Action> = setOf(
-            Action.TRACKINFO_PROVIDE, Action.HOME_SECTIONS, Action.SEARCH_PROVIDE,
-            Action.MENU_ITEMS, Action.PLAYER_BUTTONS, Action.WEBVIEW_PAGE,
-            Action.PLAYBACK_EVENTS, Action.PLAYBACK_CONTROL,
+            Action.SEARCH_PROVIDE, Action.WEBVIEW_PAGE,
             Action.UI_STYLE, Action.ATTEST,
         )
     }
@@ -338,6 +340,7 @@ object ExtensionManager {
             prefs.edit().putStringSet(KEY_UNINSTALLED_BUNDLED, uninstalledBundledIds.toSet()).apply()
         }
         persist(current)
+        if (entry.enabled) startEventExtension(entry)
         return entry
     }
 
@@ -501,6 +504,10 @@ object ExtensionManager {
             // Toggling back on is a quarantine recovery event.
             quarantine.remove(id)
             startErrors.remove(id)
+            // An event/block extension must be listening before the
+            // next track starts, not started lazily by a query that
+            // for it may never come.
+            _installed.value.firstOrNull { it.id == id }?.let(::startEventExtension)
         }
     }
 
@@ -1568,6 +1575,284 @@ object ExtensionManager {
         }
     }
 
+
+    // ---- Playback events, control and blocks ----
+
+    /** Actions whose extensions must be running before anything happens. */
+    private val eventActions = setOf(
+        Action.PLAYBACK_EVENTS, Action.PLAYBACK_CONTROL,
+        Action.HOME_SECTIONS, Action.MENU_ITEMS,
+        Action.PLAYER_BUTTONS, Action.TRACKINFO_PROVIDE,
+    )
+
+    /** Declared, granted by the user, and switched on. */
+    internal fun isGranted(ext: InstalledExtension, action: Action): Boolean =
+        ext.enabled && ext.manifest.declares(action) &&
+            action.key in Action.migrateGranted(ext.grantedKeys)
+
+    private fun needsEagerStart(ext: InstalledExtension): Boolean =
+        ext.enabled && eventActions.any { isGranted(ext, it) }
+
+    /**
+     * Starts every enabled event/block extension, bounded to two
+     * script loads at a time off the main thread, so their listeners
+     * exist before the first track. Called after seeding at app
+     * start; enable/install start the one extension concerned.
+     * Quarantine applies exactly as for a lazy start.
+     */
+    fun startEventExtensions() {
+        val targets = _installed.value.filter(::needsEagerStart)
+        if (targets.isEmpty()) return
+        scope.launch {
+            val gate = kotlinx.coroutines.sync.Semaphore(2)
+            targets.map { ext ->
+                async {
+                    gate.acquire()
+                    try {
+                        getOrStartRuntime(ext)
+                    } finally {
+                        gate.release()
+                    }
+                }
+            }.forEach { runCatching { it.await() } }
+        }
+    }
+
+    private fun startEventExtension(ext: InstalledExtension) {
+        if (!needsEagerStart(ext)) return
+        scope.launch { getOrStartRuntime(ext) }
+    }
+
+    private val eventMapper = ExtensionEventMapper()
+    @Volatile private var lastSnapshot: PlaybackSnapshot? = null
+    @Volatile private var positionTicker: kotlinx.coroutines.Job? = null
+
+    /**
+     * The playback layer's snapshot feed. Deduplication, transition
+     * detection and position throttling live in [ExtensionEventMapper];
+     * this only fans the resulting events out to enabled, granted
+     * `playback.events` extensions that actually listen for them.
+     * Called on the player's thread: it must stay cheap, so all
+     * script work is launched onto [scope].
+     */
+    fun onPlaybackSnapshot(snapshot: PlaybackSnapshot) {
+        lastSnapshot = snapshot
+        val events = eventMapper.onSnapshot(snapshot)
+        if (events.isNotEmpty()) emitPlaybackEvents(events)
+        if (snapshot.isPlaying && snapshot.track != null) {
+            ensurePositionTicker()
+        }
+    }
+
+    private fun ensurePositionTicker() {
+        if (positionTicker?.isActive == true) return
+        positionTicker = scope.launch {
+            while (true) {
+                delay(ExtensionEventMapper.POSITION_TICK_MS)
+                val snapshot = lastSnapshot ?: break
+                if (!snapshot.isPlaying || snapshot.track == null) break
+                eventMapper.positionTick(System.currentTimeMillis())
+                    ?.let { emitPlaybackEvents(listOf(it)) }
+            }
+        }
+    }
+
+    private fun emitPlaybackEvents(events: List<ExtensionEvent>) {
+        val targets = _installed.value.filter {
+            isGranted(it, Action.PLAYBACK_EVENTS)
+        }
+        if (targets.isEmpty()) return
+        for (ext in targets) {
+            scope.launch {
+                val runtime = getOrStartRuntime(ext) ?: return@launch
+                for (event in events) {
+                    if (runtime.listens(event.name)) {
+                        runtime.emit(event.name, event.json, HookBudgets.EVENT)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Registered by the playback layer; runs the transport action on
+     * the player's own thread and reports whether it was accepted.
+     * Null until the service exists, which is a refusal, not a
+     * silent false.
+     */
+    @Volatile
+    var playbackControlHandler: ((action: String, argumentMs: Long?) -> Boolean)? =
+        null
+
+    private fun controlPlayback(
+        extensionId: String,
+        action: String,
+        argumentMs: Long?,
+    ): Boolean {
+        val ext = _installed.value.firstOrNull { it.id == extensionId }
+        if (ext == null || !isGranted(ext, Action.PLAYBACK_CONTROL)) {
+            Log.w(TAG, "Extension $extensionId control $action refused: not granted")
+            return false
+        }
+        if (RuntimeQuarantine.isQuarantined(
+                quarantine[extensionId], System.currentTimeMillis(),
+            )
+        ) {
+            Log.w(TAG, "Extension $extensionId control $action refused: quarantined")
+            return false
+        }
+        val handler = playbackControlHandler
+        if (handler == null) {
+            Log.w(TAG, "Extension $extensionId control $action refused: no player")
+            return false
+        }
+        val accepted = runCatching { handler(action, argumentMs) }
+            .getOrElse { error ->
+                Log.w(
+                    TAG,
+                    "Extension $extensionId control $action failed: ${error.message}",
+                )
+                false
+            }
+        if (!accepted) {
+            Log.w(TAG, "Extension $extensionId control $action refused by player")
+        }
+        return accepted
+    }
+
+    private val _blockRefresh = MutableStateFlow<Map<String, Int>>(emptyMap())
+    /** Per-surface refresh generation, bumped by `myspoti.ui.refresh`. */
+    val blockRefresh: StateFlow<Map<String, Int>> = _blockRefresh.asStateFlow()
+
+    private fun refreshSurface(extensionId: String, surface: String) {
+        val ext = _installed.value.firstOrNull { it.id == extensionId } ?: return
+        val action = Surface.entries
+            .firstOrNull { it.key.substringBefore('.') == surface }?.action
+        if (action == null || !isGranted(ext, action)) {
+            Log.w(TAG, "Extension $extensionId refresh $surface refused")
+            return
+        }
+        _blockRefresh.value = _blockRefresh.value +
+            (surface to ((_blockRefresh.value[surface] ?: 0) + 1))
+    }
+
+    private val blockCache = BlockQueryCache()
+    private val blockInFlight =
+        ConcurrentHashMap<String, kotlinx.coroutines.Deferred<List<ExtBlockGroup>>>()
+
+    /**
+     * Asks every enabled, granted extension for [hook]'s blocks.
+     * Parallel, bounded by [HookBudgets.BLOCKS], fail-soft: a
+     * timeout, error or malformed answer is simply no blocks from
+     * that extension, never a broken surface. Answers are cached
+     * and coalesced per surface+input+refresh generation so
+     * recomposition and scrolling never re-run scripts.
+     */
+    suspend fun queryBlocks(
+        hook: Hook,
+        surface: String,
+        inputJson: String,
+    ): List<ExtBlockGroup> {
+        val action = hook.action ?: return emptyList()
+        val targets = _installed.value.filter { isGranted(it, action) }
+        if (targets.isEmpty()) return emptyList()
+        val generation = _blockRefresh.value[surface] ?: 0
+        val key = buildString {
+            append(surface).append('|').append(generation).append('|')
+            append(targets.joinToString(",") { it.id }).append('|')
+            append(inputJson.hashCode())
+        }
+        blockCache.get(key, System.currentTimeMillis())?.let { return it }
+        val deferred = blockInFlight.computeIfAbsent(key) {
+            scope.async { queryBlocksUncached(hook, targets, inputJson) }
+        }
+        return try {
+            val groups = deferred.await()
+            blockCache.put(key, groups, System.currentTimeMillis())
+            groups
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            Log.w(TAG, "Block query $surface failed: ${error.message}")
+            emptyList()
+        } finally {
+            blockInFlight.remove(key, deferred)
+        }
+    }
+
+    private suspend fun queryBlocksUncached(
+        hook: Hook,
+        targets: List<InstalledExtension>,
+        inputJson: String,
+    ): List<ExtBlockGroup> = withContext(Dispatchers.IO) {
+        kotlinx.coroutines.supervisorScope {
+            val deferreds = targets.map { ext ->
+                async {
+                    val runtime = getOrStartRuntime(ext)
+                        ?: return@async null
+                    val out = runCatching {
+                        runtime.call(hook, inputJson, HookBudgets.BLOCKS)
+                    }.getOrElse { error ->
+                        if (error is kotlinx.coroutines.CancellationException) {
+                            throw error
+                        }
+                        Log.w(
+                            TAG,
+                            "${ext.manifest.name} ${hook.key} hook: ${error.message}",
+                        )
+                        null
+                    } ?: return@async null
+                    val blocks = ExtBlock.parseList(out)
+                    if (blocks.isEmpty()) {
+                        null
+                    } else {
+                        ExtBlockGroup(ext.id, ext.manifest.name, blocks)
+                    }
+                }
+            }
+            awaitPartial(deferreds, HookBudgets.BLOCKS + 250L)
+                .filterNotNull()
+        }
+    }
+
+    /**
+     * A tapped block reaches its extension's `tap` hook with the
+     * action it named and the surface it was drawn on; the surface
+     * then refreshes so state the tap changed (a Never Play entry,
+     * a refreshed track-info card) redraws from a fresh query.
+     */
+    fun tapBlock(
+        extensionId: String,
+        action: String,
+        surface: String,
+        track: TrackInfo? = null,
+    ) {
+        val ext = _installed.value.firstOrNull { it.id == extensionId } ?: return
+        if (!ext.enabled) return
+        scope.launch {
+            val runtime = getOrStartRuntime(ext) ?: return@launch
+            val fields = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+            fields["action"] =
+                kotlinx.serialization.json.JsonPrimitive(action)
+            fields["surface"] =
+                kotlinx.serialization.json.JsonPrimitive(surface)
+            track?.let {
+                fields["track"] = ExtensionPlaybackJson.trackObject(it)
+            }
+            runCatching {
+                runtime.call(
+                    Hook.TAP,
+                    kotlinx.serialization.json.JsonObject(fields).toString(),
+                    HookBudgets.BLOCKS,
+                )
+            }.onFailure { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                Log.w(TAG, "${ext.manifest.name} tap hook: ${error.message}")
+            }
+            _blockRefresh.value = _blockRefresh.value +
+                (surface to ((_blockRefresh.value[surface] ?: 0) + 1))
+        }
+    }
+
     private val hostImpl = object : Host {
         override fun log(extensionId: String, message: String) {
             Log.d("Ext[$extensionId]", message)
@@ -1597,6 +1882,19 @@ object ExtensionManager {
 
         override fun openAuth(extensionId: String, request: AuthRequest): String =
             this@ExtensionManager.openAuth(extensionId, request)
+
+        override fun nowPlaying(): String? =
+            lastSnapshot?.let { ExtensionPlaybackJson.nowPlaying(it) }
+
+        override fun control(
+            extensionId: String,
+            action: String,
+            argument: Long?,
+        ): Boolean = controlPlayback(extensionId, action, argument)
+
+        override fun refresh(extensionId: String, surface: String) {
+            refreshSurface(extensionId, surface)
+        }
     }
 
     private class FileStorage(private val file: File) : Storage {

@@ -476,6 +476,9 @@ fun SongActionsSheet(
         onCopyLog?.let {
             ActionRow(Icons.Rounded.BugReport, stringResource(R.string.copy_log), accent = palette.accent, onClick = it)
         }
+        // Extension menu entries and track-info cards, fail-soft:
+        // nothing renders when no granted extension answers.
+        TrackExtensionBlocks(song)
     }
 
     if (menu) {
@@ -533,6 +536,7 @@ fun SongActionsSheet(
                     pickingArtist = pickingArtist,
                     onPickingArtistChange = { pickingArtist = it },
                 )
+                TrackExtensionBlocks(song)
             }
         } else {
             SheetTrackHeader(song, subtitleColor = palette.onBackgroundVariant)

@@ -841,6 +841,11 @@ fun NowPlayingScreen(
      */
     windowHeight: Dp,
     modifier: Modifier = Modifier,
+    /**
+     * Extension player buttons, drawn by the app under the action
+     * bar. Empty (the default) when no extension provides any.
+     */
+    extensionButtons: @Composable () -> Unit = {},
 ) {
     val density = LocalDensity.current
     val haptics = rememberHaptics()
@@ -1756,6 +1761,9 @@ fun NowPlayingScreen(
                     ),
                 )
             }
+            // Extension buttons are the extension's own row: they
+            // show even when the built-in action bar is switched off.
+            extensionButtons()
             // Keep the output control's full 48 dp touch target clear of navigation
             // gestures and above neighboring player content on short phone layouts.
             Box(

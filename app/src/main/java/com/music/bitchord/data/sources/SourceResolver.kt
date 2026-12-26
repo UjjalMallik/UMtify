@@ -974,7 +974,11 @@ object SourceResolver {
         return TrackInfo(
             id = target.isrc ?: trackIdHint
                 ?: "${cleanTitle.lowercase()}|${cleanArtist.lowercase()}",
-            uri = "",
+            // The same URI the trackinfo hook and playback events
+            // carry, so an extension keying its own cache by track
+            // URI (Lossless FLAC's track-info book) hits.
+            uri = trackIdHint?.takeIf { it.isNotBlank() }
+                ?.let { "umtify:track:$it" } ?: "",
             title = cleanTitle.ifBlank { target.title },
             artist = cleanArtist.ifBlank { target.artist },
             artists = target.artist.split(',', '&').map { it.trim() }

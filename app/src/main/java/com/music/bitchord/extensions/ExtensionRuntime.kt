@@ -613,12 +613,9 @@ class ExtensionRuntime(
         val EVENTS: Map<String, Action> = mapOf(
             EVENT_TRACK to Action.PLAYBACK_EVENTS,
             EVENT_PLAYBACK to Action.PLAYBACK_EVENTS,
-            // Queue changes are playback events. Registering the
-            // listener must not crash the extension at load (NullBeat
-            // died on unknown event "queue"); like track/playback it
-            // is accepted under the declared playback.events action,
-            // which stays badged as needing a future update until
-            // playback events are actually emitted.
+            // Queue changes are playback events, emitted by the
+            // playback layer under the declared playback.events
+            // action, like track/playback.
             EVENT_QUEUE to Action.PLAYBACK_EVENTS,
             EVENT_AUTH to Action.WEBVIEW_AUTH,
             EVENT_ONLINE to Action.NETWORK,

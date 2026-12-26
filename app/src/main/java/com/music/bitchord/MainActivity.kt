@@ -3645,6 +3645,11 @@ private fun BitChordApp(
                     QueueCoordinator.clearUserQueue(c)
                 }
             },
+            extensionButtons = {
+                com.music.bitchord.ui.components.PlayerExtensionButtons(
+                    song = displayedSong,
+                )
+            },
         )
     }
 
@@ -4585,6 +4590,27 @@ private fun BitChordApp(
                                                 )
                                             }
                                         }
+                                    },
+                                    extensionSections = {
+                                        com.music.bitchord.ui.components
+                                            .HomeExtensionSections(
+                                                onPlayTrack = { block ->
+                                                    block.videoId?.let { videoId ->
+                                                        playRadio(
+                                                            Song(
+                                                                videoId = videoId,
+                                                                title = block.title,
+                                                                artist = block.subtitle,
+                                                                thumbnailUrl = block.image,
+                                                            ),
+                                                            QueueSource(
+                                                                "Extensions",
+                                                                PlaybackSourceType.HOME,
+                                                            ),
+                                                        )
+                                                    }
+                                                },
+                                            )
                                     },
                                 )
                             }
