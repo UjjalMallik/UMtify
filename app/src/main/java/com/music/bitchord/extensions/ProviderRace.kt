@@ -125,7 +125,7 @@ internal object ProviderLanes {
 }
 
 /** Quota shared by a main runtime and all its race lanes. */
-internal class SharedQuota(private val maxPerMinute: Int) {
+class SharedQuota(private val maxPerMinute: Int) {
     private val times = ArrayDeque<Long>()
 
     fun allow(nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -141,7 +141,7 @@ internal class SharedQuota(private val maxPerMinute: Int) {
 }
 
 /** One HTTP outcome observed inside a lane, for diagnostics. */
-internal data class LaneHttpEvent(
+data class LaneHttpEvent(
     val host: String,
     val status: Int?,
     val reason: String?,
@@ -163,7 +163,7 @@ internal data class LaneHttpEvent(
  * count either. Half-open: after the open window one probe is
  * let through; success closes, failure reopens with backoff.
  */
-internal class HostCircuitBreaker(
+class HostCircuitBreaker(
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     internal data class Record(

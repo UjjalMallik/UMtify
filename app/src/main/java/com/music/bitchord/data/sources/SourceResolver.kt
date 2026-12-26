@@ -1295,7 +1295,6 @@ object SourceResolver {
          * when lines were keyed by label.
          */
         val id: String = label,
-        val run: suspend () -> List<SourceStream> = { emptyList() },
         /**
          * Per-hook delivery: a job that can hand over candidates as
          * each part of it finishes (an extension's download hook,
@@ -1310,6 +1309,8 @@ object SourceResolver {
         val budgetMs: Long = 0L,
         /** Provider-race extension job allowed past the main deadline. */
         val late: Boolean = false,
+        /** Last so trailing-lambda call sites bind here, not to [late]. */
+        val run: suspend () -> List<SourceStream> = { emptyList() },
     )
 
     /** Diagnostic when the audio hook is not re-asked after a timeout. */

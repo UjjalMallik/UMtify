@@ -47,7 +47,7 @@ class ExtensionBusy(message: String) : ExtensionException(message)
  * quota, the dead-host circuit breaker, and an HTTP observer
  * feeding per-lane diagnostics. Default = legacy behaviour.
  */
-internal data class LanePolicy(
+data class LanePolicy(
     val settingOverrides: Map<String, String> = emptyMap(),
     val requestFloorMs: Int = 0,
     val requestFloorHosts: Set<String> = emptySet(),
