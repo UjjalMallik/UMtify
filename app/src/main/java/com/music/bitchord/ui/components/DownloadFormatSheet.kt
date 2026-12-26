@@ -279,10 +279,20 @@ fun DownloadFormatSheet(
 
             // Per-addon outcomes: which enabled sources returned a
             // file, and the real timeout/error reason for any that
-            // did not — never a silently missing provider.
-            if (providerDiagnostics.isNotEmpty() && (isComplete || formats.isEmpty())) {
+            // did not — never a silently missing provider. Shown
+            // live as each provider finishes (the still-waiting
+            // names ride the pending row above), not held back
+            // until every provider completes.
+            val visibleDiagnostics = if (isComplete) {
+                providerDiagnostics
+            } else {
+                providerDiagnostics.filterNot {
+                    it.endsWith(": waiting")
+                }
+            }
+            if (visibleDiagnostics.isNotEmpty()) {
                 Column(modifier = Modifier.padding(bottom = 10.dp)) {
-                    providerDiagnostics.forEach { line ->
+                    visibleDiagnostics.forEach { line ->
                         Text(
                             text = line,
                             style = MaterialTheme.typography.bodySmall,
@@ -627,14 +637,24 @@ fun BatchDownloadFormatSheet(
                         try {
                             DownloadFormatResolver.resolveFormatsFlow(song).collect { progress ->
                                 optionsByTrack = optionsByTrack + (song.videoId to progress.formats)
-                                // Count (and free the slot) on completion,
-                                // not on flow end: async size-probe patches
-                                // may still stream in after isComplete, and
-                                // they must not hold up other tracks.
-                                if (progress.isComplete && !counted) {
+                                // Count on soft-complete: usable formats
+                                // are in and only the slow unified walk
+                                // may still add rows, so the spinner
+                                // settles instead of holding the batch
+                                // hostage to the slowest provider. Rows
+                                // keep streaming into optionsByTrack
+                                // afterwards. The semaphore slot frees
+                                // only on true completion, so settled
+                                // tracks do not spawn unbounded extra
+                                // concurrent provider walks.
+                                if ((progress.isSettled ||
+                                        progress.isComplete) && !counted
+                                ) {
                                     counted = true
                                     resolvedCount += 1
                                     if (resolvedCount >= distinct.size) isComplete = true
+                                }
+                                if (progress.isComplete && !released) {
                                     released = true
                                     semaphore.release()
                                 }

@@ -52,6 +52,16 @@ data class DownloadFormatProgress(
      * being absent from the sheet.
      */
     val providerDiagnostics: List<String> = emptyList(),
+    /**
+     * Soft-complete: usable formats are in and only the slow
+     * unified addon/extension walk may still add rows. Batch
+     * counting and its spinner settle on this instead of holding
+     * every track hostage to the slowest provider; rows and
+     * diagnostics keep streaming in afterwards, and the manifest
+     * cache still waits for [isComplete] with clean diagnostics.
+     * Monotonic within one resolve: once true it never goes back.
+     */
+    val isSettled: Boolean = false,
 )
 
 object DownloadFormatResolver {
@@ -613,6 +623,37 @@ object DownloadFormatResolver {
         return kept
     }
 
+    /**
+     * Soft-complete for one snapshot: usable formats are in and
+     * nothing but the unified addon/extension walk is still
+     * pending. Latching ([alreadySettled]) makes it monotonic
+     * even if a later snapshot momentarily disagrees.
+     */
+    internal fun settledSnapshot(
+        formatsPresent: Boolean,
+        nonUnifiedPendingEmpty: Boolean,
+        alreadySettled: Boolean,
+    ): Boolean =
+        alreadySettled || (formatsPresent && nonUnifiedPendingEmpty)
+
+    /**
+     * Merges a reported unified pending list monotonically: the
+     * first report seeds the set, later reports only shrink it.
+     * Pending callbacks are launched onto a pool and can land out
+     * of order; without this a stale report would resurrect a
+     * provider that already answered.
+     */
+    internal fun shrinkPendingNames(
+        current: Set<String>,
+        reported: List<String>,
+        seen: Boolean,
+    ): Set<String> =
+        if (!seen) {
+            reported.toCollection(linkedSetOf())
+        } else {
+            current.intersect(reported.toSet())
+        }
+
     suspend fun resolveFormats(song: Song): List<DownloadFormatOption> = withContext(Dispatchers.IO) {
         resolveFormatsFlow(song).last().formats
     }
@@ -634,6 +675,7 @@ object DownloadFormatResolver {
                     formats = dedupeDownloadOptions(cached),
                     pendingProviders = emptyList(),
                     isComplete = true,
+                    isSettled = true,
                 ),
             )
             return@channelFlow
@@ -649,11 +691,20 @@ object DownloadFormatResolver {
         val extensionDownloadEnabled = ExtensionManager.activeDownloadExtensions().isNotEmpty()
         val extensionAudioEnabled = ExtensionManager.activeAudioExtensions().isNotEmpty()
 
+        // JioSaavn / YouTube are single jobs tracked by name here.
+        // The unified addon/extension walk reports its own
+        // per-provider pending names (Qobuz, Lossless FLAC, each
+        // addon) through onPendingProviders instead of one lumped
+        // "UMtify"/"Extensions" label that hid who was slow.
         val pendingNames = linkedSetOf<String>()
-        if (addonSourcesEnabled) pendingNames.add("UMtify")
         if (jioSaavnEnabled) pendingNames.add("JioSaavn")
         if (youtubeEnabled) pendingNames.add("YouTube Music")
-        if (extensionDownloadEnabled || extensionAudioEnabled) pendingNames.add("Extensions")
+        val unifiedExpected = addonSourcesEnabled ||
+            extensionDownloadEnabled || extensionAudioEnabled
+        val unifiedPendingNames = linkedSetOf<String>()
+        var unifiedPendingSeen = false
+        var unifiedDone = !unifiedExpected
+        var settledEmitted = false
 
         val stateMutex = Mutex()
         val providerDiagnostics = java.util.concurrent.atomic.AtomicReference<List<String>>(
@@ -689,6 +740,33 @@ object DownloadFormatResolver {
                     .thenByDescending { it.fileExtension.equals("m4a", ignoreCase = true) && (it.bitrateKbps ?: 0) >= 256 }
                     .thenByDescending { it.bitrateKbps ?: 0 },
             )
+
+        // Completion is monotonic: pending names only shrink, the
+        // unified walk only finishes once, and settled latches.
+        // Call only under [stateMutex].
+        fun completeLocked(): Boolean =
+            pendingNames.isEmpty() && unifiedDone &&
+                unifiedPendingNames.isEmpty()
+
+        fun progressLocked(): DownloadFormatProgress {
+            val complete = completeLocked()
+            if (settledSnapshot(
+                    formatsPresent = collected.isNotEmpty(),
+                    nonUnifiedPendingEmpty = pendingNames.isEmpty(),
+                    alreadySettled = settledEmitted,
+                )
+            ) {
+                settledEmitted = true
+            }
+            return DownloadFormatProgress(
+                formats = sortOptions(collected),
+                pendingProviders = (pendingNames + unifiedPendingNames)
+                    .distinct(),
+                isComplete = complete,
+                providerDiagnostics = providerDiagnostics.get(),
+                isSettled = settledEmitted,
+            )
+        }
 
         /**
          * Asynchronous size probe for one already-emitted lossless option:
@@ -734,19 +812,12 @@ object DownloadFormatResolver {
                             formattedSize = FormatSizeEstimator.formatSize(probedBytes, false),
                         )
                     }
-                    if (pendingNames.isEmpty() && collected.isNotEmpty() &&
+                    if (completeLocked() && collected.isNotEmpty() &&
                         diagnosticsComplete()
                     ) {
                         manifestCache.put(cacheKey, sortOptions(collected))
                     }
-                    send(
-                        DownloadFormatProgress(
-                            formats = sortOptions(collected),
-                            pendingProviders = pendingNames.toList(),
-                            isComplete = pendingNames.isEmpty(),
-                            providerDiagnostics = providerDiagnostics.get(),
-                        ),
-                    )
+                    send(progressLocked())
                 }
             }
         }
@@ -862,14 +933,7 @@ object DownloadFormatResolver {
                 }
                 // Send under the lock so snapshots can never overtake each
                 // other (a probe patch vs. the final state) out of order.
-                send(
-                    DownloadFormatProgress(
-                        formats = sortOptions(collected),
-                        pendingProviders = pendingNames.toList(),
-                        isComplete = pendingNames.isEmpty(),
-                        providerDiagnostics = providerDiagnostics.get(),
-                    ),
-                )
+                send(progressLocked())
             }
             // Probe after emission, detached from the provider coroutine:
             // the flow's final state does not wait for these.
@@ -927,14 +991,37 @@ object DownloadFormatResolver {
                                         finalizeDraftsAndEmit(null, emptyList(), markDone = false)
                                     }
                                 },
+                                onPendingProviders = { names ->
+                                    producerScope.launch(Dispatchers.IO) {
+                                        stateMutex.withLock {
+                                            if (!unifiedDone) {
+                                                val shrunk =
+                                                    shrinkPendingNames(
+                                                        unifiedPendingNames,
+                                                        names,
+                                                        unifiedPendingSeen,
+                                                    )
+                                                unifiedPendingSeen = true
+                                                unifiedPendingNames.clear()
+                                                unifiedPendingNames.addAll(shrunk)
+                                            }
+                                            send(progressLocked())
+                                        }
+                                    }
+                                },
                             )
                         }
                     }.getOrNull().orEmpty()
                     val drafts = streams.mapIndexedNotNull { idx, stream ->
                         draftFromStream("unified_$idx", stream, stream.sourceName ?: "UMtify")
                     }
-                    finalizeDraftsAndEmit("UMtify", drafts)
-                    finalizeDraftsAndEmit("Extensions", emptyList())
+                    // The walk is over whatever its diagnostics say:
+                    // late pending callbacks must not resurrect it.
+                    stateMutex.withLock {
+                        unifiedDone = true
+                        unifiedPendingNames.clear()
+                    }
+                    finalizeDraftsAndEmit(null, drafts, markDone = false)
                 }
             }
 
@@ -1073,7 +1160,9 @@ object DownloadFormatResolver {
             }
 
             // If zero providers were enabled at all, emit empty completed state immediately
-            if (pendingNames.isEmpty() && activeStream == null) {
+            if (pendingNames.isEmpty() && !unifiedExpected &&
+                activeStream == null
+            ) {
                 send(DownloadFormatProgress(emptyList(), emptyList(), isComplete = true))
             }
         }
@@ -1094,6 +1183,7 @@ object DownloadFormatResolver {
                     pendingProviders = emptyList(),
                     isComplete = true,
                     providerDiagnostics = providerDiagnostics.get(),
+                    isSettled = settledEmitted || sorted.isNotEmpty(),
                 ),
             )
         }

@@ -90,6 +90,14 @@
 
     notify: function (text) { host.notify(String(text)); },
 
+    // Milliseconds left in the current hook's real budget, or null
+    // when no hook deadline is running. The same budget is stated
+    // as budgetMs in the hook input.
+    timeLeft: function () {
+      var ms = host.timeLeft();
+      return ms < 0 ? null : ms;
+    },
+
     sources: Object.freeze({ race: function (hook, query, lanes) {
       return parse(host.sourceRace(String(hook), JSON.stringify(query), JSON.stringify(lanes)));
     } }),
@@ -100,7 +108,7 @@
     // 'results' (undefined). 'audio.expires' is backed: a stated
     // expiresInMs bounds how long the answer may be cached/reused.
     // 'audio.quality' is the download hook's quality argument.
-    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'http.all', 'sources.race', 'util.sleep']),
+    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'hook.budget', 'http.all', 'sources.race', 'util.sleep']),
 
     auth: Object.freeze({
       open: function (r) {

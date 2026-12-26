@@ -1308,6 +1308,20 @@ object SourceResolver {
         val streamingRun: (suspend (emit: suspend (List<SourceStream>) -> Unit) -> Unit)? = null,
     )
 
+    /** Diagnostic when the audio hook is not re-asked after a timeout. */
+    internal const val AUDIO_HOOK_SKIPPED_TIMEOUT =
+        "audio hook not asked (download hook timed out)"
+
+    /**
+     * Whether a hook failure reason is a timeout: the runtime's
+     * "took longer than N ms" or the manager's synthetic
+     * "timeout after Nms" when its outer wait expired. A transport
+     * "host-timeout" inside a leg is not a hook timeout.
+     */
+    internal fun isHookTimeoutError(error: String?): Boolean =
+        error != null &&
+            ("timeout after" in error || "took longer than" in error)
+
     /**
      * Runs an extension's hooks download-first, emitting each
      * hook's candidates the moment that hook finishes — never
@@ -1536,6 +1550,17 @@ object SourceResolver {
                         // returned. Sequential with sub-budgets (see
                         // LosslessPolicy.hookBudgets) bounds both.
                         val startedMs = System.currentTimeMillis()
+                        // Set when the download hook times out with
+                        // nothing: the audio hook re-runs the same
+                        // provider walk on the same JS thread, so
+                        // asking it in the remaining tail is
+                        // guaranteed waste (the picker's 2995ms
+                        // second timeout). The source was asked and
+                        // timed out; this skips only the duplicate
+                        // walk, never a source. A download success,
+                        // a clean none, or any other error still
+                        // asks the audio hook exactly as before.
+                        var downloadTimedOut = false
                         val (downloadBudgetMs, audioBudgetMs) =
                             LosslessPolicy.hookBudgets(
                                 timeoutMs, hasAudio, hasDownload,
@@ -1560,6 +1585,9 @@ object SourceResolver {
                                             (failure.message ?: "download hook failed")
                                     }
                                     if (files.isEmpty() && hookError != null) {
+                                        if (isHookTimeoutError(hookError)) {
+                                            downloadTimedOut = true
+                                        }
                                         TrackLog.w(
                                             TAG,
                                             "${ext.manifest.name} download hook: $hookError",
@@ -1571,6 +1599,13 @@ object SourceResolver {
                             },
                             audioHook = {
                                 if (!hasAudio) {
+                                    emptyList()
+                                } else if (downloadTimedOut) {
+                                    onJobError?.invoke(
+                                        "ext:${ext.id}",
+                                        ext.manifest.name,
+                                        AUDIO_HOOK_SKIPPED_TIMEOUT,
+                                    )
                                     emptyList()
                                 } else {
                                     // Whatever of the job's budget is
@@ -1764,16 +1799,22 @@ object SourceResolver {
         // answers (a duration-filtered FLAC behind "lossy only"),
         // a timeout beside a usable answer, and an error beside
         // any other base all show as suffixes.
+        // The base line already states exactly one of timeout /
+        // error (when nothing usable or filtered came back); every
+        // other recorded fact rides as a suffix so a timeout line
+        // still names the hook errors behind it instead of hiding
+        // them behind the bare deadline.
+        val baseStatesTimeout = best == null && filteredCount == 0 && timedOut
+        val baseStatesError = best == null && filteredCount == 0 &&
+            !timedOut && error != null
         val suffixes = buildList {
             if (best != null && filteredCount > 0) {
                 add("$filteredCount filtered")
             }
-            if (timedOut && best != null) {
+            if (timedOut && !baseStatesTimeout) {
                 add("timeout after ${timeoutMs / 1000}s")
             }
-            if (error != null && best != null) {
-                add("error ($error)")
-            } else if (error != null && filteredCount > 0) {
+            if (error != null && !baseStatesError) {
                 add("error ($error)")
             }
         }
@@ -1823,6 +1864,14 @@ object SourceResolver {
          * finishes the ones a fast settle did not wait for.
          */
         onProviderDiagnostics: ((List<String>) -> Unit)? = null,
+        /**
+         * Display names of provider jobs still running, emitted
+         * with every diagnostics update (initially all of them,
+         * then shrinking as each job finishes or times out) so the
+         * picker can name who it is still waiting for instead of
+         * lumping every addon/extension into one label.
+         */
+        onPendingProviders: ((List<String>) -> Unit)? = null,
     ): List<LosslessPolicy.Candidate> {
         if (target.title.isBlank() || target.isVideo) return emptyList()
         if (purpose == LosslessPurpose.PLAYBACK && !losslessAllowedNow() && !allowLossy && !wantsAtmos) {
@@ -1848,7 +1897,11 @@ object SourceResolver {
             }
         }
         fun emitDiagnostics() {
-            val callback = onProviderDiagnostics ?: return
+            if (onProviderDiagnostics == null &&
+                onPendingProviders == null
+            ) {
+                return
+            }
             val lines = synchronized(diagLock) {
                 diagOrder.map { job ->
                     providerOutcomeText(
@@ -1863,7 +1916,18 @@ object SourceResolver {
                     )
                 }
             }
-            callback(lines)
+            onProviderDiagnostics?.invoke(lines)
+            onPendingProviders?.let { pendingCallback ->
+                val pending = synchronized(diagLock) {
+                    diagOrder
+                        .filter {
+                            it.id !in diagDone && it.id !in diagTimedOut
+                        }
+                        .map { it.label }
+                        .distinct()
+                }
+                pendingCallback(pending)
+            }
         }
         val jobs = losslessProviderJobs(
             target, timeoutMs, wantsAtmos, purpose, trackIdHint, servedBy, allowLossy,
@@ -3160,6 +3224,7 @@ object SourceResolver {
         timeoutMs: Long = 15_000L,
         onProgress: ((List<SourceStream>) -> Unit)? = null,
         onProviderDiagnostics: ((List<String>) -> Unit)? = null,
+        onPendingProviders: ((List<String>) -> Unit)? = null,
     ): List<SourceStream> {
         if (target.title.isBlank() || target.isVideo) return emptyList()
         val cached = getCachedUMtifyStreams(target, allowAtmos = wantsDolbyAtmos, forDownload = true)
@@ -3174,6 +3239,7 @@ object SourceResolver {
                 { candidates -> progress(candidates.map { it.stream }) }
             },
             onProviderDiagnostics = onProviderDiagnostics,
+            onPendingProviders = onPendingProviders,
         ).map { it.stream }
         val all = (resolved + cached)
             .distinctBy { (it.sourceConfigId ?: it.sourceName ?: "") to it.url }

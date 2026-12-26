@@ -95,7 +95,12 @@ data class HttpResponse(val status: Int, val headers: Map<String, String>, val b
 object BasicHttp {
     const val MAX_BODY = 5 * 1024 * 1024
     const val MAX_REDIRECTS = 5
-    private const val RANGE_SLACK = 64 * 1024
+    // Slack past a Range probe's requested bytes before the read
+    // stops. 64 KB let a trickling Range-ignoring CDN burn the
+    // whole probe timeout delivering bytes that were then thrown
+    // away; the requested head is what a probe judges, so a small
+    // slack for one socket read is enough.
+    internal const val RANGE_SLACK = 4 * 1024
     private val METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
     private val FORBIDDEN_HEADERS = setOf("host", "content-length", "connection", "cookie", "transfer-encoding", "proxy-authorization", "upgrade")
     private val CREDENTIAL_HEADER = Regex("(?i)(api[-_]?key|token|secret|password)")
@@ -134,6 +139,15 @@ object BasicHttp {
      * provider down); a non-Range body over the cap returns 413
      * instead of throwing, for the same reason.
      */
+    /**
+     * The timeout a request actually runs with. The floor is
+     * 250 ms, not 1 s: a host-capped request near a hook deadline
+     * must end when the cap says, not overshoot it by up to a
+     * second of zombie thread eating the next hook's budget.
+     */
+    internal fun effectiveTimeoutMs(requestedMs: Int): Int =
+        requestedMs.coerceIn(250, 20_000)
+
     fun send(
         request: HttpRequest,
         userAgent: String,
@@ -149,7 +163,7 @@ object BasicHttp {
         var url = request.url.toHttpUrlOrNull()
             ?: throw IllegalArgumentException("not a URL: ${request.url}")
         checkHost(url.host)
-        val timeout = request.timeout.coerceIn(1_000, 20_000).toLong()
+        val timeout = effectiveTimeoutMs(request.timeout).toLong()
         val deadlineMs = System.currentTimeMillis() + timeout
         val headers = LinkedHashMap<String, String>()
         headers["User-Agent"] = userAgent
