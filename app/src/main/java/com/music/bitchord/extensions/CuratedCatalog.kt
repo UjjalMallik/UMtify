@@ -27,7 +27,7 @@ data class CuratedCatalog(
         val version: String,
         val versionCode: Int = 0,
         val author: String = "",
-        /** recommended | needs-auth | optional */
+        /** recommended | optional */
         val tier: String = "recommended",
         val note: String = "",
         /** Zip in `assets/extensions/`, when this entry ships in the APK. */
@@ -44,9 +44,11 @@ data class CuratedCatalog(
 
         fun category(): Category = Category.of(category, actionSet())
 
-        /** Audio-only policy; unknown actions fail closed. */
+        /** Audio-only + login-free policy; unknown actions fail closed. */
         fun isAudioExtension(): Boolean =
-            Action.AUDIO_SOURCE in actionSet() || Action.DOWNLOAD_SOURCE in actionSet()
+            (Action.AUDIO_SOURCE in actionSet() ||
+                Action.DOWNLOAD_SOURCE in actionSet()) &&
+                id !in Manifest.REMOVED_EXTENSION_IDS
     }
 
     companion object {
@@ -67,7 +69,7 @@ data class CuratedCatalog(
             "youtube music download helper", "solid source",
             "youtube music per myspoti",
             "stream bridge", "nullbeat", "soundlink",
-            "soundcloud for scadify",
+            "soundcloud for scadify", "flac bridge multi",
         )
 
         fun parse(text: String): CuratedCatalog {

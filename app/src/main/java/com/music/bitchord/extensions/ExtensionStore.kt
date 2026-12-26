@@ -312,7 +312,7 @@ object ExtensionStore {
                                             url, Discovery.CACHE_MS, MAX_MANIFEST, force,
                                         ).text ?: return@runCatching null
                                         Manifest.parse(text)
-                                            .takeIf { it.problems().isEmpty() && it.isAudioExtension() }
+                                            .takeIf { it.problems().isEmpty() && it.isLoginFreeAudioExtension() }
                                             ?.let { Discovery.entry(repo, it) }
                                     }.getOrElse { e ->
                                         if (e is CancellationException) throw e

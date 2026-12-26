@@ -80,8 +80,13 @@ data class Catalog(
 
         fun category(): Category = Category.of(category, preview().actionSet())
 
-        /** Audio-only policy; unknown actions fail closed. See [Manifest.isAudioExtension]. */
-        fun isAudioExtension(): Boolean = preview().isAudioExtension()
+        /**
+         * Audio-only + login-free policy; unknown actions fail
+         * closed. Index rows carry no settings, so only the
+         * removed-id part of the sign-in predicate can bite here;
+         * the install gate re-checks the full manifest.
+         */
+        fun isAudioExtension(): Boolean = preview().isLoginFreeAudioExtension()
 
         /**
          * Whether this UMtify can install it. Only the extension API gates:

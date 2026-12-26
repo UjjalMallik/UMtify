@@ -675,7 +675,6 @@ object SourceRegistry {
         return buildList {
             add("${EXT_KEY_PREFIX}io.github.you.qobuz")
             add("${EXT_KEY_PREFIX}audio.lossless.flac")
-            add("${EXT_KEY_PREFIX}community.spotiflacbridge")
             addAll(addons)
             sc?.let(::add)
             js?.let(::add)

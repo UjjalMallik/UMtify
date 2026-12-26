@@ -30,8 +30,15 @@ import java.util.Locale
  */
 object LosslessPolicy {
 
-    /** Floor for the background lossless search, whatever the setting says. */
-    const val MIN_UPGRADE_BUDGET_MS = 10_000L
+    /**
+     * Floor for the background lossless search, whatever the
+     * setting says. 12s: the login-free provider walk (NetEase
+     * fast-fail into Monochrome search + probe) needs ~9.7s
+     * worst-healthy inside the download hook's share; at the old
+     * 10s floor it got 6.7s and was killed mid-walk. Stage 2's
+     * 20s total cap still bounds search + audition together.
+     */
+    const val MIN_UPGRADE_BUDGET_MS = 12_000L
 
     /**
      * Hard cap on the whole Stage 2 upgrade — search, retries,
@@ -460,7 +467,7 @@ object LosslessPolicy {
     fun losslessControlsVisible(wifi: AudioQuality, cellular: AudioQuality): Boolean =
         wifi == AudioQuality.LOSSLESS || cellular == AudioQuality.LOSSLESS
 
-    /** The background search budget: the user's setting, floored at ~10s. */
+    /** The background search budget: the user's setting, floored at ~12s. */
     fun upgradeBudgetMs(streamSearchTimeoutMs: Long): Long =
         streamSearchTimeoutMs.coerceAtLeast(MIN_UPGRADE_BUDGET_MS)
 
@@ -727,13 +734,19 @@ object LosslessPolicy {
                 (timeoutMs - audio).coerceAtLeast(2_000L) to audio
             }
             hasAudio && hasDownload -> {
-                // Reserve cap raised 4s -> 6s: Lossless FLAC's audio
-                // hook races several providers internally and was
-                // timing out at the old 4,000ms cap on searches of
-                // 12s+, while its download hook kept the rest. The
-                // download hook still gets at least twice the audio
-                // share at every realistic budget.
-                val audio = (timeoutMs / 3).coerceIn(1_500L, 6_000L)
+                // The download hook is the lossless hunt: Lossless
+                // FLAC walks its login-free providers sequentially
+                // (NetEase, then Monochrome) and needs ~9.7s
+                // worst-healthy, while the audio hook re-runs the
+                // same walk on the same JS thread. A third reserved
+                // for that duplicate left the download hook 10s of
+                // the picker's 15s and 6.7s of a 10s upgrade — killed
+                // mid-walk. Reserve a fifth (cap 4s): picker download
+                // 12s / audio 3s, upgrade 9.6s / 2.4s. The reserve
+                // only binds when the download hook really consumed
+                // its share; a fast answer still lets the audio hook
+                // spend idle deadline up to AUDIO_HOOK_MAX_MS.
+                val audio = (timeoutMs / 5).coerceIn(1_500L, 4_000L)
                 (timeoutMs - audio).coerceAtLeast(2_000L) to audio
             }
             hasDownload -> timeoutMs to 0L

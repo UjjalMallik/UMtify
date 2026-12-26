@@ -71,6 +71,76 @@ data class Manifest(
     fun isAudioExtension(): Boolean =
         declares(Action.AUDIO_SOURCE) || declares(Action.DOWNLOAD_SOURCE)
 
+    /**
+     * Login-free policy (2026-12-26, user decision): UMtify keeps
+     * only providers that give lossless without login/verification.
+     * An extension whose path needs a website sign-in page — it
+     * declares `webview.auth` AND a pressable verify/sign-in button
+     * setting (FLAC Bridge Multi) — is removed and cannot be
+     * installed. Merely declaring `webview.auth` is not enough:
+     * Lossless FLAC declares it for an optional Tidal login in its
+     * own unported page, has no pressable button, and works
+     * login-free, so it stays. A verify button without the auth
+     * action cannot open a page and also stays. Known removed ids
+     * are refused whatever a re-upload declares.
+     */
+    fun requiresWebsiteSignIn(): Boolean =
+        id in REMOVED_EXTENSION_IDS ||
+            (declares(Action.WEBVIEW_AUTH) && verifyButtonSetting() != null)
+
+    /** Audio extension that works without any login/verification. */
+    fun isLoginFreeAudioExtension(): Boolean =
+        isAudioExtension() && !requiresWebsiteSignIn()
+
+    /** The declared verify / sign-in button setting, if any. */
+    fun verifyButtonSetting(): Setting? =
+        settings
+            .mapNotNull { setting ->
+                verifyButtonScore(setting)?.let { score -> score to setting }
+            }
+            .minByOrNull { it.first }
+            ?.second
+
+    companion object {
+        /** Removed for needing verification/session (2026-12-26). */
+        val REMOVED_EXTENSION_IDS: Set<String> = setOf(
+            "community.spotiflacbridge",
+        )
+
+        private val EXCLUDED_BUTTON_TOKENS = listOf(
+            "forget", "clear", "logout", "signout", "sign_out", "remove",
+            "delete", "reset", "show", "sync", "cache",
+        )
+
+        private fun verifyButtonScore(setting: Setting): Int? {
+            if (setting.type != "button") return null
+            val key = setting.key.lowercase()
+            if (EXCLUDED_BUTTON_TOKENS.any { it in key }) return null
+            return when {
+                key == "force_verify" -> 0
+                key == "verify" -> 1
+                key == "sign_in" || key == "signin" ||
+                    key == "login" || key == "log_in" -> 2
+                key == "verify_all" -> 3
+                key.startsWith("verify_") || key.endsWith("_verify") -> 4
+                "verify" in key -> 5
+                "sign_in" in key || "signin" in key ||
+                    "login" in key || "log_in" in key -> 6
+                "auth" in key -> 7
+                else -> {
+                    val label = setting.label.lowercase()
+                    if ("verify" in label || "sign in" in label ||
+                        "log in" in label
+                    ) {
+                        8
+                    } else {
+                        null
+                    }
+                }
+            }
+        }
+    }
+
     fun mediaHosts(): List<String>? = media?.hosts
 
     fun hosts(): List<String> = declared().firstOrNull { it.name == Action.NETWORK.key }?.hosts.orEmpty()

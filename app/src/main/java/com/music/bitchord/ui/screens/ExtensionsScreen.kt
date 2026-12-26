@@ -75,10 +75,7 @@ import com.music.bitchord.extensions.ExtensionHealth
 import com.music.bitchord.extensions.LyricsDiagnostic
 import com.music.bitchord.extensions.Category
 import com.music.bitchord.extensions.PackageCheck
-import com.music.bitchord.extensions.ExtensionAuth
-import com.music.bitchord.extensions.ExtensionAuthState
 import com.music.bitchord.extensions.ExtensionManager
-import com.music.bitchord.extensions.VerifyOutcome
 import com.music.bitchord.extensions.ExtensionStore
 import com.music.bitchord.extensions.InstalledExtension
 import com.music.bitchord.extensions.Level
@@ -108,7 +105,6 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
     val community by ExtensionStore.community.collectAsStateWithLifecycle()
     val refreshing by ExtensionStore.refreshing.collectAsStateWithLifecycle()
     val lyricsDiagnostics by ExtensionManager.lyricsDiagnostics.collectAsStateWithLifecycle()
-    val authStates by ExtensionManager.authStates.collectAsStateWithLifecycle()
     val healthById by ExtensionManager.health.collectAsStateWithLifecycle()
     val downloadFailed = stringResource(R.string.extensions_download_failed)
     val inspectFailed = stringResource(R.string.extensions_inspect_failed)
@@ -129,8 +125,6 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
     var packageStatus by remember {
         mutableStateOf<Map<String, PackageCheck>>(emptyMap())
     }
-    // (string resource, extension name) for Verify feedback.
-    var authMessage by remember { mutableStateOf<Pair<Int, String>?>(null) }
     // Curated catalog ships in assets: first frame, no network.
     val curated = remember { ExtensionManager.curatedCatalog() }
 
@@ -155,18 +149,6 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
             installed.associate { it.id to it.manifest.versionCode },
             ExtensionManager.appVersion,
         )
-    }
-
-    val onVerifyInstalled: (InstalledExtension) -> Unit = { ext ->
-        authMessage = when (ExtensionManager.verifyExtension(ext)) {
-            VerifyOutcome.STARTED ->
-                R.string.extensions_auth_requested to ext.manifest.name
-            VerifyOutcome.NO_BUTTON ->
-                R.string.extensions_auth_no_button to ext.manifest.name
-            VerifyOutcome.DISABLED ->
-                R.string.extensions_auth_disabled to ext.manifest.name
-            VerifyOutcome.NOT_APPLICABLE -> null
-        }
     }
 
     Column(modifier = modifier.fillMaxSize().padding(contentPadding)) {
@@ -205,14 +187,6 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
         }
-        authMessage?.let { (messageRes, extensionName) ->
-            Text(
-                text = stringResource(messageRes, extensionName),
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            )
-        }
         // Lyrics-hook outcomes live in each extension's detail
         // sheet, timestamped and clearable, not as a stale line
         // above both tabs.
@@ -227,8 +201,6 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                 busyId = busyId,
                 curated = curated,
                 packageStatus = packageStatus,
-                authStates = authStates,
-                onVerifyInstalled = onVerifyInstalled,
                 onCheckUpdates = {
                     scope.launch { ExtensionStore.refresh(force = true, includeDiscovery = true) }
                 },
@@ -327,8 +299,6 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                 category = category,
                 updates = updates,
                 busyId = busyId,
-                authStates = authStates,
-                onVerifyInstalled = onVerifyInstalled,
                 onOpenDetail = { detailId = it },
                 onUpdate = { ext ->
                     val newest = Store.newest(ExtensionStore.catalogs())[ext.id]
@@ -369,19 +339,12 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
             LaunchedEffect(ext.id) { ExtensionManager.refreshHealth(ext.id) }
             ExtensionDetailSheet(
                 ext = ext,
-                authState = authStates[ext.id],
                 health = healthById[ext.id],
                 lyricsDiagnostic = LyricsDiagnostic.visible(
                     lyricsDiagnostics, System.currentTimeMillis(),
                 ).firstOrNull { it.extensionId == ext.id },
                 onClearLyricsDiagnostic = {
                     ExtensionManager.clearLyricsDiagnostic(ext.id)
-                },
-                onVerify = { onVerifyInstalled(ext) },
-                onClearSession = {
-                    ExtensionManager.clearAuthSession(ext)
-                    authMessage =
-                        R.string.extensions_auth_cleared to ext.manifest.name
                 },
                 onDismiss = { detailId = null },
                 onUninstall = {
@@ -482,8 +445,6 @@ private fun CategoryChips(category: Category?, onSelect: (Category?) -> Unit) {
 private fun StoreTab(
     curated: CuratedCatalog,
     packageStatus: Map<String, PackageCheck>,
-    authStates: Map<String, ExtensionAuthState>,
-    onVerifyInstalled: (InstalledExtension) -> Unit,
     onCheckUpdates: () -> Unit,
     onBrowseCommunity: () -> Unit,
     onCuratedAction: (CuratedCatalog.Entry, CuratedAction) -> Unit,
@@ -651,7 +612,6 @@ private fun StoreTab(
                 subtitle = "v${entry.version} · ${entry.author} · " + stringResource(
                     when (entry.tier) {
                         "optional" -> R.string.extensions_tier_optional
-                        "needs-auth" -> R.string.extensions_tier_needs_auth
                         else -> R.string.extensions_tier_recommended
                     },
                 ),
@@ -692,23 +652,11 @@ private fun StoreTab(
                     null
                 },
                 trailing = null,
-                // Installed copies get the real Verify / Sign in;
-                // a bundled entry gets the labelled package check;
+                // A bundled entry gets the labelled package check;
                 // a non-bundled entry gets Install from file, so
-                // no curated row is a dead end.
+                // no curated row is a dead end. Installed copies
+                // need no secondary: login-free only, no Verify.
                 secondaryLabel = when {
-                    installedCopy != null &&
-                        ExtensionAuth.isApplicable(installedCopy.manifest) ->
-                        stringResource(
-                            if (ExtensionAuth.verifyButtonSetting(
-                                    installedCopy.manifest,
-                                ) != null
-                            ) {
-                                R.string.extensions_verify
-                            } else {
-                                R.string.extensions_sign_in
-                            },
-                        )
                     installedCopy == null && entry.bundledAsset != null ->
                         stringResource(R.string.extensions_check_package)
                     installedCopy == null ->
@@ -717,18 +665,13 @@ private fun StoreTab(
                 },
                 onSecondary = {
                     when {
-                        installedCopy != null -> onVerifyInstalled(installedCopy)
-                        entry.bundledAsset != null -> onCheckPackage(entry)
-                        else -> onInstallFile()
+                        entry.bundledAsset != null && installedCopy == null ->
+                            onCheckPackage(entry)
+                        installedCopy == null -> onInstallFile()
+                        else -> Unit
                     }
                 },
-                statusText = if (installedCopy != null &&
-                    authStates[installedCopy.id]?.verified == true
-                ) {
-                    stringResource(R.string.extensions_verified)
-                } else {
-                    packageStatus[entry.key]?.let { packageCheckText(it) }
-                },
+                statusText = packageStatus[entry.key]?.let { packageCheckText(it) },
             )
         }
         if (community.loading && community.entries.isEmpty()) {
@@ -910,8 +853,6 @@ private fun InstalledTab(
     category: Category?,
     updates: Set<String>,
     busyId: String?,
-    authStates: Map<String, ExtensionAuthState>,
-    onVerifyInstalled: (InstalledExtension) -> Unit,
     onOpenDetail: (String) -> Unit,
     onUpdate: (InstalledExtension) -> Unit,
 ) {
@@ -943,23 +884,6 @@ private fun InstalledTab(
                 busy = busyId == ext.id,
                 onAction = { onUpdate(ext) },
                 onClick = { onOpenDetail(ext.id) },
-                secondaryLabel = if (ExtensionAuth.isApplicable(ext.manifest)) {
-                    stringResource(
-                        if (ExtensionAuth.verifyButtonSetting(ext.manifest) != null) {
-                            R.string.extensions_verify
-                        } else {
-                            R.string.extensions_sign_in
-                        },
-                    )
-                } else {
-                    null
-                },
-                onSecondary = { onVerifyInstalled(ext) },
-                statusText = if (authStates[ext.id]?.verified == true) {
-                    stringResource(R.string.extensions_verified)
-                } else {
-                    null
-                },
                 trailing = {
                     Switch(
                         checked = ext.enabled,
@@ -1261,12 +1185,9 @@ private fun UrlEntryDialog(
 @Composable
 private fun ExtensionDetailSheet(
     ext: InstalledExtension,
-    authState: ExtensionAuthState?,
     health: ExtensionHealth?,
     lyricsDiagnostic: LyricsDiagnostic?,
     onClearLyricsDiagnostic: () -> Unit,
-    onVerify: () -> Unit,
-    onClearSession: () -> Unit,
     onDismiss: () -> Unit,
     onUninstall: () -> Unit,
 ) {
@@ -1319,14 +1240,6 @@ private fun ExtensionDetailSheet(
                     onCheckedChange = { ExtensionManager.setDownloadEnabled(ext.id, it) },
                 )
             }
-            if (ExtensionAuth.isApplicable(ext.manifest)) {
-                ExtensionAuthSection(
-                    ext = ext,
-                    authState = authState,
-                    onVerify = onVerify,
-                    onClearSession = onClearSession,
-                )
-            }
             ExtensionHealthSection(
                 ext = ext,
                 health = health,
@@ -1364,8 +1277,7 @@ private fun ExtensionDetailSheet(
 /**
  * Per-extension status in the detail sheet: enabled state, last
  * error, quarantine, granted permissions, denylist explanation
- * and the timestamped lyrics diagnostic. Auth/Verified state is
- * the section above this one.
+ * and the timestamped lyrics diagnostic.
  */
 @Composable
 private fun ExtensionHealthSection(
@@ -1479,74 +1391,6 @@ private fun ExtensionHealthSection(
                 TextButton(onClick = onClearLyricsDiagnostic) {
                     Text(stringResource(R.string.clear))
                 }
-            }
-        }
-    }
-}
-
-/**
- * Verify / Sign in for an installed extension: persisted Verified
- * state, the real verification control, and session clear. When the
- * extension declares no button UMtify can press, that is said plainly
- * instead of opening an invented page.
- */
-@Composable
-private fun ExtensionAuthSection(
-    ext: InstalledExtension,
-    authState: ExtensionAuthState?,
-    onVerify: () -> Unit,
-    onClearSession: () -> Unit,
-) {
-    val hasButton = ExtensionAuth.verifyButtonSetting(ext.manifest) != null
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = stringResource(
-                if (authState?.verified == true) {
-                    R.string.extensions_verified
-                } else {
-                    R.string.extensions_auth_not_verified
-                },
-            ),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = if (authState?.verified == true) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-        )
-        if (authState != null && !authState.verified &&
-            authState.lastResult.isNotBlank() && authState.lastResult != "success"
-        ) {
-            Text(
-                text = stringResource(R.string.extensions_auth_last_failed),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (!hasButton) {
-            Text(
-                text = stringResource(
-                    R.string.extensions_auth_no_button, ext.manifest.name,
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onVerify, enabled = ext.enabled) {
-                Text(
-                    stringResource(
-                        if (hasButton) {
-                            R.string.extensions_verify
-                        } else {
-                            R.string.extensions_sign_in
-                        },
-                    ),
-                )
-            }
-            OutlinedButton(onClick = onClearSession) {
-                Text(stringResource(R.string.extensions_auth_clear_session))
             }
         }
     }

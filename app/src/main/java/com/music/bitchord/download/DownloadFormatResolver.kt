@@ -36,6 +36,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -374,6 +375,47 @@ object DownloadFormatResolver {
         return reportsPcmRate(a) && reportsPcmRate(b)
     }
 
+    /**
+     * The one cross-source collapse exception (2026-12-26): two
+     * distinct extensions returning the identical lossy file from
+     * the same upstream host under the same rendered label — the
+     * duplicate "JioSaavn (Ext)" AAC rows from Lossless FLAC and
+     * Ima-flow, whose extension identity is deliberately erased
+     * from the label so a lossy row never reads "Lossless FLAC".
+     * Lossy-only, known-lossy codec, same display label, same
+     * host, and positive kbps/size on both sides (the caller's
+     * field tolerances then judge agreement); lossless rows from
+     * distinct providers never collapse, whatever they share.
+     */
+    internal fun isCrossSourceLossyTwin(
+        a: DownloadFormatOption,
+        b: DownloadFormatOption,
+    ): Boolean {
+        if (a.isLossless || b.isLossless) return false
+        if (a.isDolbyAtmos || b.isDolbyAtmos) return false
+        val familyA = codecFamily(a.codec)
+        if (familyA != codecFamily(b.codec)) return false
+        if (familyA !in setOf("aac", "mp3", "opus", "vorbis")) return false
+        val labelA = a.displaySourceName ?: return false
+        val labelB = b.displaySourceName ?: return false
+        if (labelA != labelB) return false
+        if (isGenericFormatLabel(labelA) ||
+            labelA == "Extension" || labelA == "Unknown"
+        ) {
+            return false
+        }
+        val hostA = a.streamUrl.toHttpUrlOrNull()?.host ?: return false
+        val hostB = b.streamUrl.toHttpUrlOrNull()?.host ?: return false
+        if (hostA != hostB) return false
+        if ((a.bitrateKbps ?: 0) <= 0 || (b.bitrateKbps ?: 0) <= 0) {
+            return false
+        }
+        if ((a.sizeBytes ?: 0L) <= 0L || (b.sizeBytes ?: 0L) <= 0L) {
+            return false
+        }
+        return true
+    }
+
     internal fun isDuplicateDownloadOption(
         a: DownloadFormatOption,
         b: DownloadFormatOption,
@@ -389,12 +431,18 @@ object DownloadFormatResolver {
             a.sourceConfigId == b.sourceConfigId
         val distinctSourceIds = a.sourceConfigId != null &&
             b.sourceConfigId != null && a.sourceConfigId != b.sourceConfigId
-        if (distinctSourceIds) return false
+        // Sole exception: the identical lossy file from the same
+        // upstream host under the same rendered label (see
+        // isCrossSourceLossyTwin). Lossless distinct providers
+        // still never collapse.
+        val crossSourceTwin = distinctSourceIds &&
+            isCrossSourceLossyTwin(a, b)
+        if (distinctSourceIds && !crossSourceTwin) return false
         val sameStreamUrl = a.streamUrl.isNotBlank() &&
             a.streamUrl == b.streamUrl
         val genericVsNamed = isGenericFormatLabel(a.sourceName) !=
             isGenericFormatLabel(b.sourceName)
-        if (!sameSourceId) {
+        if (!sameSourceId && !crossSourceTwin) {
             // Without a shared id, collapse needs provider identity
             // (same upstream label) — or a generic-labelled row
             // (the active stream wearing its codec as a name)
@@ -618,7 +666,9 @@ object DownloadFormatResolver {
         // re-ask Lossless FLAC / Deezer.
         fun diagnosticsComplete(): Boolean =
             providerDiagnostics.get().none { line ->
-                ": timeout" in line || ": error" in line || ": waiting" in line
+                ": timeout" in line || ": error" in line ||
+                    ": waiting" in line ||
+                    "; timeout" in line || "; error" in line
             }
         val seenProviderFormatKeys = HashSet<String>()
 

@@ -9,8 +9,6 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ProcessLifecycleOwner
 import com.music.bitchord.auth.EncryptedPrefs
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.settings.AppSettings
@@ -19,7 +17,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,13 +70,16 @@ data class PendingExtensionInstall(
         // Patch B machinery, so hybrid audio extensions declaring
         // them are badged honestly again. Qobuz lyrics stays wired.
         // Search results, webview pages, ui.style and attestation
-        // remain genuinely unported.
+        // remain genuinely unported. Website sign-in was removed
+        // 2026-12-26 (login-free providers only), so webview.auth
+        // is unported too; Lossless FLAC's optional Tidal login is
+        // badged honestly and its login-free core is unaffected.
         val UNPORTED_ACTIONS: Set<Action> = setOf(
             Action.PLAYBACK_EVENTS, Action.PLAYBACK_CONTROL,
             Action.HOME_SECTIONS, Action.MENU_ITEMS,
             Action.PLAYER_BUTTONS, Action.TRACKINFO_PROVIDE,
             Action.LYRICS_ROMANIZE,
-            Action.SEARCH_PROVIDE, Action.WEBVIEW_PAGE,
+            Action.SEARCH_PROVIDE, Action.WEBVIEW_PAGE, Action.WEBVIEW_AUTH,
             Action.UI_STYLE, Action.ATTEST,
         )
     }
@@ -109,17 +109,6 @@ object ExtensionManager {
     private val _installed = MutableStateFlow<List<InstalledExtension>>(emptyList())
     val installed: StateFlow<List<InstalledExtension>> = _installed.asStateFlow()
     private val uninstalledBundledIds = ConcurrentHashMap.newKeySet<String>()
-
-    private val _authStates =
-        MutableStateFlow<Map<String, ExtensionAuthState>>(emptyMap())
-    /** Persisted verified/session state per extension id. */
-    val authStates: StateFlow<Map<String, ExtensionAuthState>> =
-        _authStates.asStateFlow()
-
-    private val authRegistry = ExtensionAuthRegistry()
-    private val _pendingAuth = MutableStateFlow<PendingAuth?>(null)
-    /** The sign-in page the UI overlay should show, if any. */
-    val pendingAuth: StateFlow<PendingAuth?> = _pendingAuth.asStateFlow()
 
     private val runtimes = ConcurrentHashMap<String, ExtensionRuntime>()
     private val storages = ConcurrentHashMap<String, FileStorage>()
@@ -210,35 +199,38 @@ object ExtensionManager {
             File(dir, ext.manifest.main).isFile
         }.sortedBy { it.order }
         _installed.value = valid
-        _authStates.value =
-            ExtensionAuth.decodeStates(prefs.getString(KEY_AUTH_STATES, null))
+        // Website sign-in was removed 2026-12-26; drop its orphaned
+        // persisted Verified state instead of leaving it behind.
+        prefs.edit().remove(KEY_AUTH_STATES).apply()
         removeNonAudioInstalled()
     }
 
     /**
-     * Audio-only migration (2026-12-26, user decision): installed
-     * extensions without an audio/download source (Fresh Home,
-     * Never Play, Last.fm, Lyrics Romanizer and any other) are
-     * completely uninstalled, data included. Idempotent: once gone
-     * they stay gone, and the install gate refuses them back.
-     * Audio extensions (Qobuz, Lossless FLAC, FLAC Bridge) and
-     * their data/settings are untouched. A failure removing one
-     * must not block startup or the others.
+     * Audio-only + login-free migration (2026-12-26, user
+     * decisions): installed extensions without an audio/download
+     * source (Fresh Home, Never Play, Last.fm, Lyrics Romanizer)
+     * and audio extensions that need website sign-in/verification
+     * (FLAC Bridge Multi) are completely uninstalled, data and
+     * sessions included. Idempotent: once gone they stay gone,
+     * and the install gate refuses them back. Login-free audio
+     * extensions (Qobuz, Lossless FLAC, Ima-flow) and their
+     * data/settings are untouched. A failure removing one must
+     * not block startup or the others.
      */
-    /** Ids the audio-only migration removes; audio hybrids stay. */
-    internal fun nonAudioInstalledIds(
+    /** Ids the migration removes; login-free audio hybrids stay. */
+    internal fun removableInstalledIds(
         installed: List<InstalledExtension>,
     ): List<String> = installed
-        .filterNot { it.manifest.isAudioExtension() }
+        .filterNot { it.manifest.isLoginFreeAudioExtension() }
         .map { it.id }
 
     private fun removeNonAudioInstalled() {
-        val doomed = nonAudioInstalledIds(_installed.value).toSet()
+        val doomed = removableInstalledIds(_installed.value).toSet()
         _installed.value
             .filter { it.id in doomed }
             .forEach { ext ->
                 runCatching { uninstallBlocking(ext.id) }
-                    .onFailure { Log.w(TAG, "audio-only removal failed for ${ext.id}", it) }
+                    .onFailure { Log.w(TAG, "login-free removal failed for ${ext.id}", it) }
             }
     }
 
@@ -318,6 +310,12 @@ object ExtensionManager {
                     "UMtify only installs audio extensions",
             )
         }
+        if (manifest.requiresWebsiteSignIn()) {
+            throw ExtensionException(
+                "\"${manifest.name}\" needs website sign-in/verification; " +
+                    "UMtify only installs login-free audio extensions",
+            )
+        }
         if (manifest.apiVersion < 1 || manifest.apiVersion > API_VERSION) {
             throw ExtensionException(
                 "\"${manifest.name}\" needs extension API ${manifest.apiVersion} (this UMtify supports $API_VERSION)",
@@ -372,9 +370,6 @@ object ExtensionManager {
     private fun confirmInstallBlocking(pending: PendingExtensionInstall): InstalledExtension {
         val pkg = pending.pkg
         val id = pkg.manifest.id
-        // A replaced package must not inherit a pending sign-in page.
-        authRegistry.forget(id)
-        if (_pendingAuth.value?.extensionId == id) _pendingAuth.value = null
         closeRuntime(id)
         // Reinstall/update is a quarantine recovery event: the new
         // package gets a clean start attempt.
@@ -428,6 +423,8 @@ object ExtensionManager {
                 val pkg = ExtensionPackage.read(bytes)
                 val id = pkg.manifest.id
                 if (id !in BUNDLED_SEED_IDS) return@runCatching
+                // Seeding must not bypass the install gate.
+                checkInstallable(pkg.manifest)
                 if (id in uninstalledBundledIds) return@runCatching
                 val existing = _installed.value.firstOrNull { it.id == id }
                 val shouldInstall = when {
@@ -466,9 +463,9 @@ object ExtensionManager {
 
     /**
      * The explicit first-run seed list: exactly these bundled packages
-     * auto-install — the two that reliably return lossless. FLAC Bridge
-     * Multi ships unseeded; installing it from the Store and tapping
-     * Verify opens its website verification inside UMtify.
+     * auto-install — the two that reliably return lossless without
+     * login. FLAC Bridge Multi was removed 2026-12-26 (it needs
+     * website verification; login-free providers only).
      * SoundCloud for Scadify was removed 2026-12-23: its search hook is
      * unported and its audio/download hooks duplicate the built-in
      * SoundCloud source. Anything else in `assets/extensions/` is
@@ -519,9 +516,7 @@ object ExtensionManager {
     /**
      * Package check for a curated entry against what UMtify actually has:
      * the bundled package's manifest for shipped entries, the installed
-     * copy otherwise. This is not sign-in verification — that is
-     * [verifyExtension], which presses the extension's own declared
-     * verify button. Local only; network checks are Browse Community /
+     * copy otherwise. Local only; network checks are Browse Community /
      * Check for updates.
      */
     suspend fun verifyCurated(entry: CuratedCatalog.Entry): Result<PackageCheck> =
@@ -568,8 +563,6 @@ object ExtensionManager {
     fun setEnabled(id: String, enabled: Boolean) {
         persist(_installed.value.map { ext -> if (ext.id == id) ext.copy(enabled = enabled) else ext })
         if (!enabled) {
-            authRegistry.forget(id)
-            if (_pendingAuth.value?.extensionId == id) _pendingAuth.value = null
             closeRuntime(id)
         } else {
             // Toggling back on is a quarantine recovery event.
@@ -622,9 +615,6 @@ object ExtensionManager {
     suspend fun uninstall(id: String) = withContext(Dispatchers.IO) { uninstallBlocking(id) }
 
     private fun uninstallBlocking(id: String) {
-        authRegistry.forget(id)
-        if (_pendingAuth.value?.extensionId == id) _pendingAuth.value = null
-        updateAuthState(id) { null }
         deleteAuthProfile(id)
         closeRuntime(id)
         quarantine.remove(id)
@@ -838,12 +828,10 @@ object ExtensionManager {
                 failure = error.message ?: "audio hook failed"
                 null
             } ?: return@withTimeoutOrNull null
-            Outcome.parse(Hook.AUDIO_SOURCE, out)
-                ?.takeIf { it !is Outcome.Found }?.let { outcome ->
-                    failure = outcome.detail?.takeIf { it.isNotBlank() }
-                        ?.let { "${outcome.key}: $it" } ?: outcome.key
-                    return@withTimeoutOrNull null
-                }
+            outcomeFailure(Outcome.parse(Hook.AUDIO_SOURCE, out))?.let {
+                failure = it
+                return@withTimeoutOrNull null
+            }
             runCatching { AudioStream.parse(out) }.getOrElse { error ->
                 failure = error.message ?: "audio hook answer unparseable"
                 null
@@ -901,12 +889,10 @@ object ExtensionManager {
                 failure = error.message ?: "download hook failed"
                 null
             } ?: return@withTimeoutOrNull null
-            Outcome.parse(Hook.DOWNLOAD_SOURCE, out)
-                ?.takeIf { it !is Outcome.Found }?.let { outcome ->
-                    failure = outcome.detail?.takeIf { it.isNotBlank() }
-                        ?.let { "${outcome.key}: $it" } ?: outcome.key
-                    return@withTimeoutOrNull null
-                }
+            outcomeFailure(Outcome.parse(Hook.DOWNLOAD_SOURCE, out))?.let {
+                failure = it
+                return@withTimeoutOrNull null
+            }
             runCatching { DownloadFile.parseList(out) }.getOrElse { error ->
                 failure = error.message ?: "download hook answer unparseable"
                 null
@@ -1323,10 +1309,6 @@ object ExtensionManager {
 
     /** Persists one setting cell (JSON text, null clears) and notifies the extension. */
     fun setSetting(ext: InstalledExtension, setting: Setting, storedKey: String, jsonValue: String?) {
-        // A settings change is a user gesture for this extension (for
-        // example switching its automatic verification on), so a page
-        // it opens in response is user-triggered.
-        armAuthTrigger(ext.id)
         if (setting.type == "secret") {
             if (::prefs.isInitialized) {
                 val editor = prefs.edit()
@@ -1344,9 +1326,6 @@ object ExtensionManager {
 
     /** A `button` setting has no value: pressing it is the event. */
     fun pressSettingButton(ext: InstalledExtension, setting: Setting) {
-        // Pressing the extension's own button authorizes a sign-in
-        // page it opens in response (see ExtensionAuthRegistry).
-        armAuthTrigger(ext.id)
         emitSettingEvent(ext, setting.key, pressed = true, cell = false)
     }
 
@@ -1364,6 +1343,20 @@ object ExtensionManager {
                 .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         }
     }
+
+    /**
+     * Failure text for a structured hook outcome, or null when the
+     * answer is a clean found / not-found. A structured not-found
+     * is an honest empty answer ("none" in diagnostics), not an
+     * error; sign-in / rate-limited and friends stay errors.
+     */
+    internal fun outcomeFailure(outcome: Outcome?): String? =
+        outcome
+            ?.takeIf { it !is Outcome.Found && it !is Outcome.NotFound }
+            ?.let {
+                it.detail?.takeIf { detail -> detail.isNotBlank() }
+                    ?.let { detail -> "${it.key}: $detail" } ?: it.key
+            }
 
     // ---- Lyrics hooks ----
 
@@ -1451,157 +1444,24 @@ object ExtensionManager {
             answers
         }
 
-    // ---- Website sign-in (webview.auth) ----
-
-    /** A user tap on Verify / Sign in (or a settings gesture) arms this. */
-    fun armAuthTrigger(extensionId: String) {
-        authRegistry.armTrigger(extensionId, System.currentTimeMillis())
-    }
-
     /**
-     * The generic Verify / Sign in control. Arms the user-trigger
-     * window and presses the extension's own declared verify button
-     * setting; UMtify never invents an auth URL or callback. When the
-     * extension declares `webview.auth` but no button UMtify can press
-     * (Lossless FLAC's Tidal login lives in its own unported page), the
-     * trigger stays armed for its settings buttons and the UI says so
-     * honestly instead of faking a page.
+     * Per-extension WebView profile name from the removed sign-in
+     * stack, kept only so uninstall can delete a migrated
+     * extension's orphaned profile (provider cookies) instead of
+     * leaving it on disk. Sanitized id plus a short hash so two
+     * ids that sanitize alike still get separate profiles.
      */
-    fun verifyExtension(ext: InstalledExtension): VerifyOutcome {
-        if (!ExtensionAuth.isApplicable(ext.manifest)) {
-            return VerifyOutcome.NOT_APPLICABLE
-        }
-        if (!ext.enabled) return VerifyOutcome.DISABLED
-        armAuthTrigger(ext.id)
-        val button = ExtensionAuth.verifyButtonSetting(ext.manifest)
-            ?: return VerifyOutcome.NO_BUTTON
-        pressSettingButton(ext, button)
-        return VerifyOutcome.STARTED
-    }
-
-    /**
-     * `Host.openAuth`: registers the page for the UI overlay and
-     * returns its id synchronously, as scripts expect. The result is
-     * delivered later as an `auth` event, so the calling hook's budget
-     * never includes the user's time on the page — auth is detached
-     * from the hook deadline by design, not paused inside it.
-     */
-    private fun openAuth(extensionId: String, request: AuthRequest): String {
-        val ext = _installed.value.firstOrNull { it.id == extensionId }
-            ?: throw AuthRefused("extension is not installed")
-        if (!ext.enabled) throw AuthRefused("extension is turned off")
-        if (!::appContext.isInitialized ||
-            !ProcessLifecycleOwner.get().lifecycle.currentState
-                .isAtLeast(Lifecycle.State.STARTED)
-        ) {
-            throw AuthRefused("sign-in pages open only while UMtify is in the foreground")
-        }
-        val pending = authRegistry.open(
-            extensionId = extensionId,
-            extensionName = ext.manifest.name,
-            request = request,
-            nowMs = System.currentTimeMillis(),
-        )
-        _pendingAuth.value = pending
-        scope.launch {
-            delay(ExtensionAuth.AUTH_TIMEOUT_MS + 1_000L)
-            expireAuth(pending.id)
-        }
-        Log.d(TAG, "Extension $extensionId opened a sign-in page")
-        return pending.id
-    }
-
-    /** The page reached the declared callback; deliver the result once. */
-    fun completeAuth(id: String, url: String) {
-        val pending = authRegistry.complete(
-            id, success = ExtensionAuth.callbackError(url) == null,
-            nowMs = System.currentTimeMillis(),
-        ) ?: return
-        if (_pendingAuth.value?.id == id) _pendingAuth.value = null
-        val providerError = ExtensionAuth.callbackError(url)
-        updateAuthState(pending.extensionId) { current ->
-            val base = current ?: ExtensionAuthState()
-            if (providerError == null) {
-                base.withSuccess(System.currentTimeMillis())
-            } else {
-                base.withFailure(System.currentTimeMillis(), providerError)
-            }
-        }
-        deliverAuthResult(pending, url = url, error = null)
-    }
-
-    /** Cancel/back, page error, or WebView unavailable. */
-    fun cancelAuth(id: String, error: String) {
-        val pending = authRegistry.complete(
-            id, success = false, nowMs = System.currentTimeMillis(),
-        ) ?: return
-        if (_pendingAuth.value?.id == id) _pendingAuth.value = null
-        updateAuthState(pending.extensionId) { current ->
-            (current ?: ExtensionAuthState())
-                .withFailure(System.currentTimeMillis(), error)
-        }
-        deliverAuthResult(pending, url = null, error = error)
-    }
-
-    private fun expireAuth(id: String) {
-        val pending = authRegistry.expire(System.currentTimeMillis()) ?: return
-        if (pending.id != id) return
-        if (_pendingAuth.value?.id == id) _pendingAuth.value = null
-        updateAuthState(pending.extensionId) { current ->
-            (current ?: ExtensionAuthState())
-                .withFailure(System.currentTimeMillis(), "timed out")
-        }
-        deliverAuthResult(pending, url = null, error = "timed out")
-    }
-
-    /**
-     * Emits the `auth` event to the requesting extension only, starting
-     * its runtime first when needed (the page can complete after the
-     * runtime was closed). The handler usually exchanges the grant or
-     * code over HTTP, so it gets the full [HookBudgets.AUTH] budget.
-     */
-    private fun deliverAuthResult(pending: PendingAuth, url: String?, error: String?) {
-        scope.launch {
-            val ext = _installed.value.firstOrNull { it.id == pending.extensionId }
-                ?: return@launch
-            if (!ext.enabled) return@launch
-            val runtime = getOrStartRuntime(ext) ?: run {
-                Log.w(TAG, "Auth result for ${ext.id} not delivered: runtime unavailable")
-                return@launch
-            }
-            runtime.emit(
-                ExtensionRuntime.EVENT_AUTH,
-                ExtensionAuth.eventJson(pending.id, url, error),
-                HookBudgets.AUTH,
-            )
-        }
-    }
-
-    /**
-     * Clear sign-in session: drops the Verified label and deletes the
-     * extension's isolated WebView profile (cookies/storage). Tokens
-     * the extension itself stored are its own; its forget/sign-out
-     * button, when it declares one, clears those.
-     */
-    fun clearAuthSession(ext: InstalledExtension) {
-        authRegistry.clearTrigger(ext.id)
-        updateAuthState(ext.id) { null }
-        deleteAuthProfile(ext.id)
-    }
-
-    private fun updateAuthState(
-        extensionId: String,
-        transform: (ExtensionAuthState?) -> ExtensionAuthState?,
-    ) {
-        val next = _authStates.value.toMutableMap()
-        val updated = transform(next[extensionId])
-        if (updated == null) next.remove(extensionId) else next[extensionId] = updated
-        _authStates.value = next
-        if (::prefs.isInitialized) {
-            prefs.edit()
-                .putString(KEY_AUTH_STATES, ExtensionAuth.encodeStates(next))
-                .apply()
-        }
+    private fun authProfileName(extensionId: String): String {
+        val clean = extensionId.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .take(40)
+            .ifEmpty { "extension" }
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(extensionId.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+            .take(8)
+        return "umtify_ext_${clean}_$hash"
     }
 
     /**
@@ -1619,7 +1479,7 @@ object ExtensionManager {
                     )
                 ) {
                     androidx.webkit.ProfileStore.getInstance()
-                        .deleteProfile(ExtensionAuth.profileName(extensionId))
+                        .deleteProfile(authProfileName(extensionId))
                 }
             }.onFailure { error ->
                 Log.w(TAG, "Could not delete auth profile for $extensionId: ${error.message}")
@@ -1654,8 +1514,6 @@ object ExtensionManager {
 
         override fun metered(): Boolean = AppSettings.meteredConnection.value ?: false
 
-        override fun openAuth(extensionId: String, request: AuthRequest): String =
-            this@ExtensionManager.openAuth(extensionId, request)
     }
 
     private class FileStorage(private val file: File) : Storage {

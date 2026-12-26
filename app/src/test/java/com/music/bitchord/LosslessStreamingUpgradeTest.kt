@@ -130,9 +130,9 @@ class LosslessStreamingUpgradeTest {
     // ---- 2. Instant-start progressive upgrade budget / settle --------
 
     @Test
-    fun `upgrade budget is floored at ten seconds`() {
-        assertEquals(10_000L, LosslessPolicy.upgradeBudgetMs(4_000L))
-        assertEquals(10_000L, LosslessPolicy.upgradeBudgetMs(10_000L))
+    fun `upgrade budget is floored at twelve seconds`() {
+        assertEquals(12_000L, LosslessPolicy.upgradeBudgetMs(4_000L))
+        assertEquals(12_000L, LosslessPolicy.upgradeBudgetMs(10_000L))
         assertEquals(12_000L, LosslessPolicy.upgradeBudgetMs(12_000L))
         assertEquals(15_000L, LosslessPolicy.upgradeBudgetMs(15_000L))
     }
@@ -340,18 +340,22 @@ class LosslessStreamingUpgradeTest {
 
     @Test
     fun `extension hooks are sub-budgeted download first`() {
-        val (downloadMs, audioMs) = LosslessPolicy.hookBudgets(10_000L, true, true)
-        assertTrue("download hook gets the larger share", downloadMs > audioMs)
-        assertTrue("audio hook reserve is capped", audioMs <= 6_000L)
-        assertTrue(downloadMs + audioMs <= 10_000L)
-        // The old 4,000ms reserve cap killed Lossless FLAC's audio
-        // hook on 12s+ searches; the reserve now scales past it
-        // while the download hook keeps at least twice the share.
-        val (slowDownloadMs, slowAudioMs) =
-            LosslessPolicy.hookBudgets(15_000L, true, true)
-        assertTrue("audio reserve past the old cap", slowAudioMs > 4_000L)
-        assertTrue("download keeps the larger share", slowDownloadMs >= slowAudioMs * 2)
-        assertTrue(slowDownloadMs + slowAudioMs <= 15_000L)
+        // Login-free walk fit: the download hook (the lossless
+        // hunt) gets four fifths; the audio hook's duplicate walk
+        // keeps a short reserve and may still spend idle deadline.
+        assertEquals(
+            12_000L to 3_000L,
+            LosslessPolicy.hookBudgets(15_000L, true, true),
+        )
+        assertEquals(
+            8_000L to 2_000L,
+            LosslessPolicy.hookBudgets(10_000L, true, true),
+        )
+        assertEquals(
+            9_600L to 2_400L,
+            LosslessPolicy.hookBudgets(12_000L, true, true),
+        )
+        assertEquals(12_000L, LosslessPolicy.upgradeBudgetMs(4_000L))
         // A lone hook gets the full budget.
         assertEquals(10_000L to 0L, LosslessPolicy.hookBudgets(10_000L, false, true))
         assertEquals(0L to 10_000L, LosslessPolicy.hookBudgets(10_000L, true, false))

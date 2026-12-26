@@ -384,8 +384,8 @@ class ExtensionRuntime(
         def("authOpen", 2) { a ->
             need(Action.WEBVIEW_AUTH)
             if (loading) throw error(
-                "auth.open: sign-in pages cannot open while the extension " +
-                    "is loading; tap Verify or Sign in for it in UMtify",
+                "auth.open: website sign-in is not supported; " +
+                    "UMtify keeps login-free extensions only",
             )
             val request = try { AuthRequest(str(a, 0), str(a, 1), hidden = a.getOrNull(2) == true).checked() } catch (e: IllegalArgumentException) { throw error(e.message ?: "auth.open: refused") }
             runCatching { host.openAuth(id, request) }.getOrElse { throw error("auth.open: ${it.message ?: it.javaClass.simpleName}") }
@@ -433,7 +433,13 @@ class ExtensionRuntime(
         val r = runCatching { ExtJson.decodeFromString(HttpRequest.serializer(), json) }.getOrElse { throw error("http: unreadable request") }
         refusal(r)?.let { throw error(it) }
         throttle()
-        val response = runCatching { host.http(id, r.copy(timeout = r.timeout.coerceAtMost(remainingMs()))) }
+        val response = runCatching {
+            host.http(
+                id,
+                r.copy(timeout = r.timeout.coerceAtMost(remainingMs())),
+                validateRedirect = { url -> refusal(HttpRequest(url)) },
+            )
+        }
             .getOrElse { throw error("http: ${it.message ?: it.javaClass.simpleName}") }
         return ExtJson.encodeToString(HttpResponse.serializer(), response)
     }
@@ -467,7 +473,13 @@ class ExtensionRuntime(
             val why = refusal(r) ?: if (!allowRequest()) "more than ${limits.requestsPerMinute} requests in a minute" else null
             if (why != null) return@map Result.failure(IllegalArgumentException(why))
             val sent = r.copy(timeout = r.timeout.coerceAtMost(remainingMs()))
-            Result.success(parallel().submit<HttpResponse> { host.http(id, sent) })
+            Result.success(
+                parallel().submit<HttpResponse> {
+                    host.http(id, sent, validateRedirect = { url ->
+                        refusal(HttpRequest(url))
+                    })
+                },
+            )
         }
         try {
             val answers = jobs.map { job ->
@@ -501,10 +513,22 @@ class ExtensionRuntime(
             throw error("sources.race: one to four named lanes")
         val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(leftMs())
         val sharedHost = object : Host by host {
-            override fun http(extensionId: String, request: HttpRequest): HttpResponse {
+            override fun http(
+                extensionId: String,
+                request: HttpRequest,
+                validateRedirect: (String) -> String?,
+            ): HttpResponse {
                 refusal(request)?.let { throw IllegalArgumentException(it) }
-                if (!allowRequest()) throw IllegalArgumentException("HTTP quota exceeded")
-                return host.http(extensionId, request)
+                if (!allowRequest()) {
+                    throw IllegalArgumentException("host-quota: HTTP quota exceeded")
+                }
+                return host.http(
+                    extensionId,
+                    request.copy(
+                        timeout = request.timeout.coerceAtMost(remainingMs()),
+                    ),
+                    validateRedirect = { url -> refusal(HttpRequest(url)) },
+                )
             }
             override fun notify(extensionId: String, text: String) {
                 if (allowRequest(notifyTimes, MAX_NOTIFY_PER_HOUR, 3_600_000L)) host.notify(extensionId, text)

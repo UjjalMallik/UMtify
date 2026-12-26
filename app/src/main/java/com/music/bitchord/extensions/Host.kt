@@ -13,7 +13,19 @@ import java.net.URI
 import java.util.concurrent.TimeUnit
 
 interface Host {
-    fun http(extensionId: String, request: HttpRequest): HttpResponse = BasicHttp.send(request, userAgent(extensionId))
+    /**
+     * Script HTTP. [validateRedirect] re-checks every redirect hop
+     * against the caller's policy (manifest allowlist, scheme,
+     * private/Spotify hosts) and returns a refusal reason or null;
+     * a hop must never escape the policy the first URL passed.
+     */
+    fun http(
+        extensionId: String,
+        request: HttpRequest,
+        validateRedirect: (String) -> String? = { null },
+    ): HttpResponse = BasicHttp.send(
+        request, userAgent(extensionId), validateRedirect = validateRedirect,
+    )
     fun log(extensionId: String, message: String)
     fun sleep(millis: Long) = Thread.sleep(millis)
     fun storage(extensionId: String): Storage
@@ -26,7 +38,7 @@ interface Host {
     fun refresh(extensionId: String, surface: String) {}
     fun postToPage(extensionId: String, json: String) {}
     suspend fun confirm(extensionId: String, text: String): Boolean = false
-    fun openAuth(extensionId: String, request: AuthRequest): String = throw UnsupportedOperationException("auth pages are not supported here")
+    fun openAuth(extensionId: String, request: AuthRequest): String = throw UnsupportedOperationException("website sign-in is not supported; UMtify keeps login-free extensions only")
     fun whenOnline(extensionId: String) {}
     fun attestation(): Attestation? = null
     fun userAgent(extensionId: String) = "UMtify-Extension/$API_VERSION ($extensionId)"
@@ -82,47 +94,205 @@ data class HttpResponse(val status: Int, val headers: Map<String, String>, val b
 
 object BasicHttp {
     const val MAX_BODY = 5 * 1024 * 1024
+    const val MAX_REDIRECTS = 5
+    private const val RANGE_SLACK = 64 * 1024
     private val METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
     private val FORBIDDEN_HEADERS = setOf("host", "content-length", "connection", "cookie", "transfer-encoding", "proxy-authorization", "upgrade")
+    private val CREDENTIAL_HEADER = Regex("(?i)(api[-_]?key|token|secret|password)")
 
-    fun send(request: HttpRequest, userAgent: String, client: okhttp3.OkHttpClient = SafeNet.client): HttpResponse {
-        val method = request.method.uppercase()
+    /**
+     * Bytes a closed single Range asks for, when early-stop is safe:
+     * the range fits the body cap and either starts at 0 (a CDN
+     * ignoring Range streams the full file from byte 0, so the head
+     * is the requested slice) or the server honoured it (206).
+     * Open-ended, suffix, multi-range and malformed ranges are not
+     * capped this way. Pure, for tests.
+     */
+    internal fun rangeCap(rangeHeader: String?, status: Int): Int? {
+        val value = rangeHeader?.trim() ?: return null
+        val match = Regex("(?i)bytes\\s*=\\s*(\\d+)\\s*-\\s*(\\d+)")
+            .matchEntire(value) ?: return null
+        val start = match.groupValues[1].toLongOrNull() ?: return null
+        val end = match.groupValues[2].toLongOrNull() ?: return null
+        if (end < start) return null
+        val wanted = end - start + 1
+        if (wanted > MAX_BODY) return null
+        if (start != 0L && status != 206) return null
+        return wanted.toInt()
+    }
+
+    /**
+     * Script HTTP with redirect following. Each hop is a fresh call
+     * on a client derived from [client], so SafeNet's checked DNS
+     * and host interceptor re-apply; [validateRedirect] re-checks
+     * the hop against the manifest policy, https-to-http downgrade
+     * is always refused, credential headers are stripped
+     * cross-origin (Range survives: probes depend on it), and one
+     * deadline covers all hops. A Range probe against a CDN that
+     * ignores Range stops after the requested bytes instead of
+     * dying on the body cap (which read as status 0 and cooled the
+     * provider down); a non-Range body over the cap returns 413
+     * instead of throwing, for the same reason.
+     */
+    fun send(
+        request: HttpRequest,
+        userAgent: String,
+        client: okhttp3.OkHttpClient = SafeNet.client,
+        validateRedirect: (String) -> String? = { null },
+        // Host policy seam: production always SafeNet's private-
+        // address refusal; tests inject a no-op for loopback
+        // MockWebServer URLs the production check rightly refuses.
+        checkHost: (String) -> Unit = SafeNet::checkUrlHost,
+    ): HttpResponse {
+        var method = request.method.uppercase()
         require(method in METHODS) { "method $method is not allowed" }
-        val url = request.url.toHttpUrlOrNull() ?: throw IllegalArgumentException("not a URL: ${request.url}")
-        SafeNet.checkUrlHost(url.host)
+        var url = request.url.toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("not a URL: ${request.url}")
+        checkHost(url.host)
         val timeout = request.timeout.coerceIn(1_000, 20_000).toLong()
-        val headers = okhttp3.Headers.Builder().add("User-Agent", userAgent)
+        val deadlineMs = System.currentTimeMillis() + timeout
+        val headers = LinkedHashMap<String, String>()
+        headers["User-Agent"] = userAgent
         var contentType: String? = null
         request.headers.forEach { (k, v) ->
             if (k.lowercase() in FORBIDDEN_HEADERS) return@forEach
             if (k.equals("Content-Type", true)) contentType = v
-            headers.set(k, v)
+            headers[k] = v
         }
-        val body = when {
-            method == "GET" || method == "HEAD" -> null
-            request.body != null -> request.body.toByteArray().toRequestBody((contentType ?: "application/x-www-form-urlencoded").toMediaTypeOrNull())
-            method == "DELETE" -> null
-            else -> ByteArray(0).toRequestBody(null)
-        }
-        val call = client.newBuilder()
-            .connectTimeout(timeout, TimeUnit.MILLISECONDS)
-            .readTimeout(timeout, TimeUnit.MILLISECONDS)
-            .callTimeout(timeout, TimeUnit.MILLISECONDS)
-            .build()
-            .newCall(okhttp3.Request.Builder().url(url).headers(headers.build()).method(method, body).build())
-        call.execute().use { r ->
-            val out = ByteArrayOutputStream()
-            r.body.source().let { src ->
-                val buf = ByteArray(16 * 1024)
-                while (true) {
-                    val n = src.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                    if (out.size() > MAX_BODY) throw IllegalStateException("response larger than ${MAX_BODY / 1024 / 1024} MB")
+        var bodyText: String? = request.body
+        var hops = 0
+        while (true) {
+            val remaining = deadlineMs - System.currentTimeMillis()
+            if (remaining <= 0) {
+                throw IllegalStateException("host-timeout: http deadline exceeded")
+            }
+            val hopTimeout = minOf(timeout, remaining)
+            val body = when {
+                method == "GET" || method == "HEAD" -> null
+                bodyText != null -> bodyText.toByteArray().toRequestBody(
+                    (contentType ?: "application/x-www-form-urlencoded")
+                        .toMediaTypeOrNull(),
+                )
+                method == "DELETE" -> null
+                else -> ByteArray(0).toRequestBody(null)
+            }
+            val builder = okhttp3.Headers.Builder()
+            headers.forEach { (k, v) -> builder.set(k, v) }
+            val call = client.newBuilder()
+                .connectTimeout(hopTimeout, TimeUnit.MILLISECONDS)
+                .readTimeout(hopTimeout, TimeUnit.MILLISECONDS)
+                .callTimeout(hopTimeout, TimeUnit.MILLISECONDS)
+                .build()
+                .newCall(
+                    okhttp3.Request.Builder().url(url)
+                        .headers(builder.build()).method(method, body).build(),
+                )
+            val response = call.execute()
+            val location = response.header("Location")
+            val isRedirect = response.code in setOf(301, 302, 303, 307, 308) &&
+                !location.isNullOrBlank()
+            if (!isRedirect) {
+                response.use { r ->
+                    val cap = rangeCap(
+                        headers.entries.firstOrNull {
+                            it.key.equals("Range", true)
+                        }?.value,
+                        r.code,
+                    )
+                    val out = ByteArrayOutputStream()
+                    var oversize = false
+                    r.body.source().let { src ->
+                        val buf = ByteArray(16 * 1024)
+                        val readLimit = cap?.plus(RANGE_SLACK) ?: MAX_BODY
+                        while (true) {
+                            val n = src.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            if (out.size() > readLimit) {
+                                if (cap == null) oversize = true
+                                break
+                            }
+                        }
+                    }
+                    val responseHeaders = r.headers.names().associate {
+                        it.lowercase() to r.headers.values(it).joinToString(", ")
+                    }
+                    if (oversize) {
+                        return HttpResponse(
+                            413,
+                            responseHeaders,
+                            "host-oversize: response larger than " +
+                                "${MAX_BODY / 1024 / 1024} MB",
+                        )
+                    }
+                    val bytes = out.toByteArray()
+                    val kept = if (cap != null && bytes.size > cap) {
+                        bytes.copyOf(cap)
+                    } else {
+                        bytes
+                    }
+                    return HttpResponse(
+                        r.code,
+                        responseHeaders,
+                        kept.toString(Charsets.UTF_8.name()),
+                    )
                 }
             }
-            val responseHeaders = r.headers.names().associate { it.lowercase() to r.headers.values(it).joinToString(", ") }
-            return HttpResponse(r.code, responseHeaders, out.toString(Charsets.UTF_8.name()))
+            val next = url.resolve(location!!)
+            response.close()
+            if (next == null) {
+                throw IllegalStateException(
+                    "host-redirect: unparseable Location: $location",
+                )
+            }
+            hops += 1
+            if (hops > MAX_REDIRECTS) {
+                throw IllegalStateException(
+                    "host-redirect: more than $MAX_REDIRECTS redirects",
+                )
+            }
+            if (next.username.isNotEmpty() || next.password.isNotEmpty()) {
+                throw IllegalStateException(
+                    "host-redirect: credentials in redirect URL refused",
+                )
+            }
+            if (url.isHttps && !next.isHttps) {
+                throw IllegalStateException(
+                    "host-redirect: https to http downgrade refused " +
+                        "for ${next.host}",
+                )
+            }
+            checkHost(next.host)
+            validateRedirect(next.toString())?.let { reason ->
+                throw IllegalStateException("host-redirect: $reason")
+            }
+            val crossOrigin = next.scheme != url.scheme ||
+                next.host != url.host || next.port != url.port
+            if (crossOrigin) {
+                headers.keys.removeAll { key ->
+                    key.equals("Authorization", true) ||
+                        CREDENTIAL_HEADER.containsMatchIn(key)
+                }
+            }
+            when (response.code) {
+                303 -> if (method != "HEAD") {
+                    method = "GET"
+                    bodyText = null
+                    headers.keys.removeAll {
+                        it.equals("Content-Type", true)
+                    }
+                    contentType = null
+                }
+                301, 302 -> if (method == "POST") {
+                    method = "GET"
+                    bodyText = null
+                    headers.keys.removeAll {
+                        it.equals("Content-Type", true)
+                    }
+                    contentType = null
+                }
+            }
+            url = next
         }
     }
 }

@@ -53,6 +53,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 object SourceResolver {
 
     private const val TAG = "BitChord"
+
+    /** Codecs diagnostics may honestly call lossy; anything else is unknown. */
+    private val KNOWN_LOSSY_CODECS = setOf(
+        "aac", "mp3", "opus", "vorbis", "eac3", "m4a", "mp4", "mp4a",
+        "ogg", "wma",
+    )
     private fun lengthToleranceSec(): Int =
         AppSettings.upgradeLengthSlackSeconds.value.coerceAtLeast(0)
     private const val UMTIFY_STREAM_CACHE_TTL_MS = 15 * 60 * 1000L
@@ -1043,8 +1049,21 @@ object SourceResolver {
      * before any generic FLAC fallback, so an ALAC/WAV file is
      * never relabelled `flac`.
      */
+    /**
+     * URL path as codec inference sees it: query, fragment and
+     * matrix params stripped, trailing slash trimmed, lowercased.
+     * `track.flac#t=0`, `track.flac;download=1` and `track.flac/`
+     * name FLAC just as plainly as `track.flac?sig=1`. A filename
+     * hiding in the query (`/download?file=track.flac`) is not a
+     * signal and stays unstated.
+     */
+    internal fun urlPathLower(url: String): String =
+        url.substringBefore('?').substringBefore('#')
+            .substringBefore(';').trimEnd('/')
+            .lowercase(java.util.Locale.ROOT)
+
     internal fun losslessCodecFromUrl(url: String): String? {
-        val path = url.substringBefore('?').lowercase(java.util.Locale.ROOT)
+        val path = urlPathLower(url)
         return when {
             path.endsWith(".alac") -> "alac"
             path.endsWith(".wav") -> "wav"
@@ -1104,7 +1123,7 @@ object SourceResolver {
     ): String {
         val stated = stream.codec?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
         val mime = stream.mimeType?.lowercase(java.util.Locale.ROOT).orEmpty()
-        val path = url.substringBefore('?').lowercase(java.util.Locale.ROOT)
+        val path = urlPathLower(url)
         val mp4Container = stated.contains("mp4") || stated == "m4a" ||
             mime.contains("mp4") || path.endsWith(".mp4") ||
             path.endsWith(".m4a")
@@ -1114,7 +1133,14 @@ object SourceResolver {
             stated.contains("wav") -> "wav"
             stated.contains("aiff") -> "aiff"
             stated.contains("flac") -> "flac"
+            // A stated non-codec ("unknown", "audio", "stream")
+            // is unstated: it must not override a .flac URL. A
+            // stated real codec still wins over the path.
             stated.isNotBlank() && stated != "lossless" &&
+                stated !in setOf(
+                    "unknown", "audio", "stream", "file", "bin",
+                    "binary", "media",
+                ) &&
                 !stated.startsWith("hi-res") && !stated.startsWith("hires") &&
                 !stated.contains("mp4") && stated != "m4a" ->
                 stated.substringAfterLast('/')
@@ -1703,7 +1729,24 @@ object SourceResolver {
             answers.any { it.format.isLossless == true } ->
                 "returned lossless"
             answers.any { it.format.isDolbyAtmos } -> "returned Atmos"
-            answers.isNotEmpty() -> "returned lossy only"
+            answers.isNotEmpty() -> {
+                // "Lossy only" must not assert lossy for an
+                // unknown-codec answer, nor hide one behind lossy.
+                val knownLossy = answers.any {
+                    it.format.codec?.lowercase(java.util.Locale.ROOT)
+                        ?.substringAfterLast('/') in KNOWN_LOSSY_CODECS
+                }
+                val unknown = answers.any {
+                    it.format.codec?.lowercase(java.util.Locale.ROOT)
+                        ?.substringAfterLast('/') !in KNOWN_LOSSY_CODECS
+                }
+                when {
+                    knownLossy && unknown ->
+                        "returned lossy + unknown-codec"
+                    unknown -> "returned unknown-codec only"
+                    else -> "returned lossy only"
+                }
+            }
             else -> null
         }
         val base = when {
@@ -1717,12 +1760,27 @@ object SourceResolver {
             done -> "$label: none"
             else -> "$label: waiting"
         }
-        // A recorded error is never hidden by a non-empty answer
-        // (one hook returned a file, the other errored): both show.
-        return if (error != null && best != null) {
-            "$base; error ($error)"
-        } else {
+        // Nothing recorded is hidden by the base line: filtered
+        // answers (a duration-filtered FLAC behind "lossy only"),
+        // a timeout beside a usable answer, and an error beside
+        // any other base all show as suffixes.
+        val suffixes = buildList {
+            if (best != null && filteredCount > 0) {
+                add("$filteredCount filtered")
+            }
+            if (timedOut && best != null) {
+                add("timeout after ${timeoutMs / 1000}s")
+            }
+            if (error != null && best != null) {
+                add("error ($error)")
+            } else if (error != null && filteredCount > 0) {
+                add("error ($error)")
+            }
+        }
+        return if (suffixes.isEmpty()) {
             base
+        } else {
+            base + "; " + suffixes.joinToString("; ")
         }
     }
 

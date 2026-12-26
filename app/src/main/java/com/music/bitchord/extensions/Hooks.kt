@@ -301,6 +301,27 @@ data class DownloadFile(
                 else -> null
             }
         }
+        /**
+         * Format an explicit URL path extension names, or null.
+         * Query/fragment/matrix params are stripped first, so
+         * `track.flac#t=0` counts and `/download?file=x.flac`
+         * does not.
+         */
+        internal fun formatFromUrlExtension(url: String): String? {
+            val path = url.substringBefore('?').substringBefore('#')
+                .substringBefore(';').trimEnd('/').lowercase()
+            return when {
+                path.endsWith(".flac") -> "flac"
+                path.endsWith(".alac") -> "alac"
+                path.endsWith(".wav") || path.endsWith(".aiff") -> "wav"
+                path.endsWith(".m4a") -> "m4a"
+                path.endsWith(".mp3") -> "mp3"
+                path.endsWith(".opus") -> "opus"
+                path.endsWith(".aac") -> "aac"
+                else -> null
+            }
+        }
+
         const val MAX_FILES = 10
         private const val MAX_MANIFEST = 1024 * 1024
 
@@ -330,9 +351,14 @@ data class DownloadFile(
                     p.longOrNull ?: p.contentOrNull?.toDoubleOrNull()?.toLong()
                 }
             }
-            val format = normalizeFormat(str("format", "codec", "container", "mimeType"))
-                ?: return null
             val url = str("url", "streamUrl", "stream_url", "streamURL", "downloadUrl")
+            // A stated format wins; a missing/unknown one falls
+            // back to an explicit file extension in the URL path
+            // (a bare .flac URL is a FLAC file, not a drop). A
+            // filename hiding in the query is not a signal.
+            val format = normalizeFormat(str("format", "codec", "container", "mimeType"))
+                ?: url?.let { formatFromUrlExtension(it) }
+                ?: return null
             val manifest = str("manifest")
             if (format == "dash-flac") {
                 if (manifest == null) throw ExtensionException("download-source: dash-flac needs \"manifest\" (base64)")

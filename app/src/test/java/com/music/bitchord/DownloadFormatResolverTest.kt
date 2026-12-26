@@ -690,4 +690,156 @@ class DownloadFormatResolverTest {
         assertFalse(deduped[0].isEstimatedSize)
         assertTrue(deduped[0].label.contains("48 kHz"))
     }
+
+    // ---- Cross-source lossy twin (2026-12-26) ---------------------------
+
+    private fun lossyOption(
+        id: String,
+        sourceName: String?,
+        sourceConfigId: String?,
+        url: String,
+        codec: String = "aac",
+        kbps: Int? = 320,
+        size: Long? = 8_000_000L,
+        estimated: Boolean = false,
+        atmos: Boolean = false,
+        lossless: Boolean = false,
+    ) = DownloadFormatOption(
+        id = id, label = id, codec = codec, bitrateKbps = kbps,
+        sampleRateHz = 44_100, bitDepth = null, sizeBytes = size,
+        isEstimatedSize = estimated, formattedSize = "8.0 MB",
+        streamUrl = url, fileExtension = "m4a", isLossless = lossless,
+        isDolbyAtmos = atmos, sourceName = sourceName,
+        sourceConfigId = sourceConfigId,
+    )
+
+    @Test
+    fun `identical jiosaavn ext rows from distinct extensions collapse`() {
+        // Lossless FLAC and Ima-flow both hand over the same
+        // saavncdn AAC file; both rows render "JioSaavn (Ext)".
+        val a = lossyOption(
+            "a", "Lossless FLAC", "ext:audio.lossless.flac",
+            "https://aac.saavncdn.com/123/track_320.mp4?sig=one",
+        )
+        val b = lossyOption(
+            "b", "Ima-flow", "ext:imaflow",
+            "https://aac.saavncdn.com/123/track_320.mp4?sig=two",
+        )
+        assertEquals("JioSaavn (Ext)", a.displaySourceName)
+        assertEquals("JioSaavn (Ext)", b.displaySourceName)
+        assertTrue(DownloadFormatResolver.isCrossSourceLossyTwin(a, b))
+        assertEquals(
+            1, DownloadFormatResolver.dedupeDownloadOptions(listOf(a, b)).size,
+        )
+        assertEquals(
+            1, DownloadFormatResolver.dedupeDownloadOptions(listOf(b, a)).size,
+        )
+        // The survivor is the probed row, not the estimated one.
+        val estimated = lossyOption(
+            "est", "JioSaavn (Ext)", "ext:one",
+            "https://aac.saavncdn.com/123/track_320.mp4?sig=est",
+            estimated = true,
+        )
+        val probed = lossyOption(
+            "probed", "JioSaavn (Ext)", "ext:two",
+            "https://aac.saavncdn.com/123/track_320.mp4?sig=probed",
+        )
+        val merged = DownloadFormatResolver.dedupeDownloadOptions(
+            listOf(estimated, probed),
+        )
+        assertEquals(1, merged.size)
+        assertEquals(probed.streamUrl, merged[0].streamUrl)
+        assertFalse(merged[0].isEstimatedSize)
+    }
+
+    @Test
+    fun `cross-source collapse stays narrow`() {
+        val base = lossyOption(
+            "a", "Lossless FLAC", "ext:audio.lossless.flac",
+            "https://aac.saavncdn.com/123/track_320.mp4",
+        )
+        fun kept(other: DownloadFormatOption) = assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(base, other),
+            ).size,
+        )
+        // Different host, same rendered label.
+        kept(
+            lossyOption(
+                "b", "Ima-flow", "ext:imaflow",
+                "https://cdn.saavncdn.com/123/track_320.mp4",
+            ),
+        )
+        // Different label, same host.
+        val labelA = lossyOption(
+            "l1", "Provider One", "ext:one",
+            "https://cdn.example.com/track.m4a",
+        )
+        val labelB = lossyOption(
+            "l2", "Provider Two", "ext:two",
+            "https://cdn.example.com/track.m4a",
+        )
+        assertFalse(
+            DownloadFormatResolver.isCrossSourceLossyTwin(labelA, labelB),
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(labelA, labelB),
+            ).size,
+        )
+        // No positive same-file figures on one side.
+        kept(base.copy(id = "b", sourceConfigId = "ext:imaflow", bitrateKbps = 0))
+        kept(base.copy(id = "b", sourceConfigId = "ext:imaflow", sizeBytes = 0L))
+        kept(base.copy(id = "b", sourceConfigId = "ext:imaflow", sizeBytes = null))
+        // Unknown codec is not known-lossy.
+        kept(
+            base.copy(
+                id = "b", sourceConfigId = "ext:imaflow", codec = "bin",
+            ),
+        )
+        // Atmos never collapses across sources.
+        kept(
+            base.copy(
+                id = "b", sourceConfigId = "ext:imaflow",
+                codec = "eac3", isDolbyAtmos = true,
+            ).copy(isDolbyAtmos = true),
+        )
+        // Different rendition: kbps and size both disagree.
+        kept(
+            base.copy(
+                id = "b", sourceConfigId = "ext:imaflow",
+                bitrateKbps = 128, sizeBytes = 3_200_000L,
+            ),
+        )
+        // Generic format label carries no provider identity.
+        val genericA = lossyOption(
+            "g1", "FLAC", "ext:one", "https://cdn.example.com/a.m4a",
+        )
+        val genericB = lossyOption(
+            "g2", "FLAC", "ext:two", "https://cdn.example.com/a.m4a",
+        )
+        assertFalse(
+            DownloadFormatResolver.isCrossSourceLossyTwin(genericA, genericB),
+        )
+        // Lossless rows from distinct providers never collapse,
+        // even with the same label, host and figures.
+        val flacA = lossyOption(
+            "f1", "NetEase", "ext:one",
+            "https://cdn.example.com/a.flac",
+            codec = "flac", kbps = 1007, size = 30_000_000L,
+            lossless = true,
+        ).copy(bitDepth = 16)
+        val flacB = flacA.copy(id = "f2", sourceConfigId = "ext:two")
+        assertFalse(
+            DownloadFormatResolver.isCrossSourceLossyTwin(flacA, flacB),
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(flacA, flacB),
+            ).size,
+        )
+    }
 }

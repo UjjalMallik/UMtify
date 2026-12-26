@@ -34,9 +34,13 @@ class ExtensionBadgeStoreCleanupTest {
             ),
         )
         assertEquals(ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING, core.kind)
-        // Trackinfo blocks were removed with Patch B machinery.
+        // Trackinfo blocks were removed with Patch B machinery;
+        // website sign-in was removed with the login-free policy.
         assertEquals(
-            listOf(Action.TRACKINFO_PROVIDE, Action.WEBVIEW_PAGE),
+            listOf(
+                Action.TRACKINFO_PROVIDE, Action.WEBVIEW_PAGE,
+                Action.WEBVIEW_AUTH,
+            ),
             core.missing,
         )
         assertTrue(core.needsFutureUpdate)
@@ -53,7 +57,10 @@ class ExtensionBadgeStoreCleanupTest {
             setOf(Action.WEBVIEW_AUTH, Action.UI_STYLE, Action.SETTINGS_PAGE),
         )
         assertEquals(ExtensionBadgeKind.NEEDS_UPDATE_TO_WORK, authOnly.kind)
-        assertEquals(listOf(Action.UI_STYLE), authOnly.missing)
+        assertEquals(
+            listOf(Action.WEBVIEW_AUTH, Action.UI_STYLE),
+            authOnly.missing,
+        )
 
         // Last.fm shape after audio-only removal: no ported core
         // hook remains, so it cannot work at all.
@@ -67,7 +74,7 @@ class ExtensionBadgeStoreCleanupTest {
         assertEquals(
             listOf(
                 Action.PLAYBACK_EVENTS, Action.TRACKINFO_PROVIDE,
-                Action.WEBVIEW_PAGE,
+                Action.WEBVIEW_PAGE, Action.WEBVIEW_AUTH,
             ),
             lastFm.missing,
         )
@@ -105,15 +112,16 @@ class ExtensionBadgeStoreCleanupTest {
         val badge = ExtensionBadge.of(merged)
         assertEquals(ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING, badge.kind)
         assertEquals(listOf(Action.WEBVIEW_PAGE), badge.missing)
-        // The unported set: removed Patch B hooks plus the four
-        // never-ported actions. Qobuz lyrics stays ported.
+        // The unported set: removed Patch B hooks, removed website
+        // sign-in, plus the never-ported actions. Qobuz lyrics
+        // stays ported.
         assertEquals(
             setOf(
                 Action.PLAYBACK_EVENTS, Action.PLAYBACK_CONTROL,
                 Action.HOME_SECTIONS, Action.MENU_ITEMS,
                 Action.PLAYER_BUTTONS, Action.TRACKINFO_PROVIDE,
                 Action.LYRICS_ROMANIZE,
-                Action.SEARCH_PROVIDE, Action.WEBVIEW_PAGE,
+                Action.SEARCH_PROVIDE, Action.WEBVIEW_PAGE, Action.WEBVIEW_AUTH,
                 Action.UI_STYLE, Action.ATTEST,
             ),
             PendingExtensionInstall.UNPORTED_ACTIONS,

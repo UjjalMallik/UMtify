@@ -15,6 +15,7 @@ import com.music.bitchord.extensions.DownloadFile
 import com.music.bitchord.extensions.ExtensionManager
 import com.music.bitchord.extensions.InstalledExtension
 import com.music.bitchord.extensions.Manifest
+import com.music.bitchord.extensions.Outcome
 import com.music.bitchord.extensions.RuntimeQuarantine
 import com.music.bitchord.extensions.SafeNet
 import com.music.bitchord.extensions.checkUrl
@@ -279,6 +280,90 @@ class ExtensionDispatchTruthTest {
     }
 
     @Test
+    fun `bare flac url classifies flac despite fragment or non-codec`() {
+        fun infer(json: String): String {
+            val stream = AudioStream.parse(json)!!
+            return SourceResolver.inferExtensionCodec(stream, stream.url)
+        }
+        // Ima-flow shape: bare .flac URL, no codec fields at all.
+        assertEquals(
+            "flac",
+            infer("""{"url":"https://cdn.example.com/track.flac"}"""),
+        )
+        assertEquals(
+            "flac",
+            infer("""{"url":"https://cdn.example.com/track.flac#t=0"}"""),
+        )
+        assertEquals(
+            "flac",
+            infer("""{"url":"https://cdn.example.com/track.flac/"}"""),
+        )
+        // A stated non-codec is unstated; the URL still decides.
+        assertEquals(
+            "flac",
+            infer(
+                """{"url":"https://cdn.example.com/track.flac",
+                    "codec":"unknown"}""",
+            ),
+        )
+        // A stated real codec still wins over the path.
+        assertEquals(
+            "aac",
+            infer(
+                """{"url":"https://cdn.example.com/track.flac",
+                    "codec":"aac"}""",
+            ),
+        )
+        // A filename hiding in the query is not a signal.
+        assertEquals(
+            null,
+            SourceResolver.losslessCodecFromUrl(
+                "https://cdn.example.com/download?file=track.flac",
+            ),
+        )
+        assertEquals(
+            "flac",
+            SourceResolver.losslessCodecFromUrl(
+                "https://cdn.example.com/track.flac;download=1",
+            ),
+        )
+    }
+
+    @Test
+    fun `download format falls back to explicit url extension`() {
+        fun formats(json: String) =
+            DownloadFile.parseList(json).map { it.format }
+        assertEquals(
+            listOf("flac"),
+            formats(
+                """[{"url":"https://cdn.example.com/track.flac"}]""",
+            ),
+        )
+        assertEquals(
+            listOf("wav"),
+            formats(
+                """[{"url":"https://cdn.example.com/track.wav",
+                    "format":"unknown"}]""",
+            ),
+        )
+        // No stated format and no explicit extension: still dropped.
+        assertEquals(
+            emptyList<String>(),
+            formats(
+                """[{"url":"https://cdn.example.com/download?file=x.flac"}]""",
+            ),
+        )
+        // A stated format wins over the URL extension.
+        assertEquals(
+            listOf("aac"),
+            formats(
+                """[{"url":"https://cdn.example.com/track.flac",
+                    "format":"aac"}]""",
+            ),
+        )
+    }
+
+    @Test
     fun `mid-name format words are stripped from lossy labels`() {
         assertEquals(
             "NetEase",
@@ -337,6 +422,7 @@ class ExtensionDispatchTruthTest {
             .first { it.contains("features:") }
         for (unbacked in listOf(
             "audio.ahead", "settings.section", "results", "attest",
+            "webview.auth",
         )) {
             assertFalse(unbacked, featuresLine.contains(unbacked))
         }
@@ -438,6 +524,62 @@ class ExtensionDispatchTruthTest {
                 "Qobuz", listOf(unstated), "audio hook: boom",
                 done = true, timedOut = false, timeoutMs = 15_000L,
             ),
+        )
+    }
+
+    @Test
+    fun `provider outcome suffixes never hide filtered timeout or error`() {
+        val lossy = SourceStream(
+            url = "https://aac.saavncdn.com/a_320.mp4",
+            format = StreamFormat(codec = "aac"),
+        )
+        val unknown = SourceStream(
+            url = "https://cdn.example.com/a.bin",
+            format = StreamFormat(codec = "bin"),
+        )
+        assertEquals(
+            "Lossless FLAC: returned lossy only; 2 filtered",
+            SourceResolver.providerOutcomeText(
+                "Lossless FLAC", listOf(lossy), null,
+                done = true, timedOut = false, timeoutMs = 15_000L,
+                filteredCount = 2,
+            ),
+        )
+        assertEquals(
+            "Lossless FLAC: returned lossy only; timeout after 15s",
+            SourceResolver.providerOutcomeText(
+                "Lossless FLAC", listOf(lossy), null,
+                done = true, timedOut = true, timeoutMs = 15_000L,
+            ),
+        )
+        assertEquals(
+            "Ima-flow: returned unknown-codec only",
+            SourceResolver.providerOutcomeText(
+                "Ima-flow", listOf(unknown), null,
+                done = true, timedOut = false, timeoutMs = 15_000L,
+            ),
+        )
+        assertEquals(
+            "Ima-flow: returned lossy + unknown-codec",
+            SourceResolver.providerOutcomeText(
+                "Ima-flow", listOf(lossy, unknown), null,
+                done = true, timedOut = false, timeoutMs = 15_000L,
+            ),
+        )
+        assertEquals(
+            "Qobuz: returned files, all filtered; error (boom)",
+            SourceResolver.providerOutcomeText(
+                "Qobuz", emptyList(), "boom",
+                done = true, timedOut = false, timeoutMs = 15_000L,
+                filteredCount = 1,
+            ),
+        )
+        // Structured not-found is a clean empty answer, not an error.
+        assertEquals(null, ExtensionManager.outcomeFailure(Outcome.NotFound))
+        assertEquals(null, ExtensionManager.outcomeFailure(Outcome.Found))
+        assertEquals(
+            "sign-in: needs login",
+            ExtensionManager.outcomeFailure(Outcome.SignIn("needs login")),
         )
     }
 

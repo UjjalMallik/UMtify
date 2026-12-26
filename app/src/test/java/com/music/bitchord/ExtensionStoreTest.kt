@@ -212,6 +212,9 @@ class ExtensionStoreTest {
         assertTrue(CuratedCatalog.isDeniedCommunity("NullBeat"))
         assertTrue(CuratedCatalog.isDeniedCommunity("Soundlink"))
         assertTrue(CuratedCatalog.isDeniedCommunity("SoundCloud for Scadify"))
+        // Login-free policy (2026-12-26): FLAC Bridge Multi needs
+        // website verification, so it stays out of every list.
+        assertTrue(CuratedCatalog.isDeniedCommunity("FLAC Bridge Multi"))
         assertFalse(CuratedCatalog.isDeniedCommunity("Lossless FLAC"))
         assertFalse(CuratedCatalog.isDeniedCommunity("Never Play"))
     }
