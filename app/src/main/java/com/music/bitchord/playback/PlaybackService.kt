@@ -11091,17 +11091,16 @@ class PlaybackService : MediaLibraryService() {
      * Called by Android when the user swipes this app's task away from the
      * recent apps screen.
      *
-     * A swipe is not a stop request, so nothing here dismisses the notification
-     * or tears the session down while audio is live: the foreground service and
-     * the media session both stay in `STATE_PLAYING` and the stream runs on.
-     * [AppSettings.stopOnTaskRemoved] is honoured only once nothing is actually
-     * playing, because a listener who turned it on and then swipes a *paused*
-     * queue away means it — whereas cutting a track mid-flight is the failure
-     * this guard exists to prevent.
+     * With [AppSettings.stopOnTaskRemoved] OFF (the default) a swipe is not
+     * a stop request: the foreground service and media session stay alive
+     * and playback runs on. With it ON the swipe means what the setting
+     * says — "Stops playback when swiped away from recent apps" — so
+     * playback stops even mid-track, after the queue snapshot and playback
+     * state are saved for resume.
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
         val hasActivePlayback = isPlayingAnywhere() || player?.playWhenReady == true
-        if (!AppSettings.stopOnTaskRemoved.value || hasActivePlayback) {
+        if (!shouldStopOnTaskRemoved(AppSettings.stopOnTaskRemoved.value, hasActivePlayback)) {
             // Keep playback service running in the foreground so playback and
             // system notifications (including OriginOS Atomic Island) continue seamlessly.
             // DO NOT call super.onTaskRemoved(rootIntent) because Media3's default MediaSessionService
@@ -11124,25 +11123,42 @@ class PlaybackService : MediaLibraryService() {
                         }
                     }
                 }
-                }
+            }
             return
         }
-        if (AppSettings.stopOnTaskRemoved.value) {
-            // A receiver left playing with nothing on the phone to drive it
-            // would run out its few queued tracks and stop on its own anyway;
-            // better to say so now than leave the TV on a casting screen.
-            if (castPlayback.active) CastController.disconnect(resumeHere = false)
-            // Both, or a swipe-away mid-crossfade leaves the outgoing track
-            // playing on its own out of a service that is on its way out.
-            eachPlayer { it.stop() }
-            // The stopped players' session id is stale the moment
-            // they stop; nothing may attach to it afterwards.
-            AppSettings.audioSessionId.value = 0
-            closeAudioEffectSession()
-            abandonAudioFocus()
-            stopSelf()
-            return
+        // Setting ON: stop even while playing. Snapshot first so the
+        // next launch resumes the queue at the exact position.
+        player?.let { exoPlayer ->
+            runCatching {
+                saveQueueSnapshotImmediately(exoPlayer)
+                savePlaybackState(exoPlayer)
+            }
         }
+        publishWidgetState(playing = false)
+        // A receiver left playing with nothing on the phone to drive it
+        // would run out its few queued tracks and stop on its own anyway;
+        // better to say so now than leave the TV on a casting screen.
+        if (castPlayback.active) CastController.disconnect(resumeHere = false)
+        // Both, or a swipe-away mid-crossfade leaves the outgoing track
+        // playing on its own out of a service that is on its way out.
+        eachPlayer { it.stop() }
+        // The stopped players' session id is stale the moment
+        // they stop; nothing may attach to it afterwards.
+        AppSettings.audioSessionId.value = 0
+        closeAudioEffectSession()
+        abandonAudioFocus()
+        // Dismiss the media notification explicitly; relying on
+        // onDestroy alone can leave it lingering on some OEMs.
+        runCatching {
+            stopForeground(android.app.Service.STOP_FOREGROUND_REMOVE)
+        }
+        runCatching {
+            (getSystemService(Context.NOTIFICATION_SERVICE)
+                as? android.app.NotificationManager)?.cancel(NOTIFICATION_ID)
+        }
+        currentNotification = null
+        stopSelf()
+        return
     }
 
     /**
@@ -12993,6 +13009,18 @@ class PlaybackService : MediaLibraryService() {
             return p.playWhenReady && p.playbackState != Player.STATE_ENDED &&
                 (p.playbackState != Player.STATE_IDLE || p.playerError == null)
         }
+
+        /**
+         * Whether a Recents swipe-away stops playback. The setting alone
+         * decides: ON stops even while a track is playing (that is the
+         * case the label promises), OFF keeps the service alive.
+         * [hasActivePlayback] is accepted so call sites state it
+         * explicitly and tests pin that it never vetoes the setting.
+         */
+        fun shouldStopOnTaskRemoved(
+            stopOnTaskRemoved: Boolean,
+            hasActivePlayback: Boolean,
+        ): Boolean = stopOnTaskRemoved
 
         fun handleWidgetTransport(action: String): Boolean {
             val s = currentService ?: return false
