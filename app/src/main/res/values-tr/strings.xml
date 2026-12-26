@@ -1564,6 +1564,7 @@
     <string name="extensions_actions_unknown">Yetenekler bilinmiyor — gelecekteki bir UMtify güncellemesi gerekebilir</string>
     <string name="extensions_badge_core_works">Çekirdek çalışıyor; şunlar için gelecekteki bir UMtify güncellemesi gerekiyor: %1$s</string>
     <string name="extensions_badge_needs_update">Çalışmak için gelecekteki bir UMtify güncellemesi gerekiyor: %1$s</string>
+    <string name="extensions_badge_optional_extras">UMtify içinde kullanılamayan isteğe bağlı ekstralar: %1$s</string>
     <string name="extensions_action_playback_control">Oynatmayı kontrol etme</string>
     <string name="extensions_action_playback_events">Ne çaldığınızı bilme</string>
     <string name="extensions_action_lyrics_provide">Şarkı sözü sağlama</string>

@@ -1584,6 +1584,7 @@
     <string name="extensions_actions_unknown">機能は不明です — 今後のUMtifyアップデートが必要な場合があります</string>
     <string name="extensions_badge_core_works">コアは動作します。次の機能には今後のUMtifyアップデートが必要です: %1$s</string>
     <string name="extensions_badge_needs_update">動作するには今後のUMtifyアップデートが必要です: %1$s</string>
+    <string name="extensions_badge_optional_extras">UMtifyでは利用できないオプション機能: %1$s</string>
     <string name="extensions_action_playback_control">再生を制御</string>
     <string name="extensions_action_playback_events">再生中の曲を知る</string>
     <string name="extensions_action_lyrics_provide">歌詞を提供</string>

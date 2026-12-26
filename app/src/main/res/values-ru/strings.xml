@@ -1639,6 +1639,7 @@
     <string name="extensions_actions_unknown">Возможности неизвестны — может понадобиться будущее обновление UMtify</string>
     <string name="extensions_badge_core_works">Ядро работает; для следующего нужно будущее обновление UMtify: %1$s</string>
     <string name="extensions_badge_needs_update">Для работы нужно будущее обновление UMtify: %1$s</string>
+    <string name="extensions_badge_optional_extras">Необязательные дополнения недоступны в UMtify: %1$s</string>
     <string name="extensions_action_playback_control">Управление воспроизведением</string>
     <string name="extensions_action_playback_events">Знать, что вы слушаете</string>
     <string name="extensions_action_lyrics_provide">Предоставление текстов</string>

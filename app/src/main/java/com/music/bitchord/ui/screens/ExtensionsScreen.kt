@@ -924,7 +924,7 @@ private fun actionLabelRes(action: Action): Int = when (action) {
  * Null when every declared action is ported.
  */
 @Composable
-private fun badgeText(badge: ExtensionBadge): String? {
+private fun badgeText(badge: ExtensionBadge, detail: Boolean = false): String? {
     val missing = badge.missing
         .map { stringResource(actionLabelRes(it)) }
         .joinToString()
@@ -932,6 +932,12 @@ private fun badgeText(badge: ExtensionBadge): String? {
         ExtensionBadgeKind.NONE -> null
         ExtensionBadgeKind.UNKNOWN ->
             stringResource(R.string.extensions_actions_unknown)
+        ExtensionBadgeKind.CORE_WORKS_OPTIONAL_EXTRAS ->
+            if (detail) {
+                stringResource(R.string.extensions_badge_optional_extras, missing)
+            } else {
+                null
+            }
         ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING ->
             stringResource(R.string.extensions_badge_core_works, missing)
         ExtensionBadgeKind.NEEDS_UPDATE_TO_WORK ->
@@ -1113,13 +1119,19 @@ fun ExtensionInstallDialog(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-                badgeText(
-                    ExtensionBadge.of(manifest.actionSet()),
-                )?.let { badgeLine ->
+                val installBadge = ExtensionBadge.of(manifest.actionSet())
+                badgeText(installBadge, detail = true)?.let { badgeLine ->
                     Text(
                         text = badgeLine,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        color = if (
+                            installBadge.kind ==
+                            ExtensionBadgeKind.CORE_WORKS_OPTIONAL_EXTRAS
+                        ) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1214,11 +1226,19 @@ private fun ExtensionDetailSheet(
             if (ext.manifest.description.isNotBlank()) {
                 Text(text = ext.manifest.description, style = MaterialTheme.typography.bodySmall)
             }
-            badgeText(ExtensionBadge.of(ext.manifest.actionSet()))?.let { badgeLine ->
+            val detailBadge = ExtensionBadge.of(ext.manifest.actionSet())
+            badgeText(detailBadge, detail = true)?.let { badgeLine ->
                 Text(
                     text = badgeLine,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = if (
+                        detailBadge.kind ==
+                        ExtensionBadgeKind.CORE_WORKS_OPTIONAL_EXTRAS
+                    ) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
                 )
             }
             ToggleRow(

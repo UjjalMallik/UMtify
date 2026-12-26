@@ -1646,6 +1646,7 @@
     <string name="extensions_actions_unknown">Nieznane możliwości — może być potrzebna przyszła aktualizacja UMtify</string>
     <string name="extensions_badge_core_works">Rdzeń działa; potrzebna przyszła aktualizacja UMtify dla: %1$s</string>
     <string name="extensions_badge_needs_update">Potrzebna przyszła aktualizacja UMtify, aby działało: %1$s</string>
+    <string name="extensions_badge_optional_extras">Opcjonalne dodatki niedostępne w UMtify: %1$s</string>
     <string name="extensions_action_playback_control">Sterowanie odtwarzaniem</string>
     <string name="extensions_action_playback_events">Wiedza, co odtwarzasz</string>
     <string name="extensions_action_lyrics_provide">Dostarczanie tekstów</string>

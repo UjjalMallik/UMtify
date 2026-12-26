@@ -1607,6 +1607,7 @@
     <string name="extensions_actions_unknown">क्षमताएँ अज्ञात — भविष्य के UMtify अपडेट की ज़रूरत हो सकती है</string>
     <string name="extensions_badge_core_works">मुख्य भाग काम करता है; इसके लिए भविष्य के UMtify अपडेट की ज़रूरत है: %1$s</string>
     <string name="extensions_badge_needs_update">काम करने के लिए भविष्य के UMtify अपडेट की ज़रूरत है: %1$s</string>
+    <string name="extensions_badge_optional_extras">UMtify में वैकल्पिक अतिरिक्त उपलब्ध नहीं हैं: %1$s</string>
     <string name="extensions_action_playback_control">प्लेबैक नियंत्रित करना</string>
     <string name="extensions_action_playback_events">क्या बज रहा है जानना</string>
     <string name="extensions_action_lyrics_provide">बोल देना</string>

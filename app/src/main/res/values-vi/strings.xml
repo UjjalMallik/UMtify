@@ -1513,6 +1513,7 @@
     <string name="extensions_actions_unknown">Không rõ khả năng — có thể cần bản cập nhật UMtify trong tương lai</string>
     <string name="extensions_badge_core_works">Phần lõi hoạt động; cần bản cập nhật UMtify trong tương lai cho: %1$s</string>
     <string name="extensions_badge_needs_update">Cần bản cập nhật UMtify trong tương lai để hoạt động: %1$s</string>
+    <string name="extensions_badge_optional_extras">Tính năng bổ sung tùy chọn không có trong UMtify: %1$s</string>
     <string name="extensions_action_playback_control">Điều khiển phát</string>
     <string name="extensions_action_playback_events">Biết bạn đang phát gì</string>
     <string name="extensions_action_lyrics_provide">Cung cấp lời bài hát</string>

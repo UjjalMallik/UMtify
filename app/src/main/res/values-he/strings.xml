@@ -1611,6 +1611,7 @@
     <string name="extensions_actions_unknown">יכולות לא ידועות — ייתכן שנדרש עדכון עתידי של UMtify</string>
     <string name="extensions_badge_core_works">הליבה עובדת; נדרש עדכון עתידי של UMtify עבור: %1$s</string>
     <string name="extensions_badge_needs_update">נדרש עדכון עתידי של UMtify כדי לעבוד: %1$s</string>
+    <string name="extensions_badge_optional_extras">תוספות אופציונליות אינן זמינות ב-UMtify: %1$s</string>
     <string name="extensions_action_playback_control">שליטה בנגינה</string>
     <string name="extensions_action_playback_events">לדעת מה מתנגן</string>
     <string name="extensions_action_lyrics_provide">מתן מילים</string>

@@ -1473,6 +1473,7 @@
     <string name="extensions_actions_unknown">Capabilities unknown — may need a future UMtify update</string>
     <string name="extensions_badge_core_works">Core works; needs a future UMtify update for: %1$s</string>
     <string name="extensions_badge_needs_update">Needs a future UMtify update to work: %1$s</string>
+    <string name="extensions_badge_optional_extras">Optional extras not available in UMtify: %1$s</string>
     <string name="extensions_action_playback_control">Control playback</string>
     <string name="extensions_action_playback_events">Know what you play</string>
     <string name="extensions_action_lyrics_provide">Provide lyrics</string>

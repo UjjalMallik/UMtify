@@ -33,9 +33,10 @@ class ExtensionBadgeStoreCleanupTest {
                 Action.WEBVIEW_AUTH,
             ),
         )
-        assertEquals(ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING, core.kind)
-        // Trackinfo blocks were removed with Patch B machinery;
-        // website sign-in was removed with the login-free policy.
+        // Audio core + only optional non-audio extras (trackinfo,
+        // own page, website sign-in): working as intended under
+        // the audio-only + login-free policy, no scary badge.
+        assertEquals(ExtensionBadgeKind.CORE_WORKS_OPTIONAL_EXTRAS, core.kind)
         assertEquals(
             listOf(
                 Action.TRACKINFO_PROVIDE, Action.WEBVIEW_PAGE,
@@ -43,7 +44,30 @@ class ExtensionBadgeStoreCleanupTest {
             ),
             core.missing,
         )
-        assertTrue(core.needsFutureUpdate)
+        assertFalse(core.needsFutureUpdate)
+
+        // Audio core plus a genuinely missing extra still badges.
+        val mixed = ExtensionBadge.of(
+            setOf(Action.AUDIO_SOURCE, Action.WEBVIEW_PAGE, Action.SEARCH_PROVIDE),
+        )
+        assertEquals(ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING, mixed.kind)
+        assertTrue(mixed.needsFutureUpdate)
+
+        // Lyrics-only plus an optional extra is not suppressed:
+        // suppression is for the audio/download core.
+        val lyricsOnly = ExtensionBadge.of(
+            setOf(Action.LYRICS_PROVIDE, Action.WEBVIEW_PAGE),
+        )
+        assertEquals(ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING, lyricsOnly.kind)
+
+        // Optional extras with no core at all still cannot work.
+        val extrasOnly = ExtensionBadge.of(
+            setOf(
+                Action.TRACKINFO_PROVIDE, Action.WEBVIEW_PAGE,
+                Action.WEBVIEW_AUTH,
+            ),
+        )
+        assertEquals(ExtensionBadgeKind.NEEDS_UPDATE_TO_WORK, extrasOnly.kind)
 
         // Search-only shape: no ported core hook at all.
         val dead = ExtensionBadge.of(
@@ -110,7 +134,8 @@ class ExtensionBadgeStoreCleanupTest {
             listOf(setOf(Action.WEBVIEW_PAGE), setOf(Action.NETWORK)),
         )
         val badge = ExtensionBadge.of(merged)
-        assertEquals(ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING, badge.kind)
+        assertEquals(ExtensionBadgeKind.CORE_WORKS_OPTIONAL_EXTRAS, badge.kind)
+        assertFalse(badge.needsFutureUpdate)
         assertEquals(listOf(Action.WEBVIEW_PAGE), badge.missing)
         // The unported set: removed Patch B hooks, removed website
         // sign-in, plus the never-ported actions. Qobuz lyrics

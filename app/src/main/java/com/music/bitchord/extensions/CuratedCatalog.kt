@@ -40,7 +40,7 @@ data class CuratedCatalog(
         fun actionSet(): Set<Action> = actions.mapNotNull { Action.of(it) }.toSet()
 
         fun needsFutureUpdate(): Boolean =
-            actionSet().any { it in PendingExtensionInstall.UNPORTED_ACTIONS }
+            ExtensionBadge.of(actionSet()).needsFutureUpdate
 
         fun category(): Category = Category.of(category, actionSet())
 

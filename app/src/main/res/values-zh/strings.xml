@@ -1584,6 +1584,7 @@
     <string name="extensions_actions_unknown">功能未知 — 可能需要未来的 UMtify 更新</string>
     <string name="extensions_badge_core_works">核心功能可用；以下功能需要未来的 UMtify 更新：%1$s</string>
     <string name="extensions_badge_needs_update">需要未来的 UMtify 更新才能工作：%1$s</string>
+    <string name="extensions_badge_optional_extras">UMtify 中不可用的可选附加功能：%1$s</string>
     <string name="extensions_action_playback_control">控制播放</string>
     <string name="extensions_action_playback_events">知道你播放的内容</string>
     <string name="extensions_action_lyrics_provide">提供歌词</string>

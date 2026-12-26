@@ -16,6 +16,14 @@ enum class ExtensionBadgeKind {
     /** A ported core hook works; [ExtensionBadge.missing] extras do not. */
     CORE_WORKS_EXTRA_MISSING,
 
+    /**
+     * Audio/download core works and the only missing actions are
+     * optional non-audio extras UMtify deliberately does not run
+     * (audio-only + login-free policy). No row badge; detail and
+     * install dialog still name them neutrally.
+     */
+    CORE_WORKS_OPTIONAL_EXTRAS,
+
     /** No ported core hook: the extension cannot work yet. */
     NEEDS_UPDATE_TO_WORK,
 
@@ -48,6 +56,18 @@ data class ExtensionBadge(
             Action.DOWNLOAD_SOURCE,
         )
 
+        /**
+         * Optional non-audio extras removed by policy, not pending
+         * features: song-details blocks, the extension's own web
+         * page, and website sign-in. An audio extension missing
+         * only these is working as intended, not awaiting an update.
+         */
+        val OPTIONAL_EXTRAS: Set<Action> = setOf(
+            Action.TRACKINFO_PROVIDE,
+            Action.WEBVIEW_PAGE,
+            Action.WEBVIEW_AUTH,
+        )
+
         fun of(
             actions: Set<Action>,
             unported: Set<Action> = PendingExtensionInstall.UNPORTED_ACTIONS,
@@ -56,11 +76,14 @@ data class ExtensionBadge(
             val missing = Action.entries.filter { it in actions && it in unported }
             if (missing.isEmpty()) return ExtensionBadge(ExtensionBadgeKind.NONE)
             val coreWorks = actions.any { it in CORE_ACTIONS && it !in unported }
+            val audioCore = Action.AUDIO_SOURCE in actions ||
+                Action.DOWNLOAD_SOURCE in actions
             return ExtensionBadge(
-                kind = if (coreWorks) {
-                    ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING
-                } else {
-                    ExtensionBadgeKind.NEEDS_UPDATE_TO_WORK
+                kind = when {
+                    audioCore && missing.all { it in OPTIONAL_EXTRAS } ->
+                        ExtensionBadgeKind.CORE_WORKS_OPTIONAL_EXTRAS
+                    coreWorks -> ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING
+                    else -> ExtensionBadgeKind.NEEDS_UPDATE_TO_WORK
                 },
                 missing = missing,
             )

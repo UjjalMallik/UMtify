@@ -1608,6 +1608,7 @@
     <string name="extensions_actions_unknown">Capacités inconnues — une future mise à jour de UMtify peut être requise</string>
     <string name="extensions_badge_core_works">Le cœur fonctionne ; une future mise à jour de UMtify est requise pour : %1$s</string>
     <string name="extensions_badge_needs_update">Une future mise à jour de UMtify est requise pour fonctionner : %1$s</string>
+    <string name="extensions_badge_optional_extras">Extras optionnels non disponibles dans UMtify : %1$s</string>
     <string name="extensions_action_playback_control">Contrôler la lecture</string>
     <string name="extensions_action_playback_events">Savoir ce que vous écoutez</string>
     <string name="extensions_action_lyrics_provide">Fournir les paroles</string>

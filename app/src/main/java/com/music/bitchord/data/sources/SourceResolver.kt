@@ -1584,8 +1584,14 @@ object SourceResolver {
                                         emptyList<com.music.bitchord.extensions.DownloadFile>() to
                                             (failure.message ?: "download hook failed")
                                     }
-                                    if (files.isEmpty() && hookError != null) {
-                                        if (isHookTimeoutError(hookError)) {
+                                    if (hookError != null) {
+                                        // A host-cut note rides beside a
+                                        // usable (lossy-only) answer too;
+                                        // only an empty timeout skips the
+                                        // audio hook.
+                                        if (files.isEmpty() &&
+                                            isHookTimeoutError(hookError)
+                                        ) {
                                             downloadTimedOut = true
                                         }
                                         TrackLog.w(
@@ -1642,7 +1648,7 @@ object SourceResolver {
                                             if (failure is CancellationException) throw failure
                                             null to (failure.message ?: "audio hook failed")
                                         }
-                                        if (stream == null && hookError != null) {
+                                        if (hookError != null) {
                                             TrackLog.w(
                                                 TAG,
                                                 "${ext.manifest.name} audio hook: $hookError",

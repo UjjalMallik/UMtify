@@ -1541,6 +1541,7 @@
     <string name="extensions_actions_unknown">ไม่ทราบความสามารถ — อาจต้องใช้การอัปเดต UMtify ในอนาคต</string>
     <string name="extensions_badge_core_works">แกนหลักทำงาน; ต้องใช้การอัปเดต UMtify ในอนาคตสำหรับ: %1$s</string>
     <string name="extensions_badge_needs_update">ต้องใช้การอัปเดต UMtify ในอนาคตจึงจะทำงาน: %1$s</string>
+    <string name="extensions_badge_optional_extras">ส่วนเสริมทางเลือกไม่พร้อมใช้งานใน UMtify: %1$s</string>
     <string name="extensions_action_playback_control">ควบคุมการเล่น</string>
     <string name="extensions_action_playback_events">รู้ว่าคุณเล่นอะไร</string>
     <string name="extensions_action_lyrics_provide">ให้เนื้อเพลง</string>

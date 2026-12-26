@@ -1607,6 +1607,7 @@
     <string name="extensions_actions_unknown">Fähigkeiten unbekannt — braucht evtl. ein künftiges UMtify-Update</string>
     <string name="extensions_badge_core_works">Kern funktioniert; braucht ein künftiges UMtify-Update für: %1$s</string>
     <string name="extensions_badge_needs_update">Braucht ein künftiges UMtify-Update, um zu funktionieren: %1$s</string>
+    <string name="extensions_badge_optional_extras">Optionale Extras in UMtify nicht verfügbar: %1$s</string>
     <string name="extensions_action_playback_control">Wiedergabe steuern</string>
     <string name="extensions_action_playback_events">Wissen, was du spielst</string>
     <string name="extensions_action_lyrics_provide">Songtexte bereitstellen</string>

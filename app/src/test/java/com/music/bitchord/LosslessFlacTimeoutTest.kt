@@ -6,6 +6,7 @@ import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.download.DownloadFormatResolver
 import com.music.bitchord.extensions.BasicHttp
 import com.music.bitchord.extensions.Hook
+import com.music.bitchord.extensions.ExtensionManager
 import com.music.bitchord.extensions.HookSoftDeadline
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,22 +50,43 @@ class LosslessFlacTimeoutTest {
         assertFalse(HookSoftDeadline.appliesTo(Hook.LYRICS_ROMANIZE))
         assertFalse(HookSoftDeadline.appliesTo(Hook.STATUS))
         assertFalse(HookSoftDeadline.appliesTo(null))
-        // A 12s script timeout is capped to one request's share.
+        // A 12s script timeout is capped to one request's
+        // budget-scaled share (12s budget / 3).
         assertEquals(
-            3_000,
+            4_000,
             HookSoftDeadline.requestCapMs(
                 requestedMs = 12_000,
                 remainingMs = 12_000L,
                 budgetMs = 12_000L,
             ),
         )
-        // A modest script timeout passes through untouched.
+        // A provider leg asking 2.2s in a roomy budget is floored
+        // to 3.5s: the live Monochrome search needs ~3s after its
+        // redirect, so the script's own timeout killed it.
         assertEquals(
-            2_200,
+            3_500,
             HookSoftDeadline.requestCapMs(
                 requestedMs = 2_200,
                 remainingMs = 12_000L,
                 budgetMs = 12_000L,
+            ),
+        )
+        // Tiny probes keep their exact timeout.
+        assertEquals(
+            900,
+            HookSoftDeadline.requestCapMs(
+                requestedMs = 900,
+                remainingMs = 12_000L,
+                budgetMs = 12_000L,
+            ),
+        )
+        // The 3s audio tail is not floored (budget too small).
+        assertEquals(
+            2_200,
+            HookSoftDeadline.requestCapMs(
+                requestedMs = 2_200,
+                remainingMs = 3_000L,
+                budgetMs = 3_000L,
             ),
         )
     }
@@ -302,6 +324,31 @@ class LosslessFlacTimeoutTest {
                 current = setOf("Lossless FLAC"),
                 reported = emptyList(),
                 seen = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `lossless priority reset rewrites only the shipped default`() {
+        val tidalFirst = "\"" + ExtensionManager.LOSSLESS_TIDAL_FIRST_PRIORITY + "\""
+        // Absent stored value: seeded tidal-first (the manifest and
+        // script fallback order is the same dead-first list).
+        assertEquals(
+            tidalFirst,
+            ExtensionManager.reorderedLosslessPriority(null),
+        )
+        // Exact shipped default: rewritten.
+        assertEquals(
+            tidalFirst,
+            ExtensionManager.reorderedLosslessPriority(
+                "\"" + ExtensionManager.LOSSLESS_DEFAULT_PRIORITY + "\"",
+            ),
+        )
+        // Already reordered or customized: preserved.
+        assertNull(ExtensionManager.reorderedLosslessPriority(tidalFirst))
+        assertNull(
+            ExtensionManager.reorderedLosslessPriority(
+                "\"jiosaavn,netease,tidal\"",
             ),
         )
     }

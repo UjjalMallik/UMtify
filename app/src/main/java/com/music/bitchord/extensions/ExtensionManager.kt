@@ -99,6 +99,7 @@ object ExtensionManager {
     private const val KEY_UNINSTALLED_BUNDLED = "uninstalled_bundled_extensions"
     private const val KEY_REPOSITORIES = "extension_repositories"
     private const val KEY_AUTH_STATES = "extension_auth_states"
+    private const val KEY_LOSSLESS_LEG_RESET_V1 = "lossless_flac_leg_reset_v1"
     private const val SECRET_PREFIX = "ext_secret:"
     private const val MAX_INDEX_BYTES = 1024 * 1024
 
@@ -203,6 +204,7 @@ object ExtensionManager {
         // persisted Verified state instead of leaving it behind.
         prefs.edit().remove(KEY_AUTH_STATES).apply()
         removeNonAudioInstalled()
+        resetLosslessFlacLegsOnce()
     }
 
     /**
@@ -218,6 +220,27 @@ object ExtensionManager {
      * not block startup or the others.
      */
     /** Ids the migration removes; login-free audio hybrids stay. */
+    internal const val LOSSLESS_FLAC_ID = "audio.lossless.flac"
+    internal const val LOSSLESS_DEFAULT_PRIORITY =
+        "netease,tidal,qobuz,deezer,qobuz_backup,jiosaavn,qqmusic,amazon,youtube"
+    internal const val LOSSLESS_TIDAL_FIRST_PRIORITY =
+        "tidal,netease,qobuz,deezer,qobuz_backup,jiosaavn,qqmusic,amazon,youtube"
+
+    /**
+     * The reordered priority JSON to store, or null to leave the
+     * stored value alone. Only the exact shipped default (stored
+     * as JSON text, quoted) is rewritten and an absent value is
+     * seeded tidal-first (the manifest/script fallback order is
+     * the same dead-first list); a customized order is preserved.
+     */
+    internal fun reorderedLosslessPriority(storedJson: String?): String? =
+        when (storedJson?.trim()) {
+            null -> "\"" + LOSSLESS_TIDAL_FIRST_PRIORITY + "\""
+            "\"" + LOSSLESS_DEFAULT_PRIORITY + "\"" ->
+                "\"" + LOSSLESS_TIDAL_FIRST_PRIORITY + "\""
+            else -> null
+        }
+
     internal fun removableInstalledIds(
         installed: List<InstalledExtension>,
     ): List<String> = installed
@@ -232,6 +255,39 @@ object ExtensionManager {
                 runCatching { uninstallBlocking(ext.id) }
                     .onFailure { Log.w(TAG, "login-free removal failed for ${ext.id}", it) }
             }
+    }
+
+    /**
+     * One-time Lossless FLAC leg reset (2026-12-26). Measured from
+     * the sandbox that day: the NetEase leg's GDStudio endpoint
+     * times out at 12s (dead), Monochrome search answers in ~3s
+     * after a redirect, and qobuz_backup's host is disabled
+     * (HTTP 402). The script walks providers sequentially in its
+     * stored priority order, so the dead first leg ate the budget
+     * and stale cooldowns from the timeout era kept legs benched.
+     * Once only: clear the script's cooldown map (its own clear
+     * button removes the same key) and, only when the stored
+     * priority is still the shipped default, move tidal
+     * (Monochrome) ahead of netease. A customized order and every
+     * other stored value are preserved.
+     */
+    private fun resetLosslessFlacLegsOnce() {
+        if (prefs.getBoolean(KEY_LOSSLESS_LEG_RESET_V1, false)) return
+        runCatching {
+            val id = LOSSLESS_FLAC_ID
+            if (_installed.value.any { it.id == id }) {
+                storages.getOrPut(id) {
+                    FileStorage(File(extensionDir(id), "storage.json"))
+                }.remove("health.cooldowns")
+                val settings = settingsStore(id)
+                val stored = settings.get("audio_priority")
+                val reordered = reorderedLosslessPriority(stored)
+                if (reordered != null) settings.set("audio_priority", reordered)
+            }
+            prefs.edit().putBoolean(KEY_LOSSLESS_LEG_RESET_V1, true).apply()
+        }.onFailure {
+            Log.w(TAG, "Lossless FLAC leg reset failed", it)
+        }
     }
 
     private fun extensionDir(id: String): File = File(rootDir, id.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
@@ -814,6 +870,7 @@ object ExtensionManager {
         // silently inflating it past the search deadline.
         val perExtTimeout = timeoutMs.coerceIn(500L, HookBudgets.AUDIO)
         var failure: String? = null
+        var hostNote: String? = null
         val startedMs = System.currentTimeMillis()
         val stream = withTimeoutOrNull(perExtTimeout + 250L) {
             val rt = getOrStartRuntime(ext) ?: run {
@@ -832,11 +889,15 @@ object ExtensionManager {
                 failure = it
                 return@withTimeoutOrNull null
             }
+            hostNote = rt.lastHostNote
             runCatching { AudioStream.parse(out) }.getOrElse { error ->
                 failure = error.message ?: "audio hook answer unparseable"
                 null
             }?.copy(providerId = ext.id)
         }
+        // Host-cut legs ride beside a usable answer too, so a
+        // lossy-only diagnostic can name them.
+        if (failure == null) failure = hostNote?.let { "host cut: $it" }
         if (stream == null && failure == null &&
             System.currentTimeMillis() - startedMs >= perExtTimeout
         ) {
@@ -875,6 +936,7 @@ object ExtensionManager {
         val queryJson = DownloadQuery.toJson(track, quality = quality)
         val perExtTimeout = timeoutMs.coerceIn(500L, HookBudgets.DOWNLOAD)
         var failure: String? = null
+        var hostNote: String? = null
         val startedMs = System.currentTimeMillis()
         val files = withTimeoutOrNull(perExtTimeout + 250L) {
             val rt = getOrStartRuntime(ext) ?: run {
@@ -893,11 +955,13 @@ object ExtensionManager {
                 failure = it
                 return@withTimeoutOrNull null
             }
+            hostNote = rt.lastHostNote
             runCatching { DownloadFile.parseList(out) }.getOrElse { error ->
                 failure = error.message ?: "download hook answer unparseable"
                 null
             }?.takeIf { it.isNotEmpty() }
         }
+        if (failure == null) failure = hostNote?.let { "host cut: $it" }
         if (files.isNullOrEmpty() && failure == null &&
             System.currentTimeMillis() - startedMs >= perExtTimeout
         ) {

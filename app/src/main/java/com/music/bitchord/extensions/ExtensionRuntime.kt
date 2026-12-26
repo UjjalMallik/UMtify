@@ -88,6 +88,29 @@ class ExtensionRuntime(
     @Volatile var lastError: String? = null
         private set
 
+    /**
+     * Host-caused network deaths during the last audio/download
+     * hook (deadline/quota refusals, host-capped timeouts), naming
+     * the host that died. Rides the diagnostics beside a lossy-only
+     * answer so the picker can say which leg the host cut instead
+     * of a bare "returned lossy only".
+     */
+    @Volatile var lastHostNote: String? = null
+        private set
+
+    private val hostNotes = java.util.Collections.synchronizedList(
+        mutableListOf<String>(),
+    )
+
+    private fun noteHostDeath(url: String, reason: String) {
+        val hostName = runCatching { URI(url).host }.getOrNull() ?: "?"
+        val note = "$hostName $reason"
+        synchronized(hostNotes) {
+            if (note !in hostNotes && hostNotes.size < 4) hostNotes += note
+            lastHostNote = hostNotes.joinToString(", ")
+        }
+    }
+
     fun start() {
         val (prelude, main) = run(limits.compileMs) { cx ->
             cx.compileString(PRELUDE, "prelude.js", 1, null) to cx.compileString(script, manifest.main, 1, null)
@@ -239,6 +262,10 @@ class ExtensionRuntime(
         val task = thread.submit<T> {
             began.set(System.nanoTime())
             activePause = pause
+            if (HookSoftDeadline.appliesTo(hook)) {
+                synchronized(hostNotes) { hostNotes.clear() }
+                lastHostNote = null
+            }
             activeHook = hook
             activeBudgetMs = timeoutMs
             deadline = (if (queueCountsTowardTimeout) submittedAt else System.nanoTime()) +
@@ -501,18 +528,20 @@ class ExtensionRuntime(
         // 403, 429, 5xx).
         val cap = HookSoftDeadline.requestCapMs(
             r.timeout, rawRemainingMs(), activeBudgetMs,
-        ) ?: return ExtJson.encodeToString(
-            HttpResponse.serializer(),
-            HookSoftDeadline.refusalResponse("deadline"),
-        )
+        ) ?: run {
+            noteHostDeath(r.url, "host-deadline")
+            return ExtJson.encodeToString(
+                HttpResponse.serializer(),
+                HookSoftDeadline.refusalResponse("deadline"),
+            )
+        }
         if (!allowRequest()) {
+            noteHostDeath(r.url, "host-quota")
             return ExtJson.encodeToString(
                 HttpResponse.serializer(),
                 HookSoftDeadline.refusalResponse("quota"),
             )
         }
-        val cappedBelowScript =
-            cap < HookSoftDeadline.scriptTimeoutMs(r.timeout)
         val response = runCatching {
             host.http(
                 id,
@@ -520,9 +549,11 @@ class ExtensionRuntime(
                 validateRedirect = { url -> refusal(HttpRequest(url)) },
             )
         }.getOrElse { failure ->
-            if (cappedBelowScript &&
-                HookSoftDeadline.isHostTimeout(failure)
-            ) {
+            // Every soft-path timeout is host-enforced (cap or
+            // floor), so it maps to 408, never a status-0 throw
+            // that cools the provider down.
+            if (HookSoftDeadline.isHostTimeout(failure)) {
+                noteHostDeath(r.url, "host-timeout")
                 HookSoftDeadline.refusalResponse("deadline")
             } else {
                 throw error(
@@ -557,13 +588,11 @@ class ExtensionRuntime(
         val items = runCatching { ExtJson.parseToJsonElement(json) as JsonArray }.getOrElse { throw error("http.all: unreadable requests") }
         if (items.size > MAX_PARALLEL) throw error("http.all: at most $MAX_PARALLEL requests at once")
         val soft = softDeadlineActive()
-        // One batch job: either an immediate answer (policy error,
-        // or a soft-deadline 408 refusal) or a running request with
-        // whether the host capped it below the script's timeout.
+        // One batch job: either an immediate answer (policy error
+        // or a soft-deadline 408 refusal) or a running request.
         class BatchJob(
             val immediate: JsonElement?,
             val future: java.util.concurrent.Future<HttpResponse>?,
-            val cappedBelowScript: Boolean = false,
         )
         fun errorItem(message: String): BatchJob = BatchJob(
             JsonObject(mapOf("error" to JsonPrimitive(message))), null,
@@ -592,8 +621,6 @@ class ExtensionRuntime(
                             refusal(HttpRequest(url))
                         })
                     },
-                    cappedBelowScript = cap <
-                        HookSoftDeadline.scriptTimeoutMs(r.timeout),
                 )
             } else {
                 if (!allowRequest()) {
@@ -645,7 +672,7 @@ class ExtensionRuntime(
                     when {
                         cause is TimeLimit -> throw TimeLimit()
                         cause is InterruptedException -> throw cause
-                        soft && job.cappedBelowScript &&
+                        soft &&
                             HookSoftDeadline.isHostTimeout(cause) ->
                             refusalItem("deadline").immediate!!
                         else -> errorItem(
@@ -911,6 +938,18 @@ internal object HookSoftDeadline {
     const val PER_REQUEST_CAP_MS = 3_000
     const val MIN_USEFUL_MS = 250L
 
+    /**
+     * Floor for a provider-leg request in a roomy budget. Bundled
+     * legs ask 2.2-2.8s, but a live leg measured 2026-12-26
+     * (Monochrome search, after its 308 redirect) needs ~3s, so
+     * the script's own timeout killed a healthy provider before
+     * the host cap ever bound. Only legs asking at least 1.5s are
+     * floored; tiny probes keep their exact timeout.
+     */
+    const val LEG_TIMEOUT_FLOOR_MS = 3_500
+    const val LEG_FLOOR_MIN_ASK_MS = 1_500
+    const val LEG_FLOOR_MIN_BUDGET_MS = 8_000L
+
     fun appliesTo(hook: Hook?): Boolean =
         hook == Hook.AUDIO_SOURCE || hook == Hook.DOWNLOAD_SOURCE
 
@@ -929,6 +968,10 @@ internal object HookSoftDeadline {
      * usable time before the reserve boundary cannot produce a
      * useful answer, only burn the unwind.
      */
+    /** Per-request ceiling, scaled with the hook budget. */
+    fun perRequestCapMs(budgetMs: Long): Long =
+        (budgetMs / 3).coerceIn(PER_REQUEST_CAP_MS.toLong(), 4_500L)
+
     fun requestCapMs(
         requestedMs: Int,
         remainingMs: Long,
@@ -936,9 +979,18 @@ internal object HookSoftDeadline {
     ): Int? {
         val usableMs = remainingMs - reserveMs(budgetMs)
         if (usableMs < MIN_USEFUL_MS) return null
+        val asked = scriptTimeoutMs(requestedMs)
+        val floored = if (
+            budgetMs >= LEG_FLOOR_MIN_BUDGET_MS &&
+            asked >= LEG_FLOOR_MIN_ASK_MS
+        ) {
+            maxOf(asked, LEG_TIMEOUT_FLOOR_MS)
+        } else {
+            asked
+        }
         return minOf(
-            scriptTimeoutMs(requestedMs).toLong(),
-            PER_REQUEST_CAP_MS.toLong(),
+            floored.toLong(),
+            perRequestCapMs(budgetMs),
             usableMs,
         ).toInt()
     }

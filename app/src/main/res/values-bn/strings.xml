@@ -1402,6 +1402,7 @@
     <string name="extensions_actions_unknown">সক্ষমতা অজানা — ভবিষ্যতের UMtify আপডেট লাগতে পারে</string>
     <string name="extensions_badge_core_works">মূল অংশ কাজ করে; ভবিষ্যতের UMtify আপডেট দরকার: %1$s</string>
     <string name="extensions_badge_needs_update">কাজ করতে ভবিষ্যতের UMtify আপডেট দরকার: %1$s</string>
+    <string name="extensions_badge_optional_extras">UMtify-তে ঐচ্ছিক অতিরিক্ত সুবিধা নেই: %1$s</string>
     <string name="extensions_action_playback_control">প্লেব্যাক নিয়ন্ত্রণ</string>
     <string name="extensions_action_playback_events">কী বাজাচ্ছেন জানা</string>
     <string name="extensions_action_lyrics_provide">লিরিক্স দেওয়া</string>

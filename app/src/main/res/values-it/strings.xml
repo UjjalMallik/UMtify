@@ -1548,6 +1548,7 @@
     <string name="extensions_actions_unknown">Capacità sconosciute — potrebbe servire un futuro aggiornamento di UMtify</string>
     <string name="extensions_badge_core_works">Il nucleo funziona; serve un futuro aggiornamento di UMtify per: %1$s</string>
     <string name="extensions_badge_needs_update">Serve un futuro aggiornamento di UMtify per funzionare: %1$s</string>
+    <string name="extensions_badge_optional_extras">Extra opzionali non disponibili in UMtify: %1$s</string>
     <string name="extensions_action_playback_control">Controllare la riproduzione</string>
     <string name="extensions_action_playback_events">Sapere cosa riproduci</string>
     <string name="extensions_action_lyrics_provide">Fornire i testi</string>
