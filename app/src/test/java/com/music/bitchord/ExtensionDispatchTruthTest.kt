@@ -489,10 +489,10 @@ class ExtensionDispatchTruthTest {
             ),
         )
         assertEquals(24, winner?.bitDepth)
-        assertEquals("ALAC", Downloads.extensionFileBadge(
+        assertEquals("ALAC · 16-bit · 48 kHz", Downloads.extensionFileBadge(
             file(16).copy(format = "alac"),
         ))
-        assertEquals("Lossless", Downloads.extensionFileBadge(
+        assertEquals("Lossless · 48 kHz", Downloads.extensionFileBadge(
             file(16).copy(format = "lossless", bitDepth = null),
         ))
     }
