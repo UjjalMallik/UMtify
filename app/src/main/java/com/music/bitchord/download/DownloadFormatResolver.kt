@@ -474,7 +474,7 @@ object DownloadFormatResolver {
                         (a.bitrateKbps ?: 0) > 0 &&
                         a.bitrateKbps == b.bitrateKbps)
                 )
-            if (!sameProvider(a.sourceName, b.sourceName) &&
+            if (!sameProvider(a.displaySourceName, b.displaySourceName) &&
                 !genericTwinProof
             ) {
                 return false
@@ -495,7 +495,7 @@ object DownloadFormatResolver {
             // different rate, when provider/codec match and the
             // kbps/size tolerances below prove the same file.
             !(exactlyOneUnstatedRate(a, b) && !a.isLossless &&
-                !b.isLossless && sameProvider(a.sourceName, b.sourceName))
+                !b.isLossless && sameProvider(a.displaySourceName, b.displaySourceName))
         ) {
             return false
         }

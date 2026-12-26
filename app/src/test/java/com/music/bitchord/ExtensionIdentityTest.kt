@@ -82,9 +82,17 @@ class ExtensionIdentityTest {
 
     @Test
     fun `isrc mismatch vetoes, match accepts`() {
-        assertNotNull(
+        // Edition ISRC mismatch with strong title/artist evidence
+        // is not a veto; mismatch without it still rejects.
+        assertNull(
             ExtensionIdentity.rejectionReason(
                 claim("Peaches", "Justin Bieber", isrc = "USUM72199999"),
+                target,
+            ),
+        )
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim(isrc = "USUM72199999"),
                 target,
             ),
         )
