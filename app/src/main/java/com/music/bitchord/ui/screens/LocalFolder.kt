@@ -79,6 +79,7 @@ import com.music.bitchord.data.settings.LibraryViewType
 import com.music.bitchord.data.settings.LocalMusicSort
 import com.music.bitchord.download.DownloadedCollection
 import com.music.bitchord.ui.components.CoverPlaceholder
+import com.music.bitchord.ui.components.qualityBadge
 import com.music.bitchord.ui.components.stableOccurrenceKeys
 import com.music.bitchord.ui.components.ExplicitSongTitle
 import com.music.bitchord.ui.components.LIBRARY_GRID_SPACING
@@ -321,6 +322,7 @@ internal fun LazyListScope.localFolderItems(
                     rowBackground = Color.Transparent,
                     // Every row here is on the device already.
                     downloadedTint = null,
+                    showQualityBadge = true,
                     onClick = { songClick(index) },
                     onLongPress = { songHold(song) },
                     onMore = { onSongLongPress(song) },
@@ -480,6 +482,13 @@ private fun SongGridCard(
                     contentDescription = stringResource(R.string.now_playing),
                     tint = palette.accent,
                     modifier = Modifier.size(28.dp),
+                )
+            }
+            song.qualityBadge()?.let { badge ->
+                com.music.bitchord.ui.components.AudioQualityBadge(
+                    badge,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                    size = 40.dp,
                 )
             }
         }

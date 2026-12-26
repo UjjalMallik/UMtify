@@ -733,7 +733,14 @@ private fun ArchDropPlayerLayout(
                         .shadow(16.dp, CircleShape, clip = false)
                         .clip(CircleShape)
                         .border(2.dp, colors.primaryAccent.copy(alpha = 0.6f), CircleShape),
-                ) { artwork(Modifier.fillMaxSize()) }
+                ) {
+                    artwork(Modifier.fillMaxSize())
+                    com.music.bitchord.ui.components.CoverQualityBadge(
+                        song = song,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp),
+                        size = 48.dp,
+                    )
+                }
             }
 
             Column(
@@ -843,7 +850,14 @@ private fun CassetteDeckPlayerLayout(
                     .border(1.5.dp, colors.primaryAccent.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
                     .padding(6.dp)
                     .clip(RoundedCornerShape(14.dp)),
-            ) { artwork(Modifier.fillMaxSize()) }
+            ) {
+                artwork(Modifier.fillMaxSize())
+                    com.music.bitchord.ui.components.CoverQualityBadge(
+                        song = song,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp),
+                        size = 48.dp,
+                    )
+            }
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1010,6 +1024,11 @@ private fun SynthVinylPlayerLayout(
                 }
 
                 PrecisionTonearm(colors, isPlaying, Modifier.fillMaxSize())
+                    com.music.bitchord.ui.components.CoverQualityBadge(
+                        song = song,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                        size = 48.dp,
+                    )
             }
 
             Column(
@@ -1118,6 +1137,11 @@ private fun HaloArchPlayerLayout(
                         ),
                 ) {
                     artwork(Modifier.fillMaxSize())
+                    com.music.bitchord.ui.components.CoverQualityBadge(
+                        song = song,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp),
+                        size = 48.dp,
+                    )
                 }
             }
             Column(

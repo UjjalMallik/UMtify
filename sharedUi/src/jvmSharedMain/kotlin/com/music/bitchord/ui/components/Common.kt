@@ -435,6 +435,12 @@ fun SongRow(
      * different catalogues sit side by side: the Addons search.
      */
     showSourceQuality: Boolean = false,
+    /**
+     * Square golden quality badge beside the song, for on-device lists
+     * (Downloads, Local, Offline) where the file's factual quality is
+     * known. Opt-in: catalogue rows must not wear a file badge.
+     */
+    showQualityBadge: Boolean = false,
 ) {
     val haptics = rememberHaptics()
     val swipeStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
@@ -475,6 +481,7 @@ fun SongRow(
             selected = selected,
             selectionMode = selectionMode,
             showSourceQuality = showSourceQuality,
+            showQualityBadge = showQualityBadge,
         )
         return
     }
@@ -524,6 +531,7 @@ fun SongRow(
             selected = selected,
             selectionMode = selectionMode,
             showSourceQuality = showSourceQuality,
+            showQualityBadge = showQualityBadge,
         )
     }
 }
@@ -595,6 +603,7 @@ private fun SongRowContent(
     selected: Boolean = false,
     selectionMode: Boolean = false,
     showSourceQuality: Boolean = false,
+    showQualityBadge: Boolean = false,
 ) {
     val titleColor by animateColorAsState(
         targetValue = if (isCurrent) activeTint else MaterialTheme.colorScheme.onBackground,
@@ -743,9 +752,12 @@ private fun SongRowContent(
                 color = titleColor,
             )
             Spacer(Modifier.height(2.dp))
+            val qualityBadge = if (showQualityBadge) song.qualityBadge() else null
             val subtitle = listOfNotNull(
                 display.artist.takeIf { it.isNotBlank() },
-                song.downloadFormat,
+                // The square badge says it now; the subtitle repeating
+                // "FLAC 24-bit" beside it would say it twice.
+                song.downloadFormat.takeIf { qualityBadge == null },
             ).joinToString(" · ")
             val quality = if (showSourceQuality) song.sourceQualityBadge() else null
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -763,6 +775,12 @@ private fun SongRowContent(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+        if (showQualityBadge) {
+            song.qualityBadge()?.let { badge ->
+                Spacer(Modifier.width(8.dp))
+                AudioQualityBadge(badge, size = 40.dp)
             }
         }
         if (downloadedTint != null) {

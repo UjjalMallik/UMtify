@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -554,6 +556,11 @@ object LocalMediaRepository {
         val durationMs: Long? = null,
         val trackNumber: Int? = null,
         val artworkUri: String? = null,
+        /** Probed from the file itself; null when the probe could not read it. */
+        val audioCodec: String? = null,
+        val audioBitDepth: Int? = null,
+        val audioSampleRateHz: Int? = null,
+        val audioKbps: Int? = null,
     )
 
     val detectedAudioFolders = MutableStateFlow<List<DeviceFolder>>(emptyList())
@@ -676,6 +683,10 @@ object LocalMediaRepository {
                     localDateModifiedSeconds = if (obj.has("dateModified")) obj.optLong("dateModified") else null,
                     trackNumber = if (obj.has("trackNumber")) obj.optInt("trackNumber") else null,
                     folderUri = folderUri,
+                    audioCodec = obj.optString("audioCodec").takeIf { it.isNotBlank() },
+                    audioBitDepth = if (obj.has("audioBitDepth")) obj.optInt("audioBitDepth") else null,
+                    audioSampleRateHz = if (obj.has("audioSampleRateHz")) obj.optInt("audioSampleRateHz") else null,
+                    audioKbps = if (obj.has("audioKbps")) obj.optInt("audioKbps") else null,
                 )
                 if (!com.music.bitchord.data.model.SongContentFilter.isAllowed(cachedSong)) continue
                 list.add(cachedSong)
@@ -1001,6 +1012,10 @@ object LocalMediaRepository {
                 song.localDateModifiedSeconds?.let { obj.put("dateModified", it) }
                 song.trackNumber?.let { obj.put("trackNumber", it) }
                 song.folderUri?.let { obj.put("folderUri", it) }
+                song.audioCodec?.let { obj.put("audioCodec", it) }
+                song.audioBitDepth?.let { obj.put("audioBitDepth", it) }
+                song.audioSampleRateHz?.let { obj.put("audioSampleRateHz", it) }
+                song.audioKbps?.let { obj.put("audioKbps", it) }
                 jsonArray.put(obj)
             }
             root.put("tracks", jsonArray)
@@ -1495,6 +1510,7 @@ object LocalMediaRepository {
             }
         }
 
+        val quality = probeAudioQuality(context, fileUri, directPath)
         return ExtractedMeta(
             title = resolvedTitle,
             artist = resolvedArtist,
@@ -1502,7 +1518,123 @@ object LocalMediaRepository {
             durationMs = metaDur,
             trackNumber = trackNumberFromTag(metaTrack),
             artworkUri = artUri,
+            audioCodec = quality?.codec,
+            audioBitDepth = quality?.bitDepth,
+            audioSampleRateHz = quality?.sampleRateHz,
+            audioKbps = quality?.kbps,
         )
+    }
+
+
+    private class ProbedQuality(
+        val codec: String?,
+        val bitDepth: Int?,
+        val sampleRateHz: Int?,
+        val kbps: Int?,
+    )
+
+    /**
+     * Factual quality of one local file, probed from the file itself:
+     * MediaExtractor track format for codec/sample-rate/bitrate, plus the
+     * FLAC STREAMINFO / WAV fmt header for exact bit depth (the extractor
+     * does not state it). Bounded: one extractor open and at most 256 KB
+     * of head bytes. Runs only inside the background enrichment pass and
+     * the result is persisted in the local index, so scrolling never probes.
+     */
+    private fun probeAudioQuality(context: Context, fileUri: Uri, directPath: String?): ProbedQuality? {
+        var codec: String? = null
+        var sampleRateHz: Int? = null
+        var kbps: Int? = null
+        runCatching {
+            val extractor = MediaExtractor()
+            try {
+                val file = directPath?.let { File(it) }?.takeIf { it.exists() }
+                if (file != null) extractor.setDataSource(file.path)
+                else extractor.setDataSource(context, fileUri, null)
+                for (i in 0 until extractor.trackCount) {
+                    val format = extractor.getTrackFormat(i)
+                    val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (!mime.startsWith("audio/")) continue
+                    codec = when (mime.lowercase(Locale.ROOT)) {
+                        "audio/flac", "audio/x-flac" -> "flac"
+                        "audio/alac" -> "alac"
+                        "audio/mp4a-latm", "audio/aac" -> "aac"
+                        "audio/mpeg" -> "mp3"
+                        "audio/opus" -> "opus"
+                        "audio/vorbis" -> "ogg"
+                        "audio/eac3-joc", "audio/ac4" -> "dolby"
+                        "audio/eac3" -> "eac3"
+                        "audio/raw", "audio/wav", "audio/x-wav" -> "wav"
+                        else -> null
+                    }
+                    sampleRateHz = runCatching {
+                        format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    }.getOrNull()?.takeIf { it > 0 }
+                    kbps = runCatching {
+                        format.getInteger(MediaFormat.KEY_BIT_RATE)
+                    }.getOrNull()?.takeIf { it > 0 }?.let { (it + 500) / 1000 }
+                    break
+                }
+            } finally {
+                extractor.release()
+            }
+        }
+        var bitDepth: Int? = null
+        if (codec == "flac" || codec == "wav" || codec == null) {
+            val head = runCatching {
+                val file = directPath?.let { File(it) }?.takeIf { it.exists() }
+                val stream = if (file != null) file.inputStream()
+                    else context.contentResolver.openInputStream(fileUri)
+                stream?.use { input ->
+                        val buffer = ByteArray(262_144)
+                        var total = 0
+                        while (total < buffer.size) {
+                            val read = input.read(buffer, total, buffer.size - total)
+                            if (read <= 0) break
+                            total += read
+                        }
+                        buffer.copyOf(total)
+                    }
+            }.getOrNull()
+            if (head != null) {
+                fun at(i: Int) = head[i].toInt() and 0xFF
+                // FLAC STREAMINFO: sample rate 20-bit, depth 5-bit (+1),
+                // packed after ten bytes of block/frame sizes.
+                var flacAt = -1
+                for (i in 0..head.size - 4) {
+                    if (head[i] == 'f'.code.toByte() && head[i + 1] == 'L'.code.toByte() &&
+                        head[i + 2] == 'a'.code.toByte() && head[i + 3] == 'C'.code.toByte()
+                    ) { flacAt = i; break }
+                }
+                if (flacAt >= 0 && head.size >= flacAt + 8 + 34) {
+                    val body = flacAt + 8
+                    val rate = (at(body + 10) shl 12) or (at(body + 11) shl 4) or (at(body + 12) shr 4)
+                    val depth = (((at(body + 12) and 0x01) shl 4) or (at(body + 13) shr 4)) + 1
+                    if (rate > 0 && depth in 8..32) {
+                        codec = "flac"
+                        sampleRateHz = rate
+                        bitDepth = depth
+                    }
+                } else if (head.size >= 44 &&
+                    String(head, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                    String(head, 8, 4, Charsets.US_ASCII) == "WAVE"
+                ) {
+                    // fmt chunk: channels 22, sample rate 24, bits 34 (LE).
+                    val rate = at(24) or (at(25) shl 8) or (at(26) shl 16) or (at(27) shl 24)
+                    val depth = at(34) or (at(35) shl 8)
+                    if (rate > 0 && depth in 8..64) {
+                        codec = "wav"
+                        sampleRateHz = rate
+                        bitDepth = depth
+                    }
+                }
+            }
+        }
+        if (codec == null) return null
+        // Lossy kbps from the container is factual; lossless kbps is not
+        // shown on the badge, so do not carry a misleading figure.
+        val lossless = codec in setOf("flac", "alac", "wav")
+        return ProbedQuality(codec, bitDepth, sampleRateHz, if (lossless) null else kbps)
     }
 
     private fun triggerEnrichmentPass(context: Context, songs: List<Song>) {
@@ -1513,6 +1645,7 @@ object LocalMediaRepository {
                 val uriStr = song.localUri ?: song.videoId
                 val cachedArt = getCachedLocalArtUri(appContext, uriStr)
                 cachedArt == null || song.durationText == null || song.albumName == null ||
+                    song.audioCodec == null ||
                     song.thumbnailUrl?.startsWith("file://") != true
             }
             if (toEnrich.isEmpty()) return@launch
@@ -1559,6 +1692,12 @@ object LocalMediaRepository {
                                     durationText = newDuration,
                                     thumbnailUrl = newArt,
                                     trackNumber = newTrackNum,
+                                    // "unknown" is the negative cache: probed once,
+                                    // could not read it, do not re-probe every refresh.
+                                    audioCodec = meta.audioCodec ?: song.audioCodec ?: "unknown",
+                                    audioBitDepth = meta.audioBitDepth ?: song.audioBitDepth,
+                                    audioSampleRateHz = meta.audioSampleRateHz ?: song.audioSampleRateHz,
+                                    audioKbps = meta.audioKbps ?: song.audioKbps,
                                 )
                                 if (enriched != song) song.videoId to enriched else null
                             } else null

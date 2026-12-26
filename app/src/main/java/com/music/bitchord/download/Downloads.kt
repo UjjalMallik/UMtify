@@ -2530,11 +2530,16 @@ object Downloads {
             "lossless" -> "Lossless"
             else -> file.format.uppercase(java.util.Locale.ROOT)
         }
-        return if ((file.bitDepth ?: 0) > 16) {
-            "$codecBadge ${file.bitDepth}-bit"
-        } else {
-            codecBadge
+        val parts = mutableListOf(codecBadge)
+        file.bitDepth?.takeIf { it in 8..64 }?.let { parts += "$it-bit" }
+        file.sampleRate?.takeIf { it in 8_000..768_000 }?.let {
+            val khz = it / 1000f
+            parts += if (khz % 1f == 0f) "${khz.toInt()} kHz" else "$khz kHz"
         }
+        if (parts.size == 1) {
+            file.bitrateKbps?.takeIf { it in 8..20_000 }?.let { parts += "$it kbps" }
+        }
+        return parts.joinToString(" · ")
     }
 
     /** File extension for an extension download file, format-true. */
@@ -2743,18 +2748,20 @@ object Downloads {
                     "lossless" -> "Lossless"
                     else -> option.codec.uppercase(java.util.Locale.ROOT)
                 }
-                if ((option.bitDepth ?: 0) > 16) {
-                    "$codecBadge ${option.bitDepth}-bit"
-                } else {
-                    codecBadge
+                val parts = mutableListOf(codecBadge)
+                option.bitDepth?.takeIf { it in 8..64 }?.let { parts += "$it-bit" }
+                option.sampleRateHz?.takeIf { it in 8_000..768_000 }?.let {
+                    val khz = it / 1000f
+                    parts += if (khz % 1f == 0f) "${khz.toInt()} kHz" else "$khz kHz"
                 }
+                parts.joinToString(" · ")
             }
             // Known kbps only; never stamp a default rate on a
             // file whose bitrate nobody measured.
             ext == "m4a" -> option.bitrateKbps?.takeIf { it > 0 }
-                ?.let { "AAC ${it}k" } ?: "AAC"
+                ?.let { "AAC · $it kbps" } ?: "AAC"
             else -> option.bitrateKbps?.takeIf { it > 0 }
-                ?.let { "OPUS ${it}k" } ?: "OPUS"
+                ?.let { "OPUS · $it kbps" } ?: "OPUS"
         }
         val effectiveHeaders = when {
             option.headers.isNotEmpty() -> if (option.headers.any { it.key.equals("User-Agent", ignoreCase = true) }) {
@@ -2967,11 +2974,40 @@ internal fun resolvedDownloadDates(
     return (persistedAddedSeconds ?: modifiedSeconds) to modifiedSeconds
 }
 
-/** Premium source labels used in UMtify's Downloads list. */
-private fun StreamFormat.downloadBadge(): String? = when {
-    isDolbyAtmos -> "DOLBY"
-    codec.equals("flac", ignoreCase = true) || codec.equals("x-flac", ignoreCase = true) -> "FLAC"
-    else -> null
+/**
+ * Premium source labels used in UMtify's Downloads list. Keeps every figure
+ * the source stated — bit depth, sample rate, lossy kbps — because this
+ * string is the only quality record a download persists, and the square
+ * quality badge reads exactly what it states. Nothing is inferred.
+ */
+private fun StreamFormat.downloadBadge(): String? {
+    if (isDolbyAtmos) return "DOLBY"
+    val name = when (normalizedCodec) {
+        "flac" -> "FLAC"
+        "alac" -> "ALAC"
+        "wav" -> "WAV"
+        "aiff" -> "AIFF"
+        "ape" -> "APE"
+        "wv" -> "WV"
+        "dsf", "dff" -> "DSD"
+        "lossless" -> "Lossless"
+        "opus" -> "OPUS"
+        "aac", "mp4a", "mp4a-latm" -> "AAC"
+        "mp3", "mpeg" -> "MP3"
+        "ogg", "vorbis" -> "OGG"
+        else -> return null
+    }
+    val parts = mutableListOf(name)
+    if (isLossless == true) {
+        bitDepth?.takeIf { it in 8..64 }?.let { parts += "$it-bit" }
+        sampleRateHz?.takeIf { it in 8_000..768_000 }?.let {
+            val khz = it / 1000f
+            parts += if (khz % 1f == 0f) "${khz.toInt()} kHz" else "$khz kHz"
+        }
+    } else {
+        kbps?.takeIf { it in 8..20_000 }?.let { parts += "$it kbps" }
+    }
+    return parts.joinToString(" · ")
 }
 
 /**

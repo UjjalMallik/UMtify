@@ -280,6 +280,7 @@ fun OfflineHomeScreen(
                         onMore = onSongMenu?.let { menu -> { menu(song) } },
                         isCurrent = isCurrent(song),
                         isPlaying = isCurrent(song) && isPlaying,
+                        showQualityBadge = true,
                     )
                 }
             }

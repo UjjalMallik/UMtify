@@ -143,6 +143,17 @@ data class Song(
     val isrc: String? = null,
     /** True when YouTube identifies this row as a podcast episode. */
     val isPodcast: Boolean = false,
+    /**
+     * Factual audio quality for on-device rows: codec as probed from the
+     * file itself (local) or stated by the source at download time.
+     * Null means not known — never inferred from a file extension here,
+     * and bit depth / sample rate / kbps are only set when measured or
+     * stated. Drives the square quality badge in Downloads/Local lists.
+     */
+    val audioCodec: String? = null,
+    val audioBitDepth: Int? = null,
+    val audioSampleRateHz: Int? = null,
+    val audioKbps: Int? = null,
 ) {
     /** Legacy derived property: true if and only if [queueTier] is [QueueTier.AUTOPLAY]. */
     val fromAutoplay: Boolean get() = queueTier == QueueTier.AUTOPLAY

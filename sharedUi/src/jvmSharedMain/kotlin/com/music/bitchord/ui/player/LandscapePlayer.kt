@@ -360,6 +360,8 @@ internal fun LandscapeArtwork(
     sleeveShape: () -> Shape = { LandscapeArtShape },
     /** How much of the sleeve's shadow is cast, 1 at rest. */
     shadowFraction: () -> Float = { 1f },
+    /** Square quality badge overlaid bottom-right, outside the sleeve clip. */
+    coverBadge: @Composable () -> Unit = {},
 ) {
     val casts = artLoaded || canvasRendered
     Box(modifier = modifier) {
@@ -443,6 +445,9 @@ internal fun LandscapeArtwork(
                 )
             }
         }
+        Box(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp),
+        ) { coverBadge() }
     }
 }
 

@@ -2139,6 +2139,12 @@ fun NowPlayingScreen(
                             // Let go of on the way to the mini player, whose
                             // cover sits flat in its bar.
                             shadowFraction = dockT,
+                            coverBadge = {
+                                com.music.bitchord.ui.components.CoverQualityBadge(
+                                    song = song,
+                                    modifier = Modifier.graphicsLayer { alpha = dockFade() },
+                                )
+                            },
                             modifier = artworkModifier
                                 .then(
                                     if (dock != null) {
@@ -3895,7 +3901,19 @@ fun NowPlayingScreen(
                                         Modifier
                                     },
                                 ),
-                        )
+                        ) {
+                            // Square quality badge, bottom-right of the cover,
+                            // riding the card slot so it never enters the
+                            // clipped/docked sleeve layer; fades as the sleeve
+                            // collapses into the lyrics/queue header.
+                            com.music.bitchord.ui.components.CoverQualityBadge(
+                                song = song,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(10.dp)
+                                    .graphicsLayer { alpha = (1f - p() * 2f).coerceIn(0f, 1f) },
+                            )
+                        }
 
                         // Sits in the gap under the sleeve, clear of its rounded
                         // corners and shadow — no box, no clip, nothing for the art
