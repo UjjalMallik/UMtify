@@ -130,11 +130,12 @@ class LosslessStreamingUpgradeTest {
     // ---- 2. Instant-start progressive upgrade budget / settle --------
 
     @Test
-    fun `upgrade budget is floored at twelve seconds`() {
-        assertEquals(12_000L, LosslessPolicy.upgradeBudgetMs(4_000L))
-        assertEquals(12_000L, LosslessPolicy.upgradeBudgetMs(10_000L))
-        assertEquals(12_000L, LosslessPolicy.upgradeBudgetMs(12_000L))
-        assertEquals(15_000L, LosslessPolicy.upgradeBudgetMs(15_000L))
+    fun `upgrade budget is floored at eighteen seconds`() {
+        assertEquals(18_000L, LosslessPolicy.upgradeBudgetMs(4_000L))
+        assertEquals(18_000L, LosslessPolicy.upgradeBudgetMs(10_000L))
+        assertEquals(18_000L, LosslessPolicy.upgradeBudgetMs(12_000L))
+        assertEquals(18_000L, LosslessPolicy.upgradeBudgetMs(15_000L))
+        assertEquals(20_000L, LosslessPolicy.upgradeBudgetMs(20_000L))
     }
 
     @Test
@@ -355,7 +356,7 @@ class LosslessStreamingUpgradeTest {
             9_600L to 2_400L,
             LosslessPolicy.hookBudgets(12_000L, true, true),
         )
-        assertEquals(12_000L, LosslessPolicy.upgradeBudgetMs(4_000L))
+        assertEquals(18_000L, LosslessPolicy.upgradeBudgetMs(4_000L))
         // A lone hook gets the full budget.
         assertEquals(10_000L to 0L, LosslessPolicy.hookBudgets(10_000L, false, true))
         assertEquals(0L to 10_000L, LosslessPolicy.hookBudgets(10_000L, true, false))
@@ -416,7 +417,7 @@ class LosslessStreamingUpgradeTest {
         // One hard 20s Stage 2 cap over search + probes + auditions
         // + retries: the phases no longer stack (search 10s + 25s
         // audition x3 + 15s slack held the badge past 0:29).
-        assertEquals(20_000L, LosslessPolicy.STAGE2_TOTAL_BUDGET_MS)
+        assertEquals(27_000L, LosslessPolicy.STAGE2_TOTAL_BUDGET_MS)
         assertTrue(LosslessPolicy.AUDITION_TIMEOUT_MS <= 6_000L)
         assertTrue(LosslessPolicy.PROBE_TIMEOUT_MS <= 6_000L)
         assertEquals(
@@ -429,10 +430,10 @@ class LosslessStreamingUpgradeTest {
         )
         // Cap arithmetic: remaining shrinks to zero, retries that
         // cannot fit inside it are refused.
-        assertEquals(20_000L, LosslessPolicy.stage2RemainingMs(1_000L, 1_000L))
-        assertEquals(0L, LosslessPolicy.stage2RemainingMs(1_000L, 25_000L))
+        assertEquals(27_000L, LosslessPolicy.stage2RemainingMs(1_000L, 1_000L))
+        assertEquals(0L, LosslessPolicy.stage2RemainingMs(1_000L, 29_000L))
         assertTrue(LosslessPolicy.retryFitsWithinCap(0L, 10_000L, 2_500L))
-        assertFalse(LosslessPolicy.retryFitsWithinCap(0L, 18_000L, 2_500L))
+        assertFalse(LosslessPolicy.retryFitsWithinCap(0L, 25_000L, 2_500L))
         // Probe never runs past the search deadline; at/past it, skipped.
         assertEquals(2_000L, LosslessPolicy.probeTimeoutMs(10_000L, 0L))
         assertEquals(500L, LosslessPolicy.probeTimeoutMs(10_000L, 9_500L))

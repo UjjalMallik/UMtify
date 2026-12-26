@@ -32,13 +32,15 @@ object LosslessPolicy {
 
     /**
      * Floor for the background lossless search, whatever the
-     * setting says. 12s: the login-free provider walk (NetEase
-     * fast-fail into Monochrome search + probe) needs ~9.7s
-     * worst-healthy inside the download hook's share; at the old
-     * 10s floor it got 6.7s and was killed mid-walk. Stage 2's
-     * 20s total cap still bounds search + audition together.
+     * setting says. 18s (user decision 2026-12-26: give the slow
+     * leg its real 15-20s): providers race in parallel lanes and
+     * the NetEase/GDStudio lane alone needs search ~2.5s plus an
+     * 11.3-12.6s URL request plus probe. Fast answers still
+     * settle in the usual grace; only a track with no fast
+     * lossless spends the full window, lossy playing meanwhile.
+     * Stage 2's total cap still bounds search + audition.
      */
-    const val MIN_UPGRADE_BUDGET_MS = 12_000L
+    const val MIN_UPGRADE_BUDGET_MS = 18_000L
 
     /**
      * Hard cap on the whole Stage 2 upgrade — search, retries,
@@ -49,9 +51,12 @@ object LosslessPolicy {
      * AAC with the FLAC sitting in the download sheet. Twenty
      * seconds from the badge lighting, the question is settled one
      * way or the other: swapped, or back to "High quality" with the
-     * exact reason in Audio Pipeline.
+     * exact reason in Audio Pipeline. Raised 20s to 27s with the
+     * 18s search floor so a slow-lane FLAC found at ~16s still
+     * gets its audition inside the same cap; badge prune reads
+     * this same constant, so the badge can never outlive the job.
      */
-    const val STAGE2_TOTAL_BUDGET_MS = 20_000L
+    const val STAGE2_TOTAL_BUDGET_MS = 27_000L
 
     /** Per-candidate audition cap: prove it in 6s or try the next. */
     const val AUDITION_TIMEOUT_MS = 6_000L

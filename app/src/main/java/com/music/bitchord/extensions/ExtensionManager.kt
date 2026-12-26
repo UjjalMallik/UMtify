@@ -100,6 +100,7 @@ object ExtensionManager {
     private const val KEY_REPOSITORIES = "extension_repositories"
     private const val KEY_AUTH_STATES = "extension_auth_states"
     private const val KEY_LOSSLESS_LEG_RESET_V1 = "lossless_flac_leg_reset_v1"
+    private const val KEY_LOSSLESS_LEG_RESET_V2 = "lossless_flac_leg_reset_v2"
     private const val SECRET_PREFIX = "ext_secret:"
     private const val MAX_INDEX_BYTES = 1024 * 1024
 
@@ -112,6 +113,9 @@ object ExtensionManager {
     private val uninstalledBundledIds = ConcurrentHashMap.newKeySet<String>()
 
     private val runtimes = ConcurrentHashMap<String, ExtensionRuntime>()
+
+    /** Dead-host circuit breaker shared by main runtimes and race lanes. */
+    private val circuitBreaker = HostCircuitBreaker()
     private val storages = ConcurrentHashMap<String, FileStorage>()
     private val settingsStores = ConcurrentHashMap<String, FileStorage>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -204,7 +208,9 @@ object ExtensionManager {
         // persisted Verified state instead of leaving it behind.
         prefs.edit().remove(KEY_AUTH_STATES).apply()
         removeNonAudioInstalled()
+        loadCircuitBreaker()
         resetLosslessFlacLegsOnce()
+        resetLosslessFlacLegsV2()
     }
 
     /**
@@ -276,7 +282,7 @@ object ExtensionManager {
         runCatching {
             val id = LOSSLESS_FLAC_ID
             if (_installed.value.any { it.id == id }) {
-                storages.getOrPut(id) {
+                storages.computeIfAbsent(id) {
                     FileStorage(File(extensionDir(id), "storage.json"))
                 }.remove("health.cooldowns")
                 val settings = settingsStore(id)
@@ -515,6 +521,9 @@ object ExtensionManager {
                 Log.w(TAG, "Failed to seed bundled extension $fileName: ${err.message}")
             }
         }
+        // Migration v2 runs after seeding too: v1 could burn its
+        // marker before the extension existed (fresh install).
+        resetLosslessFlacLegsV2()
     }
 
     /**
@@ -794,6 +803,7 @@ object ExtensionManager {
                 script = script,
                 host = hostImpl,
                 grantedKeys = ext.grantedKeys,
+                lane = LanePolicy(circuitBreaker = circuitBreaker),
             )
             return try {
                 runtime.start()
@@ -833,6 +843,333 @@ object ExtensionManager {
         runtimes.keys.toList().forEach(::closeRuntime)
     }
 
+
+    /**
+     * Migration v2 (2026-12-26): v1 consumed its marker even when
+     * Lossless FLAC was not installed yet and matched only the
+     * exact shipped-default string. V2 runs from init and after
+     * seeding, only consumes its marker once the extension is
+     * present, clears stale cooldowns again, and rewrites any
+     * priority variant that is exactly the shipped provider set
+     * in shipped order (spaces/casing tolerated). A customized
+     * order is preserved; with parallel lanes order is no longer
+     * critical, this only keeps the stored list honest.
+     */
+    internal fun reorderedLosslessPriorityV2(storedJson: String?): String? {
+        val codes = ProviderLanes.parseCodes(storedJson)
+        val shipped = ProviderLanes.parseCodes(LOSSLESS_DEFAULT_PRIORITY)
+        return when {
+            storedJson == null ->
+                "\"" + LOSSLESS_TIDAL_FIRST_PRIORITY + "\""
+            codes == shipped ->
+                "\"" + LOSSLESS_TIDAL_FIRST_PRIORITY + "\""
+            else -> null
+        }
+    }
+
+    private fun resetLosslessFlacLegsV2() {
+        if (!::prefs.isInitialized) return
+        if (prefs.getBoolean(KEY_LOSSLESS_LEG_RESET_V2, false)) return
+        if (_installed.value.none { it.id == LOSSLESS_FLAC_ID }) return
+        runCatching {
+            val id = LOSSLESS_FLAC_ID
+            storages.computeIfAbsent(id) {
+                FileStorage(File(extensionDir(id), "storage.json"))
+            }.remove("health.cooldowns")
+            val settings = settingsStore(id)
+            reorderedLosslessPriorityV2(settings.get("audio_priority"))
+                ?.let { settings.set("audio_priority", it) }
+            prefs.edit().putBoolean(KEY_LOSSLESS_LEG_RESET_V2, true).apply()
+        }.onFailure {
+            Log.w(TAG, "Lossless FLAC leg reset v2 failed", it)
+        }
+    }
+
+    private fun circuitFile(): File = File(rootDir, "host-circuit.json")
+
+    private fun loadCircuitBreaker() {
+        runCatching {
+            val file = circuitFile()
+            if (file.isFile) {
+                val loaded = ExtJson.decodeFromString(
+                    MapSerializer(String.serializer(), String.serializer()),
+                    file.readText(),
+                )
+                circuitBreaker.restore(loaded)
+            }
+        }
+    }
+
+    private fun persistCircuitBreaker() {
+        if (!::rootDir.isInitialized) return
+        runCatching {
+            val file = circuitFile()
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(
+                ExtJson.encodeToString(
+                    MapSerializer(String.serializer(), String.serializer()),
+                    circuitBreaker.snapshot(),
+                ),
+            )
+            if (!tmp.renameTo(file)) {
+                file.writeText(tmp.readText())
+                tmp.delete()
+            }
+        }
+    }
+
+    /**
+     * Whether [ext] exposes a provider-priority list and so races
+     * its providers in parallel lanes (future providers in the
+     * list included automatically). Callers use this to give the
+     * extension a late-lane budget instead of the main window.
+     */
+    fun hasProviderLanes(ext: InstalledExtension): Boolean =
+        providerLanes(ext) != null
+
+    private fun providerLanes(ext: InstalledExtension): List<ProviderLane>? {
+        val priority = ProviderLanes.prioritySetting(ext.manifest)
+            ?: return null
+        val lanes = ProviderLanes.lanes(
+            manifest = ext.manifest,
+            storedPriorityJson = storedSetting(ext, priority),
+            storedSetting = { key ->
+                ext.manifest.settings.firstOrNull { it.key == key }
+                    ?.let { storedSetting(ext, it) }
+            },
+        ) ?: return null
+        // Slow-leg tuning: GDStudio (NetEase leg) measured
+        // 11.3-12.6s for the URL request on 2026-12-26 while the
+        // script asks 3.4s; give that lane/host a real 16s floor
+        // inside its 15-20s lane budget. Other lanes keep the
+        // normal caps, so a dead leg still fails fast.
+        return lanes.map { lane ->
+            if (lane.code == "netease") {
+                lane.copy(
+                    requestFloorMs = 16_000,
+                    requestFloorHosts = setOf("music-api.gdstudio.xyz"),
+                )
+            } else {
+                lane
+            }
+        }
+    }
+
+    private class LaneResult(
+        val lane: ProviderLane,
+        val out: String?,
+        val failure: String?,
+        val events: List<LaneHttpEvent>,
+        val elapsedMs: Long,
+        val overlay: OverlayStorage?,
+    )
+
+    /**
+     * Parallel provider race for one hook: every provider in the
+     * extension's priority list is searched concurrently in its
+     * own child runtime, whichever returns lossless wins, lossy
+     * answers are held as fallback. Returns the winning hook
+     * output (or best fallback) plus a per-lane diagnostic naming
+     * each provider's fate. Null pair = race not applicable.
+     */
+    private fun raceProviderLanes(
+        ext: InstalledExtension,
+        hook: Hook,
+        queryJson: String,
+        budgetMs: Long,
+        isLossless: (String) -> Boolean,
+        hasAnswer: (String) -> Boolean,
+    ): Pair<String?, String?>? {
+        val lanes = providerLanes(ext) ?: return null
+        if (RuntimeQuarantine.isQuarantined(
+                quarantine[ext.id], System.currentTimeMillis(),
+            )
+        ) {
+            return null to (runtimeUnavailableReason(ext.id)
+                ?: "extension runtime failed to start")
+        }
+        val scriptFile = File(extensionDir(ext.id), ext.manifest.main)
+        val script = runCatching { scriptFile.readText() }.getOrNull()
+            ?: return null to "extension script could not be read"
+        val realStorage = storages.computeIfAbsent(ext.id) {
+            FileStorage(File(extensionDir(ext.id), "storage.json"))
+        }
+        val seed = realStorage.snapshot()
+        val quota = SharedQuota(120)
+        val keys = ext.grantedKeys.intersect(
+            setOf(
+                "download.source", "audio.source", "network",
+                "network.any", "storage", "notify",
+            ),
+        )
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(
+            lanes.size,
+        ) { r ->
+            Thread(r, "ext-lane-${ext.id}").apply { isDaemon = true }
+        }
+        val completion =
+            java.util.concurrent.ExecutorCompletionService<LaneResult>(pool)
+        val children =
+            java.util.concurrent.ConcurrentLinkedQueue<ExtensionRuntime>()
+        val startedMs = System.currentTimeMillis()
+        val jobs = lanes.map { lane ->
+            completion.submit(java.util.concurrent.Callable {
+                val laneStarted = System.currentTimeMillis()
+                val overlay = OverlayStorage(seed)
+                val events = java.util.Collections.synchronizedList(
+                    mutableListOf<LaneHttpEvent>(),
+                )
+                val laneHost = object : Host by hostImpl {
+                    override fun storage(extensionId: String): Storage =
+                        overlay
+
+                    override fun notify(extensionId: String, text: String) {
+                        // Lanes never toast; the winner's answer is
+                        // the user-visible outcome.
+                        Log.d("ExtLane[$extensionId]", text)
+                    }
+                }
+                val child = ExtensionRuntime(
+                    manifest = ext.manifest,
+                    script = script,
+                    host = laneHost,
+                    grantedKeys = keys,
+                    raceChild = true,
+                    lane = LanePolicy(
+                        settingOverrides = lane.overrides,
+                        requestFloorMs = lane.requestFloorMs,
+                        requestFloorHosts = lane.requestFloorHosts,
+                        quota = quota,
+                        circuitBreaker = circuitBreaker,
+                        httpObserver = { event ->
+                            synchronized(events) {
+                                if (events.size < 12) events += event
+                            }
+                        },
+                    ),
+                )
+                children.add(child)
+                try {
+                    child.start()
+                    val left = budgetMs -
+                        (System.currentTimeMillis() - startedMs)
+                    if (left <= 250L) {
+                        LaneResult(
+                            lane, null, "budget exhausted",
+                            events.toList(),
+                            System.currentTimeMillis() - laneStarted,
+                            overlay,
+                        )
+                    } else {
+                        val out = child.call(hook, queryJson, left)
+                        LaneResult(
+                            lane, out, child.lastHostNote?.let {
+                                "host cut: $it"
+                            },
+                            events.toList(),
+                            System.currentTimeMillis() - laneStarted,
+                            overlay,
+                        )
+                    }
+                } catch (failure: Exception) {
+                    LaneResult(
+                        lane, null,
+                        failure.message ?: "lane failed",
+                        events.toList(),
+                        System.currentTimeMillis() - laneStarted,
+                        overlay,
+                    )
+                } finally {
+                    runCatching { child.close() }
+                }
+            })
+        }
+        val results = mutableListOf<LaneResult>()
+        var winner: LaneResult? = null
+        try {
+            for (ignored in jobs.indices) {
+                val left = budgetMs -
+                    (System.currentTimeMillis() - startedMs)
+                if (left <= 0L) break
+                val result = completion.poll(
+                    left, java.util.concurrent.TimeUnit.MILLISECONDS,
+                )?.get() ?: break
+                results += result
+                val out = result.out
+                if (out != null && hasAnswer(out) && isLossless(out)) {
+                    // First lossless wins; losers are cancelled in
+                    // the finally below, not awaited.
+                    winner = result
+                    break
+                }
+            }
+        } catch (failure: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            jobs.forEach { it.cancel(true) }
+            children.forEach { runCatching { it.close() } }
+            pool.shutdownNow()
+        }
+        // Best fallback: first lane in user priority order with an
+        // answer; lossless winner already chosen above.
+        val chosen = winner ?: lanes.firstNotNullOfOrNull { lane ->
+            results.firstOrNull {
+                it.lane.code == lane.code &&
+                    it.out != null && hasAnswer(it.out)
+            }
+        }
+        mergeLaneStorage(realStorage, chosen, results)
+        persistCircuitBreaker()
+        val diagnostic = lanes.joinToString("; ") { lane ->
+            val result = results.firstOrNull { it.lane.code == lane.code }
+            when {
+                result == null -> "${lane.code}: still checking"
+                result.out != null && hasAnswer(result.out) &&
+                    isLossless(result.out) ->
+                    "${lane.code}: lossless ${result.elapsedMs / 1000}s"
+                result.out != null && hasAnswer(result.out) ->
+                    "${lane.code}: lossy ${result.elapsedMs / 1000}s"
+                else -> {
+                    val fate = result.events.lastOrNull()?.describe()
+                        ?: result.failure ?: "none"
+                    "${lane.code}: none ${result.elapsedMs / 1000}s [$fate]"
+                }
+            }
+        }
+        return chosen?.out to diagnostic
+    }
+
+    private fun mergeLaneStorage(
+        realStorage: FileStorage,
+        winner: LaneResult?,
+        results: List<LaneResult>,
+    ) {
+        runCatching {
+            synchronized(realStorage) {
+                winner?.overlay?.dirtyEntries()?.forEach { (key, value) ->
+                    if (key == LaneStorageMerge.COOLDOWNS_KEY) {
+                        return@forEach
+                    }
+                    if (value == null) {
+                        realStorage.remove(key)
+                    } else {
+                        realStorage.set(key, value)
+                    }
+                }
+                val merged = LaneStorageMerge.mergeCooldowns(
+                    listOf(realStorage.get(LaneStorageMerge.COOLDOWNS_KEY)) +
+                        results.map {
+                            it.overlay?.get(LaneStorageMerge.COOLDOWNS_KEY)
+                        },
+                )
+                if (merged != null) {
+                    realStorage.set(LaneStorageMerge.COOLDOWNS_KEY, merged)
+                }
+            }
+        }
+    }
+
+
     /**
      * Queries one extension's `audio.source` hook. Split out from the
      * bulk query so the unified lossless resolver can race extensions
@@ -869,6 +1206,30 @@ object ExtensionManager {
         // audio hook's cap beside the download hook) instead of
         // silently inflating it past the search deadline.
         val perExtTimeout = timeoutMs.coerceIn(500L, HookBudgets.AUDIO)
+        // Provider-priority extensions race their providers in
+        // parallel lanes instead of one sequential walk.
+        raceProviderLanes(
+            ext, Hook.AUDIO_SOURCE, queryJson, perExtTimeout,
+            isLossless = { out ->
+                runCatching { AudioStream.parse(out) }.getOrNull()
+                    ?.let { stream ->
+                        stream.codec?.lowercase() in
+                            setOf("flac", "alac", "wav", "lossless") ||
+                            (stream.bitDepth ?: 0) >= 16
+                    } ?: false
+            },
+            hasAnswer = { out ->
+                outcomeFailure(Outcome.parse(Hook.AUDIO_SOURCE, out)) == null &&
+                    runCatching { AudioStream.parse(out) }
+                        .getOrNull() != null
+            },
+        )?.let { (out, diagnostic) ->
+            val stream = out?.let {
+                runCatching { AudioStream.parse(it) }.getOrNull()
+                    ?.copy(providerId = ext.id)
+            }
+            return@withContext stream to diagnostic
+        }
         var failure: String? = null
         var hostNote: String? = null
         val startedMs = System.currentTimeMillis()
@@ -935,6 +1296,26 @@ object ExtensionManager {
         }
         val queryJson = DownloadQuery.toJson(track, quality = quality)
         val perExtTimeout = timeoutMs.coerceIn(500L, HookBudgets.DOWNLOAD)
+        raceProviderLanes(
+            ext, Hook.DOWNLOAD_SOURCE, queryJson, perExtTimeout,
+            isLossless = { out ->
+                runCatching { DownloadFile.parseList(out) }
+                    .getOrDefault(emptyList()).any { it.lossless }
+            },
+            hasAnswer = { out ->
+                outcomeFailure(
+                    Outcome.parse(Hook.DOWNLOAD_SOURCE, out),
+                ) == null &&
+                    runCatching { DownloadFile.parseList(out) }
+                        .getOrDefault(emptyList()).isNotEmpty()
+            },
+        )?.let { (out, diagnostic) ->
+            val files = out?.let {
+                runCatching { DownloadFile.parseList(it) }
+                    .getOrDefault(emptyList())
+            }.orEmpty()
+            return@withContext files to diagnostic
+        }
         var failure: String? = null
         var hostNote: String? = null
         val startedMs = System.currentTimeMillis()
@@ -1359,7 +1740,7 @@ object ExtensionManager {
     // ---- Per-extension settings ----
 
     private fun settingsStore(id: String): FileStorage =
-        settingsStores.getOrPut(id) { FileStorage(File(extensionDir(id), "settings.json")) }
+        settingsStores.computeIfAbsent(id) { FileStorage(File(extensionDir(id), "settings.json")) }
 
     private fun secretPrefsKey(id: String, storedKey: String) = SECRET_PREFIX + id + ":" + storedKey
 
@@ -1557,7 +1938,7 @@ object ExtensionManager {
         }
 
         override fun storage(extensionId: String): Storage =
-            storages.getOrPut(extensionId) { FileStorage(File(extensionDir(extensionId), "storage.json")) }
+            storages.computeIfAbsent(extensionId) { FileStorage(File(extensionDir(extensionId), "storage.json")) }
 
         override fun setting(extensionId: String, key: String): String? {
             val ext = _installed.value.firstOrNull { it.id == extensionId } ?: return null
@@ -1595,11 +1976,17 @@ object ExtensionManager {
 
         override fun get(key: String): String? = map[key]
 
+        // Synchronized whole-file flush via tmp + rename: race
+        // lanes and the main runtime write concurrently, and an
+        // unsynchronized truncate+write could tear the JSON or
+        // let an older snapshot revert newer keys.
+        @Synchronized
         override fun set(key: String, json: String) {
             map[key] = json
             flush()
         }
 
+        @Synchronized
         override fun remove(key: String) {
             map.remove(key)
             flush()
@@ -1607,10 +1994,17 @@ object ExtensionManager {
 
         override fun size(): Int = map.entries.sumOf { it.key.length + it.value.length }
 
+        fun snapshot(): Map<String, String> = map.toMap()
+
         private fun flush() {
             runCatching {
                 file.parentFile?.mkdirs()
-                file.writeText(ExtJson.encodeToString(ser, map.toMap()))
+                val tmp = File(file.parentFile, file.name + ".tmp")
+                tmp.writeText(ExtJson.encodeToString(ser, map.toMap()))
+                if (!tmp.renameTo(file)) {
+                    file.writeText(tmp.readText())
+                    tmp.delete()
+                }
             }
         }
     }

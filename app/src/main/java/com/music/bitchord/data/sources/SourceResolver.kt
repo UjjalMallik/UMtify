@@ -1306,6 +1306,10 @@ object SourceResolver {
          * had already been spent waiting for the other hook.
          */
         val streamingRun: (suspend (emit: suspend (List<SourceStream>) -> Unit) -> Unit)? = null,
+        /** This job's own budget; late jobs outlive the main window. */
+        val budgetMs: Long = 0L,
+        /** Provider-race extension job allowed past the main deadline. */
+        val late: Boolean = false,
     )
 
     /** Diagnostic when the audio hook is not re-asked after a timeout. */
@@ -1355,6 +1359,7 @@ object SourceResolver {
         includeCooldownSources: Boolean = false,
         hiResOnly: Boolean = false,
         onJobError: ((String, String, String) -> Unit)? = null,
+        lateTimeoutMs: Long = timeoutMs,
     ): List<ProviderJob> {
         val playback = purpose == LosslessPurpose.PLAYBACK
         val losslessAllowed = !playback || losslessAllowedNow()
@@ -1534,10 +1539,22 @@ object SourceResolver {
                     else -> ext.audioEnabled && !ext.hasAudioSource
                 }
                 if (!hasAudio && !hasDownload) return@forEach
+                // Provider-race extensions (Lossless FLAC and any
+                // future priority-list extension) get the late
+                // window: their slow lane needs a real 15-20s
+                // while fast rows settle in the main window.
+                val jobLate = ExtensionManager.hasProviderLanes(ext)
+                val jobBudgetMs = if (jobLate) {
+                    maxOf(timeoutMs, lateTimeoutMs)
+                } else {
+                    timeoutMs
+                }
                 jobs += ProviderJob(
                     rankOf("ext:${ext.id}", 300),
                     ext.manifest.name,
                     id = "ext:${ext.id}",
+                    budgetMs = jobBudgetMs,
+                    late = jobLate,
                     streamingRun = { emit ->
                         // Download hook first, audio hook second, each
                         // emitted as soon as it finishes. One JS thread
@@ -1561,11 +1578,21 @@ object SourceResolver {
                         // a clean none, or any other error still
                         // asks the audio hook exactly as before.
                         var downloadTimedOut = false
+                        // Provider-race extension with a download
+                        // hook: the race already searched every
+                        // provider in parallel, so the download
+                        // hook gets the whole late window and the
+                        // duplicate audio walk is not re-asked.
+                        val raceDownloadOnly = jobLate && hasDownload
                         val (downloadBudgetMs, audioBudgetMs) =
-                            LosslessPolicy.hookBudgets(
-                                timeoutMs, hasAudio, hasDownload,
-                                hiResOnly = hiResOnly,
-                            )
+                            if (raceDownloadOnly) {
+                                jobBudgetMs to 0L
+                            } else {
+                                LosslessPolicy.hookBudgets(
+                                    jobBudgetMs, hasAudio, hasDownload,
+                                    hiResOnly = hiResOnly,
+                                )
+                            }
                         deliverHooksInOrder(
                             downloadHook = {
                                 if (!hasDownload) {
@@ -1606,6 +1633,15 @@ object SourceResolver {
                             audioHook = {
                                 if (!hasAudio) {
                                     emptyList()
+                                } else if (raceDownloadOnly) {
+                                    onJobError?.invoke(
+                                        "ext:${ext.id}",
+                                        ext.manifest.name,
+                                        "audio hook not asked " +
+                                            "(provider race searched " +
+                                            "all providers)",
+                                    )
+                                    emptyList()
                                 } else if (downloadTimedOut) {
                                     onJobError?.invoke(
                                         "ext:${ext.id}",
@@ -1624,7 +1660,7 @@ object SourceResolver {
                                     // hook still cannot push the job
                                     // past the search deadline.
                                     val elapsedMs = System.currentTimeMillis() - startedMs
-                                    val remainingMs = (timeoutMs - elapsedMs).coerceAtLeast(0L)
+                                    val remainingMs = (jobBudgetMs - elapsedMs).coerceAtLeast(0L)
                                     val budgetMs = LosslessPolicy.audioHookBudgetMs(
                                         reservedMs = audioBudgetMs,
                                         remainingMs = remainingMs,
@@ -1878,6 +1914,12 @@ object SourceResolver {
          * lumping every addon/extension into one label.
          */
         onPendingProviders: ((List<String>) -> Unit)? = null,
+        /**
+         * Late window for provider-race extension jobs: fast
+         * providers settle/time out at [timeoutMs], race lanes
+         * keep running to this deadline and append progressively.
+         */
+        lateTimeoutMs: Long = timeoutMs,
     ): List<LosslessPolicy.Candidate> {
         if (target.title.isBlank() || target.isVideo) return emptyList()
         if (purpose == LosslessPurpose.PLAYBACK && !losslessAllowedNow() && !allowLossy && !wantsAtmos) {
@@ -1917,7 +1959,7 @@ object SourceResolver {
                             ?.joinToString("; ")?.ifBlank { null },
                         done = job.id in diagDone,
                         timedOut = job.id in diagTimedOut,
-                        timeoutMs = timeoutMs,
+                        timeoutMs = if (job.budgetMs > 0L) job.budgetMs else timeoutMs,
                         filteredCount = diagFiltered[job.id] ?: 0,
                     )
                 }
@@ -1938,6 +1980,7 @@ object SourceResolver {
         val jobs = losslessProviderJobs(
             target, timeoutMs, wantsAtmos, purpose, trackIdHint, servedBy, allowLossy,
             includeCooldownSources, hiResOnly = hiResOnly,
+            lateTimeoutMs = lateTimeoutMs,
             onJobError = { id, _, reason ->
                 recordDiagError(id, reason)
                 emitDiagnostics()
@@ -1948,7 +1991,10 @@ object SourceResolver {
         emitDiagnostics()
         val prefersHiRes = LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value)
         val atmosWanted = wantsAtmos
-        val deadlineMs = System.currentTimeMillis() + timeoutMs
+        val startedAtMs = System.currentTimeMillis()
+        val mainDeadlineMs = startedAtMs + timeoutMs
+        val deadlineMs = startedAtMs + maxOf(timeoutMs, lateTimeoutMs)
+        var mainWindowClosed = false
         val rejectedUrls = HashSet<String>()
         var tierRejected = 0
 
@@ -2057,10 +2103,40 @@ object SourceResolver {
                 while (pendingJobs.isNotEmpty()) {
                     val remainingMs = deadlineMs - System.currentTimeMillis()
                     if (remainingMs <= 0) break
+                    // Main window closes: non-late providers time
+                    // out honestly, race lanes keep running and
+                    // append their late FLAC row progressively.
+                    if (!mainWindowClosed &&
+                        System.currentTimeMillis() >= mainDeadlineMs &&
+                        deadlineMs > mainDeadlineMs
+                    ) {
+                        mainWindowClosed = true
+                        val stale = pendingJobs.filter { !it.late }
+                        if (stale.isNotEmpty()) {
+                            synchronized(diagLock) {
+                                stale.forEach { diagTimedOut += it.id }
+                            }
+                            stale.forEach { pendingJobs.remove(it) }
+                            jobs.zip(running).forEach { (job, deferred) ->
+                                if (job in stale) deferred.cancel()
+                            }
+                            emitDiagnostics()
+                            if (pendingJobs.isEmpty()) break
+                        }
+                    }
                     // Wake at the settle grace expiry even if no provider
                     // answers in the meantime.
                     val wakeMs = if (collectAll) {
-                        remainingMs
+                        if (mainWindowClosed) {
+                            remainingMs
+                        } else {
+                            minOf(
+                                remainingMs,
+                                (mainDeadlineMs -
+                                    System.currentTimeMillis())
+                                    .coerceAtLeast(1L),
+                            )
+                        }
                     } else {
                         val heldMs = System.currentTimeMillis() - bestTierSinceMs
                         val graceLeft = when (bestTierRank) {
@@ -3228,6 +3304,7 @@ object SourceResolver {
         wantsLossless: Boolean,
         trackIdHint: String? = null,
         timeoutMs: Long = 15_000L,
+        lateTimeoutMs: Long = timeoutMs,
         onProgress: ((List<SourceStream>) -> Unit)? = null,
         onProviderDiagnostics: ((List<String>) -> Unit)? = null,
         onPendingProviders: ((List<String>) -> Unit)? = null,
@@ -3246,6 +3323,7 @@ object SourceResolver {
             },
             onProviderDiagnostics = onProviderDiagnostics,
             onPendingProviders = onPendingProviders,
+            lateTimeoutMs = lateTimeoutMs,
         ).map { it.stream }
         val all = (resolved + cached)
             .distinctBy { (it.sourceConfigId ?: it.sourceName ?: "") to it.url }

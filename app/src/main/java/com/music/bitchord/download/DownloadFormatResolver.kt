@@ -704,6 +704,17 @@ object DownloadFormatResolver {
         val unifiedPendingNames = linkedSetOf<String>()
         var unifiedPendingSeen = false
         var unifiedDone = !unifiedExpected
+        // Main window (15s) closes while a provider-race late lane
+        // may still run to 20s: completion for batch purposes is
+        // main-window completion, the late row still appends.
+        var mainWindowDone = false
+        val latePendingNames: Set<String> =
+            (ExtensionManager.streamingEnabledExtensions() +
+                ExtensionManager.activeDownloadExtensions())
+                .distinctBy { it.id }
+                .filter { ExtensionManager.hasProviderLanes(it) }
+                .map { it.manifest.name }
+                .toSet()
         var settledEmitted = false
 
         val stateMutex = Mutex()
@@ -745,8 +756,9 @@ object DownloadFormatResolver {
         // unified walk only finishes once, and settled latches.
         // Call only under [stateMutex].
         fun completeLocked(): Boolean =
-            pendingNames.isEmpty() && unifiedDone &&
-                unifiedPendingNames.isEmpty()
+            pendingNames.isEmpty() &&
+                (unifiedDone || mainWindowDone) &&
+                unifiedPendingNames.all { it in latePendingNames }
 
         fun progressLocked(): DownloadFormatProgress {
             val complete = completeLocked()
@@ -812,8 +824,12 @@ object DownloadFormatResolver {
                             formattedSize = FormatSizeEstimator.formatSize(probedBytes, false),
                         )
                     }
-                    if (completeLocked() && collected.isNotEmpty() &&
-                        diagnosticsComplete()
+                    // Never cache before the unified walk truly
+                    // ends: a probe landing in the late window
+                    // must not cache a manifest missing the late
+                    // FLAC row still in flight.
+                    if (unifiedDone && completeLocked() &&
+                        collected.isNotEmpty() && diagnosticsComplete()
                     ) {
                         manifestCache.put(cacheKey, sortOptions(collected))
                     }
@@ -954,6 +970,17 @@ object DownloadFormatResolver {
 
         // Launch all providers concurrently on Dispatchers.IO
         coroutineScope {
+            if (unifiedExpected && latePendingNames.isNotEmpty()) {
+                launch(Dispatchers.IO) {
+                    kotlinx.coroutines.delay(15_000L)
+                    stateMutex.withLock {
+                        if (!unifiedDone) {
+                            mainWindowDone = true
+                            send(progressLocked())
+                        }
+                    }
+                }
+            }
             // 2. Addons + extensions through the unified lossless
             // resolver — the exact provider jobs, metadata query,
             // headers and candidate conversion playback upgrade uses,
@@ -966,13 +993,14 @@ object DownloadFormatResolver {
                         // full window: rows emit progressively as each
                         // answers, and a slower 24-bit provider is not
                         // cut off at 7.5s just because Qobuz was fast.
-                        withTimeoutOrNull(16_000L) {
+                        withTimeoutOrNull(21_000L) {
                             SourceResolver.resolveAllAddonDownloadStreams(
                                 target = target,
                                 wantsDolbyAtmos = allowAtmos,
                                 wantsLossless = true,
                                 trackIdHint = song.videoId,
                                 timeoutMs = 15_000L,
+                                lateTimeoutMs = 20_000L,
                                 onProgress = { partial ->
                                     val drafts = partial.mapIndexedNotNull { idx, stream ->
                                         draftFromStream(

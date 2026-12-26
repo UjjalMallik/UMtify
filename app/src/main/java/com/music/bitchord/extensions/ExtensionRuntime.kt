@@ -40,6 +40,22 @@ class ExtensionFault(message: String, cause: Throwable? = null) : ExtensionExcep
 
 class ExtensionBusy(message: String) : ExtensionException(message)
 
+/**
+ * Per-lane policy for a host-side provider race child runtime:
+ * in-memory setting overrides (single-provider priority), a
+ * request-timeout floor for slow hosts of this lane, shared
+ * quota, the dead-host circuit breaker, and an HTTP observer
+ * feeding per-lane diagnostics. Default = legacy behaviour.
+ */
+internal data class LanePolicy(
+    val settingOverrides: Map<String, String> = emptyMap(),
+    val requestFloorMs: Int = 0,
+    val requestFloorHosts: Set<String> = emptySet(),
+    val quota: SharedQuota? = null,
+    val circuitBreaker: HostCircuitBreaker? = null,
+    val httpObserver: ((LaneHttpEvent) -> Unit)? = null,
+)
+
 class ExtensionRuntime(
     val manifest: Manifest,
     private val script: String,
@@ -48,6 +64,7 @@ class ExtensionRuntime(
     private val limits: Limits = Limits(),
     private val guard: SurfaceGuard = SurfaceGuard.app,
     private val raceChild: Boolean = false,
+    private val lane: LanePolicy = LanePolicy(),
 ) : AutoCloseable {
     private val granted: Set<String> = Action.migrateGranted(grantedKeys)
     private val declared: Set<Action> = manifest.actionSet()
@@ -106,7 +123,7 @@ class ExtensionRuntime(
         val hostName = runCatching { URI(url).host }.getOrNull() ?: "?"
         val note = "$hostName $reason"
         synchronized(hostNotes) {
-            if (note !in hostNotes && hostNotes.size < 4) hostNotes += note
+            if (note !in hostNotes && hostNotes.size < 8) hostNotes += note
             lastHostNote = hostNotes.joinToString(", ")
         }
     }
@@ -407,6 +424,12 @@ class ExtensionRuntime(
         def("storageRemove", 1) { a -> need(Action.STORAGE); host.storage(id).remove(str(a, 0)); null }
         def("setting", 1) { a ->
             val key = str(a, 0)
+            // Race-lane overrides win over stored values and over
+            // per-network cells, and are never persisted: the
+            // user's own settings are untouched by a lane.
+            lane.settingOverrides[key]?.let { return@def it }
+            lane.settingOverrides[Setting.baseKey(key)]
+                ?.let { return@def it }
             val st = manifest.settings.firstOrNull { it.key == key }
             if (st == null) host.setting(id, key) else st.value({ host.setting(id, it) }, st.splitsByNetwork && host.metered())
         }
@@ -499,6 +522,62 @@ class ExtensionRuntime(
     private fun softDeadlineActive(): Boolean =
         HookSoftDeadline.appliesTo(activeHook)
 
+    private fun hostNameOf(url: String): String =
+        runCatching { URI(url).host?.lowercase() }.getOrNull() ?: "?"
+
+    /** Lane request floor for this URL's host, 0 when none applies. */
+    private fun laneFloorMs(url: String): Int =
+        if (lane.requestFloorMs > 0 &&
+            (lane.requestFloorHosts.isEmpty() ||
+                hostNameOf(url) in lane.requestFloorHosts)
+        ) {
+            lane.requestFloorMs
+        } else {
+            0
+        }
+
+    /**
+     * One gated network request: circuit-breaker check first (a
+     * dead host is answered locally, no quota burned), then the
+     * real request, then breaker + observer recording of the
+     * outcome. Returns the response, or throws the transport
+     * failure for the caller to map.
+     */
+    private fun gatedHttp(request: HttpRequest): HttpResponse {
+        val hostName = hostNameOf(request.url)
+        lane.circuitBreaker?.check(id, hostName)?.let { reason ->
+            noteHostDeath(request.url, "host-$reason")
+            lane.httpObserver?.invoke(
+                LaneHttpEvent(hostName, 408, "host-$reason"),
+            )
+            return HookSoftDeadline.refusalResponse(reason)
+        }
+        return try {
+            val response = host.http(
+                id, request,
+                validateRedirect = { url -> refusal(HttpRequest(url)) },
+            )
+            lane.circuitBreaker?.record(id, hostName, response.status, null)
+            lane.httpObserver?.invoke(
+                LaneHttpEvent(hostName, response.status, null),
+            )
+            response
+        } catch (failure: Exception) {
+            lane.circuitBreaker?.record(id, hostName, null, failure)
+            lane.httpObserver?.invoke(
+                LaneHttpEvent(
+                    hostName, null,
+                    if (HookSoftDeadline.isHostTimeout(failure)) {
+                        "host-timeout"
+                    } else {
+                        "transport"
+                    },
+                ),
+            )
+            throw failure
+        }
+    }
+
     private fun http(json: String): String {
         val r = runCatching { ExtJson.decodeFromString(HttpRequest.serializer(), json) }.getOrElse { throw error("http: unreadable request") }
         refusal(r)?.let { throw error(it) }
@@ -528,6 +607,7 @@ class ExtensionRuntime(
         // 403, 429, 5xx).
         val cap = HookSoftDeadline.requestCapMs(
             r.timeout, rawRemainingMs(), activeBudgetMs,
+            floorMs = laneFloorMs(r.url),
         ) ?: run {
             noteHostDeath(r.url, "host-deadline")
             return ExtJson.encodeToString(
@@ -543,11 +623,7 @@ class ExtensionRuntime(
             )
         }
         val response = runCatching {
-            host.http(
-                id,
-                r.copy(timeout = cap),
-                validateRedirect = { url -> refusal(HttpRequest(url)) },
-            )
+            gatedHttp(r.copy(timeout = cap))
         }.getOrElse { failure ->
             // Every soft-path timeout is host-enforced (cap or
             // floor), so it maps to 408, never a status-0 throw
@@ -611,15 +687,14 @@ class ExtensionRuntime(
             if (soft) {
                 val cap = HookSoftDeadline.requestCapMs(
                     r.timeout, rawRemainingMs(), activeBudgetMs,
+                    floorMs = laneFloorMs(r.url),
                 ) ?: return@map refusalItem("deadline")
                 if (!allowRequest()) return@map refusalItem("quota")
                 val sent = r.copy(timeout = cap)
                 BatchJob(
                     null,
                     parallel().submit<HttpResponse> {
-                        host.http(id, sent, validateRedirect = { url ->
-                            refusal(HttpRequest(url))
-                        })
+                        gatedHttp(sent)
                     },
                 )
             } else {
@@ -767,6 +842,11 @@ class ExtensionRuntime(
     }
 
     private fun allowRequest(times: ArrayDeque<Long> = requestTimes, max: Int = limits.requestsPerMinute, windowMs: Long = 60_000): Boolean {
+        // Race lanes share one quota with each other instead of
+        // multiplying the per-minute allowance by the lane count.
+        if (times === requestTimes) {
+            lane.quota?.let { return it.allow() }
+        }
         val now = System.currentTimeMillis()
         synchronized(times) {
             while (times.isNotEmpty() && now - times.first() > windowMs) times.removeFirst()
@@ -976,11 +1056,12 @@ internal object HookSoftDeadline {
         requestedMs: Int,
         remainingMs: Long,
         budgetMs: Long,
+        floorMs: Int = 0,
     ): Int? {
         val usableMs = remainingMs - reserveMs(budgetMs)
         if (usableMs < MIN_USEFUL_MS) return null
         val asked = scriptTimeoutMs(requestedMs)
-        val floored = if (
+        val legFloored = if (
             budgetMs >= LEG_FLOOR_MIN_BUDGET_MS &&
             asked >= LEG_FLOOR_MIN_ASK_MS
         ) {
@@ -988,9 +1069,14 @@ internal object HookSoftDeadline {
         } else {
             asked
         }
+        // A lane floor inflates the granted timeout above the
+        // script's ask for a known-slow host (GDStudio needs
+        // 11-13s, the script asks 3.4s): cap rises to the floor,
+        // usable time still bounds everything.
+        val floored = maxOf(legFloored, floorMs)
         return minOf(
             floored.toLong(),
-            perRequestCapMs(budgetMs),
+            maxOf(perRequestCapMs(budgetMs), floorMs.toLong()),
             usableMs,
         ).toInt()
     }

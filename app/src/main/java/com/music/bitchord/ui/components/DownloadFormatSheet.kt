@@ -283,12 +283,11 @@ fun DownloadFormatSheet(
             // live as each provider finishes (the still-waiting
             // names ride the pending row above), not held back
             // until every provider completes.
-            val visibleDiagnostics = if (isComplete) {
-                providerDiagnostics
-            } else {
-                providerDiagnostics.filterNot {
-                    it.endsWith(": waiting")
-                }
+            // Waiting lines always hide: main-window completion can
+            // land while a late provider lane is still checking,
+            // and the pending row already names it.
+            val visibleDiagnostics = providerDiagnostics.filterNot {
+                it.endsWith(": waiting")
             }
             if (visibleDiagnostics.isNotEmpty()) {
                 Column(modifier = Modifier.padding(bottom = 10.dp)) {
