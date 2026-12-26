@@ -217,7 +217,12 @@ class ExtensionRuntime(
             deadline = (if (queueCountsTowardTimeout) submittedAt else System.nanoTime()) +
                 TimeUnit.MILLISECONDS.toNanos(timeoutMs)
             try {
-                FACTORY.call { cx -> block(cx) }
+                val out = FACTORY.call { cx -> block(cx) }
+                // A success clears any stale error (e.g. an old
+                // prefetch timeout) so the detail sheet stops
+                // showing it as current health.
+                lastError = null
+                out
             } catch (e: TimeLimit) {
                 throw e
             } catch (e: Error) {

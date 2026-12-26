@@ -457,19 +457,27 @@ class DownloadFormatResolverTest {
     private fun flac24Option(
         id: String,
         source: String,
-        sampleRateHz: Int,
+        sampleRateHz: Int?,
         kbps: Int = 2753,
         sizeBytes: Long = 44_000_000L,
         sourceConfigId: String? = "ext:lossless",
+        isEstimatedSize: Boolean = false,
+        formattedSize: String = "44.0 MB",
     ) = DownloadFormatOption(
         id = id,
-        label = "FLAC • 24-bit • ${sampleRateHz / 1000} kHz • $kbps kbps ($source)",
+        label = listOfNotNull(
+            "FLAC",
+            "24-bit",
+            sampleRateHz?.let { "${it / 1000} kHz" },
+            "$kbps kbps",
+        ).joinToString(" • ") + " ($source)",
         codec = "flac",
         bitrateKbps = kbps,
         sampleRateHz = sampleRateHz,
         bitDepth = 24,
         sizeBytes = sizeBytes,
-        formattedSize = "44.0 MB",
+        isEstimatedSize = isEstimatedSize,
+        formattedSize = formattedSize,
         streamUrl = "https://example.invalid/$id.flac",
         fileExtension = "flac",
         isLossless = true,
@@ -532,5 +540,154 @@ class DownloadFormatResolverTest {
         )
         assertEquals(1, deduped.size)
         assertEquals(96_000, deduped[0].sampleRateHz)
+    }
+
+    // ---- Same-source 48 kHz vs unstated-rate twins (Qobuz) ------------
+
+    @Test
+    fun `same source 48 khz and unstated rate twins collapse keeping 48 khz`() {
+        // Qobuz's audio and download hooks listed the identical
+        // 37.2 MB file twice: one row stating 48 kHz, the other
+        // stating no rate, same codec/depth/kbps/size.
+        val stated = flac24Option(
+            "stated", "Qobuz", 48_000,
+            kbps = 1400, sizeBytes = 37_200_000L,
+            sourceConfigId = "ext:qobuz", formattedSize = "37.2 MB",
+        )
+        val unstated = flac24Option(
+            "unstated", "Qobuz", null,
+            kbps = 1400, sizeBytes = 37_200_000L,
+            sourceConfigId = "ext:qobuz", formattedSize = "37.2 MB",
+        )
+        for (rows in listOf(listOf(stated, unstated), listOf(unstated, stated))) {
+            val deduped = DownloadFormatResolver.dedupeDownloadOptions(rows)
+            assertEquals(1, deduped.size)
+            assertEquals(48_000, deduped[0].sampleRateHz)
+            assertEquals(1400, deduped[0].bitrateKbps)
+            assertEquals(37_200_000L, deduped[0].sizeBytes)
+            // Even when the unstated row is the survivor, the
+            // merged label gains the stated rate instead of
+            // silently dropping it.
+            assertEquals(
+                "FLAC • 24-bit • 48 kHz • 1400 kbps (Qobuz)",
+                deduped[0].label,
+            )
+        }
+    }
+
+    @Test
+    fun `unstated rate row from a distinct provider is not a twin`() {
+        val qobuz = flac24Option(
+            "qobuz", "Qobuz", 48_000,
+            kbps = 1400, sizeBytes = 37_200_000L,
+            sourceConfigId = "ext:qobuz", formattedSize = "37.2 MB",
+        )
+        // Distinct enabled source, identical figures: kept. The
+        // distinct-source gate returns before any twin proof.
+        val netEase = flac24Option(
+            "netease", "Lossless FLAC · NetEase", null,
+            kbps = 1400, sizeBytes = 37_200_000L,
+            sourceConfigId = "ext:lossless", formattedSize = "37.2 MB",
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(qobuz, netEase),
+            ).size,
+        )
+        // Same display name, different source id: still distinct.
+        val otherQobuz = flac24Option(
+            "other-qobuz", "Qobuz", null,
+            kbps = 1400, sizeBytes = 37_200_000L,
+            sourceConfigId = "ext:other", formattedSize = "37.2 MB",
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(qobuz, otherQobuz),
+            ).size,
+        )
+        // No source ids, different provider names: kept.
+        val deezer = flac24Option(
+            "deezer", "Deezer", null,
+            kbps = 1400, sizeBytes = 37_200_000L,
+            sourceConfigId = null, formattedSize = "37.2 MB",
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(qobuz.copy(sourceConfigId = null), deezer),
+            ).size,
+        )
+    }
+
+    @Test
+    fun `unstated rate rows with different size or kbps are not twins`() {
+        val stated = flac24Option(
+            "stated", "Qobuz", 48_000,
+            kbps = 1400, sizeBytes = 37_200_000L,
+            sourceConfigId = "ext:qobuz", formattedSize = "37.2 MB",
+        )
+        // Same source, genuinely smaller unstated rendition: kept.
+        val smaller = flac24Option(
+            "smaller", "Qobuz", null,
+            kbps = 1400, sizeBytes = 22_000_000L,
+            sourceConfigId = "ext:qobuz", formattedSize = "22.0 MB",
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(stated, smaller),
+            ).size,
+        )
+        // Same size, genuinely different kbps: kept.
+        val slower = flac24Option(
+            "slower", "Qobuz", null,
+            kbps = 700, sizeBytes = 37_200_000L,
+            sourceConfigId = "ext:qobuz", formattedSize = "37.2 MB",
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(stated, slower),
+            ).size,
+        )
+    }
+
+    @Test
+    fun `unstated rate twins need a non-estimated size on one side`() {
+        // Two estimated sizes agree by construction (duration
+        // times the same kbps), so they cannot prove one file.
+        val stated = flac24Option(
+            "stated", "Qobuz", 48_000,
+            kbps = 1400, sizeBytes = 37_200_000L,
+            sourceConfigId = "ext:qobuz",
+            isEstimatedSize = true, formattedSize = "~37.2 MB",
+        )
+        val unstated = flac24Option(
+            "unstated", "Qobuz", null,
+            kbps = 1400, sizeBytes = 37_200_000L,
+            sourceConfigId = "ext:qobuz",
+            isEstimatedSize = true, formattedSize = "~37.2 MB",
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(stated, unstated),
+            ).size,
+        )
+        // Once one side carries a probed/stated size, the pair
+        // collapses and the merged row keeps that size.
+        val probed = unstated.copy(
+            isEstimatedSize = false,
+            formattedSize = "37.2 MB",
+        )
+        val deduped = DownloadFormatResolver.dedupeDownloadOptions(
+            listOf(stated, probed),
+        )
+        assertEquals(1, deduped.size)
+        assertEquals(48_000, deduped[0].sampleRateHz)
+        assertFalse(deduped[0].isEstimatedSize)
+        assertTrue(deduped[0].label.contains("48 kHz"))
     }
 }

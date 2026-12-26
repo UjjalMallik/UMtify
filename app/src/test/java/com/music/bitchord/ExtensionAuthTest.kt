@@ -305,8 +305,9 @@ class ExtensionAuthTest {
             ),
         )
         assertNull(ExtensionAuth.verifyButtonSetting(m))
-        // Still applicable: the control shows and explains honestly.
-        assertTrue(ExtensionAuth.isApplicable(m))
+        // Audio-only fix: no pressable button, no dead Sign in UI.
+        // Lossless FLAC works without login.
+        assertFalse(ExtensionAuth.isApplicable(m))
     }
 
     @Test

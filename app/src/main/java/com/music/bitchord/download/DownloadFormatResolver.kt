@@ -317,24 +317,42 @@ object DownloadFormatResolver {
     /**
      * Whether [a] and [b] are one lossless file wearing two
      * sample-rate labels: same codec family and bit depth (checked
-     * by the caller), different stated rates, and — load-bearing —
-     * both sizes known and agreeing, with bitrates agreeing or
-     * related as the two rates' PCM rates. Identical size and
-     * bitrate at one bit depth cannot be two renditions (a real
-     * 96 kHz file is roughly twice the 48 kHz one); it is one file
-     * whose rate one hook stated (96 kHz, matching the playing
-     * header) and the other defaulted (48 kHz). Distinct providers
-     * never reach here — [isDuplicateDownloadOption]'s source gate
-     * runs first — so Qobuz vs Lossless FLAC vs Deezer rows stay.
+     * by the caller), different stated rates — or one rate stated
+     * and the other unstated — and, load-bearing, both sizes known
+     * and agreeing, with bitrates agreeing or related as the two
+     * rates' PCM rates. Identical size and bitrate at one bit
+     * depth cannot be two renditions (a real 96 kHz file is
+     * roughly twice the 48 kHz one); it is one file whose rate
+     * one hook stated (96 kHz, matching the playing header) and
+     * the other defaulted (48 kHz) or never stated at all (the
+     * Qobuz audio/download hooks listing the identical file at
+     * 48 kHz and with no rate). Distinct providers never reach
+     * here — [isDuplicateDownloadOption]'s source gate runs
+     * first — so Qobuz vs Lossless FLAC vs Deezer rows stay.
      */
     internal fun isSampleRateTwin(
         a: DownloadFormatOption,
         b: DownloadFormatOption,
     ): Boolean {
         if (!a.isLossless || !b.isLossless) return false
-        val rateA = a.sampleRateHz ?: return false
-        val rateB = b.sampleRateHz ?: return false
-        if (rateA <= 0 || rateB <= 0 || rateA == rateB) return false
+        val rateA = a.sampleRateHz?.takeIf { it > 0 }
+        val rateB = b.sampleRateHz?.takeIf { it > 0 }
+        // Both unstated is plain rate equality, which the caller
+        // already accepts without twin proof; equal stated rates
+        // are likewise not a twin relationship.
+        if (rateA == null && rateB == null) return false
+        if (rateA != null && rateA == rateB) return false
+        if ((rateA == null || rateB == null) &&
+            a.isEstimatedSize && b.isEstimatedSize
+        ) {
+            // One unstated rate is weaker evidence than two stated
+            // ones, and two estimated sizes prove nothing on their
+            // own: both are duration times the same kbps, so they
+            // agree by construction. At least one size must be a
+            // probed/stated figure; the dedupe re-run after a size
+            // probe lands then collapses the pair.
+            return false
+        }
         val sizeA = a.sizeBytes ?: return false
         val sizeB = b.sizeBytes ?: return false
         if (sizeA <= 0L || sizeB <= 0L) return false
@@ -402,8 +420,10 @@ object DownloadFormatResolver {
         if ((a.bitDepth ?: 0) != (b.bitDepth ?: 0)) return false
         // Same file, two sample-rate labels (Ganaraya's NetEase
         // 24-bit row listed at both 96 kHz and 48 kHz, identical
-        // 44.0 MB / 2753 kbps): one hook stated the real rate, the
-        // other a default. Rate equality alone kept both rows.
+        // 44.0 MB / 2753 kbps; Qobuz's identical row at 48 kHz
+        // and with no rate stated): one hook stated the real
+        // rate, the other a default or nothing. Rate equality
+        // alone kept both rows.
         if ((a.sampleRateHz ?: 0) != (b.sampleRateHz ?: 0) &&
             !isSampleRateTwin(a, b)
         ) {
@@ -467,16 +487,43 @@ object DownloadFormatResolver {
         var merged = base
         // A sample-rate twin keeps the verified/higher rate: the
         // 96 kHz the playing header confirms, not the 48 kHz
-        // default the other hook stamped on the same bytes.
+        // default the other hook stamped on the same bytes, and
+        // not an unstated rate when the twin stated 48 kHz.
         val bestRate = maxOf(merged.sampleRateHz ?: 0, twin.sampleRateHz ?: 0)
         if (bestRate > 0 && bestRate != (merged.sampleRateHz ?: 0)) {
             val khz = String.format(Locale.US, "%.1f", bestRate / 1000.0)
                 .removeSuffix(".0")
+            val rateLabel = "$khz kHz"
+            val khzRegex = Regex("\\d+(\\.\\d+)? kHz")
+            // A survivor whose label never stated a rate has no
+            // kHz text to replace, so insert the rate where the
+            // label builder would have put it: before the kbps
+            // part, else before the trailing "(source)".
+            val newLabel = when {
+                khzRegex.containsMatchIn(merged.label) ->
+                    merged.label.replace(khzRegex, rateLabel)
+                else -> {
+                    val kbpsPart = Regex(" • \\d+ kbps").find(merged.label)
+                    when {
+                        kbpsPart != null -> merged.label.replaceRange(
+                            kbpsPart.range.first,
+                            kbpsPart.range.first,
+                            " • $rateLabel",
+                        )
+                        merged.label.endsWith(")") &&
+                            " (" in merged.label ->
+                            merged.label.replaceRange(
+                                merged.label.lastIndexOf(" ("),
+                                merged.label.lastIndexOf(" ("),
+                                " • $rateLabel",
+                            )
+                        else -> merged.label + " • $rateLabel"
+                    }
+                }
+            }
             merged = merged.copy(
                 sampleRateHz = bestRate,
-                label = merged.label.replace(
-                    Regex("\\d+(\\.\\d+)? kHz"), "$khz kHz",
-                ),
+                label = newLabel,
             )
         }
         if (reportsPcmRate(merged) && !reportsPcmRate(twin) &&

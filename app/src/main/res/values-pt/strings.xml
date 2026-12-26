@@ -1585,12 +1585,7 @@
     <string name="extensions_install_title">Install \"%1$s\"?</string>
     <string name="extensions_version_by">Version %1$s by %2$s</string>
     <string name="extensions_category_all">All</string>
-    <string name="extensions_category_lyrics">Lyrics</string>
     <string name="extensions_category_playback">Playback &amp; audio</string>
-    <string name="extensions_category_discovery">Discovery</string>
-    <string name="extensions_category_stats">Stats</string>
-    <string name="extensions_category_look">Look &amp; feel</string>
-    <string name="extensions_category_social">Social</string>
     <string name="extensions_category_tools">Tools</string>
     <string name="extensions_category_other">Other</string>
     <string name="extensions_empty_store">No extensions listed yet. Add a repository to browse its pack.</string>

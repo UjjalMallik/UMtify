@@ -1,6 +1,7 @@
 package com.music.bitchord
 
 import com.music.bitchord.extensions.Action
+import com.music.bitchord.extensions.ActionRequest
 import com.music.bitchord.extensions.Catalog
 import com.music.bitchord.extensions.Category
 import com.music.bitchord.extensions.CuratedAction
@@ -33,7 +34,11 @@ class ExtensionBadgeStoreCleanupTest {
             ),
         )
         assertEquals(ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING, core.kind)
-        assertEquals(listOf(Action.WEBVIEW_PAGE), core.missing)
+        // Trackinfo blocks were removed with Patch B machinery.
+        assertEquals(
+            listOf(Action.TRACKINFO_PROVIDE, Action.WEBVIEW_PAGE),
+            core.missing,
+        )
         assertTrue(core.needsFutureUpdate)
 
         // Search-only shape: no ported core hook at all.
@@ -50,22 +55,30 @@ class ExtensionBadgeStoreCleanupTest {
         assertEquals(ExtensionBadgeKind.NEEDS_UPDATE_TO_WORK, authOnly.kind)
         assertEquals(listOf(Action.UI_STYLE), authOnly.missing)
 
-        // Never Play / Last.fm after Patch B: events/blocks wired,
-        // only the web page panel is still missing for Last.fm.
+        // Last.fm shape after audio-only removal: no ported core
+        // hook remains, so it cannot work at all.
         val lastFm = ExtensionBadge.of(
             setOf(
                 Action.PLAYBACK_EVENTS, Action.WEBVIEW_PAGE,
                 Action.WEBVIEW_AUTH, Action.TRACKINFO_PROVIDE,
             ),
         )
-        assertEquals(ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING, lastFm.kind)
-        assertEquals(listOf(Action.WEBVIEW_PAGE), lastFm.missing)
+        assertEquals(ExtensionBadgeKind.NEEDS_UPDATE_TO_WORK, lastFm.kind)
+        assertEquals(
+            listOf(
+                Action.PLAYBACK_EVENTS, Action.TRACKINFO_PROVIDE,
+                Action.WEBVIEW_PAGE,
+            ),
+            lastFm.missing,
+        )
 
+        // Romanize machinery was removed; a romanize-only shape
+        // cannot work (and cannot install) any more.
         val clean = ExtensionBadge.of(
             setOf(Action.LYRICS_ROMANIZE),
         )
-        assertEquals(ExtensionBadgeKind.NONE, clean.kind)
-        assertFalse(clean.needsFutureUpdate)
+        assertEquals(ExtensionBadgeKind.NEEDS_UPDATE_TO_WORK, clean.kind)
+        assertTrue(clean.needsFutureUpdate)
 
         assertEquals(
             ExtensionBadgeKind.UNKNOWN,
@@ -92,9 +105,14 @@ class ExtensionBadgeStoreCleanupTest {
         val badge = ExtensionBadge.of(merged)
         assertEquals(ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING, badge.kind)
         assertEquals(listOf(Action.WEBVIEW_PAGE), badge.missing)
-        // The unported set is exactly the four remaining actions.
+        // The unported set: removed Patch B hooks plus the four
+        // never-ported actions. Qobuz lyrics stays ported.
         assertEquals(
             setOf(
+                Action.PLAYBACK_EVENTS, Action.PLAYBACK_CONTROL,
+                Action.HOME_SECTIONS, Action.MENU_ITEMS,
+                Action.PLAYER_BUTTONS, Action.TRACKINFO_PROVIDE,
+                Action.LYRICS_ROMANIZE,
                 Action.SEARCH_PROVIDE, Action.WEBVIEW_PAGE,
                 Action.UI_STYLE, Action.ATTEST,
             ),
@@ -129,6 +147,7 @@ class ExtensionBadgeStoreCleanupTest {
             version = "1.0",
             versionCode = versionCode,
             author = "Tester",
+            actions = listOf(ActionRequest("audio.source")),
             url = "https://example.com/x.zip",
             sha256 = "",
         ),

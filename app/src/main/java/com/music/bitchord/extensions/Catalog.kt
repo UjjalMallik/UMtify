@@ -80,6 +80,9 @@ data class Catalog(
 
         fun category(): Category = Category.of(category, preview().actionSet())
 
+        /** Audio-only policy; unknown actions fail closed. See [Manifest.isAudioExtension]. */
+        fun isAudioExtension(): Boolean = preview().isAudioExtension()
+
         /**
          * Whether this UMtify can install it. Only the extension API gates:
          * `minAppVersion` values in community manifests are Myspoti/Orpheon
@@ -108,6 +111,10 @@ data class Catalog(
     fun withoutBlockedEntries(): Catalog =
         if (blocked.isEmpty()) this
         else copy(extensions = extensions.filterNot { blocks(it.id, it.sha256) != null })
+
+    /** Audio-only policy: non-audio rows never render or offer updates. */
+    fun audioOnly(): Catalog =
+        copy(extensions = extensions.filter { it.isAudioExtension() })
 
     companion object {
         fun parse(text: String): Catalog {

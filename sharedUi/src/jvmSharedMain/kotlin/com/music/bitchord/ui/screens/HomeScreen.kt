@@ -339,12 +339,6 @@ fun HomeScreen(
     categoryLoading: Boolean = false,
     onPlayCategorySongs: ((List<Song>, Int, String) -> Unit)? = null,
     onInstantMixClick: (() -> Unit)? = null,
-    /**
-     * Extension home sections, drawn by the app (the extension
-     * runtime is app-side) as one feed item under the category
-     * strip. Null on desktop, where no extensions run.
-     */
-    extensionSections: (@Composable () -> Unit)? = null,
 ) {
     val recentsViewType by AppUi.host.homeRecentsViewType.collectAsStateWithLifecycle()
     // Written from an effect, not during composition: the top-level cache
@@ -440,11 +434,6 @@ fun HomeScreen(
                             onAutoMixClick = onInstantMixClick,
                         )
                     }
-                }
-            }
-            if (extensionSections != null && selectedCategory == HomeMusicCategory.ALL) {
-                item(key = "home-extension-sections", contentType = "extension-sections") {
-                    extensionSections()
                 }
             }
             if (selectedCategory != HomeMusicCategory.ALL) {

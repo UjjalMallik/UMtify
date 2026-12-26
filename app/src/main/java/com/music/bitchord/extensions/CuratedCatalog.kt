@@ -43,6 +43,10 @@ data class CuratedCatalog(
             actionSet().any { it in PendingExtensionInstall.UNPORTED_ACTIONS }
 
         fun category(): Category = Category.of(category, actionSet())
+
+        /** Audio-only policy; unknown actions fail closed. */
+        fun isAudioExtension(): Boolean =
+            Action.AUDIO_SOURCE in actionSet() || Action.DOWNLOAD_SOURCE in actionSet()
     }
 
     companion object {
@@ -53,8 +57,9 @@ data class CuratedCatalog(
          * redundant or non-working: Melzo — Spotify Pro, Stream Bridge,
          * NullBeat, Soundlink, SoundCloud for Scadify): never in the
          * curated, community or repository-index list. Name-exact, so a
-         * renamed re-upload can still surface; a copy the user installed
-         * by hand is untouched and stays under Installed.
+         * renamed re-upload can still surface unless the audio-only
+         * predicate also refuses it; installed non-audio copies are
+         * removed by the audio-only migration.
          */
         val COMMUNITY_DENYLIST: Set<String> = setOf(
             "melzo upgrade", "melzo — jiosaavn", "fresh home", "soundcloud",

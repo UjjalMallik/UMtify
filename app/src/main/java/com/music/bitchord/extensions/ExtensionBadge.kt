@@ -40,17 +40,12 @@ data class ExtensionBadge(
          * on their own: a sign-in page with no working hook behind
          * it is still an extension that cannot do its job.
          */
+        // Audio-only: stream/download, plus Qobuz lyrics which
+        // stays wired. Removed Patch B hooks are not core.
         val CORE_ACTIONS: Set<Action> = setOf(
             Action.LYRICS_PROVIDE,
-            Action.LYRICS_ROMANIZE,
             Action.AUDIO_SOURCE,
             Action.DOWNLOAD_SOURCE,
-            Action.TRACKINFO_PROVIDE,
-            Action.HOME_SECTIONS,
-            Action.MENU_ITEMS,
-            Action.PLAYER_BUTTONS,
-            Action.PLAYBACK_EVENTS,
-            Action.PLAYBACK_CONTROL,
         )
 
         fun of(
@@ -119,7 +114,7 @@ object CuratedStore {
         curated: CuratedCatalog.Entry,
         candidates: List<CuratedMatch>,
     ): CuratedMatch? = candidates
-        .filter { !CuratedCatalog.isDeniedCommunity(it.entry.name) }
+        .filter { !CuratedCatalog.isDeniedCommunity(it.entry.name) && it.entry.isAudioExtension() }
         .filter { candidate ->
             if (curated.id != null) {
                 candidate.entry.id == curated.id

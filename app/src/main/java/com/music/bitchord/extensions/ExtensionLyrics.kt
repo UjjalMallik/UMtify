@@ -6,7 +6,7 @@ import com.music.bitchord.data.lyrics.LyricWord
 /**
  * Bridges Orpheon lyrics answers into UMtify's lyric model. UMtify lines
  * carry no per-line translation/romanization/voice fields, so those are
- * dropped here; romanization arrives through the romanize post-pass instead.
+ * dropped here.
  */
 object ExtensionLyrics {
 
@@ -59,41 +59,5 @@ object ExtensionLyrics {
             background = line.background?.takeIf { it.isNotBlank() }
                 ?.let { LyricLine(timeMs = line.startMs, text = it) },
         )
-    }
-
-    /**
-     * Romanize post-pass through enabled `lyrics-romanize` extensions.
-     * Returns the rebuilt lines, or null when no extension answered (the
-     * caller then falls back to the built-in romanizer). Lines no provider
-     * answered keep their original text.
-     */
-    suspend fun romanize(
-        track: TrackInfo,
-        lines: List<LyricLine>,
-        language: String?,
-    ): List<LyricLine>? {
-        if (ExtensionManager.activeRomanizeExtensions().isEmpty()) return null
-        val wanted = Romanize.wanted(lines, { it.text }, { false })
-        if (wanted.isEmpty()) return null
-        val answers = ExtensionManager.queryRomanize(track, language, wanted)
-        if (answers.isEmpty()) return null
-        return lines.mapIndexed { index, line ->
-            val romanized = answers[index] ?: return@mapIndexed line
-            line.copy(
-                text = romanized,
-                words = if (line.words.isEmpty()) {
-                    emptyList()
-                } else {
-                    listOf(
-                        LyricWord(
-                            startMs = line.words.first().startMs,
-                            endMs = line.words.last().endMs,
-                            text = romanized,
-                        ),
-                    )
-                },
-                timingSource = line.takeIf { it.isWordSynced },
-            )
-        }
     }
 }

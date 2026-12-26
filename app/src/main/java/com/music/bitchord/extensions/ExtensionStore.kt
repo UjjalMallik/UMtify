@@ -125,6 +125,7 @@ object ExtensionStore {
         val kept = previous.filter { hostOf(it) in failedHosts }
         return (fresh + kept)
             .filterNot { CuratedCatalog.isDeniedCommunity(it.name) }
+            .filter { it.isAudioExtension() }
             .distinctBy { it.id }
     }
 
@@ -162,7 +163,7 @@ object ExtensionStore {
             // denylisted extensions on entry.
             entries = snapshot.entries.filterNot {
                 CuratedCatalog.isDeniedCommunity(it.name)
-            },
+            }.filter { it.isAudioExtension() },
             warnings = snapshot.warnings,
             loading = false,
             loaded = true,
@@ -232,8 +233,13 @@ object ExtensionStore {
      * so an index entry (sha256-checked) wins a version tie.
      */
     fun catalogs(): List<Pair<String, Catalog>> =
-        _repositories.value.mapNotNull { state -> state.catalog?.let { state.url to it } } +
-            listOf(Discovery.SOURCE to Catalog(name = "Community", extensions = _community.value.entries))
+        _repositories.value.mapNotNull { state -> state.catalog?.let { state.url to it.audioOnly() } } +
+            listOf(
+                Discovery.SOURCE to Catalog(
+                    name = "Community",
+                    extensions = _community.value.entries.filter { it.isAudioExtension() },
+                ),
+            )
 
     private const val MAX_SEARCH = 2 * 1024 * 1024
     private const val MAX_MANIFEST = 256 * 1024
@@ -306,7 +312,7 @@ object ExtensionStore {
                                             url, Discovery.CACHE_MS, MAX_MANIFEST, force,
                                         ).text ?: return@runCatching null
                                         Manifest.parse(text)
-                                            .takeIf { it.problems().isEmpty() }
+                                            .takeIf { it.problems().isEmpty() && it.isAudioExtension() }
                                             ?.let { Discovery.entry(repo, it) }
                                     }.getOrElse { e ->
                                         if (e is CancellationException) throw e

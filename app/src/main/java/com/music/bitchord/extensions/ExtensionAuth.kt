@@ -131,9 +131,16 @@ object ExtensionAuth {
             .minByOrNull { it.first }
             ?.second
 
-    /** Whether a Verify / Sign in control means anything for [manifest]. */
+    /**
+     * Whether a Verify / Sign in control means anything for [manifest]:
+     * only a pressable verify/sign-in button counts. Merely declaring
+     * webview.auth (Lossless FLAC, whose login lives in its own web
+     * page) must not surface a dead Sign in / Not verified section;
+     * it works without login. FLAC Bridge declares a real button, so
+     * its Verify stays.
+     */
     fun isApplicable(manifest: Manifest): Boolean =
-        manifest.declares(Action.WEBVIEW_AUTH) || verifyButtonSetting(manifest) != null
+        verifyButtonSetting(manifest) != null
 
     // ---- Callback matching ------------------------------------------
 

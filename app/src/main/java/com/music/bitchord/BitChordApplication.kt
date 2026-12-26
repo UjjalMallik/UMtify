@@ -260,11 +260,6 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
                 deferredStep("ExtensionManager.seedBundledExtensionsIfNeeded") {
                     ExtensionManager.seedBundledExtensionsIfNeeded()
                 }
-                // Event/block extensions listen from app start, not
-                // from their first query (which may never come).
-                deferredStep("ExtensionManager.startEventExtensions") {
-                    ExtensionManager.startEventExtensions()
-                }
                 deferredStep("AndroidStreamHooks.initInnerTubeX") {
                     AndroidStreamHooks.initInnerTubeX(this)
                 }

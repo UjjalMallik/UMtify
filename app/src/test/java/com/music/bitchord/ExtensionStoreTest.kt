@@ -13,10 +13,8 @@ import com.music.bitchord.extensions.Manifest
 import com.music.bitchord.extensions.RateLimitBackoff
 import com.music.bitchord.extensions.Category
 import com.music.bitchord.extensions.LyricsResult
-import com.music.bitchord.extensions.Romanize
 import com.music.bitchord.extensions.Store
 import com.music.bitchord.extensions.StoreAction
-import com.music.bitchord.extensions.TrackInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -39,8 +37,11 @@ class ExtensionStoreTest {
               "description": "Synced lyrics",
               "url": "example-lyrics.zip",
               "sha256": "abc123",
-              "actions": [{ "name": "lyrics.provide", "why": "Synced lyrics" }],
-              "category": "lyrics"
+              "actions": [
+                { "name": "lyrics.provide", "why": "Synced lyrics" },
+                { "name": "audio.source", "why": "Streams songs" }
+              ],
+              "category": "playback"
             }
           ],
           "blocked": [{ "id": "example.bad", "sha256": ["deadbeef"], "reason": "broken" }]
@@ -75,7 +76,7 @@ class ExtensionStoreTest {
     @Test
     fun `store matches search words and category`() {
         val entry = Catalog.parse(index).extensions.single()
-        assertTrue(Store.matches(entry, "example synced", Category.LYRICS))
+        assertTrue(Store.matches(entry, "example synced", Category.PLAYBACK))
         assertFalse(Store.matches(entry, "example missing", null))
         assertFalse(Store.matches(entry, "", Category.STATS))
     }
@@ -92,23 +93,6 @@ class ExtensionStoreTest {
         assertEquals(2, plain?.lines?.size)
         assertFalse(plain?.synced ?: true)
         assertNull(LyricsResult.parse("""{"plain":"  "}""", "Fallback"))
-    }
-
-    @Test
-    fun `romanize wanted request and parse`() {
-        val lines = listOf("hello", "こんにちは", "already")
-        val wanted = Romanize.wanted(lines, { it }, { it == "already" })
-        assertEquals(mapOf(1 to "こんにちは"), wanted)
-        val request = Romanize.request(
-            TrackInfo("id", "", "T", "A", listOf("A"), "", 1000),
-            "ja",
-            wanted,
-        )
-        assertEquals(wanted, Romanize.asked(request))
-        assertEquals(
-            mapOf(1 to "konnichiwa"),
-            Romanize.parse("""{"lines":[{"index":1,"romanization":" konnichiwa "},{"index":1,"romanization":"dupe"}]}"""),
-        )
     }
 
     @Test

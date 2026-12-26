@@ -62,6 +62,15 @@ data class Manifest(
 
     fun declares(a: Action): Boolean = declared().any { it.name == a.key }
 
+    /**
+     * Audio-only policy (2026-12-26): UMtify keeps only extensions
+     * that stream or download songs. Hybrid audio extensions stay
+     * (Qobuz also provides lyrics); anything without an audio or
+     * download source is removed and cannot be installed.
+     */
+    fun isAudioExtension(): Boolean =
+        declares(Action.AUDIO_SOURCE) || declares(Action.DOWNLOAD_SOURCE)
+
     fun mediaHosts(): List<String>? = media?.hosts
 
     fun hosts(): List<String> = declared().firstOrNull { it.name == Action.NETWORK.key }?.hosts.orEmpty()

@@ -18,9 +18,6 @@ object HookBudgets {
     // The auth event handler exchanges the grant/code over HTTP;
     // the user's time on the page itself is never inside a budget.
     const val AUTH = 30_000L
-    // A track/playback/queue listener may scrobble or sync over
-    // HTTP; the 3s block budget would cut that off mid-request.
-    const val EVENT = 15_000L
 
     fun of(hook: Hook): Long = when (hook) {
         Hook.LYRICS -> LYRICS

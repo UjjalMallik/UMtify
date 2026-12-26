@@ -318,14 +318,6 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         lines: List<LyricLine>,
         targetLanguageTag: String,
     ): LyricsRomanizationResult {
-        // Installed lyrics-romanize extensions first; built-in romanizer as fallback.
-        com.music.bitchord.extensions.ExtensionLyrics.romanize(
-            com.music.bitchord.extensions.ExtensionLyrics.trackInfo(
-                id = trackId, title = "", artist = "", album = null, durationMs = 0L,
-            ),
-            lines,
-            targetLanguageTag,
-        )?.let { return LyricsRomanizationResult.Romanized(it) }
         return when (val result = LyricsTranslation.romanize(trackId, lines, targetLanguageTag)) {
             is LyricsTranslation.RomanizationResult.Romanized -> LyricsRomanizationResult.Romanized(result.lines)
             LyricsTranslation.RomanizationResult.AlreadyRomanized -> LyricsRomanizationResult.AlreadyRomanized

@@ -456,14 +456,11 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
 
 @Composable
 private fun CategoryChips(category: Category?, onSelect: (Category?) -> Unit) {
+    // Audio-only: only categories an audio/download extension can
+    // land in. Lyrics/Discovery/Stats/Look/Social would be empty.
     val labels = listOf(
         null to R.string.extensions_category_all,
-        Category.LYRICS to R.string.extensions_category_lyrics,
         Category.PLAYBACK to R.string.extensions_category_playback,
-        Category.DISCOVERY to R.string.extensions_category_discovery,
-        Category.STATS to R.string.extensions_category_stats,
-        Category.LOOK to R.string.extensions_category_look,
-        Category.SOCIAL to R.string.extensions_category_social,
         Category.TOOLS to R.string.extensions_category_tools,
         Category.OTHER to R.string.extensions_category_other,
     )
@@ -522,15 +519,18 @@ private fun StoreTab(
         .filter {
             it.id !in indexIds && it.id !in curatedIds &&
                 it.name.lowercase() !in curatedBrowseOnlyNames &&
-                !CuratedCatalog.isDeniedCommunity(it.name) && Store.matches(it, query, category)
+                !CuratedCatalog.isDeniedCommunity(it.name) && it.isAudioExtension() &&
+                Store.matches(it, query, category)
         }
     // Already-loaded real entries a non-bundled curated row can
     // install from. Reading these is local; finding more still
     // needs the explicit Browse Community / Check for updates tap.
     val curatedCandidates: List<CuratedMatch> =
-        community.entries.map { CuratedMatch(it, null) } +
+        community.entries.filter { it.isAudioExtension() }.map { CuratedMatch(it, null) } +
             repositories.flatMap { repo ->
-                repo.catalog?.extensions.orEmpty().map { CuratedMatch(it, repo.url) }
+                repo.catalog?.extensions.orEmpty()
+                    .filter { it.isAudioExtension() }
+                    .map { CuratedMatch(it, repo.url) }
             }
     // Same-id twins whose declared actions must merge into every badge, so an
     // index entry omitting actions cannot hide unported hooks.
@@ -546,14 +546,14 @@ private fun StoreTab(
         curated.entries.forEach { add(it.id, it.actionSet()) }
         installed.forEach { add(it.id, it.manifest.actionSet()) }
     }
-    val curatedShown = curated.entries.filter { CuratedCatalog.matches(it, query, category) }
+    val curatedShown = curated.entries.filter { it.isAudioExtension() && CuratedCatalog.matches(it, query, category) }
     val indexShown = repositories.sumOf { repo ->
         repo.catalog?.extensions.orEmpty().count {
             // Denylisted removals stay out of repository lists too,
             // not only discovery: an index row resurfaced Melzo.
             !CuratedCatalog.isDeniedCommunity(it.name) &&
                 it.name.lowercase() !in curatedBrowseOnlyNames &&
-                Store.matches(it, query, category)
+                it.isAudioExtension() && Store.matches(it, query, category)
         }
     }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -801,7 +801,7 @@ private fun StoreTab(
                 .filter {
                     !CuratedCatalog.isDeniedCommunity(it.name) &&
                         it.name.lowercase() !in curatedBrowseOnlyNames &&
-                        Store.matches(it, query, category)
+                        it.isAudioExtension() && Store.matches(it, query, category)
                 }
             items(entries, key = { repo.url + ":" + it.id }) { entry ->
                 val action = Store.action(entry, installedCodes[entry.id], ExtensionManager.appVersion)
