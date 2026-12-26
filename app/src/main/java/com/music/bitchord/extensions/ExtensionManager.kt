@@ -979,6 +979,7 @@ object ExtensionManager {
         budgetMs: Long,
         isLossless: (String) -> Boolean,
         hasAnswer: (String) -> Boolean,
+        rejectionReason: (String) -> String? = { null },
     ): Pair<String?, String?>? {
         val lanes = providerLanes(ext) ?: return null
         if (RuntimeQuarantine.isQuarantined(
@@ -1130,7 +1131,8 @@ object ExtensionManager {
                 result.out != null && hasAnswer(result.out) ->
                     "${lane.code}: lossy ${result.elapsedMs / 1000}s"
                 else -> {
-                    val fate = result.events.lastOrNull()?.describe()
+                    val fate = result.out?.let { rejectionReason(it) }
+                        ?: result.events.lastOrNull()?.describe()
                         ?: result.failure ?: "none"
                     "${lane.code}: none ${result.elapsedMs / 1000}s [$fate]"
                 }
@@ -1212,6 +1214,11 @@ object ExtensionManager {
             ext, Hook.AUDIO_SOURCE, queryJson, perExtTimeout,
             isLossless = { out ->
                 runCatching { AudioStream.parse(out) }.getOrNull()
+                    ?.takeIf {
+                        ExtensionIdentity.rejectionReason(
+                            ExtensionIdentity.claimOf(it), track,
+                        ) == null
+                    }
                     ?.let { stream ->
                         stream.codec?.lowercase() in
                             setOf("flac", "alac", "wav", "lossless") ||
@@ -1220,8 +1227,20 @@ object ExtensionManager {
             },
             hasAnswer = { out ->
                 outcomeFailure(Outcome.parse(Hook.AUDIO_SOURCE, out)) == null &&
-                    runCatching { AudioStream.parse(out) }
-                        .getOrNull() != null
+                    runCatching { AudioStream.parse(out) }.getOrNull()
+                        ?.let {
+                            ExtensionIdentity.rejectionReason(
+                                ExtensionIdentity.claimOf(it), track,
+                            ) == null
+                        } == true
+            },
+            rejectionReason = { out ->
+                runCatching { AudioStream.parse(out) }.getOrNull()
+                    ?.let {
+                        ExtensionIdentity.rejectionReason(
+                            ExtensionIdentity.claimOf(it), track,
+                        )
+                    }
             },
         )?.let { (out, diagnostic) ->
             val stream = out?.let {
@@ -1254,7 +1273,14 @@ object ExtensionManager {
             runCatching { AudioStream.parse(out) }.getOrElse { error ->
                 failure = error.message ?: "audio hook answer unparseable"
                 null
-            }?.copy(providerId = ext.id)
+            }?.also { stream ->
+                // Strict identity gate: a wrong-track answer is a
+                // no-match with a named reason, never a candidate.
+                ExtensionIdentity.rejectionReason(
+                    ExtensionIdentity.claimOf(stream), track,
+                )?.let { failure = it }
+            }?.takeIf { failure == null }
+                ?.copy(providerId = ext.id)
         }
         // Host-cut legs ride beside a usable answer too, so a
         // lossy-only diagnostic can name them.
@@ -1300,20 +1326,43 @@ object ExtensionManager {
             ext, Hook.DOWNLOAD_SOURCE, queryJson, perExtTimeout,
             isLossless = { out ->
                 runCatching { DownloadFile.parseList(out) }
-                    .getOrDefault(emptyList()).any { it.lossless }
+                    .getOrDefault(emptyList())
+                    .any {
+                        it.lossless && ExtensionIdentity.rejectionReason(
+                            ExtensionIdentity.claimOf(it), track,
+                        ) == null
+                    }
             },
             hasAnswer = { out ->
                 outcomeFailure(
                     Outcome.parse(Hook.DOWNLOAD_SOURCE, out),
                 ) == null &&
                     runCatching { DownloadFile.parseList(out) }
-                        .getOrDefault(emptyList()).isNotEmpty()
+                        .getOrDefault(emptyList())
+                        .any {
+                            ExtensionIdentity.rejectionReason(
+                                ExtensionIdentity.claimOf(it), track,
+                            ) == null
+                        }
+            },
+            rejectionReason = { out ->
+                runCatching { DownloadFile.parseList(out) }
+                    .getOrDefault(emptyList())
+                    .firstNotNullOfOrNull {
+                        ExtensionIdentity.rejectionReason(
+                            ExtensionIdentity.claimOf(it), track,
+                        )
+                    }
             },
         )?.let { (out, diagnostic) ->
             val files = out?.let {
                 runCatching { DownloadFile.parseList(it) }
                     .getOrDefault(emptyList())
-            }.orEmpty()
+            }.orEmpty().filter {
+                ExtensionIdentity.rejectionReason(
+                    ExtensionIdentity.claimOf(it), track,
+                ) == null
+            }
             return@withContext files to diagnostic
         }
         var failure: String? = null
@@ -1340,6 +1389,20 @@ object ExtensionManager {
             runCatching { DownloadFile.parseList(out) }.getOrElse { error ->
                 failure = error.message ?: "download hook answer unparseable"
                 null
+            }?.let { parsed ->
+                val kept = parsed.filter {
+                    ExtensionIdentity.rejectionReason(
+                        ExtensionIdentity.claimOf(it), track,
+                    ) == null
+                }
+                if (kept.isEmpty() && parsed.isNotEmpty()) {
+                    failure = parsed.firstNotNullOfOrNull {
+                        ExtensionIdentity.rejectionReason(
+                            ExtensionIdentity.claimOf(it), track,
+                        )
+                    }
+                }
+                kept
             }?.takeIf { it.isNotEmpty() }
         }
         if (failure == null) failure = hostNote?.let { "host cut: $it" }

@@ -11,6 +11,7 @@ import com.music.bitchord.data.settings.DownloadQuality
 import com.music.bitchord.data.sources.builtin.InternetArchiveProvider
 import com.music.bitchord.data.sources.builtin.JamendoProvider
 import com.music.bitchord.data.sources.builtin.SoundCloudProvider
+import com.music.bitchord.extensions.ExtensionIdentity
 import com.music.bitchord.extensions.ExtensionManager
 import com.music.bitchord.extensions.TrackInfo
 import kotlinx.coroutines.CancellationException
@@ -1184,6 +1185,15 @@ object SourceResolver {
         stream: com.music.bitchord.extensions.AudioStream,
         target: TrackMatcher.Target,
     ): SourceStream? {
+        // Belt to the ExtensionManager gate: conversion is the one
+        // ingress every extension candidate crosses, so a wrong-track
+        // answer is refused here however it was obtained.
+        if (ExtensionIdentity.rejectionReason(
+                ExtensionIdentity.claimOf(stream), trackInfoFor(target),
+            ) != null
+        ) {
+            return null
+        }
         val url = stream.url.ifBlank {
             stream.manifest?.let { "data:application/dash+xml;base64,$it" }.orEmpty()
         }
@@ -1202,7 +1212,9 @@ object SourceResolver {
                 sizeBytes = stream.sizeBytes,
             ),
             headers = withPlaybackHeaders(stream.headers),
-            durationSec = stream.durationMs?.let { (it / 1000L).toInt() } ?: target.durationSec,
+            // Stated duration or unknown — never the target's, which
+            // made every downstream duration check tautological.
+            durationSec = stream.durationMs?.let { (it / 1000L).toInt() },
             // Stated expiry bounds cache reuse (audio.expires).
             expiresAtMs = stream.expiresInMs?.let {
                 System.currentTimeMillis() + it
@@ -1227,7 +1239,11 @@ object SourceResolver {
         ext: com.music.bitchord.extensions.InstalledExtension,
         files: List<com.music.bitchord.extensions.DownloadFile>,
         target: TrackMatcher.Target,
-    ): List<SourceStream> = files.mapNotNull { file ->
+    ): List<SourceStream> = files.filter { file ->
+        ExtensionIdentity.rejectionReason(
+            ExtensionIdentity.claimOf(file), trackInfoFor(target),
+        ) == null
+    }.mapNotNull { file ->
         val lossless = file.format in setOf("flac", "dash-flac", "alac", "wav", "lossless")
         // m4a/aac/mp3/opus files from a "Lossless FLAC" hook are
         // lossy rows; only its flac/alac/wav files keep the name.
@@ -1255,7 +1271,8 @@ object SourceResolver {
                 sizeBytes = file.sizeHint,
             ),
             headers = withPlaybackHeaders(file.headers),
-            durationSec = target.durationSec,
+            // Stated duration or unknown, never the target's.
+            durationSec = file.durationMs?.let { (it / 1000L).toInt() },
             sourceConfigId = "ext:${ext.id}",
             sourceName = sourceName,
         )
@@ -1745,8 +1762,7 @@ object SourceResolver {
                                 headers = mapOf(
                                     "User-Agent" to LosslessAudioProvider.BROWSER_USER_AGENT,
                                 ),
-                                durationSec = it.durationSec.takeIf { d -> d > 0 }
-                                    ?: target.durationSec,
+                                durationSec = it.durationSec.takeIf { d -> d > 0 },
                                 sourceName = it.sourceName,
                             )
                         },
@@ -2172,7 +2188,7 @@ object SourceResolver {
                         } else usable.forEach { stream ->
                             candidates += LosslessPolicy.Candidate(
                                 stream = stream.copy(
-                                    durationSec = stream.durationSec ?: target.durationSec,
+                                    durationSec = stream.durationSec,
                                     // An unstated codec with no lossy
                                     // bitrate is the sheet's FLAC row;
                                     // name it so tier selection can

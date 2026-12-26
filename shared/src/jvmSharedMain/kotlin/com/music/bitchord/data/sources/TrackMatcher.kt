@@ -230,8 +230,12 @@ object TrackMatcher {
             // from preventing covers winning ties, this avoids opening their
             // stream URLs while a correct lossy result waits to be returned.
             .let { scored ->
+                // Blank artist scores 0, not null, in artistScore;
+                // only a genuinely shared credit counts as credited
+                // here, or a blank-artist row suppresses pruning of
+                // different-artist rows.
                 val credited = scored.filter { (candidate, _) ->
-                    artistScore(target.artist, candidate.artist) != null
+                    sharesArtist(target.artist, candidate.artist)
                 }
                 credited.ifEmpty { scored }
             }
@@ -258,11 +262,25 @@ object TrackMatcher {
             (albumMarks intersect wanted.versions)
         if (wanted.versions != effectiveVersions) return null
 
+        // A stated ISRC on both sides is the strongest identity
+        // evidence there is; a different one is a different
+        // recording, however well title and artist read.
+        val wantedIsrc = target.isrc?.replace("-", "")?.replace(" ", "")
+            ?.uppercase()?.takeIf { it.isNotBlank() }
+        val gotIsrc = candidate.isrc?.replace("-", "")?.replace(" ", "")
+            ?.uppercase()?.takeIf { it.isNotBlank() }
+        if (wantedIsrc != null && gotIsrc != null && wantedIsrc != gotIsrc) {
+            return null
+        }
         val creditedArtist = artistScore(target.artist, candidate.artist)
         val duration = durationScore(
             target.durationSec,
             secondsOf(candidate.durationText),
-            allowVideoDrift = creditedArtist != null,
+            // 31-90s drift is a music-video shape, not a catalogue
+            // one: only a video-origin target may claim it, and only
+            // with a genuinely shared credit.
+            allowVideoDrift = target.isVideo &&
+                sharesArtist(target.artist, candidate.artist),
         ) ?: return null
         // Require primary/shared artist agreement whenever both sides name one; only exact
         // normalized title matches with exact runtime agreement may bridge composer/singer credits.

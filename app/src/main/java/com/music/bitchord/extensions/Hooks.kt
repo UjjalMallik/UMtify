@@ -115,6 +115,10 @@ data class AudioStream(
     val bitrateKbps: Int? = null,
     /** Stated file size, when the extension reports one. */
     val sizeBytes: Long? = null,
+    /** Claimed recording identity, when the extension states it. */
+    val title: String? = null,
+    val artist: String? = null,
+    val isrc: String? = null,
 ) {
     fun keepMs(maxMs: Long): Long = expiresInMs?.coerceIn(0, maxMs) ?: maxMs
 
@@ -144,8 +148,14 @@ data class AudioStream(
                 (o[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
             }
             val mime = str("mimeType", "mime", "contentType", "mediaType")
+            // Range-checked like every other stated number: a zero,
+            // negative, or seconds-in-the-ms-field duration is missing
+            // evidence, not a stated runtime, and must not block the
+            // seconds fallback.
             val duration = long("durationMs", "duration_ms")
+                ?.takeIf { it in 1_000L..7_200_000L }
                 ?: long("durationSec", "duration")?.takeIf { it in 1..7_200 }?.times(1_000L)
+            val identity = identityOf(o)
             val source = str("source", "provider", "providerName", "sourceName")
                 ?.replace(Regex("\\s+"), " ")?.trim()
                 ?.take(MAX_SOURCE)?.ifBlank { null }
@@ -169,6 +179,9 @@ data class AudioStream(
                     ?.toInt()?.takeIf { it in 16..20_000 },
                 sizeBytes = long("sizeBytes", "size", "fileSize", "contentLength")
                     ?.takeIf { it > 0L },
+                title = identity.title,
+                artist = identity.artist,
+                isrc = identity.isrc,
             )
             val manifest = (o["manifest"] as? JsonPrimitive)?.contentOrNull
             if (manifest != null) {
@@ -193,6 +206,47 @@ object AudioQuery {
         val o = ExtJson.encodeToJsonElement(TrackInfo.serializer(), track).jsonObject
         return JsonObject(o + ("ahead" to JsonPrimitive(ahead))).toString()
     }
+}
+
+/**
+ * Claimed recording identity from a hook answer. Extensions state it
+ * as title/artist/isrc fields or as one `matchedTrack` string in the
+ * "Artist - Title" shape some scripts already return; both spellings
+ * are read so the identity gate has evidence to judge. Absent stays
+ * absent — never filled from the request.
+ */
+internal data class ClaimedIdentity(
+    val title: String?,
+    val artist: String?,
+    val isrc: String?,
+)
+
+internal fun identityOf(o: JsonObject): ClaimedIdentity {
+    fun str(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
+        (o[k] as? JsonPrimitive)?.contentOrNull
+            ?.replace(Regex("\\s+"), " ")?.trim()?.take(300)
+            ?.takeIf { it.isNotBlank() }
+    }
+    var title = str("title", "trackTitle", "track_title")
+    var artist = str("artist", "artists", "performer", "artistName")
+    if (title == null) {
+        str("matchedTrack", "matched_track")?.let { matched ->
+            val dash = matched.indexOf(" - ")
+            if (dash > 0) {
+                if (artist == null) artist = matched.substring(0, dash).trim()
+                title = matched.substring(dash + 3)
+                    .substringBefore(" [").trim()
+                    .takeIf { it.isNotBlank() }
+            } else {
+                title = matched
+            }
+        }
+    }
+    return ClaimedIdentity(
+        title = title,
+        artist = artist,
+        isrc = str("isrc", "ISRC"),
+    )
 }
 
 private fun refuseTransform(o: JsonObject) {
@@ -258,6 +312,11 @@ data class DownloadFile(
     val isrcMatched: Boolean,
     /** Stated encoded bitrate, when the extension reports one. */
     val bitrateKbps: Int? = null,
+    /** Claimed recording identity, when the extension states it. */
+    val title: String? = null,
+    val artist: String? = null,
+    val isrc: String? = null,
+    val durationMs: Long? = null,
 ) {
     val lossless get() = format in setOf("flac", "dash-flac", "alac", "wav", "lossless")
 
@@ -401,6 +460,13 @@ data class DownloadFile(
                 bitrateKbps = int("bitrateKbps", "kbps", "bitrate")
                     ?.let { if (it > 10_000L) it / 1_000L else it }
                     ?.toInt()?.takeIf { it in 16..20_000 },
+                title = identityOf(o).title,
+                artist = identityOf(o).artist,
+                isrc = identityOf(o).isrc,
+                durationMs = int("durationMs", "duration_ms")
+                    ?.takeIf { it in 1_000L..7_200_000L }
+                    ?: int("durationSec", "duration")
+                        ?.takeIf { it in 1..7_200 }?.times(1_000L),
             )
         }
     }
