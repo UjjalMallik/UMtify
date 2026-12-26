@@ -342,15 +342,16 @@ class ExtensionStoreTest {
     @Test
     fun `queue event registers under playback events instead of crashing`() {
         // NullBeat died at load on unknown event "queue" (prelude
-        // mayListen). Queue is a playback event: registration is
-        // accepted under the declared playback.events action; events
-        // are emitted by the playback layer, so it is not badged.
+        // mayListen). Registration is still accepted under the
+        // declared playback.events action so scripts load, but
+        // extensions are audio-only now: no playback events are
+        // emitted, so the action is honestly badged unported.
         assertEquals(
             Action.PLAYBACK_EVENTS,
             ExtensionRuntime.EVENTS[ExtensionRuntime.EVENT_QUEUE],
         )
         assertEquals("queue", ExtensionRuntime.EVENT_QUEUE)
-        assertFalse(
+        assertTrue(
             Action.PLAYBACK_EVENTS in
                 com.music.bitchord.extensions.PendingExtensionInstall.UNPORTED_ACTIONS,
         )
