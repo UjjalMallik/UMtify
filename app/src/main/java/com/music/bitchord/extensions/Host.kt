@@ -234,7 +234,7 @@ object BasicHttp {
                     return HttpResponse(
                         r.code,
                         responseHeaders,
-                        kept.toString(Charsets.UTF_8.name()),
+                        kept.toString(Charsets.UTF_8),
                     )
                 }
             }

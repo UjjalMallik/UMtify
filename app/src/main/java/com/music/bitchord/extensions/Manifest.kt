@@ -101,46 +101,6 @@ data class Manifest(
             .minByOrNull { it.first }
             ?.second
 
-    companion object {
-        /** Removed for needing verification/session (2026-12-26). */
-        val REMOVED_EXTENSION_IDS: Set<String> = setOf(
-            "community.spotiflacbridge",
-        )
-
-        private val EXCLUDED_BUTTON_TOKENS = listOf(
-            "forget", "clear", "logout", "signout", "sign_out", "remove",
-            "delete", "reset", "show", "sync", "cache",
-        )
-
-        private fun verifyButtonScore(setting: Setting): Int? {
-            if (setting.type != "button") return null
-            val key = setting.key.lowercase()
-            if (EXCLUDED_BUTTON_TOKENS.any { it in key }) return null
-            return when {
-                key == "force_verify" -> 0
-                key == "verify" -> 1
-                key == "sign_in" || key == "signin" ||
-                    key == "login" || key == "log_in" -> 2
-                key == "verify_all" -> 3
-                key.startsWith("verify_") || key.endsWith("_verify") -> 4
-                "verify" in key -> 5
-                "sign_in" in key || "signin" in key ||
-                    "login" in key || "log_in" in key -> 6
-                "auth" in key -> 7
-                else -> {
-                    val label = setting.label.lowercase()
-                    if ("verify" in label || "sign in" in label ||
-                        "log in" in label
-                    ) {
-                        8
-                    } else {
-                        null
-                    }
-                }
-            }
-        }
-    }
-
     fun mediaHosts(): List<String>? = media?.hosts
 
     fun hosts(): List<String> = declared().firstOrNull { it.name == Action.NETWORK.key }?.hosts.orEmpty()
@@ -309,6 +269,44 @@ data class Manifest(
         private val KEY = Regex("^[A-Za-z0-9_]{1,40}$")
         private val TAG = Regex("^[a-z0-9][a-z0-9 -]{0,23}$")
         private val LANG = Regex("^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,2}$")
+
+        /** Removed for needing verification/session (2026-12-26). */
+        val REMOVED_EXTENSION_IDS: Set<String> = setOf(
+            "community.spotiflacbridge",
+        )
+
+        private val EXCLUDED_BUTTON_TOKENS = listOf(
+            "forget", "clear", "logout", "signout", "sign_out", "remove",
+            "delete", "reset", "show", "sync", "cache",
+        )
+
+        private fun verifyButtonScore(setting: Setting): Int? {
+            if (setting.type != "button") return null
+            val key = setting.key.lowercase()
+            if (EXCLUDED_BUTTON_TOKENS.any { it in key }) return null
+            return when {
+                key == "force_verify" -> 0
+                key == "verify" -> 1
+                key == "sign_in" || key == "signin" ||
+                    key == "login" || key == "log_in" -> 2
+                key == "verify_all" -> 3
+                key.startsWith("verify_") || key.endsWith("_verify") -> 4
+                "verify" in key -> 5
+                "sign_in" in key || "signin" in key ||
+                    "login" in key || "log_in" in key -> 6
+                "auth" in key -> 7
+                else -> {
+                    val label = setting.label.lowercase()
+                    if ("verify" in label || "sign in" in label ||
+                        "log in" in label
+                    ) {
+                        8
+                    } else {
+                        null
+                    }
+                }
+            }
+        }
 
         fun parse(text: String): Manifest = ExtJson.decodeFromString(serializer(), text)
     }
