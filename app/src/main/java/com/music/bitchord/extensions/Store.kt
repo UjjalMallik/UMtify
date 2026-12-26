@@ -32,9 +32,34 @@ enum class Category(val key: String) {
 
         fun of(key: String): Category? = entries.firstOrNull { it.key == key } ?: OLD[key]
 
-        fun of(declared: String?, actions: Set<Action>): Category = when {
-            Action.DOWNLOAD_SOURCE in actions -> TOOLS
-            else -> declared?.let(::of)?.takeIf { it.fits(actions) } ?: OTHER
+        /**
+         * The declared category wins when it fits the declared
+         * actions: Qobuz declares `playback` and must not be filed
+         * under Tools merely for also providing downloads. Only an
+         * absent or non-fitting declaration falls back to deriving
+         * from actions, where a download-only extension is a tool
+         * and a playback-events-only one is stats (scrobbling);
+         * events with control/audio is playback. STATS matching
+         * `playback.events` is meaningful now that events are wired.
+         */
+        fun of(declared: String?, actions: Set<Action>): Category {
+            declared?.let(::of)?.takeIf { it.fits(actions) }?.let { return it }
+            return when {
+                Action.LYRICS_PROVIDE in actions ||
+                    Action.LYRICS_ROMANIZE in actions -> LYRICS
+                Action.HOME_SECTIONS in actions ||
+                    Action.SEARCH_PROVIDE in actions -> DISCOVERY
+                Action.AUDIO_SOURCE in actions ||
+                    Action.PLAYBACK_CONTROL in actions ||
+                    Action.PLAYER_BUTTONS in actions -> PLAYBACK
+                Action.PLAYBACK_EVENTS in actions -> STATS
+                Action.MENU_ITEMS in actions ||
+                    Action.TRACKINFO_PROVIDE in actions ||
+                    Action.WEBVIEW_PAGE in actions ||
+                    Action.UI_STYLE in actions -> LOOK
+                Action.DOWNLOAD_SOURCE in actions -> TOOLS
+                else -> OTHER
+            }
         }
     }
 }
@@ -117,7 +142,11 @@ object Store {
      * or misspells `actions` must not hide a twin's unported actions.
      */
     fun mergedActions(entry: Catalog.Entry, twins: List<Set<Action>>): Set<Action> =
-        entry.preview().actionSet() + twins.flatten()
+        mergedActions(entry.preview().actionSet(), twins)
+
+    /** Same twin merge for curated rows, whose actions come from the catalog. */
+    fun mergedActions(actions: Set<Action>, twins: List<Set<Action>>): Set<Action> =
+        actions + twins.flatten()
 
     /** True when neither the entry nor any twin declares usable actions. */
     fun actionsUnknown(entry: Catalog.Entry, twins: List<Set<Action>>): Boolean =

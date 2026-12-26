@@ -63,9 +63,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
+import com.music.bitchord.extensions.Action
 import com.music.bitchord.extensions.Catalog
+import com.music.bitchord.extensions.CuratedAction
 import com.music.bitchord.extensions.CuratedCatalog
+import com.music.bitchord.extensions.CuratedMatch
+import com.music.bitchord.extensions.CuratedStore
+import com.music.bitchord.extensions.ExtensionBadge
+import com.music.bitchord.extensions.ExtensionBadgeKind
+import com.music.bitchord.extensions.ExtensionHealth
+import com.music.bitchord.extensions.LyricsDiagnostic
 import com.music.bitchord.extensions.Category
+import com.music.bitchord.extensions.PackageCheck
 import com.music.bitchord.extensions.ExtensionAuth
 import com.music.bitchord.extensions.ExtensionAuthState
 import com.music.bitchord.extensions.ExtensionManager
@@ -100,6 +109,11 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
     val refreshing by ExtensionStore.refreshing.collectAsStateWithLifecycle()
     val lyricsDiagnostics by ExtensionManager.lyricsDiagnostics.collectAsStateWithLifecycle()
     val authStates by ExtensionManager.authStates.collectAsStateWithLifecycle()
+    val healthById by ExtensionManager.health.collectAsStateWithLifecycle()
+    val downloadFailed = stringResource(R.string.extensions_download_failed)
+    val inspectFailed = stringResource(R.string.extensions_inspect_failed)
+    val packageCheckFailed = stringResource(R.string.extensions_package_check_failed)
+    val invalidRepositoryUrl = stringResource(R.string.extensions_invalid_repository_url)
     val scope = rememberCoroutineScope()
 
     var tab by remember { mutableStateOf(0) }
@@ -112,7 +126,9 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
     var showAddRepo by remember { mutableStateOf(false) }
     var showInstallUrl by remember { mutableStateOf(false) }
     var uninstallTarget by remember { mutableStateOf<InstalledExtension?>(null) }
-    var packageStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var packageStatus by remember {
+        mutableStateOf<Map<String, PackageCheck>>(emptyMap())
+    }
     // (string resource, extension name) for Verify feedback.
     var authMessage by remember { mutableStateOf<Pair<Int, String>?>(null) }
     // Curated catalog ships in assets: first frame, no network.
@@ -126,7 +142,7 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
             scope.launch {
                 ExtensionManager.prepareFromUri(uri).fold(
                     onSuccess = { pendingInstall = it },
-                    onFailure = { error = it.message ?: "Failed to inspect extension" },
+                    onFailure = { error = it.message ?: inspectFailed },
                 )
                 busyId = null
             }
@@ -197,16 +213,9 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
         }
-        // Lyrics-hook outcomes from the last lyrics query: a broken
-        // lyrics extension is visible here instead of log-only.
-        lyricsDiagnostics.forEach { line ->
-            Text(
-                text = line,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-            )
-        }
+        // Lyrics-hook outcomes live in each extension's detail
+        // sheet, timestamped and clearable, not as a stale line
+        // above both tabs.
         if (tab == 0) {
             StoreTab(
                 repositories = repositories.filter { ExtensionStore.visible(it) },
@@ -226,33 +235,57 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                 onBrowseCommunity = {
                     scope.launch { ExtensionStore.refresh(force = true, includeDiscovery = true) }
                 },
-                onCuratedAction = { entry ->
+                onCuratedAction = { entry, action ->
                     val installedCopy = installed.firstOrNull {
                         (entry.id != null && it.id == entry.id) ||
                             it.manifest.name.equals(entry.name, true)
                     }
-                    if (installedCopy != null) {
-                        detailId = installedCopy.id
-                    } else if (entry.bundledAsset != null) {
-                        busyId = entry.key
-                        error = null
-                        scope.launch {
-                            ExtensionManager.prepareFromBundled(entry).fold(
-                                onSuccess = { pendingInstall = it },
-                                onFailure = { error = it.message ?: "Download failed" },
-                            )
-                            busyId = null
+                    when (action) {
+                        CuratedAction.INSTALL_BUNDLED,
+                        CuratedAction.UPDATE_BUNDLED -> {
+                            busyId = entry.key
+                            error = null
+                            scope.launch {
+                                ExtensionManager.prepareFromBundled(entry).fold(
+                                    onSuccess = { pendingInstall = it },
+                                    onFailure = { error = it.message ?: downloadFailed },
+                                )
+                                busyId = null
+                            }
                         }
+                        else -> if (installedCopy != null) {
+                            detailId = installedCopy.id
+                        }
+                    }
+                },
+                onCuratedFoundAction = { match ->
+                    busyId = match.entry.id
+                    error = null
+                    scope.launch {
+                        val prepared = if (match.repositoryUrl != null) {
+                            ExtensionManager.prepareFromCatalog(
+                                match.repositoryUrl, match.entry,
+                            )
+                        } else {
+                            ExtensionManager.prepareFromDiscovery(match.entry)
+                        }
+                        prepared.fold(
+                            onSuccess = { pendingInstall = it },
+                            onFailure = { error = it.message ?: downloadFailed },
+                        )
+                        busyId = null
                     }
                 },
                 onCheckPackage = { entry ->
                     busyId = entry.key
                     scope.launch {
                         val result = ExtensionManager.verifyCurated(entry)
-                        packageStatus = packageStatus + (entry.key to result.fold(
-                            onSuccess = { it },
-                            onFailure = { it.message ?: "Package check failed" },
-                        ))
+                        result.fold(
+                            onSuccess = { check ->
+                                packageStatus = packageStatus + (entry.key to check)
+                            },
+                            onFailure = { error = it.message ?: packageCheckFailed },
+                        )
                         busyId = null
                     }
                 },
@@ -270,7 +303,7 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                     scope.launch {
                         ExtensionManager.prepareFromDiscovery(entry).fold(
                             onSuccess = { pendingInstall = it },
-                            onFailure = { error = it.message ?: "Download failed" },
+                            onFailure = { error = it.message ?: downloadFailed },
                         )
                         busyId = null
                     }
@@ -281,7 +314,7 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                     scope.launch {
                         ExtensionManager.prepareFromCatalog(repo.url, entry).fold(
                             onSuccess = { pendingInstall = it },
-                            onFailure = { error = it.message ?: "Download failed" },
+                            onFailure = { error = it.message ?: downloadFailed },
                         )
                         busyId = null
                     }
@@ -310,7 +343,7 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                             }
                             prepared.fold(
                                 onSuccess = { pendingInstall = it },
-                                onFailure = { error = it.message ?: "Download failed" },
+                                onFailure = { error = it.message ?: downloadFailed },
                             )
                             busyId = null
                         }
@@ -333,9 +366,17 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
 
     detailId?.let { id ->
         installed.firstOrNull { it.id == id }?.let { ext ->
+            LaunchedEffect(ext.id) { ExtensionManager.refreshHealth(ext.id) }
             ExtensionDetailSheet(
                 ext = ext,
                 authState = authStates[ext.id],
+                health = healthById[ext.id],
+                lyricsDiagnostic = LyricsDiagnostic.visible(
+                    lyricsDiagnostics, System.currentTimeMillis(),
+                ).firstOrNull { it.extensionId == ext.id },
+                onClearLyricsDiagnostic = {
+                    ExtensionManager.clearLyricsDiagnostic(ext.id)
+                },
                 onVerify = { onVerifyInstalled(ext) },
                 onClearSession = {
                     ExtensionManager.clearAuthSession(ext)
@@ -355,7 +396,7 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
         AlertDialog(
             onDismissRequest = { uninstallTarget = null },
             title = { Text(stringResource(R.string.extensions_uninstall) + " \"${ext.manifest.name}\"?") },
-            text = { Text("This will remove the extension, its settings and its stored data.") },
+            text = { Text(stringResource(R.string.extensions_uninstall_body)) },
             confirmButton = {
                 Button(onClick = {
                     uninstallTarget = null
@@ -384,7 +425,7 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                         error = null
                         scope.launch { ExtensionStore.refresh(includeDiscovery = false) }
                     },
-                    onFailure = { error = it.message ?: "Invalid repository URL" },
+                    onFailure = { error = it.message ?: invalidRepositoryUrl },
                 )
             },
         )
@@ -404,7 +445,7 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
                 scope.launch {
                     ExtensionManager.prepareFromUrl(url).fold(
                         onSuccess = { pendingInstall = it },
-                        onFailure = { error = it.message ?: "Download failed" },
+                        onFailure = { error = it.message ?: downloadFailed },
                     )
                     busyId = null
                 }
@@ -443,12 +484,13 @@ private fun CategoryChips(category: Category?, onSelect: (Category?) -> Unit) {
 @Composable
 private fun StoreTab(
     curated: CuratedCatalog,
-    packageStatus: Map<String, String>,
+    packageStatus: Map<String, PackageCheck>,
     authStates: Map<String, ExtensionAuthState>,
     onVerifyInstalled: (InstalledExtension) -> Unit,
     onCheckUpdates: () -> Unit,
     onBrowseCommunity: () -> Unit,
-    onCuratedAction: (CuratedCatalog.Entry) -> Unit,
+    onCuratedAction: (CuratedCatalog.Entry, CuratedAction) -> Unit,
+    onCuratedFoundAction: (CuratedMatch) -> Unit,
     onCheckPackage: (CuratedCatalog.Entry) -> Unit,
     repositories: List<RepositoryState>,
     community: ExtensionStore.CommunityState,
@@ -470,11 +512,26 @@ private fun StoreTab(
     // the discovered copy of the same id is not listed twice.
     val indexIds = repositories.flatMap { it.catalog?.extensions.orEmpty() }.map { it.id }.toSet()
     val curatedIds = curated.entries.mapNotNull { it.id }.toSet()
+    // Non-bundled curated entries have no id to dedupe by; a found
+    // copy is offered from its curated row, not listed twice.
+    val curatedBrowseOnlyNames = curated.entries
+        .filter { it.bundledAsset == null }
+        .map { it.name.lowercase() }
+        .toSet()
     val communityEntries = community.entries
         .filter {
             it.id !in indexIds && it.id !in curatedIds &&
+                it.name.lowercase() !in curatedBrowseOnlyNames &&
                 !CuratedCatalog.isDeniedCommunity(it.name) && Store.matches(it, query, category)
         }
+    // Already-loaded real entries a non-bundled curated row can
+    // install from. Reading these is local; finding more still
+    // needs the explicit Browse Community / Check for updates tap.
+    val curatedCandidates: List<CuratedMatch> =
+        community.entries.map { CuratedMatch(it, null) } +
+            repositories.flatMap { repo ->
+                repo.catalog?.extensions.orEmpty().map { CuratedMatch(it, repo.url) }
+            }
     // Same-id twins whose declared actions must merge into every badge, so an
     // index entry omitting actions cannot hide unported hooks.
     val twinActions: Map<String, List<Set<com.music.bitchord.extensions.Action>>> = buildMap {
@@ -482,6 +539,10 @@ private fun StoreTab(
             if (id != null) put(id, (get(id).orEmpty() + listOf(actions)))
         }
         community.entries.forEach { add(it.id, it.preview().actionSet()) }
+        repositories.forEach { repo ->
+            repo.catalog?.extensions.orEmpty()
+                .forEach { add(it.id, it.preview().actionSet()) }
+        }
         curated.entries.forEach { add(it.id, it.actionSet()) }
         installed.forEach { add(it.id, it.manifest.actionSet()) }
     }
@@ -491,6 +552,7 @@ private fun StoreTab(
             // Denylisted removals stay out of repository lists too,
             // not only discovery: an index row resurfaced Melzo.
             !CuratedCatalog.isDeniedCommunity(it.name) &&
+                it.name.lowercase() !in curatedBrowseOnlyNames &&
                 Store.matches(it, query, category)
         }
     }
@@ -564,6 +626,26 @@ private fun StoreTab(
                 (entry.id != null && it.id == entry.id) ||
                     it.manifest.name.equals(entry.name, true)
             }
+            val found = CuratedStore.match(entry, curatedCandidates)
+            val curatedAction = CuratedStore.action(
+                curated = entry,
+                installedId = installedCopy?.id,
+                installedVersionCode = installedCopy?.manifest?.versionCode,
+                found = found,
+            )
+            // Curated badge merges same-id twins like every other
+            // row, plus the installed/found copy of a non-bundled
+            // entry, so it never understates missing features.
+            val badge = ExtensionBadge.of(
+                Store.mergedActions(
+                    entry.actionSet(),
+                    listOfNotNull(
+                        entry.id?.let { twinActions[it] }?.flatten()?.toSet(),
+                        installedCopy?.manifest?.actionSet(),
+                        found?.entry?.preview()?.actionSet(),
+                    ),
+                ),
+            )
             ExtensionEntryRow(
                 name = entry.name,
                 subtitle = "v${entry.version} · ${entry.author} · " + stringResource(
@@ -573,16 +655,37 @@ private fun StoreTab(
                         else -> R.string.extensions_tier_recommended
                     },
                 ),
-                description = entry.note,
-                needsP1 = entry.needsFutureUpdate(),
-                actionLabel = when {
-                    installedCopy != null -> stringResource(R.string.extensions_installed)
-                    entry.bundledAsset != null -> stringResource(R.string.extensions_install)
-                    else -> null
+                description = if (curatedAction == CuratedAction.BROWSE_TO_INSTALL) {
+                    entry.note + "\n" +
+                        stringResource(R.string.extensions_not_bundled_note)
+                } else {
+                    entry.note
                 },
-                actionEnabled = busyId != entry.key,
-                busy = busyId == entry.key,
-                onAction = { onCuratedAction(entry) },
+                badge = badge,
+                actionLabel = stringResource(
+                    when (curatedAction) {
+                        CuratedAction.INSTALL_BUNDLED,
+                        CuratedAction.INSTALL_FOUND -> R.string.extensions_install
+                        CuratedAction.UPDATE_BUNDLED,
+                        CuratedAction.UPDATE_FOUND -> R.string.extensions_update
+                        CuratedAction.INSTALLED -> R.string.extensions_installed
+                        CuratedAction.BROWSE_TO_INSTALL ->
+                            R.string.extensions_browse_to_install
+                    },
+                ),
+                actionEnabled = busyId != entry.key &&
+                    !(curatedAction == CuratedAction.BROWSE_TO_INSTALL && refreshing),
+                busy = busyId != null &&
+                    (busyId == entry.key || busyId == found?.entry?.id),
+                onAction = {
+                    when (curatedAction) {
+                        CuratedAction.BROWSE_TO_INSTALL -> onBrowseCommunity()
+                        CuratedAction.INSTALL_FOUND,
+                        CuratedAction.UPDATE_FOUND ->
+                            found?.let(onCuratedFoundAction)
+                        else -> onCuratedAction(entry, curatedAction)
+                    }
+                },
                 onClick = if (installedCopy != null) {
                     { onOpenDetail(installedCopy.id) }
                 } else {
@@ -590,7 +693,9 @@ private fun StoreTab(
                 },
                 trailing = null,
                 // Installed copies get the real Verify / Sign in;
-                // the catalog check is labelled for what it is.
+                // a bundled entry gets the labelled package check;
+                // a non-bundled entry gets Install from file, so
+                // no curated row is a dead end.
                 secondaryLabel = when {
                     installedCopy != null &&
                         ExtensionAuth.isApplicable(installedCopy.manifest) ->
@@ -604,20 +709,25 @@ private fun StoreTab(
                                 R.string.extensions_sign_in
                             },
                         )
-                    installedCopy == null ->
+                    installedCopy == null && entry.bundledAsset != null ->
                         stringResource(R.string.extensions_check_package)
+                    installedCopy == null ->
+                        stringResource(R.string.extensions_install_file)
                     else -> null
                 },
                 onSecondary = {
-                    if (installedCopy != null) onVerifyInstalled(installedCopy)
-                    else onCheckPackage(entry)
+                    when {
+                        installedCopy != null -> onVerifyInstalled(installedCopy)
+                        entry.bundledAsset != null -> onCheckPackage(entry)
+                        else -> onInstallFile()
+                    }
                 },
                 statusText = if (installedCopy != null &&
                     authStates[installedCopy.id]?.verified == true
                 ) {
                     stringResource(R.string.extensions_verified)
                 } else {
-                    packageStatus[entry.key]
+                    packageStatus[entry.key]?.let { packageCheckText(it) }
                 },
             )
         }
@@ -690,6 +800,7 @@ private fun StoreTab(
             val entries = repo.catalog?.extensions.orEmpty()
                 .filter {
                     !CuratedCatalog.isDeniedCommunity(it.name) &&
+                        it.name.lowercase() !in curatedBrowseOnlyNames &&
                         Store.matches(it, query, category)
                 }
             items(entries, key = { repo.url + ":" + it.id }) { entry ->
@@ -698,9 +809,9 @@ private fun StoreTab(
                     name = entry.name,
                     subtitle = "v${entry.version} · ${entry.author}",
                     description = entry.description,
-                    needsP1 = Store.mergedActions(entry, twinActions[entry.id].orEmpty())
-                        .any { it in PendingExtensionInstall.UNPORTED_ACTIONS },
-                    actionsUnknown = Store.actionsUnknown(entry, twinActions[entry.id].orEmpty()),
+                    badge = ExtensionBadge.of(
+                        Store.mergedActions(entry, twinActions[entry.id].orEmpty()),
+                    ),
                     actionLabel = stringResource(
                         when (action) {
                             StoreAction.INSTALL -> R.string.extensions_install
@@ -754,9 +865,9 @@ private fun StoreTab(
                 subtitle = "v${entry.version} · ${entry.author}" +
                     (entry.repo?.let { " · $it" } ?: ""),
                 description = entry.description,
-                needsP1 = Store.mergedActions(entry, twinActions[entry.id].orEmpty())
-                    .any { it in PendingExtensionInstall.UNPORTED_ACTIONS },
-                actionsUnknown = Store.actionsUnknown(entry, twinActions[entry.id].orEmpty()),
+                badge = ExtensionBadge.of(
+                    Store.mergedActions(entry, twinActions[entry.id].orEmpty()),
+                ),
                 actionLabel = stringResource(
                     when (action) {
                         StoreAction.INSTALL -> R.string.extensions_install
@@ -826,8 +937,7 @@ private fun InstalledTab(
                 name = ext.manifest.name,
                 subtitle = "v${ext.manifest.version} · ${ext.manifest.author}",
                 description = ext.manifest.description,
-                needsP1 = ext.manifest.actionSet()
-                    .any { it in PendingExtensionInstall.UNPORTED_ACTIONS },
+                badge = ExtensionBadge.of(ext.manifest.actionSet()),
                 actionLabel = if (ext.id in updates) stringResource(R.string.extensions_update) else null,
                 actionEnabled = busyId != ext.id,
                 busy = busyId == ext.id,
@@ -861,19 +971,80 @@ private fun InstalledTab(
     }
 }
 
+/** Localized label for every action UMtify can name to the user. */
+private fun actionLabelRes(action: Action): Int = when (action) {
+    Action.PLAYBACK_CONTROL -> R.string.extensions_action_playback_control
+    Action.PLAYBACK_EVENTS -> R.string.extensions_action_playback_events
+    Action.LYRICS_PROVIDE -> R.string.extensions_action_lyrics_provide
+    Action.LYRICS_ROMANIZE -> R.string.extensions_action_lyrics_romanize
+    Action.TRACKINFO_PROVIDE -> R.string.extensions_action_trackinfo_provide
+    Action.AUDIO_SOURCE -> R.string.extensions_action_audio_source
+    Action.DOWNLOAD_SOURCE -> R.string.extensions_action_download_source
+    Action.HOME_SECTIONS -> R.string.extensions_action_home_sections
+    Action.SEARCH_PROVIDE -> R.string.extensions_action_search_provide
+    Action.MENU_ITEMS -> R.string.extensions_action_menu_items
+    Action.PLAYER_BUTTONS -> R.string.extensions_action_player_buttons
+    Action.SETTINGS_PAGE -> R.string.extensions_action_settings_page
+    Action.NOTIFY -> R.string.extensions_action_notify
+    Action.NETWORK -> R.string.extensions_action_network
+    Action.WEBVIEW_PAGE -> R.string.extensions_action_webview_page
+    Action.WEBVIEW_AUTH -> R.string.extensions_action_webview_auth
+    Action.STORAGE -> R.string.extensions_action_storage
+    Action.UI_STYLE -> R.string.extensions_action_ui_style
+    Action.ATTEST -> R.string.extensions_action_attest
+}
+
+/**
+ * The honest badge line, naming the missing features: core works
+ * with extras missing, or needs a future update to work at all.
+ * Null when every declared action is ported.
+ */
+@Composable
+private fun badgeText(badge: ExtensionBadge): String? {
+    val missing = badge.missing
+        .map { stringResource(actionLabelRes(it)) }
+        .joinToString()
+    return when (badge.kind) {
+        ExtensionBadgeKind.NONE -> null
+        ExtensionBadgeKind.UNKNOWN ->
+            stringResource(R.string.extensions_actions_unknown)
+        ExtensionBadgeKind.CORE_WORKS_EXTRA_MISSING ->
+            stringResource(R.string.extensions_badge_core_works, missing)
+        ExtensionBadgeKind.NEEDS_UPDATE_TO_WORK ->
+            stringResource(R.string.extensions_badge_needs_update, missing)
+    }
+}
+
+@Composable
+private fun packageCheckText(check: PackageCheck): String = when (check) {
+    is PackageCheck.BundledOk ->
+        stringResource(R.string.extensions_package_ok, check.version)
+    is PackageCheck.Installed -> stringResource(
+        R.string.extensions_package_installed,
+        check.installedVersion,
+        check.catalogVersion,
+    )
+    PackageCheck.NotBundled ->
+        stringResource(R.string.extensions_package_not_bundled)
+    is PackageCheck.Mismatch -> stringResource(
+        R.string.extensions_package_mismatch,
+        check.catalogVersion,
+        check.packageVersion,
+    )
+}
+
 @Composable
 private fun ExtensionEntryRow(
     name: String,
     subtitle: String,
     description: String,
-    needsP1: Boolean,
+    badge: ExtensionBadge,
     actionLabel: String?,
     actionEnabled: Boolean,
     busy: Boolean,
     onAction: () -> Unit,
     onClick: (() -> Unit)?,
     trailing: (@Composable () -> Unit)?,
-    actionsUnknown: Boolean = false,
     secondaryLabel: String? = null,
     onSecondary: (() -> Unit)? = null,
     statusText: String? = null,
@@ -902,20 +1073,13 @@ private fun ExtensionEntryRow(
                     text = description,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (actionsUnknown) {
+            badgeText(badge)?.let { badgeLine ->
                 Text(
-                    text = stringResource(R.string.extensions_actions_unknown),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            if (needsP1) {
-                Text(
-                    text = stringResource(R.string.extensions_p1_badge),
+                    text = badgeLine,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -994,7 +1158,9 @@ fun ExtensionInstallDialog(
                             .padding(8.dp),
                     ) {
                         Text(
-                            text = ask.action?.label ?: ask.key,
+                            text = ask.action?.let {
+                                stringResource(actionLabelRes(it))
+                            } ?: ask.key,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = if (ask.level == Level.CRITICAL) {
@@ -1023,10 +1189,11 @@ fun ExtensionInstallDialog(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-                if (pending.unportedActions.isNotEmpty()) {
+                badgeText(
+                    ExtensionBadge.of(manifest.actionSet()),
+                )?.let { badgeLine ->
                     Text(
-                        text = stringResource(R.string.extensions_p1_badge) + ": " +
-                            pending.unportedActions.joinToString { it.label },
+                        text = badgeLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -1095,6 +1262,9 @@ private fun UrlEntryDialog(
 private fun ExtensionDetailSheet(
     ext: InstalledExtension,
     authState: ExtensionAuthState?,
+    health: ExtensionHealth?,
+    lyricsDiagnostic: LyricsDiagnostic?,
+    onClearLyricsDiagnostic: () -> Unit,
     onVerify: () -> Unit,
     onClearSession: () -> Unit,
     onDismiss: () -> Unit,
@@ -1123,9 +1293,9 @@ private fun ExtensionDetailSheet(
             if (ext.manifest.description.isNotBlank()) {
                 Text(text = ext.manifest.description, style = MaterialTheme.typography.bodySmall)
             }
-            if (ext.manifest.actionSet().any { it in PendingExtensionInstall.UNPORTED_ACTIONS }) {
+            badgeText(ExtensionBadge.of(ext.manifest.actionSet()))?.let { badgeLine ->
                 Text(
-                    text = stringResource(R.string.extensions_p1_badge),
+                    text = badgeLine,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -1157,6 +1327,12 @@ private fun ExtensionDetailSheet(
                     onClearSession = onClearSession,
                 )
             }
+            ExtensionHealthSection(
+                ext = ext,
+                health = health,
+                lyricsDiagnostic = lyricsDiagnostic,
+                onClearLyricsDiagnostic = onClearLyricsDiagnostic,
+            )
             Text(
                 text = stringResource(R.string.extensions_settings),
                 style = MaterialTheme.typography.titleMedium,
@@ -1181,6 +1357,129 @@ private fun ExtensionDetailSheet(
                 )
             }
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+/**
+ * Per-extension status in the detail sheet: enabled state, last
+ * error, quarantine, granted permissions, denylist explanation
+ * and the timestamped lyrics diagnostic. Auth/Verified state is
+ * the section above this one.
+ */
+@Composable
+private fun ExtensionHealthSection(
+    ext: InstalledExtension,
+    health: ExtensionHealth?,
+    lyricsDiagnostic: LyricsDiagnostic?,
+    onClearLyricsDiagnostic: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = stringResource(R.string.status),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Text(
+            text = stringResource(
+                if (ext.enabled) {
+                    R.string.extensions_enabled
+                } else {
+                    R.string.extensions_disabled
+                },
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val lastError = health?.lastError
+        if (health?.quarantined == true) {
+            Text(
+                text = stringResource(
+                    R.string.extensions_health_quarantine,
+                    health?.quarantineReason.orEmpty(),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        } else if (lastError != null) {
+            Text(
+                text = stringResource(
+                    R.string.extensions_health_last_error, lastError,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        } else {
+            Text(
+                text = stringResource(R.string.extensions_health_no_errors),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (CuratedCatalog.isDeniedCommunity(ext.manifest.name)) {
+            Text(
+                text = stringResource(R.string.extensions_denylisted_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            text = stringResource(R.string.extensions_granted_title),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+        val granted = Action.entries.filter {
+            it.key in ext.grantedKeys ||
+                (it == Action.NETWORK && Action.NETWORK_ANY in ext.grantedKeys)
+        }
+        if (granted.isEmpty()) {
+            Text(
+                text = stringResource(R.string.extensions_granted_none),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            granted.forEach { action ->
+                Text(
+                    text = stringResource(actionLabelRes(action)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        lyricsDiagnostic?.let { diagnostic ->
+            val time = java.text.DateFormat
+                .getTimeInstance(java.text.DateFormat.SHORT)
+                .format(java.util.Date(diagnostic.atMs))
+            val outcome = when (diagnostic.kind) {
+                LyricsDiagnostic.Kind.RETURNED ->
+                    stringResource(R.string.extensions_diag_returned)
+                LyricsDiagnostic.Kind.NONE ->
+                    stringResource(R.string.extensions_diag_none)
+                LyricsDiagnostic.Kind.TIMEOUT ->
+                    stringResource(R.string.extensions_diag_timeout)
+                LyricsDiagnostic.Kind.ERROR,
+                LyricsDiagnostic.Kind.UNAVAILABLE -> stringResource(
+                    R.string.extensions_diag_error, diagnostic.detail,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.extensions_diag_line, time, outcome,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onClearLyricsDiagnostic) {
+                    Text(stringResource(R.string.clear))
+                }
+            }
         }
     }
 }

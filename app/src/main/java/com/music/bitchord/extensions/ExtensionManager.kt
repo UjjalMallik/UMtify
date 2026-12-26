@@ -147,16 +147,44 @@ object ExtensionManager {
     /** Why the last start attempt for an id failed, for diagnostics. */
     private val startErrors = ConcurrentHashMap<String, String>()
 
-    private val _lyricsDiagnostics = MutableStateFlow<List<String>>(emptyList())
+    private val _lyricsDiagnostics =
+        MutableStateFlow<List<LyricsDiagnostic>>(emptyList())
 
     /**
-     * Per-extension lyrics-hook outcome lines from the most recent
-     * lyrics query, keyed by extension id in the line itself.
-     * Lyrics failures used to be log-only; the Extensions screen
-     * renders these so a broken lyrics provider is visible.
+     * Per-extension lyrics-hook outcomes from the most recent
+     * lyrics query, timestamped. Lyrics failures used to be
+     * log-only; the extension detail sheet renders the fresh
+     * outcome for that extension (clearable), instead of a stale
+     * line above both Store tabs indefinitely.
      */
-    val lyricsDiagnostics: StateFlow<List<String>> =
+    val lyricsDiagnostics: StateFlow<List<LyricsDiagnostic>> =
         _lyricsDiagnostics.asStateFlow()
+
+    /** Clears one extension's lyrics diagnostic from the detail sheet. */
+    fun clearLyricsDiagnostic(extensionId: String) {
+        _lyricsDiagnostics.value =
+            LyricsDiagnostic.cleared(_lyricsDiagnostics.value, extensionId)
+    }
+
+    private val _health =
+        MutableStateFlow<Map<String, ExtensionHealth>>(emptyMap())
+
+    /** Per-extension last error / quarantine state for the detail sheet. */
+    val health: StateFlow<Map<String, ExtensionHealth>> =
+        _health.asStateFlow()
+
+    /** Recomputes one extension's health (detail sheet entry). */
+    fun refreshHealth(id: String) {
+        val record = quarantine[id]
+        val snapshot = ExtensionHealth.of(
+            quarantineReason = record?.reason,
+            retryAtMs = record?.retryAtMs ?: 0L,
+            startError = startErrors[id],
+            runtimeError = runtimes[id]?.lastError ?: runtimes[id]?.faulted,
+            nowMs = System.currentTimeMillis(),
+        )
+        _health.value = _health.value + (id to snapshot)
+    }
 
     private val mediaHttp = ExtensionMediaHttp(log = { Log.d(TAG, it) })
 
@@ -313,6 +341,7 @@ object ExtensionManager {
         // package gets a clean start attempt.
         quarantine.remove(id)
         startErrors.remove(id)
+        refreshHealth(id)
 
         val dir = extensionDir(id).apply { mkdirs() }
         File(dir, "manifest.json").writeText(ExtJson.encodeToString(Manifest.serializer(), pkg.manifest))
@@ -457,25 +486,29 @@ object ExtensionManager {
      * verify button. Local only; network checks are Browse Community /
      * Check for updates.
      */
-    suspend fun verifyCurated(entry: CuratedCatalog.Entry): Result<String> =
+    suspend fun verifyCurated(entry: CuratedCatalog.Entry): Result<PackageCheck> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val asset = entry.bundledAsset
                 if (asset != null) {
                     val bytes = appContext.assets.open("extensions/$asset").use { it.readBytes() }
                     val manifest = ExtensionPackage.read(bytes).manifest
-                    require(entry.id == null || manifest.id == entry.id) { "id mismatch" }
-                    require(manifest.version == entry.version) {
-                        "catalog says ${entry.version}, bundled package is ${manifest.version}"
+                    if ((entry.id != null && manifest.id != entry.id) ||
+                        manifest.version != entry.version
+                    ) {
+                        PackageCheck.Mismatch(entry.version, manifest.version)
+                    } else {
+                        PackageCheck.BundledOk(manifest.version)
                     }
-                    "Package OK: bundled v${manifest.version}"
                 } else {
                     val installedCopy = entry.id?.let { id -> _installed.value.firstOrNull { it.id == id } }
                         ?: _installed.value.firstOrNull { it.manifest.name.equals(entry.name, true) }
                     if (installedCopy != null) {
-                        "Installed v${installedCopy.manifest.version} (catalog lists v${entry.version})"
+                        PackageCheck.Installed(
+                            installedCopy.manifest.version, entry.version,
+                        )
                     } else {
-                        "Not bundled; use Browse Community or Install from file"
+                        PackageCheck.NotBundled
                     }
                 }
             }
@@ -504,6 +537,7 @@ object ExtensionManager {
             // Toggling back on is a quarantine recovery event.
             quarantine.remove(id)
             startErrors.remove(id)
+            refreshHealth(id)
             // An event/block extension must be listening before the
             // next track starts, not started lazily by a query that
             // for it may never come.
@@ -515,6 +549,7 @@ object ExtensionManager {
         if (enabled) {
             quarantine.remove(id)
             startErrors.remove(id)
+            refreshHealth(id)
         }
         val updated = _installed.value.map { ext ->
             if (ext.id == id) ext.copy(audioEnabled = enabled) else ext
@@ -530,6 +565,7 @@ object ExtensionManager {
         if (enabled) {
             quarantine.remove(id)
             startErrors.remove(id)
+            refreshHealth(id)
         }
         val updated = _installed.value.map { ext ->
             if (ext.id == id) ext.copy(downloadEnabled = enabled) else ext
@@ -559,6 +595,8 @@ object ExtensionManager {
         closeRuntime(id)
         quarantine.remove(id)
         startErrors.remove(id)
+        _health.value = _health.value - id
+        clearLyricsDiagnostic(id)
         runtimeLocks.remove(id)
         storages.remove(id)
         settingsStores.remove(id)
@@ -621,6 +659,7 @@ object ExtensionManager {
         startErrors[id] = RuntimeQuarantine.diagnostic(
             record, System.currentTimeMillis(),
         ) ?: reason
+        refreshHealth(id)
         Log.w(TAG, "Extension $id faulted (${record.consecutiveFaults}x): $reason")
     }
 
@@ -664,11 +703,13 @@ object ExtensionManager {
             val scriptFile = File(extensionDir(ext.id), ext.manifest.main)
             if (!scriptFile.isFile) {
                 startErrors[ext.id] = "extension script file is missing"
+                refreshHealth(ext.id)
                 return null
             }
             val script = runCatching { scriptFile.readText() }.getOrNull()
                 ?: run {
                     startErrors[ext.id] = "extension script could not be read"
+                    refreshHealth(ext.id)
                     return null
                 }
             val runtime = ExtensionRuntime(
@@ -694,6 +735,7 @@ object ExtensionManager {
                 // first call continues the backoff streak instead
                 // of resetting to the shortest wait every search.
                 startErrors.remove(ext.id)
+                refreshHealth(ext.id)
                 runtime
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to start extension ${ext.id}: ${e.message}")
@@ -1308,16 +1350,21 @@ object ExtensionManager {
                 _lyricsDiagnostics.value = emptyList()
                 return@withContext emptyList()
             }
-            val outcomes = ConcurrentHashMap<String, String>()
+            val outcomes = ConcurrentHashMap<String, LyricsDiagnostic>()
             val answers = kotlinx.coroutines.supervisorScope {
                 val deferreds = providers.map { ext ->
                     async {
-                        fun note(text: String) {
-                            outcomes[ext.id] =
-                                "Lyrics · ${ext.manifest.name} (${ext.id}): $text"
+                        fun note(kind: LyricsDiagnostic.Kind, detail: String = "") {
+                            outcomes[ext.id] = LyricsDiagnostic(
+                                extensionId = ext.id,
+                                kind = kind,
+                                detail = detail,
+                                atMs = System.currentTimeMillis(),
+                            )
                         }
                         val rt = getOrStartRuntime(ext) ?: run {
                             note(
+                                LyricsDiagnostic.Kind.UNAVAILABLE,
                                 runtimeUnavailableReason(ext.id)
                                     ?: "runtime failed to start",
                             )
@@ -1328,15 +1375,16 @@ object ExtensionManager {
                         }.getOrElse { e ->
                             if (e is kotlinx.coroutines.CancellationException) throw e
                             Log.w(TAG, "${ext.manifest.name} lyrics hook: ${e.message}")
-                            note("error (${e.message ?: "lyrics hook failed"})")
+                            note(LyricsDiagnostic.Kind.ERROR, e.message ?: "lyrics hook failed")
                             null
                         } ?: run {
-                            if (!outcomes.containsKey(ext.id)) note("none")
+                            if (!outcomes.containsKey(ext.id)) note(LyricsDiagnostic.Kind.NONE)
                             return@async null
                         }
                         val outcome = Outcome.parse(Hook.LYRICS, out)
                         if (outcome != null && outcome !is Outcome.Found) {
                             note(
+                                LyricsDiagnostic.Kind.ERROR,
                                 outcome.detail?.takeIf { it.isNotBlank() }
                                     ?.let { "${outcome.key}: $it" }
                                     ?: outcome.key,
@@ -1346,22 +1394,25 @@ object ExtensionManager {
                         val parsed = runCatching {
                             LyricsResult.parse(out, ext.manifest.name)
                         }.getOrElse { e ->
-                            note("error (${e.message ?: "unparseable lyrics"})")
+                            note(LyricsDiagnostic.Kind.ERROR, e.message ?: "unparseable lyrics")
                             null
                         }
                         if (parsed == null) {
-                            if (!outcomes.containsKey(ext.id)) note("none")
+                            if (!outcomes.containsKey(ext.id)) note(LyricsDiagnostic.Kind.NONE)
                             null
                         } else {
-                            note("returned lyrics")
+                            note(LyricsDiagnostic.Kind.RETURNED)
                             ext to parsed
                         }
                     }
                 }
                 awaitPartial(deferreds, HookBudgets.LYRICS + 1_000L) { index ->
                     val ext = providers[index]
-                    outcomes[ext.id] =
-                        "Lyrics · ${ext.manifest.name} (${ext.id}): timeout"
+                    outcomes[ext.id] = LyricsDiagnostic(
+                        extensionId = ext.id,
+                        kind = LyricsDiagnostic.Kind.TIMEOUT,
+                        atMs = System.currentTimeMillis(),
+                    )
                 }.filterNotNull()
             }
             _lyricsDiagnostics.value =
