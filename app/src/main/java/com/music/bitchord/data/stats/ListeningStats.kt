@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.MostPlayedPeriod
 import com.music.bitchord.data.model.MostPlayedSong
 import com.music.bitchord.download.Downloads
 import com.music.bitchord.download.MediaTagger
@@ -26,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -144,8 +146,19 @@ object ListeningStats {
         val facts: Int,
         val day: LocalDate,
         val artRevision: Int,
+        /** False when computed for Most Played only, without album art. */
+        val includeAlbumArt: Boolean,
         val summary: ReplaySummary,
     )
+
+    /** The bucket write currently in flight, guarded by [lock]. */
+    private var inFlightWrite: Job? = null
+
+    /** Serialises recompute-and-publish so flows never regress out of order. */
+    private val publishMutex = Mutex()
+
+    /** The coalesced qualified-play recompute, guarded by [lock]. */
+    private var publishJob: Job? = null
 
     private val _summaryFlow = MutableStateFlow<ReplaySummary?>(null)
     val summaryFlow: StateFlow<ReplaySummary?> = _summaryFlow.asStateFlow()
@@ -176,6 +189,18 @@ object ListeningStats {
     private val _mostPlayedLoaded = MutableStateFlow(false)
     val mostPlayedLoaded: StateFlow<Boolean> = _mostPlayedLoaded.asStateFlow()
 
+    /** Most Played rows per period chip; the card reads [mostPlayedFlow]. */
+    private val _mostPlayedByPeriod =
+        MutableStateFlow<Map<MostPlayedPeriod, List<MostPlayedSong>>>(emptyMap())
+    val mostPlayedByPeriod: StateFlow<Map<MostPlayedPeriod, List<MostPlayedSong>>> =
+        _mostPlayedByPeriod.asStateFlow()
+
+    /** Periods whose rows are known (snapshot seeds ALL_TIME only). */
+    private val _mostPlayedPeriodsLoaded =
+        MutableStateFlow<Set<MostPlayedPeriod>>(emptySet())
+    val mostPlayedPeriodsLoaded: StateFlow<Set<MostPlayedPeriod>> =
+        _mostPlayedPeriodsLoaded.asStateFlow()
+
     private lateinit var appContext: Context
 
     fun init(context: Context) {
@@ -191,13 +216,7 @@ object ListeningStats {
             // Library head before the expensive aggregation runs.
             loadSnapshot()
             synchronized(lock) { bucketFor(YearMonth.now()) }
-            runCatching {
-                val prewarmed = summary(ReplayPeriod.THIS_YEAR)
-                _summaryFlow.value = prewarmed
-                _mostPlayedFlow.value = mostPlayedSongs()
-                _mostPlayedLoaded.value = true
-                saveSnapshot(prewarmed, _mostPlayedFlow.value)
-            }
+            runCatching { publishStats() }
           } catch (cancelled: CancellationException) {
             throw cancelled
           } catch (error: Exception) {
@@ -282,12 +301,7 @@ object ListeningStats {
         writer.launch {
             delay(1_500L)
             artRefreshScheduled.set(false)
-            runCatching {
-                _summaryFlow.value = summary(ReplayPeriod.THIS_YEAR)
-                _mostPlayedFlow.value = mostPlayedSongs()
-                _mostPlayedLoaded.value = true
-                _summaryFlow.value?.let { saveSnapshot(it, _mostPlayedFlow.value) }
-            }
+            runCatching { publishStats() }
         }
     }
 
@@ -316,7 +330,9 @@ object ListeningStats {
      */
     private suspend fun resolveTopSongsArt(context: Context, trackEntries: Collection<TrackEntry>) {
         val byPlays = trackEntries.sortedWith(
-            compareByDescending<TrackEntry> { it.plays }.thenByDescending { it.last },
+            compareByDescending<TrackEntry> { it.plays }
+                .thenByDescending { it.ms }
+                .thenByDescending { it.last },
         ).take(MOST_PLAYED_LIMIT)
         val byTime = trackEntries.sortedByDescending { it.ms }.take(50)
         val candidates = (byPlays + byTime).distinctBy { it.id }
@@ -580,6 +596,7 @@ object ListeningStats {
      * qualifies 30 seconds of playback or the full runtime of a shorter track.
      */
     fun record(song: Song, playedMs: Long, countsAsPlay: Boolean) {
+        if (!shouldRecordListening(AppSettings.listeningCountingPaused.value)) return
         if (!ready) return
         if (playedMs <= 0 && !countsAsPlay) return
         if (song.videoId.isBlank()) return
@@ -605,6 +622,12 @@ object ListeningStats {
             // Filled in as it becomes known: a track queued from search reaches
             // the player with no album, and the lookup that finds one lands
             // while it is already playing. The entry was created without it.
+            // Title/artist refresh the same way: a file first heard with a
+            // filename title or a placeholder credit must not keep it once
+            // a later sample carries the real metadata. Worse metadata
+            // never overwrites better (see [betterTrackTitle]).
+            track.title = betterTrackTitle(track.title, song.title)
+            track.artist = betterTrackArtist(track.artist, song.artist)
             if (track.album == null) track.album = song.albumName
             if (track.albumId == null) track.albumId = song.albumId
             if (track.artistId == null) track.artistId = song.artistId
@@ -703,17 +726,55 @@ object ListeningStats {
             bucket.days[day] = (bucket.days[day] ?: 0L) + playedMs
             dirty = true
         }
-        if (countsAsPlay) {
-            writer.launch {
-                _mostPlayedFlow.value = mostPlayedSongs()
-                _mostPlayedLoaded.value = true
-                // Keep the persisted snapshot current with new
-                // playback records (the only invalidation source).
-                runCatching {
-                    saveSnapshot(summary(ReplayPeriod.THIS_YEAR), _mostPlayedFlow.value)
+        if (countsAsPlay) schedulePublish()
+    }
+
+    /**
+     * Coalesces the qualified-play recompute: the first play schedules a
+     * publish a few seconds out, further plays inside the window ride
+     * along (the publish reads the latest buckets), so a run of short
+     * tracks costs one all-time merge instead of one per song. The list
+     * and snapshot still update without another play.
+     */
+    private fun schedulePublish() {
+        synchronized(lock) {
+            if (publishJob?.isActive == true) return
+            val job = writer.launch {
+                delay(PUBLISH_COALESCE_MS)
+                runCatching { publishStats() }
+            }
+            publishJob = job
+            job.invokeOnCompletion {
+                synchronized(lock) {
+                    if (publishJob === job) publishJob = null
                 }
             }
         }
+    }
+
+    /**
+     * Recomputes and publishes every stats flow plus the Library
+     * snapshot, serialised so concurrent triggers (qualified play, art
+     * refresh, import, remove, reset) cannot publish out of order.
+     */
+    private suspend fun publishStats() {
+        publishMutex.withLock { publishStatsLocked() }
+    }
+
+    /** [publishStats] with [publishMutex] already held. */
+    private suspend fun publishStatsLocked() {
+        val yearSummary = summary(ReplayPeriod.THIS_YEAR)
+        val byPeriod = MostPlayedPeriod.entries.associateWith { period ->
+            mostPlayedSongs(period = period.toReplayPeriod())
+        }
+        _summaryFlow.value = yearSummary
+        _mostPlayedByPeriod.value = byPeriod
+        _mostPlayedFlow.value = byPeriod.getValue(MostPlayedPeriod.ALL_TIME)
+        _mostPlayedLoaded.value = true
+        _mostPlayedPeriodsLoaded.value = MostPlayedPeriod.entries.toSet()
+        // Keep the persisted snapshot current with new playback records
+        // (the only invalidation source). It seeds All time only.
+        runCatching { saveSnapshot(yearSummary, _mostPlayedFlow.value) }
     }
 
     /**
@@ -724,12 +785,37 @@ object ListeningStats {
      * than re-serialising a month every time a track ticks over.
      */
     fun flush() {
-        pending()?.let { (key, snapshot) -> writer.launch { write(key, snapshot) } }
+        pending()?.let { (key, snapshot) -> launchWrite(key, snapshot) }
     }
 
-    /** As [flush], for a caller that is about to read back what it wrote. */
+    /** Starts a bucket write and tracks it so readers can await it. */
+    private fun launchWrite(key: String, snapshot: StoredBucket): Job {
+        val job = writer.launch { write(key, snapshot) }
+        synchronized(lock) { inFlightWrite = job }
+        job.invokeOnCompletion {
+            synchronized(lock) {
+                if (inFlightWrite === job) inFlightWrite = null
+            }
+        }
+        return job
+    }
+
+    /**
+     * As [flush], for a caller that is about to read back what it wrote.
+     * Waits for any write already in flight, not only one started here:
+     * [pending] clears the dirty flag before the write lands, so a reader
+     * that only joined its own write could read the month file mid-write
+     * and merge stale numbers.
+     */
     private suspend fun flushAndAwait() {
-        pending()?.let { (key, snapshot) -> writer.launch { write(key, snapshot) }.join() }
+        pending()?.let { (key, snapshot) -> launchWrite(key, snapshot) }
+        while (true) {
+            val inFlight = synchronized(lock) { inFlightWrite } ?: return
+            inFlight.join()
+            // A newer write may have started while this one finished;
+            // loop until the folder is quiet.
+            if (synchronized(lock) { inFlightWrite } == null) return
+        }
     }
 
     /** The open month as bytes-to-be, or null when nothing has changed. */
@@ -771,6 +857,12 @@ object ListeningStats {
             throw cancelled
         } catch (error: Exception) {
             Log.w(TAG, "Could not write listening bucket $key", error)
+            // The dirty flag was cleared when this snapshot was taken;
+            // restore it so a later flush retries instead of the samples
+            // only reaching disk if new playback re-dirties the bucket.
+            synchronized(lock) {
+                if (open?.key == key) dirty = true
+            }
         }
     }
 
@@ -782,7 +874,7 @@ object ListeningStats {
         // has to reach disk before it is dropped on the floor.
         open?.let { previous ->
             val stale = previous.snapshot()
-            writer.launch { write(previous.key, stale) }
+            launchWrite(previous.key, stale)
         }
         val loaded = read(key) ?: StoredBucket(month = key)
         return OpenBucket.of(key, loaded).also {
@@ -800,8 +892,15 @@ object ListeningStats {
      * files, and the one being written to is flushed first so that the page
      * agrees with what has just been playing.
      */
-    suspend fun summary(period: ReplayPeriod): ReplaySummary = withContext(Dispatchers.IO) {
+    suspend fun summary(
+        period: ReplayPeriod,
+        includeAlbumArt: Boolean = true,
+    ): ReplaySummary = withContext(Dispatchers.IO) {
         flushAndAwait()
+        // Captured before the buckets are read and used for the cache
+        // entry below: reading the live version at cache-put time could
+        // file a summary merged from older files under a newer version.
+        val capturedVersion = version
         val today = LocalDate.now()
         val facts = ArtistFacts.revision.value
         // Every input to the merge, so the cache cannot be stale: which months
@@ -812,10 +911,16 @@ object ListeningStats {
         // answer that has not changed.
         val artRevision = OnlineArtworkStore.revision.value
         synchronized(lock) { cachedByPeriod[period] }?.takeIf {
-            it.version == version && it.facts == facts &&
-                it.day == today && it.artRevision == artRevision
+            it.version == capturedVersion && it.facts == facts &&
+                it.day == today && it.artRevision == artRevision &&
+                // A full summary serves a Most Played-only request, but a
+                // light one (no album art) must never serve Replay or the
+                // Library cards, which draw album covers.
+                (it.includeAlbumArt || !includeAlbumArt)
         }?.let {
-            if (period == ReplayPeriod.THIS_YEAR && _summaryFlow.value == null) {
+            if (includeAlbumArt && period == ReplayPeriod.THIS_YEAR &&
+                _summaryFlow.value == null
+            ) {
                 _summaryFlow.value = it.summary
             }
 
@@ -838,32 +943,43 @@ object ListeningStats {
                     .forEach { month -> read(month.toString())?.let(merged::add) }
             }
         }
-        merged.toSummary(period, today).also {
+        merged.toSummary(period, today, includeAlbumArt).also {
             synchronized(lock) {
-                cachedByPeriod[period] =
-                    Cached(period, version, facts, today, artRevision, it)
+                val existing = cachedByPeriod[period]
+                // Never replace a full entry with a light one for the
+                // same inputs; that would poison album consumers.
+                if (existing == null || includeAlbumArt || !existing.includeAlbumArt ||
+                    existing.version != capturedVersion
+                ) {
+                    cachedByPeriod[period] = Cached(
+                        period, capturedVersion, facts, today, artRevision,
+                        includeAlbumArt, it,
+                    )
+                }
             }
-            if (period == ReplayPeriod.THIS_YEAR) {
+            // A light (Most Played-only) summary never seeds the
+            // Library cards, which draw album covers.
+            if (includeAlbumArt && period == ReplayPeriod.THIS_YEAR) {
                 _summaryFlow.value = it
             }
         }
     }
 
     /**
-     * The persisted Library chart: only qualified tracks with at least two
-     * plays, ordered by count and then the most recent listen.
+     * The persisted Library chart for [period]: only qualified tracks
+     * with at least two plays in that window, ordered by play count,
+     * then listening time, then the most recent listen. Album art is
+     * skipped — the chart never draws it.
      */
-    suspend fun mostPlayedSongs(limit: Int = MOST_PLAYED_LIMIT): List<MostPlayedSong> {
+    suspend fun mostPlayedSongs(
+        limit: Int = MOST_PLAYED_LIMIT,
+        period: ReplayPeriod = ReplayPeriod.ALL_TIME,
+    ): List<MostPlayedSong> {
         if (limit <= 0) return emptyList()
-        return summary(ReplayPeriod.ALL_TIME).songs.asSequence()
-            .filter { it.plays >= MOST_PLAYED_MIN_PLAYS }
-            .sortedWith(
-                compareByDescending<RankedSong> { it.plays }
-                    .thenByDescending { it.lastPlayedAt },
-            )
-            .take(limit.coerceAtMost(MOST_PLAYED_LIMIT))
-            .map { MostPlayedSong(it.song, it.plays, it.lastPlayedAt) }
-            .toList()
+        return rankMostPlayed(
+            summary(period, includeAlbumArt = false).songs,
+            limit,
+        )
     }
 
     /** Every month with a file, oldest first. */
@@ -889,10 +1005,11 @@ object ListeningStats {
     /**
      * Keeps the folder to [KEEP_MONTHS] and each bucket to its entry caps.
      *
-     * Both are the same bet: what survives is what was actually listened to, so
-     * eviction is by time played rather than by recency. A track heard once in
-     * passing is the first thing out of a full bucket, and it was never going to
-     * appear on any page this data exists to draw.
+     * Both are the same bet: what survives is what was actually listened to.
+     * Tracks evict by plays first, then time — Most Played ranks by count,
+     * so a short track played twenty times must survive a long track
+     * played once. Artists and albums keep time-based eviction, which is
+     * how their Replay charts rank.
      */
     private fun prune() {
         val existing = months()
@@ -902,7 +1019,7 @@ object ListeningStats {
             }
         }
         val bucket = open ?: return
-        bucket.tracks.trimTo(MAX_TRACKS) { it.ms }
+        bucket.tracks.trimTracksTo(MAX_TRACKS)
         bucket.artists.trimTo(MAX_NAMES) { it.ms }
         bucket.albums.trimTo(MAX_NAMES) { it.ms }
     }
@@ -1000,13 +1117,112 @@ object ListeningStats {
         _summaryFlow.value = null
         _mostPlayedFlow.value = emptyList()
         _mostPlayedLoaded.value = false
+        _mostPlayedByPeriod.value = emptyMap()
+        _mostPlayedPeriodsLoaded.value = emptySet()
+        writer.launch { runCatching { publishStats() } }
+    }
+
+    /**
+     * Removes one recording from Most Played: every bucket entry with
+     * the row's exact id, plus every entry that merges into the same
+     * recording (same [recordingKey]), across all month files. Artist
+     * and album aggregates are left alone — they cover other tracks
+     * too and cannot be unpicked reliably. Flows and the snapshot are
+     * republished after; all file work is off Main.
+     */
+    fun removeMostPlayed(song: Song) {
+        if (!ready) return
         writer.launch {
             runCatching {
-                val fresh = summary(ReplayPeriod.THIS_YEAR)
-                _summaryFlow.value = fresh
-                _mostPlayedFlow.value = mostPlayedSongs()
-                _mostPlayedLoaded.value = true
-                saveSnapshot(fresh, _mostPlayedFlow.value)
+                publishMutex.withLock {
+                    flushAndAwait()
+                    val openKey = synchronized(lock) {
+                        val bucket = open
+                        if (bucket != null) {
+                            val before = bucket.tracks.size
+                            bucket.tracks.entries.removeAll { (_, entry) ->
+                                entryMatchesRecording(entry, song)
+                            }
+                            if (bucket.tracks.size != before) dirty = true
+                        }
+                        bucket?.key
+                    }
+                    // Closed months are edited in place under the write
+                    // lock; the open month goes through the normal flush
+                    // so its in-memory bucket stays the source of truth.
+                    writeLock.withLock {
+                        months().forEach { month ->
+                            val key = month.toString()
+                            if (key == openKey) return@forEach
+                            val stored = read(key) ?: return@forEach
+                            val kept = stored.tracks.filterNot { entry ->
+                                entryMatchesRecording(entry, song)
+                            }
+                            if (kept.size != stored.tracks.size) {
+                                val file = File(directory, "$key.json")
+                                val temporary = File(directory, "$key.json.tmp")
+                                temporary.writeText(
+                                    json.encodeToString(
+                                        StoredBucket.serializer(),
+                                        stored.copy(tracks = kept),
+                                    ),
+                                )
+                                if (!temporary.renameTo(file)) {
+                                    if (file.delete() && temporary.renameTo(file)) {
+                                        Unit
+                                    } else {
+                                        temporary.delete()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    synchronized(lock) {
+                        version++
+                        cachedByPeriod.clear()
+                    }
+                    flushAndAwait()
+                    publishStatsLocked()
+                }
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Could not remove Most Played entry", error)
+            }
+        }
+    }
+
+    /**
+     * Deletes the whole listening history: every month bucket and the
+     * Library snapshot. Flows republish empty; backup export after a
+     * reset exports nothing, and an import still restores normally.
+     */
+    fun resetHistory() {
+        if (!ready) return
+        writer.launch {
+            runCatching {
+                publishMutex.withLock {
+                    // Let any in-flight write land first so it cannot
+                    // resurrect a bucket after the delete.
+                    flushAndAwait()
+                    writeLock.withLock {
+                        months().forEach { month ->
+                            File(directory, "$month.json").delete()
+                            File(directory, "$month.json.tmp").delete()
+                        }
+                    }
+                    synchronized(lock) {
+                        open = null
+                        dirty = false
+                        version++
+                        cachedByPeriod.clear()
+                    }
+                    deleteSnapshotFile()
+                    _snapshotFlow.value = null
+                    publishStatsLocked()
+                }
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Could not reset listening history", error)
             }
         }
     }
@@ -1071,9 +1287,15 @@ object ListeningStats {
             )
             _snapshotFlow.value = renderable
             if (!_mostPlayedLoaded.value) {
-                _mostPlayedFlow.value =
-                    renderable.mostPlayed.map { it.toMostPlayedSong() }
+                val seeded = renderable.mostPlayed.map { it.toMostPlayedSong() }
+                _mostPlayedFlow.value = seeded
                 _mostPlayedLoaded.value = true
+                // The snapshot is All time only; other periods stay
+                // unloaded until the fresh publish lands.
+                _mostPlayedByPeriod.value =
+                    _mostPlayedByPeriod.value + (MostPlayedPeriod.ALL_TIME to seeded)
+                _mostPlayedPeriodsLoaded.value =
+                    _mostPlayedPeriodsLoaded.value + MostPlayedPeriod.ALL_TIME
             }
         } finally {
             _snapshotReady.value = true
@@ -1238,14 +1460,20 @@ object ListeningStats {
             }
         }
 
-        suspend fun toSummary(period: ReplayPeriod, today: LocalDate): ReplaySummary {
+        suspend fun toSummary(
+            period: ReplayPeriod,
+            today: LocalDate,
+            includeAlbumArt: Boolean = true,
+        ): ReplaySummary {
             // Same recording heard under catalogue, download, SAF and path
             // ids is one row with summed plays (persisted buckets are
             // untouched; this merge is read-level only).
             val mergedTracks = mergeSameRecordings(tracks.values.toList())
             if (::appContext.isInitialized) {
                 resolveTopSongsArt(appContext, mergedTracks)
-                resolveTopAlbumsArt(appContext, albums.values, mergedTracks)
+                if (includeAlbumArt) {
+                    resolveTopAlbumsArt(appContext, albums.values, mergedTracks)
+                }
             }
             // For weekly mode, compute per-entity totals from day-level sub-buckets.
             val weekRange = if (period.needsDayFilter()) period.range(today) else null
@@ -1449,7 +1677,9 @@ object ListeningStats {
     private const val DIRECTORY = "listening"
     private const val SNAPSHOT_FILE = "umtify_library_snapshot.json"
     private const val MOST_PLAYED_LIMIT = 100
-    private const val MOST_PLAYED_MIN_PLAYS = 2
+
+    /** Coalescing window for the qualified-play recompute. */
+    private const val PUBLISH_COALESCE_MS = 2_500L
 
     /** How far down the artist chart a page opening will send lookups for. */
     private const val ARTISTS_TO_RESOLVE = 15
@@ -1476,8 +1706,8 @@ public data class DayStats(
 @Serializable
 data class TrackEntry(
     val id: String,
-    val title: String = "",
-    val artist: String = "",
+    var title: String = "",
+    var artist: String = "",
     var album: String? = null,
     var albumId: String? = null,
     var artistId: String? = null,
@@ -1825,4 +2055,105 @@ internal fun mergeSameRecordings(entries: List<TrackEntry>): List<TrackEntry> {
             merged
         }
     }
+}
+
+/** The Replay window behind a Most Played period chip. */
+internal fun MostPlayedPeriod.toReplayPeriod(): ReplayPeriod = when (this) {
+    MostPlayedPeriod.THIS_MONTH -> ReplayPeriod.THIS_MONTH
+    MostPlayedPeriod.THIS_YEAR -> ReplayPeriod.THIS_YEAR
+    MostPlayedPeriod.ALL_TIME -> ReplayPeriod.ALL_TIME
+}
+
+/** Pause gate for listening-history counting. */
+internal fun shouldRecordListening(countingPaused: Boolean): Boolean = !countingPaused
+
+/**
+ * The Most Played ranking as a pure function: at least [minPlays]
+ * qualified plays in the window, ordered by plays, then listening
+ * time, then most recent listen, capped at [cap] rows.
+ */
+internal fun rankMostPlayed(
+    songs: List<RankedSong>,
+    limit: Int,
+    minPlays: Int = 2,
+    cap: Int = 100,
+): List<MostPlayedSong> {
+    if (limit <= 0) return emptyList()
+    return songs.asSequence()
+        .filter { it.plays >= minPlays }
+        .sortedWith(
+            compareByDescending<RankedSong> { it.plays }
+                .thenByDescending { it.ms }
+                .thenByDescending { it.lastPlayedAt },
+        )
+        .take(limit.coerceAtMost(cap))
+        .map { MostPlayedSong(it.song, it.plays, it.lastPlayedAt) }
+        .toList()
+}
+
+/**
+ * Per-month track eviction, plays first: the entries removed are the
+ * fewest plays, then the least listening time, then the stalest. A
+ * short track played twenty times survives a long track played once.
+ */
+internal fun <K> MutableMap<K, TrackEntry>.trimTracksTo(limit: Int) {
+    if (size <= limit) return
+    entries.sortedWith(
+        compareBy<Map.Entry<K, TrackEntry>> { it.value.plays }
+            .thenBy { it.value.ms }
+            .thenBy { it.value.last },
+    ).take(size - limit).forEach { remove(it.key) }
+}
+
+private val PLACEHOLDER_ARTISTS = setOf(
+    "unknown artist",
+    "unknown",
+    "<unknown>",
+    "various artists",
+)
+
+private val AUDIO_FILE_EXTENSIONS = listOf(
+    ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma", ".aiff",
+)
+
+internal fun isPlaceholderArtist(artist: String): Boolean =
+    artist.isBlank() || artist.trim().lowercase(Locale.ROOT) in PLACEHOLDER_ARTISTS
+
+internal fun isPlaceholderTitle(title: String): Boolean {
+    val trimmed = title.trim()
+    if (trimmed.isBlank()) return true
+    val lower = trimmed.lowercase(Locale.ROOT)
+    return AUDIO_FILE_EXTENSIONS.any { lower.endsWith(it) } ||
+        trimmed.contains('/') || trimmed.contains('\\')
+}
+
+/**
+ * The title to keep after a new sample: a real title replaces a
+ * placeholder (blank, filename, path); anything else keeps the
+ * stored title, so a worse later credit cannot overwrite a good one.
+ */
+internal fun betterTrackTitle(current: String, candidate: String): String =
+    if (isPlaceholderTitle(current) && !isPlaceholderTitle(candidate)) {
+        candidate.trim()
+    } else {
+        current
+    }
+
+/** As [betterTrackTitle], for the artist credit. */
+internal fun betterTrackArtist(current: String, candidate: String): String =
+    if (isPlaceholderArtist(current) && !isPlaceholderArtist(candidate)) {
+        candidate.trim()
+    } else {
+        current
+    }
+
+/**
+ * Whether a bucket [entry] belongs to the recording [song] names:
+ * the exact id, or the same merged recording under another id.
+ */
+internal fun entryMatchesRecording(entry: TrackEntry, song: Song): Boolean {
+    if (entry.id == song.videoId) return true
+    val entryKey = recordingKey(entry.title, entry.artist) ?: return false
+    val songKey = recordingKey(song.title, song.artist) ?: return false
+    return entryKey == songKey
 }

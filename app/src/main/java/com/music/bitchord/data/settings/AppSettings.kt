@@ -545,6 +545,13 @@ object AppSettings {
     val themeMode = MutableStateFlow(ThemeMode.DARK)
     val amoledBlack = MutableStateFlow(true)
     val showTimeOfDayMixes = MutableStateFlow(true)
+
+    /**
+     * Pause listening-history counting (Most Played / Replay minutes and
+     * plays). Playback and recommendations are unaffected; only the
+     * on-device stats stop accruing while this is on.
+     */
+    val listeningCountingPaused = MutableStateFlow(false)
     val likedPlaylistIds = MutableStateFlow<Set<String>>(emptySet())
     val savedPlaylists = MutableStateFlow<List<SavedPlaylistEntry>>(emptyList())
     val dynamicThemeVariant = MutableStateFlow("EMERALD_GLASS")
@@ -1355,6 +1362,8 @@ object AppSettings {
             prefs.edit().remove("allow_light_theme").apply()
         }
         showTimeOfDayMixes.value = prefs.getBoolean(KEY_SHOW_TIME_OF_DAY_MIXES, true)
+        listeningCountingPaused.value =
+            prefs.getBoolean(KEY_LISTENING_COUNTING_PAUSED, false)
         likedPlaylistIds.value = prefs.getStringSet(KEY_LIKED_PLAYLIST_IDS, emptySet())?.toSet() ?: emptySet()
         savedPlaylists.value = runCatching {
             val raw = prefs.getString(KEY_SAVED_PLAYLISTS, null).orEmpty()
@@ -2456,6 +2465,11 @@ object AppSettings {
     fun setShowTimeOfDayMixes(enabled: Boolean) {
         showTimeOfDayMixes.value = enabled
         prefs.edit().putBoolean(KEY_SHOW_TIME_OF_DAY_MIXES, enabled).apply()
+    }
+
+    fun setListeningCountingPaused(paused: Boolean) {
+        listeningCountingPaused.value = paused
+        prefs.edit().putBoolean(KEY_LISTENING_COUNTING_PAUSED, paused).apply()
     }
 
     fun toggleLikePlaylist(playlistId: String): Boolean {
@@ -3911,6 +3925,7 @@ object AppSettings {
     private const val KEY_THEME = "theme_mode"
     private const val KEY_AMOLED_BLACK = "amoled_black"
     private const val KEY_SHOW_TIME_OF_DAY_MIXES = "show_time_of_day_mixes"
+    private const val KEY_LISTENING_COUNTING_PAUSED = "listening_counting_paused"
     private const val KEY_LIKED_PLAYLIST_IDS = "liked_playlist_ids"
     private const val KEY_SAVED_PLAYLISTS = "saved_external_playlists"
     private const val KEY_DYNAMIC_THEME_VARIANT = "dynamic_theme_variant"

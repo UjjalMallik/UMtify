@@ -224,4 +224,27 @@
     <string name="sign_in_with_google">Google से साइन इन करें</string>
     <string name="video_quality">वीडियो गुणवत्ता</string>
     <string name="video_quality_auto">ऑटो</string>
+    <string name="most_played">सबसे ज़्यादा सुने गए</string>
+    <string name="most_played_open">सबसे ज़्यादा सुने गए खोलें</string>
+    <string name="most_played_detail_title">आपके सबसे ज़्यादा सुने गए गाने</string>
+    <string name="most_played_top_100">शीर्ष 100</string>
+    <string name="most_played_song_count">%1$d गाने</string>
+    <string name="most_played_back">वापस</string>
+    <string name="most_played_this_month">इस महीने</string>
+    <string name="most_played_this_year">इस साल</string>
+    <string name="most_played_all_time">सभी समय</string>
+    <string name="most_played_history_window">इतिहास में पिछले 3 साल शामिल हैं।</string>
+    <string name="most_played_counting_paused">गिनती रुकी हुई है — नए प्ले रिकॉर्ड नहीं हो रहे हैं।</string>
+    <string name="most_played_shuffle">शफ़ल</string>
+    <string name="most_played_pause_counting">गिनती रोकें</string>
+    <string name="most_played_resume_counting">गिनती फिर शुरू करें</string>
+    <string name="most_played_reset">इतिहास रीसेट करें</string>
+    <string name="most_played_reset_title">सुनने का इतिहास रीसेट करें?</string>
+    <string name="most_played_reset_message">इससे इस डिवाइस पर आपका सबसे ज़्यादा सुने गए और Replay इतिहास मिट जाएगा। यह वापस नहीं होगा।</string>
+    <string name="most_played_remove">हटाएँ</string>
+    <string name="most_played_remove_title">सबसे ज़्यादा सुने गए से हटाएँ?</string>
+    <string name="most_played_remove_message">“%1$s” आपके सुनने के इतिहास से हटाया जाएगा।</string>
+    <string name="most_played_remove_song">%1$s को सबसे ज़्यादा सुने गए से हटाएँ</string>
+    <string name="most_played_empty">दो योग्य प्ले के बाद गाने यहाँ दिखेंगे।</string>
+    <string name="most_played_rank">%1$d</string>
 </resources>

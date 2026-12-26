@@ -224,4 +224,27 @@
     <string name="sign_in_with_google">Masuk dengan Google</string>
     <string name="video_quality">Kualitas video</string>
     <string name="video_quality_auto">Otomatis</string>
+    <string name="most_played">Paling Sering Diputar</string>
+    <string name="most_played_open">Buka Paling Sering Diputar</string>
+    <string name="most_played_detail_title">Lagu Anda yang Paling Sering Diputar</string>
+    <string name="most_played_top_100">100 Teratas</string>
+    <string name="most_played_song_count">%1$d lagu</string>
+    <string name="most_played_back">Kembali</string>
+    <string name="most_played_this_month">Bulan ini</string>
+    <string name="most_played_this_year">Tahun ini</string>
+    <string name="most_played_all_time">Sepanjang waktu</string>
+    <string name="most_played_history_window">Riwayat mencakup 3 tahun terakhir.</string>
+    <string name="most_played_counting_paused">Penghitungan dijeda — pemutaran baru tidak dicatat.</string>
+    <string name="most_played_shuffle">Acak</string>
+    <string name="most_played_pause_counting">Jeda penghitungan</string>
+    <string name="most_played_resume_counting">Lanjutkan penghitungan</string>
+    <string name="most_played_reset">Atur ulang riwayat</string>
+    <string name="most_played_reset_title">Atur ulang riwayat mendengarkan?</string>
+    <string name="most_played_reset_message">Ini menghapus riwayat Paling Sering Diputar dan Replay Anda di perangkat ini. Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="most_played_remove">Hapus</string>
+    <string name="most_played_remove_title">Hapus dari Paling Sering Diputar?</string>
+    <string name="most_played_remove_message">“%1$s” akan dihapus dari riwayat mendengarkan Anda.</string>
+    <string name="most_played_remove_song">Hapus %1$s dari Paling Sering Diputar</string>
+    <string name="most_played_empty">Lagu muncul di sini setelah dua pemutaran yang memenuhi syarat.</string>
+    <string name="most_played_rank">%1$d</string>
 </resources>

@@ -42,7 +42,7 @@ import java.io.File
 object ReplayPlaybackResolver {
 
     /** What is on the device right now, gathered once per resolution. */
-    private class Pools(
+    internal class Pools(
         var downloads: List<Song>,
         var local: List<Song>,
         val cached: List<Song>,
@@ -75,6 +75,52 @@ object ReplayPlaybackResolver {
     suspend fun resolve(context: Context, song: Song): Song? = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         resolveOne(appContext, song, gatherPools(appContext), allowSearch = true)
+    }
+
+    /**
+     * One gathering of the device pools shared by a selected-entry
+     * resolution and the background resolution of the rest of its
+     * queue, so a Most Played tap pays the downloads/local scan once
+     * while still starting playback on the selected entry alone.
+     */
+    class Session internal constructor(internal val pools: Pools)
+
+    suspend fun openSession(context: Context): Session = withContext(Dispatchers.IO) {
+        Session(gatherPools(context.applicationContext))
+    }
+
+    /** The tapped entry, full treatment including a catalogue search. */
+    suspend fun resolveSelected(
+        context: Context,
+        session: Session,
+        song: Song,
+    ): Song? = withContext(Dispatchers.IO) {
+        resolveOne(context.applicationContext, song, session.pools, allowSearch = true)
+    }
+
+    /**
+     * The remaining queue entries against [session], order preserved:
+     * offline entries with no device copy drop out, online device-file
+     * entries that would need a search keep their place unresolved
+     * (the service re-resolves queued dead files when their turn
+     * comes) — the same semantics as [resolveQueue].
+     */
+    suspend fun resolveEntries(
+        context: Context,
+        session: Session,
+        songs: List<Song>,
+    ): List<Song> = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val resolved = ArrayList<Song>(songs.size)
+        for (song in songs) {
+            val winner = resolveOne(appContext, song, session.pools, allowSearch = false)
+            when {
+                winner != null -> resolved += winner
+                AppSettings.isOffline -> Unit
+                else -> resolved += enrich(appContext, song, song, session.pools)
+            }
+        }
+        resolved
     }
 
     /**

@@ -224,4 +224,27 @@
     <string name="sign_in_with_google">Zaloguj się przez Google</string>
     <string name="video_quality">Jakość wideo</string>
     <string name="video_quality_auto">Automatyczna</string>
+    <string name="most_played">Najczęściej odtwarzane</string>
+    <string name="most_played_open">Otwórz Najczęściej odtwarzane</string>
+    <string name="most_played_detail_title">Twoje najczęściej odtwarzane utwory</string>
+    <string name="most_played_top_100">Top 100</string>
+    <string name="most_played_song_count">%1$d utworów</string>
+    <string name="most_played_back">Wstecz</string>
+    <string name="most_played_this_month">Ten miesiąc</string>
+    <string name="most_played_this_year">Ten rok</string>
+    <string name="most_played_all_time">Cały czas</string>
+    <string name="most_played_history_window">Historia obejmuje ostatnie 3 lata.</string>
+    <string name="most_played_counting_paused">Liczenie wstrzymane — nowe odtworzenia nie są zapisywane.</string>
+    <string name="most_played_shuffle">Losowo</string>
+    <string name="most_played_pause_counting">Wstrzymaj liczenie</string>
+    <string name="most_played_resume_counting">Wznów liczenie</string>
+    <string name="most_played_reset">Resetuj historię</string>
+    <string name="most_played_reset_title">Zresetować historię słuchania?</string>
+    <string name="most_played_reset_message">Spowoduje to usunięcie historii Najczęściej odtwarzane i Replay na tym urządzeniu. Tej operacji nie można cofnąć.</string>
+    <string name="most_played_remove">Usuń</string>
+    <string name="most_played_remove_title">Usunąć z Najczęściej odtwarzane?</string>
+    <string name="most_played_remove_message">„%1$s” zostanie usunięty z historii słuchania.</string>
+    <string name="most_played_remove_song">Usuń %1$s z Najczęściej odtwarzane</string>
+    <string name="most_played_empty">Utwory pojawią się tutaj po dwóch kwalifikujących się odtworzeniach.</string>
+    <string name="most_played_rank">%1$d</string>
 </resources>

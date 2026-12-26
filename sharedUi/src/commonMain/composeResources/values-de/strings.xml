@@ -224,4 +224,27 @@
     <string name="sign_in_with_google">Mit Google anmelden</string>
     <string name="video_quality">Videoqualität</string>
     <string name="video_quality_auto">Automatisch</string>
+    <string name="most_played">Meistgespielt</string>
+    <string name="most_played_open">Meistgespielt öffnen</string>
+    <string name="most_played_detail_title">Deine meistgespielten Songs</string>
+    <string name="most_played_top_100">Top 100</string>
+    <string name="most_played_song_count">%1$d Songs</string>
+    <string name="most_played_back">Zurück</string>
+    <string name="most_played_this_month">Dieser Monat</string>
+    <string name="most_played_this_year">Dieses Jahr</string>
+    <string name="most_played_all_time">Gesamt</string>
+    <string name="most_played_history_window">Der Verlauf umfasst die letzten 3 Jahre.</string>
+    <string name="most_played_counting_paused">Zählung pausiert — neue Wiedergaben werden nicht aufgezeichnet.</string>
+    <string name="most_played_shuffle">Zufällig</string>
+    <string name="most_played_pause_counting">Zählung pausieren</string>
+    <string name="most_played_resume_counting">Zählung fortsetzen</string>
+    <string name="most_played_reset">Verlauf zurücksetzen</string>
+    <string name="most_played_reset_title">Hörverlauf zurücksetzen?</string>
+    <string name="most_played_reset_message">Dadurch werden dein Meistgespielt- und Replay-Verlauf auf diesem Gerät gelöscht. Das kann nicht rückgängig gemacht werden.</string>
+    <string name="most_played_remove">Entfernen</string>
+    <string name="most_played_remove_title">Aus Meistgespielt entfernen?</string>
+    <string name="most_played_remove_message">„%1$s“ wird aus deinem Hörverlauf entfernt.</string>
+    <string name="most_played_remove_song">%1$s aus Meistgespielt entfernen</string>
+    <string name="most_played_empty">Titel erscheinen hier nach zwei qualifizierten Wiedergaben.</string>
+    <string name="most_played_rank">%1$d</string>
 </resources>

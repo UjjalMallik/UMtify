@@ -265,7 +265,6 @@ import com.music.bitchord.ui.FallbackSpec
 import com.music.bitchord.ui.artistHintFromSubtitle
 import com.music.bitchord.ui.isEntityFallbackPageId
 import com.music.bitchord.ui.shelfItemTypeHint
-import com.music.bitchord.ui.songArtistCredits
 import com.music.bitchord.ui.SearchSource
 import com.music.bitchord.ui.components.BottomFadeScrim
 import com.music.bitchord.ui.components.FloatingBarsTapGuard
@@ -1305,6 +1304,15 @@ private fun BitChordApp(
     val libraryState by viewModel.library.collectAsStateWithLifecycle()
     val mostPlayedTracks by ListeningStats.mostPlayedFlow.collectAsStateWithLifecycle()
     val mostPlayedLoaded by ListeningStats.mostPlayedLoaded.collectAsStateWithLifecycle()
+    val mostPlayedByPeriod by ListeningStats.mostPlayedByPeriod.collectAsStateWithLifecycle()
+    val mostPlayedPeriodsLoaded by ListeningStats.mostPlayedPeriodsLoaded
+        .collectAsStateWithLifecycle()
+    val listeningCountingPaused by AppSettings.listeningCountingPaused
+        .collectAsStateWithLifecycle()
+    // (play request, row index) while a Most Played tap resolves its
+    // selected entry; held as the state object so async completions
+    // clear exactly their own request.
+    val mostPlayedResolvingState = remember { mutableStateOf<Pair<Int, Int>?>(null) }
     val librarySnapshotShelves by viewModel.librarySnapshotShelves.collectAsStateWithLifecycle()
     val filter by viewModel.filter.collectAsStateWithLifecycle()
     val searchSource by viewModel.searchSource.collectAsStateWithLifecycle()
@@ -1875,10 +1883,14 @@ private fun BitChordApp(
         source: QueueSource,
         boundedContext: Boolean = false,
         continuationToken: String? = null,
+        onQueueApplied: ((Boolean) -> Unit)? = null,
     ) {
         // A Spotify page lists songs it has not found on YouTube Music yet (or
         // never will); those can't be queued, so play the rest in their order.
-        if (allSongs.getOrNull(allIndex)?.isUnresolvedSpotify == true) return
+        if (allSongs.getOrNull(allIndex)?.isUnresolvedSpotify == true) {
+            onQueueApplied?.invoke(false)
+            return
+        }
         val songs = allSongs.filterNot { it.isUnresolvedSpotify }
         // Identity, not equality: duplicate identical rows must start
         // at the occurrence actually tapped, not the first equal one.
@@ -1893,19 +1905,30 @@ private fun BitChordApp(
         if (isSameSong(selectedSong, player.song)) {
             if (!player.isPlaying) controller?.play()
             if (reducePlayerMotion) showNowPlaying = true else playerSheetMotion.open()
+            onQueueApplied?.invoke(false)
             return
         }
 
         val request = ++playRequestGeneration
         activeRadioSeed = null
         scope.launch {
-            if (refusedByHost()) return@launch
+            if (refusedByHost()) {
+                onQueueApplied?.invoke(false)
+                return@launch
+            }
             // First tap on a cold, unbound launch: bind (service creation
             // restores the persisted queue) and replay this tap against it.
             // A newer play request supersedes a still-connecting one.
             val wasUnbound = controller == null
-            val c = controller ?: awaitController() ?: return@launch
-            if (request != playRequestGeneration) return@launch
+            val c = controller ?: awaitController()
+            if (c == null) {
+                onQueueApplied?.invoke(false)
+                return@launch
+            }
+            if (request != playRequestGeneration) {
+                onQueueApplied?.invoke(false)
+                return@launch
+            }
             // The tap named the track the restored session is already on:
             // resume it at its position and open the player, exactly as
             // the bound same-song path above does, instead of rebuilding
@@ -1913,6 +1936,7 @@ private fun BitChordApp(
             if (wasUnbound && isSameSong(selectedSong, c.currentMediaItem?.toSong())) {
                 if (!c.isPlaying) c.play()
                 if (reducePlayerMotion) showNowPlaying = true else playerSheetMotion.open()
+                onQueueApplied?.invoke(false)
                 return@launch
             }
             val currentTimeline = player.queue.takeIf { it.size == c.mediaItemCount }
@@ -1953,6 +1977,7 @@ private fun BitChordApp(
                     c.playSongs(result.timeline, result.startIndex)
                 }
             }
+            onQueueApplied?.invoke(true)
             // Start playback in the mini-player; the user opens the full view by tapping it.
         }
     }
@@ -2111,35 +2136,163 @@ private fun BitChordApp(
      * is now (deleted downloads stream or fall back to a copy, offline
      * entries with no copy drop out) and carries its cross-resolved
      * cover, instead of queueing the raw history rows with their dead
-     * files and stale thumbnails. Order is preserved.
+     * files and stale thumbnails.
+     *
+     * The selected entry resolves first and starts playing at once;
+     * the rest of the chart resolves in the background against the
+     * same device pools and is inserted around it in chart order
+     * (earlier rows before it as history, later rows after any
+     * preserved user queue, ahead of AutoPlay). A newer play request
+     * abandons the insertion. In a party or while casting, background
+     * insertion is not safe — the party queue is shared and the
+     * receiver owns its queue semantics — so those keep the old
+     * whole-queue resolution.
      */
     val playMostPlayed: (List<Song>, Int, Boolean) -> Unit = { songs, index, shuffle ->
-        val request = ++playRequestGeneration
-        scope.launch {
-            val resolved = ReplayPlaybackResolver.resolveQueue(context, songs, index)
-            if (request != playRequestGeneration) return@launch
-            if (resolved == null) {
-                Toast.makeText(
-                    context,
-                    if (AppSettings.isOffline) {
-                        R.string.replay_unavailable_offline
-                    } else {
-                        R.string.couldnt_load_tracks
-                    },
-                    Toast.LENGTH_SHORT,
-                ).show()
-            } else {
-                if (shuffle) {
-                    QueueShuffle.enableForNextQueue()
-                } else {
+        if (index in songs.indices) {
+            val request = ++playRequestGeneration
+            mostPlayedResolvingState.value = request to index
+            scope.launch {
+                try {
+                    val source = QueueSource(
+                        context.getString(R.string.most_played),
+                        PlaybackSourceType.BROWSE,
+                    )
+                    if (ListenTogether.state.value.inParty ||
+                        CastController.state.value.casting
+                    ) {
+                        val resolved =
+                            ReplayPlaybackResolver.resolveQueue(context, songs, index)
+                        if (request != playRequestGeneration) return@launch
+                        if (resolved == null) {
+                            Toast.makeText(
+                                context,
+                                if (AppSettings.isOffline) {
+                                    R.string.replay_unavailable_offline
+                                } else {
+                                    R.string.couldnt_load_tracks
+                                },
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        } else {
+                            if (shuffle) {
+                                QueueShuffle.enableForNextQueue()
+                            } else {
+                                AppSettings.setShuffleEnabled(false)
+                                QueueShuffle.setEnabled(false)
+                            }
+                            playFrom(resolved.first, resolved.second, source)
+                        }
+                        return@launch
+                    }
+                    val session = ReplayPlaybackResolver.openSession(context)
+                    val selected = ReplayPlaybackResolver.resolveSelected(
+                        context,
+                        session,
+                        songs[index],
+                    )
+                    if (request != playRequestGeneration) return@launch
+                    if (selected == null) {
+                        Toast.makeText(
+                            context,
+                            if (AppSettings.isOffline) {
+                                R.string.replay_unavailable_offline
+                            } else {
+                                R.string.couldnt_load_tracks
+                            },
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        return@launch
+                    }
+                    // Shuffle is baked into the insertion order below;
+                    // the queue shuffler must not re-shuffle it.
                     AppSettings.setShuffleEnabled(false)
                     QueueShuffle.setEnabled(false)
+                    val before = if (shuffle) emptyList() else songs.take(index)
+                    val after = if (shuffle) {
+                        songs.filterIndexed { i, _ -> i != index }.shuffled()
+                    } else {
+                        songs.drop(index + 1)
+                    }
+                    // playFrom bumps the generation once, synchronously,
+                    // before its async queue build; the background
+                    // insertion is valid only while that generation is
+                    // still current.
+                    val appliedGeneration = request + 1
+                    playFrom(
+                        listOf(selected),
+                        0,
+                        source,
+                        onQueueApplied = { applied ->
+                            if (!applied) return@playFrom
+                            scope.launch {
+                                val beforeResolved =
+                                    ReplayPlaybackResolver.resolveEntries(
+                                        context,
+                                        session,
+                                        before,
+                                    )
+                                val afterResolved =
+                                    ReplayPlaybackResolver.resolveEntries(
+                                        context,
+                                        session,
+                                        after,
+                                    )
+                                if (playRequestGeneration != appliedGeneration) {
+                                    return@launch
+                                }
+                                val c = controller ?: return@launch
+                                fun timeline(): List<Song> =
+                                    player.queue.takeIf { it.size == c.mediaItemCount }
+                                        ?: (0 until c.mediaItemCount).map {
+                                            c.getMediaItemAt(it).toSong()
+                                        }
+                                fun selectedPosition(): Int? =
+                                    timeline().withIndex()
+                                        .filter { (_, song) ->
+                                            song.videoId == selected.videoId &&
+                                                song.playbackSource == source.title
+                                        }
+                                        .minByOrNull { (position, _) ->
+                                            val diff =
+                                                position - c.currentMediaItemIndex
+                                            if (diff < 0) -diff else diff
+                                        }?.index
+                                fun queueItems(entries: List<Song>) = entries.map {
+                                    it.copy(
+                                        playbackSource = source.title,
+                                        playbackSourceType = source.type,
+                                        playbackSourceId = source.id,
+                                    ).asQueueEntry(QueueTier.CONTEXT).toMediaItem()
+                                }
+                                val startPosition = selectedPosition()
+                                    ?: return@launch
+                                if (beforeResolved.isNotEmpty()) {
+                                    c.addMediaItems(
+                                        startPosition,
+                                        queueItems(beforeResolved),
+                                    )
+                                }
+                                if (afterResolved.isNotEmpty()) {
+                                    val currentTimeline = timeline()
+                                    val anchor = selectedPosition()
+                                        ?: return@launch
+                                    val at = QueueCoordinator
+                                        .findUserQueueInsertionIndex(
+                                            timeline = currentTimeline,
+                                            currentIndex = anchor,
+                                            isNext = false,
+                                        )
+                                    c.addMediaItems(at, queueItems(afterResolved))
+                                }
+                            }
+                        },
+                    )
+                } finally {
+                    if (mostPlayedResolvingState.value?.first == request) {
+                        mostPlayedResolvingState.value = null
+                    }
                 }
-                playFrom(
-                    resolved.first,
-                    resolved.second,
-                    QueueSource("Most Played", PlaybackSourceType.BROWSE),
-                )
             }
         }
     }
@@ -4788,17 +4941,24 @@ private fun BitChordApp(
                             onOfflineSongMenu = openSongMenu,
                             mostPlayed = mostPlayedTracks,
                             mostPlayedLoaded = mostPlayedLoaded,
+                            mostPlayedByPeriod = mostPlayedByPeriod,
+                            mostPlayedPeriodsLoaded = mostPlayedPeriodsLoaded,
+                            mostPlayedResolvingIndex =
+                                mostPlayedResolvingState.value?.second,
+                            listeningCountingPaused = listeningCountingPaused,
+                            onRemoveMostPlayed = { song ->
+                                ListeningStats.removeMostPlayed(song)
+                            },
+                            onToggleListeningCounting = {
+                                AppSettings.setListeningCountingPaused(
+                                    !AppSettings.listeningCountingPaused.value,
+                                )
+                            },
+                            onResetListeningHistory = {
+                                ListeningStats.resetHistory()
+                            },
                             snapshotShelves = librarySnapshotShelves,
                             onMostPlayedSongMenu = openSongMenu,
-                            onMostPlayedArtistClick = { song ->
-                                songArtistCredits(song).firstOrNull()?.let { credit ->
-                                    viewModel.openArtist(
-                                        name = credit.name,
-                                        browseId = credit.browseId,
-                                        seedSongs = listOf(song),
-                                    )
-                                }
-                            },
                             onPlayMostPlayed = { songs, index ->
                                 playMostPlayed(songs, index, false)
                             },

@@ -206,7 +206,14 @@ data class Song(
     )
 }
 
-/** A track in the Library's all-time most-played chart. */
+/** Which window the Most Played chart is ranked over. */
+enum class MostPlayedPeriod {
+    THIS_MONTH,
+    THIS_YEAR,
+    ALL_TIME,
+}
+
+/** A track in the Library's most-played chart. */
 data class MostPlayedSong(
     val song: Song,
     val playCount: Int,
