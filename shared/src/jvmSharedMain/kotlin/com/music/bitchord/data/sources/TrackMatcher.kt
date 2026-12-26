@@ -277,9 +277,11 @@ object TrackMatcher {
             target.durationSec,
             secondsOf(candidate.durationText),
             // 31-90s drift is a music-video shape, not a catalogue
-            // one: only a video-origin target may claim it, and only
-            // with a genuinely shared credit.
-            allowVideoDrift = target.isVideo &&
+            // one: only an exact title with a genuinely shared
+            // credit may claim it (the official video presented as
+            // a song row carries no video flag). A different artist
+            // at the exact runtime never qualifies.
+            allowVideoDrift = exactTitleMatch &&
                 sharesArtist(target.artist, candidate.artist),
         ) ?: return null
         // Require primary/shared artist agreement whenever both sides name one; only exact

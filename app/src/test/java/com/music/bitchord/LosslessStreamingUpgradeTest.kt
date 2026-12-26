@@ -455,16 +455,16 @@ class LosslessStreamingUpgradeTest {
         // Missing codec, FLAC URL (the sheet inferred this; playback defaulted aac).
         assertEquals(
             "flac",
-            audioCodec(AudioStream("https://x/t.flac?sig=1", emptyMap(), null, null)),
+            audioCodec(AudioStream("https://x/t.flac?sig=1", emptyMap(), null, 200_000, title = "T", artist = "A")),
         )
         assertEquals(
             "flac",
-            audioCodec(AudioStream("https://x/stream?id=1", emptyMap(), "audio/flac", null)),
+            audioCodec(AudioStream("https://x/stream?id=1", emptyMap(), "audio/flac", 200_000, title = "T", artist = "A")),
         )
         assertEquals(
             "flac",
             audioCodec(
-                AudioStream("https://x/stream?id=1", emptyMap(), null, null, codec = "FLAC"),
+                AudioStream("https://x/stream?id=1", emptyMap(), null, 200_000, codec = "FLAC", title = "T", artist = "A"),
             ),
         )
         // Stated depth alone is claimed-lossless, never stamped FLAC.
@@ -472,13 +472,13 @@ class LosslessStreamingUpgradeTest {
             "lossless",
             audioCodec(
                 AudioStream(
-                    "https://x/stream?id=1", emptyMap(), null, null, bitDepth = 16,
+                    "https://x/stream?id=1", emptyMap(), null, 200_000, bitDepth = 16, title = "T", artist = "A",
                 ),
             ),
         )
         assertEquals(
             "aac",
-            audioCodec(AudioStream("https://x/stream?id=1", emptyMap(), "audio/mp4", null)),
+            audioCodec(AudioStream("https://x/stream?id=1", emptyMap(), "audio/mp4", 200_000, title = "T", artist = "A")),
         )
     }
 
