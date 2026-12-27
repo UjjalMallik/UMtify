@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -171,6 +172,7 @@ fun SourcesScreen(
     var installError by remember { mutableStateOf<String?>(null) }
     var pendingInstall by remember { mutableStateOf<PendingExtensionInstall?>(null) }
     var uninstallConfirmExt by remember { mutableStateOf<InstalledExtension?>(null) }
+    var providerHealthReset by remember { mutableStateOf(false) }
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -341,6 +343,25 @@ fun SourcesScreen(
                 title = stringResource(R.string.extensions_title),
                 subtitle = stringResource(R.string.extensions_subtitle),
                 onClick = onOpenExtensions,
+            )
+            RowDivider()
+            // A provider benched by the host circuit breaker or a
+            // script cooldown used to stay benched with no way
+            // back short of clearing app data; this lifts both.
+            SettingsRow(
+                icon = Icons.Rounded.Refresh,
+                title = stringResource(R.string.reset_provider_health),
+                subtitle = stringResource(
+                    if (providerHealthReset) {
+                        R.string.reset_provider_health_done
+                    } else {
+                        R.string.reset_provider_health_subtitle
+                    },
+                ),
+                onClick = {
+                    ExtensionManager.resetProviderHealth()
+                    providerHealthReset = true
+                },
             )
         }
 

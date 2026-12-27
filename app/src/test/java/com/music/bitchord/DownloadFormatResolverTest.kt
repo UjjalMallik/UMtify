@@ -859,4 +859,157 @@ class DownloadFormatResolverTest {
         assertEquals(1, deduped.size)
         assertEquals("JioSaavn", deduped[0].displaySourceName)
     }
+
+    // ---- Estimated-size tolerance (2026-12-27 screenshots) -------------
+
+    private fun jioSaavnExtRow(kbps: Int, size: Long) = lossyOption(
+        "ext", "Lossless FLAC", "ext:audio.lossless.flac",
+        "https://aac.saavncdn.com/123/track_320.mp4?sig=ext",
+        kbps = kbps, size = size,
+    ).copy(
+        label = "M4A / AAC • 44.1 kHz • $kbps kbps (JioSaavn (Ext))",
+        formattedSize = "${size / 1_000_000}.${(size / 100_000) % 10} MB",
+    )
+
+    private fun jioSaavnBuiltInRow(
+        kbps: Int = 320,
+        size: Long,
+        estimated: Boolean = true,
+        url: String =
+            "https://aac.saavncdn.com/123/track_320.mp4?sig=builtin",
+    ) = lossyOption(
+        "builtin", "JioSaavn", null, url,
+        kbps = kbps, size = size, estimated = estimated,
+    ).copy(
+        sampleRateHz = null,
+        label = "M4A / AAC • $kbps kbps (JioSaavn)",
+        formattedSize = (if (estimated) "~" else "") +
+            "${size / 1_000_000}.${(size / 100_000) % 10} MB",
+    )
+
+    @Test
+    fun `jiosaavn ext measured and built-in estimated rows collapse`() {
+        // 2026-12-27 screenshots: the extension row measured
+        // 329 kbps / 44.1 kHz / 7.7 MB (330 / 8.6 MB on the second
+        // track) beside the built-in row's nominal 320 kbps with
+        // a duration-times-bitrate size estimate (~7.4 / ~8.3 MB).
+        // The 4% size gap is the estimate's own drift, not a
+        // second rendition.
+        for ((extKbps, extSize, estSize) in listOf(
+            Triple(329, 7_700_000L, 7_400_000L),
+            Triple(330, 8_600_000L, 8_300_000L),
+        )) {
+            val ext = jioSaavnExtRow(extKbps, extSize)
+            val builtIn = jioSaavnBuiltInRow(size = estSize)
+            assertEquals("JioSaavn (Ext)", ext.displaySourceName)
+            for (rows in listOf(listOf(ext, builtIn), listOf(builtIn, ext))) {
+                val deduped =
+                    DownloadFormatResolver.dedupeDownloadOptions(rows)
+                assertEquals(1, deduped.size)
+                // Survivor is the built-in row carrying the
+                // measured figures, never the estimate beside a
+                // measured size no duration reconciles.
+                assertEquals("JioSaavn", deduped[0].displaySourceName)
+                assertEquals(extKbps, deduped[0].bitrateKbps)
+                assertEquals(extSize, deduped[0].sizeBytes)
+                assertFalse(deduped[0].isEstimatedSize)
+                assertEquals(44_100, deduped[0].sampleRateHz)
+                assertTrue(deduped[0].label.contains("$extKbps kbps"))
+                assertTrue(deduped[0].label.contains("44.1 kHz"))
+            }
+        }
+    }
+
+    @Test
+    fun `estimated tolerance does not collapse distinct renditions`() {
+        val ext = jioSaavnExtRow(329, 7_700_000L)
+        // A genuinely smaller rendition: 160 kbps at half the
+        // estimated size stays its own row.
+        val smaller = jioSaavnBuiltInRow(kbps = 160, size = 3_700_000L)
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(ext, smaller),
+            ).size,
+        )
+        // Estimated, but more than 6% from the measured size:
+        // not the same file described two ways.
+        val farEstimate = jioSaavnBuiltInRow(size = 7_000_000L)
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(ext, farEstimate),
+            ).size,
+        )
+    }
+
+    @Test
+    fun `measured sizes keep the tight tolerance`() {
+        // Both sides probed: a 4% gap between two measurements
+        // is a different file, estimate or no estimate elsewhere.
+        val ext = jioSaavnExtRow(329, 7_700_000L)
+        val builtInMeasured = jioSaavnBuiltInRow(
+            size = 7_400_000L, estimated = false,
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(ext, builtInMeasured),
+            ).size,
+        )
+    }
+
+    @Test
+    fun `estimated lossy tolerance needs the same host`() {
+        // Same provider label and near-equal figures from a
+        // different host may be a different file: no widened
+        // tolerance, rows stay separate.
+        val ext = jioSaavnExtRow(329, 7_700_000L)
+        val otherHost = jioSaavnBuiltInRow(
+            size = 7_400_000L,
+            url = "https://cdn.saavncdn.com/123/track_320.mp4?sig=builtin",
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(ext, otherHost),
+            ).size,
+        )
+    }
+
+    @Test
+    fun `estimated tolerance never collapses distinct lossless providers`() {
+        // Qobuz estimated vs NetEase measured, figures 3% apart:
+        // distinct providers are distinct choices however close
+        // an estimate lands to another provider's measurement.
+        val qobuz = lossyOption(
+            "qobuz", "Qobuz", "ext:qobuz",
+            "https://cdn.example.com/q.flac",
+            codec = "flac", kbps = 1007, size = 30_000_000L,
+            estimated = true, lossless = true,
+        ).copy(bitDepth = 16)
+        val netEase = lossyOption(
+            "netease", "Lossless FLAC · NetEase", "ext:lossless",
+            "https://cdn.example.com/n.flac",
+            codec = "flac", kbps = 1010, size = 31_000_000L,
+            lossless = true,
+        ).copy(bitDepth = 16)
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(qobuz, netEase),
+            ).size,
+        )
+        // Same figures with no source ids: provider identity
+        // still keeps them apart.
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(
+                    qobuz.copy(sourceConfigId = null),
+                    netEase.copy(sourceConfigId = null),
+                ),
+            ).size,
+        )
+    }
 }

@@ -64,9 +64,185 @@ class ExtensionIdentityTest {
     }
 
     @Test
-    fun `title only claim is rejected`() {
+    fun `title only claim probes instead of instant reject`() {
+        // Exact title, no artist/ISRC/duration: not accepted on
+        // its word (rejectionReason still refuses it downstream),
+        // but the verdict routes it to the host measured-duration
+        // probe in both the audio and download paths.
         assertNotNull(
             ExtensionIdentity.rejectionReason(claim(title = "Peaches"), target),
+        )
+        assertEquals(
+            ExtensionIdentity.Verdict.UNIDENTIFIED,
+            ExtensionIdentity.verdict(claim(title = "Peaches"), target),
+        )
+        // The probe stamps the measured duration on the answer;
+        // title plus that measured duration is evidence and the
+        // downstream re-gate then passes it.
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                claim(title = "Peaches", durationMs = 198_000), target,
+            ),
+        )
+        // A wrong, near, or wrong-version title-only claim is a
+        // contradiction, not a probe candidate.
+        assertEquals(
+            ExtensionIdentity.Verdict.REJECT,
+            ExtensionIdentity.verdict(claim(title = "Stay"), target),
+        )
+        assertEquals(
+            ExtensionIdentity.Verdict.REJECT,
+            ExtensionIdentity.verdict(claim(title = "Peache"), target),
+        )
+        assertEquals(
+            ExtensionIdentity.Verdict.REJECT,
+            ExtensionIdentity.verdict(
+                claim(title = "Peaches (Live)"), target,
+            ),
+        )
+    }
+
+    @Test
+    fun `exact title and artist duration veto is twenty seconds`() {
+        // Bollywood intro/outro drift on an exact match.
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Peaches", "Justin Bieber", durationMs = 216_000),
+                target,
+            ),
+        )
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Peaches", "Justin Bieber", durationMs = 218_000),
+                target,
+            ),
+        )
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Peaches", "Justin Bieber", durationMs = 219_000),
+                target,
+            ),
+        )
+        // The wider veto is for exact title AND artist only: no
+        // artist, or a near title, keeps the fifteen-second cap.
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Peaches", durationMs = 216_000), target,
+            ),
+        )
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Peache", "Justin Bieber", durationMs = 216_000),
+                target,
+            ),
+        )
+        // Edition ISRC mismatch on that exact evidence still passes.
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                claim(
+                    "Peaches", "Justin Bieber",
+                    isrc = "USUM72199999", durationMs = 216_000,
+                ),
+                target,
+            ),
+        )
+    }
+
+    @Test
+    fun `near title passes only with shared artist and duration`() {
+        // Spelling variant, shared artist, duration in tolerance.
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Peache", "Justin Bieber", durationMs = 198_000),
+                target,
+            ),
+        )
+        val film = target.copy(
+            title = "Tum Mere Na Huye (From \"Thamma\")",
+            artist = "Sachin-Jigar",
+            artists = listOf("Sachin-Jigar"),
+            durationMs = 200_000,
+            isrc = null,
+        )
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Tum Mere Na Hue", "Sachin", durationMs = 205_000),
+                film,
+            ),
+        )
+        // One extra word, either side.
+        val pyaar = target.copy(
+            title = "Pyaar Hota Kayi Baar Hai",
+            artist = "Arijit Singh",
+            artists = listOf("Arijit Singh"),
+            durationMs = 210_000,
+            isrc = null,
+        )
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                claim(
+                    "Pyaar Hota Kayi Baar", "Arijit Singh",
+                    durationMs = 210_000,
+                ),
+                pyaar,
+            ),
+        )
+        // Transliteration drift within fifteen percent of a
+        // longer core.
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                claim(
+                    "Pyar Hota Kai Bar Hai", "Arijit Singh",
+                    durationMs = 210_000,
+                ),
+                pyaar,
+            ),
+        )
+        // Wrong artist, missing duration, and a different title
+        // by the right artist all still reject.
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Peache", "Jack Black", durationMs = 198_000),
+                target,
+            ),
+        )
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Peache", "Justin Bieber"), target,
+            ),
+        )
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Stay", "Justin Bieber", durationMs = 198_000),
+                target,
+            ),
+        )
+        // Version markers must still match, bracketed or not.
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim(
+                    "Peache (Live)", "Justin Bieber",
+                    durationMs = 198_000,
+                ),
+                target,
+            ),
+        )
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim(
+                    "Live Pyaar Hota Kayi Baar Hai", "Arijit Singh",
+                    durationMs = 210_000,
+                ),
+                pyaar,
+            ),
+        )
+        // A two-letter core is too little identity for an edit.
+        val short = target.copy(title = "Go", isrc = null)
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim("No", "Justin Bieber", durationMs = 198_000),
+                short,
+            ),
         )
     }
 

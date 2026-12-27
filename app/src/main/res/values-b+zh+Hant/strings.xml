@@ -1530,6 +1530,9 @@
     <string name="pipeline_bypass_reason_multichannel">Multichannel</string>
     <string name="extensions_title">Extensions</string>
     <string name="extensions_subtitle">Store, repositories and installed extensions</string>
+    <string name="reset_provider_health">重設提供者狀態</string>
+    <string name="reset_provider_health_subtitle">清除已暫停的提供者和指令碼冷卻，以便重新嘗試每個來源</string>
+    <string name="reset_provider_health_done">已重設 — 將重新嘗試各個來源</string>
     <string name="extensions_tab_store">Store</string>
     <string name="extensions_tab_installed">Installed</string>
     <string name="extensions_search_hint">Search extensions</string>

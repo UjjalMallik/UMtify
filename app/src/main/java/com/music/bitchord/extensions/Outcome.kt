@@ -15,7 +15,7 @@ sealed class Outcome {
     open val detail: String? get() = null
 
     object Found : Outcome() { override val key = "found" }
-    object NotFound : Outcome() { override val key = "not-found" }
+    data class NotFound(override val detail: String? = null) : Outcome() { override val key = "not-found" }
     data class SignIn(override val detail: String? = null) : Outcome() { override val key = "sign-in" }
     data class RateLimited(val retryAfterMs: Long? = null, override val detail: String? = null) : Outcome() { override val key = "rate-limited" }
     data class QualityUnavailable(val available: List<String> = emptyList(), override val detail: String? = null) : Outcome() { override val key = "quality-unavailable" }
@@ -42,13 +42,29 @@ sealed class Outcome {
         fun parse(hook: Hook, json: String, now: Long = System.currentTimeMillis()): Outcome? {
             if (hook !in HOOKS) return null
             val o = runCatching { ExtJson.parseToJsonElement(json) as? JsonObject }.getOrNull() ?: return null
-            val name = (o["outcome"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.lowercase() ?: return null
+            val rawName = (o["outcome"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.lowercase()
+            // A clean empty may name itself without an outcome
+            // field at all: {notFoundReason: "no catalogue hit"}
+            // (beside an empty files list, or alone). Only the
+            // explicit key infers not-found; a stray reason/detail
+            // on a real answer must not discard that answer.
+            if (rawName == null) {
+                return hookNotFoundReason(o, explicitOnly = true)
+                    ?.let { NotFound(it) }
+            }
+            // "not-found: no catalogue hit" carries its reason in
+            // the outcome value itself.
+            val name = rawName.substringBefore(':').trim()
+            val inlineReason = rawName.substringAfter(':', "")
+                .replace(Regex("\\s+"), " ").trim()
+                .replace(";", ",").replace("(", "").replace(")", "")
+                .take(MAX_DETAIL).trim().ifBlank { null }
             fun long(k: String) = (o[k] as? JsonPrimitive)?.let { p -> p.longOrNull ?: p.contentOrNull?.toDoubleOrNull()?.toLong() }?.takeIf { it >= 0 }
-            val detail = (o["detail"] as? JsonPrimitive)?.contentOrNull?.replace(Regex("\\s+"), " ")?.trim()?.take(MAX_DETAIL)?.ifBlank { null }
+            val detail = hookNotFoundReason(o) ?: inlineReason
             return when (name) {
                 "found", "ok", "success" -> Found
                 "skipped" -> Skipped(detail)
-                "not-found", "notfound", "none" -> NotFound
+                "not-found", "notfound", "none" -> NotFound(detail)
                 "sign-in", "signin" -> SignIn(detail)
                 "rate-limited", "ratelimited" -> RateLimited(long("retryAfterMs"), detail)
                 "quality-unavailable" -> QualityUnavailable(

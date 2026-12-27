@@ -100,6 +100,18 @@ class ExtensionRuntime(
     // not apply and behaviour is unchanged.
     @Volatile private var activeHook: Hook? = null
     @Volatile private var activeBudgetMs: Long = 0L
+
+    /**
+     * Identity of the hook invocation currently executing, for
+     * the circuit breaker's per-track counting: every request
+     * one invocation (one track query) makes to the same host
+     * counts once there, however many search/url/probe calls it
+     * takes. Race-lane children are fresh runtimes whose first
+     * invocation is the same track, so lanes hitting one host
+     * for one track also dedupe to a single count.
+     */
+    private val invocationSeq = AtomicLong(0)
+    @Volatile private var activeInvocationKey: String? = null
     @Volatile private var loading = false
 
     @Volatile var lastError: String? = null
@@ -285,6 +297,7 @@ class ExtensionRuntime(
             }
             activeHook = hook
             activeBudgetMs = timeoutMs
+            activeInvocationKey = "$id#${invocationSeq.incrementAndGet()}"
             deadline = (if (queueCountsTowardTimeout) submittedAt else System.nanoTime()) +
                 TimeUnit.MILLISECONDS.toNanos(timeoutMs)
             try {
@@ -310,6 +323,7 @@ class ExtensionRuntime(
                 activePause = null
                 activeHook = null
                 activeBudgetMs = 0L
+                activeInvocationKey = null
             }
         }
         val queued = System.nanoTime()
@@ -543,7 +557,10 @@ class ExtensionRuntime(
      * outcome. Returns the response, or throws the transport
      * failure for the caller to map.
      */
-    private fun gatedHttp(request: HttpRequest): HttpResponse {
+    private fun gatedHttp(
+        request: HttpRequest,
+        scriptAskMs: Int,
+    ): HttpResponse {
         val hostName = hostNameOf(request.url)
         lane.circuitBreaker?.check(id, hostName)?.let { reason ->
             noteHostDeath(request.url, "host-$reason")
@@ -552,18 +569,35 @@ class ExtensionRuntime(
             )
             return HookSoftDeadline.refusalResponse(reason)
         }
+        // A timeout counts against the host only when the server
+        // got at least the script's own ask. When the deadline
+        // reserve shrank the granted timeout below the ask, the
+        // host cap ended the request, not the server — benching
+        // a slow-but-working host for that was the 2026-12-27
+        // GDStudio failure. A lane floor above the ask (16s for
+        // GDStudio) counts normally: the server had its time.
+        val hostCapped = request.timeout <
+            HookSoftDeadline.scriptTimeoutMs(scriptAskMs)
         return try {
             val response = host.http(
                 id, request,
                 validateRedirect = { url -> refusal(HttpRequest(url)) },
             )
-            lane.circuitBreaker?.record(id, hostName, response.status, null)
+            lane.circuitBreaker?.record(
+                id, hostName, response.status, null,
+                invocationKey = activeInvocationKey,
+                hostCapped = hostCapped,
+            )
             lane.httpObserver?.invoke(
                 LaneHttpEvent(hostName, response.status, null),
             )
             response
         } catch (failure: Exception) {
-            lane.circuitBreaker?.record(id, hostName, null, failure)
+            lane.circuitBreaker?.record(
+                id, hostName, null, failure,
+                invocationKey = activeInvocationKey,
+                hostCapped = hostCapped,
+            )
             lane.httpObserver?.invoke(
                 LaneHttpEvent(
                     hostName, null,
@@ -623,7 +657,7 @@ class ExtensionRuntime(
             )
         }
         val response = runCatching {
-            gatedHttp(r.copy(timeout = cap))
+            gatedHttp(r.copy(timeout = cap), scriptAskMs = r.timeout)
         }.getOrElse { failure ->
             // Every soft-path timeout is host-enforced (cap or
             // floor), so it maps to 408, never a status-0 throw
@@ -694,7 +728,7 @@ class ExtensionRuntime(
                 BatchJob(
                     null,
                     parallel().submit<HttpResponse> {
-                        gatedHttp(sent)
+                        gatedHttp(sent, scriptAskMs = r.timeout)
                     },
                 )
             } else {

@@ -1515,7 +1515,13 @@ object SourceResolver {
                     .filter {
                         it.kind.canServeLossless && it !is AddonSource &&
                             it.configId != servedBy &&
-                            (includeCooldownSources ||
+                            // The picker is an explicit ask and
+                            // bypasses error cooldown for addons
+                            // (downloadableAddonSources) and
+                            // extensions; builtins were the one
+                            // family it silently skipped in
+                            // cooldown while Stage 2/3 asked them.
+                            (!playback || includeCooldownSources ||
                                 !SourceHealthTracker.isInErrorCooldown(it.configId))
                     }
                     .forEach { source ->
@@ -1845,6 +1851,30 @@ object SourceResolver {
             }
             else -> null
         }
+        // A named clean empty arrives through the error channel
+        // as "none (<reason>)" per hook (ExtensionManager's
+        // outcomeNoneReason), prefixed with the hook that said
+        // it. It is not an error: both hooks naming the same
+        // reason collapse into one "none (<reason>)" line, and a
+        // real error beside it still renders as an error with
+        // the named reason kept as a suffix.
+        fun namedNoneReasonOf(segment: String): String? {
+            val body = segment.removePrefix("download hook: ")
+                .removePrefix("audio hook: ")
+            return body
+                .takeIf { it.startsWith("none (") && it.endsWith(")") }
+                ?.removePrefix("none (")?.removeSuffix(")")
+                ?.takeIf { it.isNotBlank() }
+        }
+        val errorSegments = error?.split("; ")
+            ?.filter { it.isNotBlank() }.orEmpty()
+        val namedNoneReasons = errorSegments
+            .mapNotNull { namedNoneReasonOf(it) }.distinct()
+        val namedNone = namedNoneReasons.takeIf { it.isNotEmpty() }
+            ?.joinToString("; ")?.let { "none ($it)" }
+        val realError = errorSegments
+            .filter { namedNoneReasonOf(it) == null }
+            .joinToString("; ").ifBlank { null }
         val base = when {
             best != null -> "$label: $best"
             // Returned files that every filter rejected is not a
@@ -1852,7 +1882,8 @@ object SourceResolver {
             filteredCount > 0 ->
                 "$label: returned files, all filtered"
             timedOut -> "$label: timeout after ${timeoutMs / 1000}s"
-            error != null -> "$label: error ($error)"
+            realError != null -> "$label: error ($realError)"
+            done && namedNone != null -> "$label: $namedNone"
             done -> "$label: none"
             else -> "$label: waiting"
         }
@@ -1867,7 +1898,9 @@ object SourceResolver {
         // them behind the bare deadline.
         val baseStatesTimeout = best == null && filteredCount == 0 && timedOut
         val baseStatesError = best == null && filteredCount == 0 &&
-            !timedOut && error != null
+            !timedOut && realError != null
+        val baseStatesNamedNone = best == null && filteredCount == 0 &&
+            !timedOut && realError == null && done && namedNone != null
         val suffixes = buildList {
             if (best != null && filteredCount > 0) {
                 add("$filteredCount filtered")
@@ -1875,8 +1908,16 @@ object SourceResolver {
             if (timedOut && !baseStatesTimeout) {
                 add("timeout after ${timeoutMs / 1000}s")
             }
-            if (error != null && !baseStatesError) {
-                add("error ($error)")
+            if (realError != null && !baseStatesError) {
+                add("error ($realError)")
+            }
+            // Beside a usable or filtered answer the sibling
+            // hook's named empty is noise; beside timeout, error,
+            // or waiting it is the only named fate so far.
+            if (namedNone != null && !baseStatesNamedNone &&
+                best == null && filteredCount == 0
+            ) {
+                add(namedNone)
             }
         }
         return if (suffixes.isEmpty()) {

@@ -33,6 +33,34 @@ data class TrackInfo(
 }
 
 /**
+ * The named reason a hook answer is a clean empty, when it states
+ * one: `notFoundReason` (or its snake_case / `reason` / `detail`
+ * spellings) beside an `outcome` of not-found, or on its own with
+ * no usable answer. A plain `none` in diagnostics hid four
+ * different realities — catalogue absence, validation rejecting
+ * every hit, a proxy error, a script that simply returned empty —
+ * so any extension may name which one happened and the host
+ * renders `none (<reason>)`. Sanitized like every other
+ * extension-stated diagnostic text: one line, bounded, and with
+ * the delimiters the diagnostic renderer parses on removed.
+ */
+internal fun hookNotFoundReason(
+    o: JsonObject,
+    explicitOnly: Boolean = false,
+): String? =
+    (if (explicitOnly) {
+        listOf("notFoundReason", "not_found_reason")
+    } else {
+        listOf("notFoundReason", "not_found_reason", "reason", "detail")
+    })
+        .firstNotNullOfOrNull { key ->
+            (o[key] as? JsonPrimitive)?.takeIf { it.isString }
+                ?.content?.replace(Regex("\\s+"), " ")?.trim()
+                ?.replace(";", ",")?.replace("(", "")?.replace(")", "")
+                ?.take(120)?.trim()?.ifBlank { null }
+        }
+
+/**
  * An extension's lyrics, checked: at most [MAX_LINES] lines, times in milliseconds. A line may add
  * a [Line.translation] (in [translationLanguage]), a [Line.romanization], who sings it
  * ([Line.voice]) and backing vocals ([Line.background]); a wrong type for one of them is ignored,

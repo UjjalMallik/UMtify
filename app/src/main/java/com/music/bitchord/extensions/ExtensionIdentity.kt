@@ -2,6 +2,8 @@ package com.music.bitchord.extensions
 
 import com.music.bitchord.data.sources.TrackMatcher
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Strict identity gate for extension answers.
@@ -25,18 +27,32 @@ import kotlin.math.abs
  *    equality allowed, packaging stripped by [TrackMatcher.parseTitle])
  *    and version-marker sets must be equal. Claimed artist against a
  *    stated target artist must share a credit. Stated durations on
- *    both sides differing by more than [DURATION_LIMIT_SEC] reject.
- *  - A claimed title with no artist, ISRC, or duration evidence is not
- *    enough: same-title wrong-artist is the failure this gate exists
- *    to stop.
+ *    both sides differing by more than [EXACT_DURATION_LIMIT_SEC]
+ *    reject when title and artist are exact, and by more than
+ *    [DURATION_LIMIT_SEC] for every weaker shape.
+ *  - Balanced title loosening: with a shared artist credit, matching
+ *    version markers, and a stated duration within
+ *    [DURATION_LIMIT_SEC], a title core a small edit distance away
+ *    (at most 2, or at most 15% of the longer core) or differing by
+ *    exactly one extra word also stands in. Spelling variants of
+ *    film-song titles ("Hue" for "Huye") are that shape; a different
+ *    title, a different artist, or a different version still rejects.
+ *  - A claimed title with no artist, ISRC, or duration evidence is
+ *    not enough on its own — same-title wrong-artist is the failure
+ *    this gate exists to stop — but an exact title-only claim is
+ *    [Verdict.UNIDENTIFIED], not an instant reject: the host measures
+ *    the candidate's duration and only a measured duration within
+ *    the user's tolerance lets it stand in.
  *  - No claimed title: acceptance needs positive evidence — a stated
  *    duration within [UNIDENTIFIED_DURATION_LIMIT_SEC] of a stated
  *    target duration (plus shared artist when an artist is claimed).
- *    No identity and no duration rejects.
+ *    No identity and no duration is [Verdict.UNIDENTIFIED] for the
+ *    same host measurement.
  */
 object ExtensionIdentity {
 
     const val DURATION_LIMIT_SEC = 15
+    const val EXACT_DURATION_LIMIT_SEC = 20
     const val UNIDENTIFIED_DURATION_LIMIT_SEC = 10
     const val ISRC_DURATION_LIMIT_SEC = 30
 
@@ -62,8 +78,11 @@ object ExtensionIdentity {
     /**
      * [Verdict.UNIDENTIFIED] = no contradiction, but no positive
      * evidence either: the host must measure the candidate itself
-     * (CandidateDurationProbe) before it may stand in. Everything
-     * else is decided here.
+     * (CandidateDurationProbe) before it may stand in. That covers
+     * the fully identity-less answer and the exact title-only claim
+     * (right title, right version, but no artist/ISRC/duration to
+     * prove it is not a same-title recording by someone else).
+     * Everything else is decided here.
      */
     fun verdict(claim: Claim, target: TrackInfo): Verdict =
         when {
@@ -71,8 +90,38 @@ object ExtensionIdentity {
             claim.title.isNullOrBlank() && claim.artist.isNullOrBlank() &&
                 claim.isrc.isNullOrBlank() && !claim.isrcMatched &&
                 claim.durationMs == null -> Verdict.UNIDENTIFIED
+            isTitleOnlyProbeClaim(claim, target) -> Verdict.UNIDENTIFIED
             else -> Verdict.REJECT
         }
+
+    /**
+     * An exact title claim carrying no other evidence. A near title,
+     * a wrong title, or a version mismatch is a contradiction and
+     * stays a reject; only the exact shape earns the host probe.
+     */
+    private fun isTitleOnlyProbeClaim(claim: Claim, target: TrackInfo): Boolean {
+        val claimedTitle = claim.title?.takeIf { it.isNotBlank() } ?: return false
+        if (!claim.artist.isNullOrBlank() || !claim.isrc.isNullOrBlank() ||
+            claim.isrcMatched
+        ) {
+            return false
+        }
+        // A stated usable duration is evidence the gate already
+        // judged; only its absence (or an unusable value) probes.
+        val statedDuration = claim.durationMs
+        if (statedDuration != null &&
+            statedDuration in 1_000L..7_200_000L
+        ) {
+            return false
+        }
+        val wanted = TrackMatcher.parseTitle(target.title, target.artist)
+        val got = TrackMatcher.parseTitle(claimedTitle, "")
+        return wanted.core.isNotBlank() &&
+            (wanted.core == got.core ||
+                TrackMatcher.romajiOf(wanted.core) ==
+                TrackMatcher.romajiOf(got.core)) &&
+            wanted.versions == got.versions
+    }
 
     fun claimOf(file: DownloadFile) = Claim(
         title = file.title,
@@ -84,7 +133,10 @@ object ExtensionIdentity {
 
     /**
      * Null when [claim] may stand in for [target]; otherwise the
-     * rejection reason, for diagnostics.
+     * rejection reason, for diagnostics. A title-only claim returns
+     * a reason here even though [verdict] routes it to the host
+     * probe: downstream re-gating must keep refusing it until the
+     * probe stamps a measured duration on the answer.
      */
     fun rejectionReason(claim: Claim, target: TrackInfo): String? {
         val targetDurSec = (target.durationMs / 1000L).toInt().takeIf { it > 0 }
@@ -119,6 +171,9 @@ object ExtensionIdentity {
 
         val claimedTitle = claim.title?.takeIf { it.isNotBlank() }
         val claimedArtist = claim.artist?.takeIf { it.isNotBlank() }
+        // A claimed artist must share a credit with the target.
+        // This stays required in every loosened shape below: the
+        // near-title path never substitutes for it.
         if (claimedArtist != null && target.artist.isNotBlank() &&
             !TrackMatcher.sharesArtist(target.artist, claimedArtist) &&
             TrackMatcher.normalize(claimedArtist).trim() !=
@@ -127,42 +182,55 @@ object ExtensionIdentity {
             return "rejected wrong track: artist \"$claimedArtist\" " +
                 "is not \"${target.artist}\""
         }
-        val titleCoreMatches = claimedTitle?.let {
-            val wanted = TrackMatcher.parseTitle(target.title, target.artist)
-            val got = TrackMatcher.parseTitle(it, claimedArtist.orEmpty())
+        val wanted = claimedTitle?.let {
+            TrackMatcher.parseTitle(target.title, target.artist)
+        }
+        val got = claimedTitle?.let {
+            TrackMatcher.parseTitle(it, claimedArtist.orEmpty())
+        }
+        val exactCore = wanted != null && got != null &&
             wanted.core.isNotBlank() && (wanted.core == got.core ||
                 TrackMatcher.romajiOf(wanted.core) ==
-                TrackMatcher.romajiOf(got.core)) &&
-                wanted.versions == got.versions
-        } == true
-        val strongEvidence = titleCoreMatches && claimedArtist != null &&
-            (durationDrift == null || durationDrift <= DURATION_LIMIT_SEC)
+                TrackMatcher.romajiOf(got.core))
+        val versionsMatch = wanted != null && got != null &&
+            wanted.versions == got.versions
+        val titleCoreMatches = exactCore && versionsMatch
+        // Near title: shared artist (the check above already
+        // refused an unshared claim), matching versions, and a
+        // stated duration within the ordinary limit. Without all
+        // three, a spelling variant is just a different title.
+        val nearCore = !exactCore && versionsMatch &&
+            claimedArtist != null && wanted != null && got != null &&
+            durationDrift != null && durationDrift <= DURATION_LIMIT_SEC &&
+            isNearTitle(wanted, got)
+        val exactTitleArtist = titleCoreMatches && claimedArtist != null
+        val strongEvidence = (exactTitleArtist &&
+            (durationDrift == null ||
+                durationDrift <= EXACT_DURATION_LIMIT_SEC)) || nearCore
         if (isrcMismatch && !strongEvidence) {
             return "rejected wrong track: ISRC ${claim.isrc} is not ${target.isrc}"
         }
         // Video timing includes intros/outros: exact title + shared
         // artist ranks by duration, never vetoes on it.
-        val videoExempt = target.isVideo && titleCoreMatches &&
-            claimedArtist != null
-        if (durationDrift != null && durationDrift > DURATION_LIMIT_SEC &&
+        val videoExempt = target.isVideo && exactTitleArtist
+        val durationLimit = if (exactTitleArtist) {
+            EXACT_DURATION_LIMIT_SEC
+        } else {
+            DURATION_LIMIT_SEC
+        }
+        if (durationDrift != null && durationDrift > durationLimit &&
             !videoExempt
         ) {
             return "rejected wrong track: duration " +
                 "${claimDurSec}s vs ${targetDurSec}s"
         }
 
-        if (claimedTitle != null) {
-            val wanted = TrackMatcher.parseTitle(target.title, target.artist)
-            val got = TrackMatcher.parseTitle(claimedTitle, claimedArtist.orEmpty())
-            val coreMatches = wanted.core.isNotBlank() &&
-                (wanted.core == got.core ||
-                    TrackMatcher.romajiOf(wanted.core) ==
-                    TrackMatcher.romajiOf(got.core))
-            if (!coreMatches) {
+        if (claimedTitle != null && wanted != null && got != null) {
+            if (!exactCore && !nearCore) {
                 return "rejected wrong track: title \"$claimedTitle\" " +
                     "is not \"${target.title}\""
             }
-            if (wanted.versions != got.versions) {
+            if (!versionsMatch) {
                 return "rejected wrong track: version of " +
                     "\"$claimedTitle\" differs from \"${target.title}\""
             }
@@ -189,6 +257,113 @@ object ExtensionIdentity {
                 "targetDur=${targetDurSec?.let { "${it}s" } ?: "∅"}) and " +
                 "no duration within ${limit}s of the target"
         }
+    }
+
+    /**
+     * Words that name a different take when they appear in the core
+     * itself (unbracketed, not trailing, so [TrackMatcher.parseTitle]
+     * left them in the words). A near title may not differ by one
+     * of these: "Live <long title>" is a live take, not a spelling
+     * variant, however small its edit distance.
+     */
+    private val TAKE_WORDS = setOf(
+        "live", "remix", "remixes", "rmx", "refix", "flip", "bootleg",
+        "mashup", "medley", "concert", "unplugged", "acoustic",
+        "instrumental", "karaoke", "demo", "reprise", "extended",
+        "sped", "slowed", "version", "edit", "part", "pt",
+    )
+
+    /**
+     * Small title difference: edit distance at most 2, or at most
+     * 15% of the longer core, or exactly one extra word. The caller
+     * has already required a shared artist, matching version
+     * markers, and a duration within tolerance.
+     */
+    private fun isNearTitle(
+        wanted: TrackMatcher.TitleParts,
+        got: TrackMatcher.TitleParts,
+    ): Boolean {
+        if (wanted.core.isBlank() || got.core.isBlank()) return false
+        // A take word present on only one side is a version
+        // difference the version sets did not capture.
+        val wantedTakes = wanted.words.filter { it in TAKE_WORDS }.toSet()
+        val gotTakes = got.words.filter { it in TAKE_WORDS }.toSet()
+        if (wantedTakes != gotTakes) return false
+        if (oneExtraWord(wanted.words, got.words)) return true
+        val distance = min(
+            editDistance(wanted.core, got.core),
+            editDistance(
+                TrackMatcher.romajiOf(wanted.core),
+                TrackMatcher.romajiOf(got.core),
+            ),
+        )
+        val longer = max(wanted.core.length, got.core.length)
+        // A one- or two-letter core is too little identity for an
+        // edit to be a spelling variant ("Go" is not "No").
+        if (min(wanted.core.length, got.core.length) < 4) return false
+        return distance <= 2 || distance * 100 <= 15 * longer
+    }
+
+    /** Word lists identical except one inserted word on either side. */
+    private fun oneExtraWord(
+        wanted: List<String>,
+        got: List<String>,
+    ): Boolean {
+        if (abs(wanted.size - got.size) != 1) return false
+        val shorter = if (wanted.size < got.size) wanted else got
+        val longer = if (wanted.size < got.size) got else wanted
+        if (shorter.isEmpty()) return false
+        var skipped = false
+        var i = 0
+        var j = 0
+        while (i < shorter.size && j < longer.size) {
+            if (shorter[i] == longer[j]) {
+                i++
+                j++
+            } else if (!skipped) {
+                // The extra word itself must not name a take or a
+                // sequel number ("Song 2" is another recording).
+                val extra = longer[j]
+                if (extra in TAKE_WORDS || extra.all { it.isDigit() }) {
+                    return false
+                }
+                skipped = true
+                j++
+            } else {
+                return false
+            }
+        }
+        if (!skipped && j < longer.size) {
+            val extra = longer[j]
+            if (extra in TAKE_WORDS || extra.all { it.isDigit() }) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /** Levenshtein distance, bounded by the title lengths involved. */
+    private fun editDistance(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        var previous = IntArray(b.length + 1) { it }
+        var current = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            current[0] = i
+            for (j in 1..b.length) {
+                val substitution = previous[j - 1] +
+                    if (a[i - 1] == b[j - 1]) 0 else 1
+                current[j] = min(
+                    min(previous[j] + 1, current[j - 1] + 1),
+                    substitution,
+                )
+            }
+            val swap = previous
+            previous = current
+            current = swap
+        }
+        return previous[b.length]
     }
 
     private fun normalizeIsrc(value: String?): String? = value

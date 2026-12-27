@@ -919,6 +919,33 @@ object ExtensionManager {
     }
 
     /**
+     * User reset from Sources ("Reset provider health"): closes
+     * every host circuit immediately, persists that cleared
+     * state (so a restart cannot restore an auth-gated bench
+     * the user just lifted), and clears each installed
+     * extension's script-side provider cooldowns
+     * (`health.cooldowns`, the same key scripts' own clear
+     * buttons remove). Settings, caches and stored values are
+     * untouched. A race already in flight may re-merge
+     * cooldowns it observed before the reset; the next query
+     * starts clean either way.
+     */
+    fun resetProviderHealth() {
+        circuitBreaker.clearAll()
+        persistCircuitBreaker()
+        if (!::rootDir.isInitialized) return
+        _installed.value.forEach { ext ->
+            runCatching {
+                storages.computeIfAbsent(ext.id) {
+                    FileStorage(File(extensionDir(ext.id), "storage.json"))
+                }.remove(LaneStorageMerge.COOLDOWNS_KEY)
+            }.onFailure {
+                Log.w(TAG, "cooldown reset failed for ${ext.id}", it)
+            }
+        }
+    }
+
+    /**
      * Whether [ext] exposes a provider-priority list and so races
      * its providers in parallel lanes (future providers in the
      * list included automatically). Callers use this to give the
@@ -960,9 +987,12 @@ object ExtensionManager {
      * Identity gate with host-side rescue: ACCEPT passes, REJECT
      * is a named no-match, UNIDENTIFIED is measured by the host
      * (CandidateDurationProbe) and passes only when the measured
-     * duration is within the user's Track length tolerance. The
-     * measured duration is stamped on the answer so downstream
-     * conversion re-gating sees the same evidence.
+     * duration is within the user's Track length tolerance. That
+     * covers the identity-less answer and the exact title-only
+     * claim, in both the audio and download paths. The measured
+     * duration is stamped on the answer so downstream conversion
+     * re-gating sees the same evidence (a title-only claim plus a
+     * measured duration is evidence; unstamped it stays refused).
      */
     private fun verifiedAudio(
         stream: AudioStream,
@@ -989,10 +1019,9 @@ object ExtensionManager {
                 ) {
                     stream.copy(durationMs = measured) to null
                 } else {
-                    null to ("rejected wrong track: no identity and " +
-                        "host-measured duration " +
-                        (measured?.let { "${it / 1000}s" } ?: "unverifiable") +
-                        " vs target ${track.durationMs / 1000}s")
+                    null to probeFailureReason(
+                        stream.title, measured, track,
+                    )
                 }
             }
         }
@@ -1026,16 +1055,35 @@ object ExtensionManager {
                     ) {
                         kept += file.copy(durationMs = measured)
                     } else if (reason == null) {
-                        reason = "rejected wrong track: no identity and " +
-                            "host-measured duration " +
-                            (measured?.let { "${it / 1000}s" }
-                                ?: "unverifiable") +
-                            " vs target ${track.durationMs / 1000}s"
+                        reason = probeFailureReason(
+                            file.title, measured, track,
+                        )
                     }
                 }
             }
         }
         return kept to reason
+    }
+
+    /**
+     * Why a host-probed candidate still does not stand in, naming
+     * which shape was probed: an exact title with no other
+     * evidence, or no identity at all.
+     */
+    private fun probeFailureReason(
+        claimedTitle: String?,
+        measuredMs: Long?,
+        track: TrackInfo,
+    ): String {
+        val shape = if (claimedTitle.isNullOrBlank()) {
+            "no identity"
+        } else {
+            "title-only claim \"$claimedTitle\""
+        }
+        return "rejected wrong track: $shape and " +
+            "host-measured duration " +
+            (measuredMs?.let { "${it / 1000}s" } ?: "unverifiable") +
+            " vs target ${track.durationMs / 1000}s"
     }
 
     private class LaneResult(
@@ -1215,6 +1263,10 @@ object ExtensionManager {
                     "${lane.code}: lossy ${result.elapsedMs / 1000}s"
                 else -> {
                     val fate = result.out?.let { rejectionReason(it) }
+                        ?: result.out?.let {
+                            (Outcome.parse(hook, it)
+                                as? Outcome.NotFound)?.detail
+                        }
                         ?: result.events.lastOrNull()?.describe()
                         ?: result.failure ?: "none"
                     "${lane.code}: none ${result.elapsedMs / 1000}s [$fate]"
@@ -1351,15 +1403,25 @@ object ExtensionManager {
                 failure = error.message ?: "audio hook failed"
                 null
             } ?: return@withTimeoutOrNull null
-            outcomeFailure(Outcome.parse(Hook.AUDIO_SOURCE, out))?.let {
+            val outcome = Outcome.parse(Hook.AUDIO_SOURCE, out)
+            outcomeFailure(outcome)?.let {
                 failure = it
                 return@withTimeoutOrNull null
             }
+            // A named clean empty ("none (no catalogue hit)") is
+            // diagnostic, not failure: it surfaces only when the
+            // answer really is empty, never beside a usable stream
+            // or over a gate rejection, which names itself better.
+            val namedNone = outcomeNoneReason(outcome)
             hostNote = rt.lastHostNote
-            runCatching { AudioStream.parse(out) }.getOrElse { error ->
-                failure = error.message ?: "audio hook answer unparseable"
-                null
-            }?.let { stream ->
+            val parsed = runCatching { AudioStream.parse(out) }
+                .getOrElse { error ->
+                    failure = error.message
+                        ?: "audio hook answer unparseable"
+                    null
+                }
+            if (parsed == null && failure == null) failure = namedNone
+            parsed?.let { stream ->
                 val (verified, reason) = verifiedAudio(stream, track)
                 if (verified == null) failure = reason
                 verified
@@ -1463,17 +1525,23 @@ object ExtensionManager {
                 failure = error.message ?: "download hook failed"
                 null
             } ?: return@withTimeoutOrNull null
-            outcomeFailure(Outcome.parse(Hook.DOWNLOAD_SOURCE, out))?.let {
+            val outcome = Outcome.parse(Hook.DOWNLOAD_SOURCE, out)
+            outcomeFailure(outcome)?.let {
                 failure = it
                 return@withTimeoutOrNull null
             }
+            val namedNone = outcomeNoneReason(outcome)
             hostNote = rt.lastHostNote
             runCatching { DownloadFile.parseList(out) }.getOrElse { error ->
                 failure = error.message ?: "download hook answer unparseable"
                 null
             }?.let { parsed ->
                 val (kept, reason) = verifiedFiles(parsed, track)
-                if (kept.isEmpty() && parsed.isNotEmpty()) failure = reason
+                if (kept.isEmpty() && parsed.isNotEmpty()) {
+                    failure = reason
+                } else if (kept.isEmpty() && failure == null) {
+                    failure = namedNone
+                }
                 kept
             }?.takeIf { it.isNotEmpty() }
         }
@@ -1937,6 +2005,21 @@ object ExtensionManager {
                 it.detail?.takeIf { detail -> detail.isNotBlank() }
                     ?.let { detail -> "${it.key}: $detail" } ?: it.key
             }
+
+    /**
+     * The named reason for a clean-empty answer, rendered as
+     * `none (<reason>)`, or null when the extension named none.
+     * This is the generic channel any hook may use — an
+     * `outcome: "not-found"` with a detail, or a bare
+     * `notFoundReason` — so a provider that answered empty says
+     * why (no catalogue hit, no validated match, proxy error)
+     * instead of collapsing into the same plain `none` as a
+     * script that returned nothing at all.
+     */
+    internal fun outcomeNoneReason(outcome: Outcome?): String? =
+        (outcome as? Outcome.NotFound)?.detail
+            ?.takeIf { it.isNotBlank() }
+            ?.let { "none ($it)" }
 
     // ---- Lyrics hooks ----
 

@@ -120,9 +120,13 @@ object DownloadFormatResolver {
     /**
      * Synchronously returns a still-valid cached manifest for [song], if
      * any, so sheets can seed their first frame without a loading state.
+     * Deduped like every other snapshot: a manifest cached before a
+     * dedupe rule landed must not seed the sheet with twin rows the
+     * flow's first emission would collapse anyway.
      */
     fun peekCachedFormats(song: Song): List<DownloadFormatOption>? =
         manifestCache.get(cacheKeyFor(song, AppSettings.dolbyAtmos.value))
+            ?.let { dedupeDownloadOptions(it) }
 
     /** Drops the cached manifest for [song] (e.g. after a failed download). */
     fun invalidateCachedFormats(song: Song) {
@@ -248,8 +252,8 @@ object DownloadFormatResolver {
      * Whether two rows are the same rendition listed twice, with
      * tolerances a bucket key cannot express: provider labels that
      * truncate each other, bitrates within a couple of percent,
-     * sizes within 0.1 MB or a percent — the spread between an
-     * estimated row and its probed twin.
+     * measured sizes within 0.1 MB or a percent, and an estimated
+     * size within 6% of its probed twin — see [sizeToleranceBytes].
      */
     /**
      * A label that names a format, not a provider — "FLAC · 16-bit",
@@ -432,6 +436,48 @@ object DownloadFormatResolver {
     ): Boolean =
         ((a.sampleRateHz ?: 0) <= 0) != ((b.sampleRateHz ?: 0) <= 0)
 
+    /**
+     * How far apart two rows' sizes may be and still describe one
+     * file. Two measured sizes must agree tightly (0.1 MB or 1%):
+     * a bigger gap between two probed figures is a different
+     * rendition. An estimated size is only nominal kbps times
+     * duration, so against the same file's measured size it drifts
+     * by the kbps label's own rounding plus any duration slack —
+     * the built-in JioSaavn row's ~7.4 MB estimate (320 kbps) for
+     * the file its extension twin measured at 329 kbps / 7.7 MB
+     * sat 4% apart and the sheet listed one stream twice. When
+     * either side is estimated the tolerance widens to 6%, which
+     * still cannot reach a genuinely different rendition (160 vs
+     * 320 kbps is a 50% size gap, and the kbps band above has
+     * already refused it). Lossy rows earn the widened tolerance
+     * only from the exact same host: same provider label and
+     * near-equal figures from different hosts may be different
+     * files, so they keep the measured tolerance. Lossless rows
+     * reaching here have already passed the source gate (same
+     * source, same provider, or a generic twin proof), so a
+     * mirror host does not veto them. The PCM/sample-rate twin
+     * proofs keep the tight tolerance: there the identical size
+     * is itself the evidence, and an estimate is weaker evidence.
+     */
+    private fun sizeToleranceBytes(
+        a: DownloadFormatOption,
+        b: DownloadFormatOption,
+        sizeA: Long,
+        sizeB: Long,
+    ): Long {
+        val maxSize = maxOf(sizeA, sizeB)
+        val measured = maxOf(104_858L, maxSize / 100)
+        if (!a.isEstimatedSize && !b.isEstimatedSize) return measured
+        if (!a.isLossless && !b.isLossless) {
+            val hostA = a.streamUrl.toHttpUrlOrNull()?.host
+                ?: return measured
+            val hostB = b.streamUrl.toHttpUrlOrNull()?.host
+                ?: return measured
+            if (hostA != hostB) return measured
+        }
+        return maxOf(measured, maxSize * 6 / 100)
+    }
+
     internal fun isDuplicateDownloadOption(
         a: DownloadFormatOption,
         b: DownloadFormatOption,
@@ -514,7 +560,8 @@ object DownloadFormatResolver {
         val sizeA = a.sizeBytes ?: 0L
         val sizeB = b.sizeBytes ?: 0L
         if (sizeA > 0L && sizeB > 0L &&
-            kotlin.math.abs(sizeA - sizeB) > maxOf(104_858L, maxOf(sizeA, sizeB) / 100)
+            kotlin.math.abs(sizeA - sizeB) >
+            sizeToleranceBytes(a, b, sizeA, sizeB)
         ) {
             return false
         }
@@ -526,8 +573,9 @@ object DownloadFormatResolver {
      * named provider's row is the survivor (its label, stream URL,
      * headers and source id are the download that actually runs),
      * but a PCM-rate bitrate on it is replaced by the twin's real
-     * compressed bitrate, and an estimated size by the twin's
-     * probed one. Keeping the Qobuz row verbatim listed
+     * compressed bitrate, and an estimated size (with the kbps
+     * measured from it) by the twin's probed figures. Keeping
+     * the Qobuz row verbatim listed
      * `1411 kbps` for a file the sheet itself measured at
      * 925 kbps; keeping the generic row lost the provider name.
      */
@@ -609,11 +657,32 @@ object DownloadFormatResolver {
         if (merged.isEstimatedSize && !twin.isEstimatedSize &&
             (twin.sizeBytes ?: 0L) > 0L
         ) {
+            // The measured twin's figures replace the estimate
+            // wholesale: size and the kbps measured from it. The
+            // built-in JioSaavn survivor kept its nominal 320 kbps
+            // beside the extension twin's measured 7.7 MB, a pair
+            // no duration reconciles. A PCM-rate twin kbps is not
+            // a measurement and never replaces a compressed rate.
+            val measuredKbps = twin.bitrateKbps?.takeIf {
+                it > 0 && !reportsPcmRate(twin)
+            }
             merged = merged.copy(
                 sizeBytes = twin.sizeBytes,
                 isEstimatedSize = false,
                 formattedSize = twin.formattedSize,
+                bitrateKbps = measuredKbps ?: merged.bitrateKbps,
             )
+            if (measuredKbps != null) {
+                val kbpsPart = Regex("\\d+ kbps").find(merged.label)
+                if (kbpsPart != null) {
+                    merged = merged.copy(
+                        label = merged.label.replaceRange(
+                            kbpsPart.range,
+                            "$measuredKbps kbps",
+                        ),
+                    )
+                }
+            }
         }
         return merged
     }

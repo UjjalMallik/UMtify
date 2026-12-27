@@ -13,6 +13,7 @@ import com.music.bitchord.extensions.AudioStream
 import com.music.bitchord.extensions.DashManifest
 import com.music.bitchord.extensions.DownloadFile
 import com.music.bitchord.extensions.ExtensionManager
+import com.music.bitchord.extensions.Hook
 import com.music.bitchord.extensions.InstalledExtension
 import com.music.bitchord.extensions.Manifest
 import com.music.bitchord.extensions.Outcome
@@ -577,11 +578,87 @@ class ExtensionDispatchTruthTest {
             ),
         )
         // Structured not-found is a clean empty answer, not an error.
-        assertEquals(null, ExtensionManager.outcomeFailure(Outcome.NotFound))
+        assertEquals(null, ExtensionManager.outcomeFailure(Outcome.NotFound()))
         assertEquals(null, ExtensionManager.outcomeFailure(Outcome.Found))
         assertEquals(
             "sign-in: needs login",
             ExtensionManager.outcomeFailure(Outcome.SignIn("needs login")),
+        )
+    }
+
+    @Test
+    fun `named none reason parses and renders as none not error`() {
+        // Every spelling a hook may use to name a clean empty.
+        val byOutcome = Outcome.parse(
+            Hook.AUDIO_SOURCE,
+            """{"outcome":"not-found","notFoundReason":"no catalogue hit"}""",
+        )
+        assertEquals(Outcome.NotFound("no catalogue hit"), byOutcome)
+        assertEquals(null, ExtensionManager.outcomeFailure(byOutcome))
+        assertEquals(
+            "none (no catalogue hit)",
+            ExtensionManager.outcomeNoneReason(byOutcome),
+        )
+        assertEquals(
+            Outcome.NotFound("no validated match"),
+            Outcome.parse(
+                Hook.DOWNLOAD_SOURCE,
+                """{"notFoundReason":"no validated match","files":[]}""",
+            ),
+        )
+        assertEquals(
+            Outcome.NotFound("proxy http 503"),
+            Outcome.parse(
+                Hook.AUDIO_SOURCE,
+                """{"outcome":"none: proxy http 503"}""",
+            ),
+        )
+        // A stray detail with no outcome never discards an answer.
+        assertEquals(
+            null,
+            Outcome.parse(Hook.LYRICS, """{"detail":"x","plain":"la"}"""),
+        )
+        // Both hooks naming the same reason collapse to one line.
+        assertEquals(
+            "Qobuz: none (no catalogue hit)",
+            SourceResolver.providerOutcomeText(
+                "Qobuz", emptyList(),
+                "download hook: none (no catalogue hit); " +
+                    "audio hook: none (no catalogue hit)",
+                done = true, timedOut = false, timeoutMs = 15_000L,
+            ),
+        )
+        assertEquals(
+            "Stream Bridge: none (proxy http 503)",
+            SourceResolver.providerOutcomeText(
+                "Stream Bridge", emptyList(), "none (proxy http 503)",
+                done = true, timedOut = false, timeoutMs = 15_000L,
+            ),
+        )
+        // A real error beside a named empty stays an error, with
+        // the named reason kept.
+        assertEquals(
+            "Qobuz: error (audio hook: boom); none (no catalogue hit)",
+            SourceResolver.providerOutcomeText(
+                "Qobuz", emptyList(),
+                "download hook: none (no catalogue hit); " +
+                    "audio hook: boom",
+                done = true, timedOut = false, timeoutMs = 15_000L,
+            ),
+        )
+        // Beside a usable answer the sibling hook's named empty
+        // is noise and does not render.
+        val lossy = SourceStream(
+            url = "https://aac.saavncdn.com/a_320.mp4",
+            format = StreamFormat(codec = "aac"),
+        )
+        assertEquals(
+            "Qobuz: returned lossy only",
+            SourceResolver.providerOutcomeText(
+                "Qobuz", listOf(lossy),
+                "download hook: none (no catalogue hit)",
+                done = true, timedOut = false, timeoutMs = 15_000L,
+            ),
         )
     }
 

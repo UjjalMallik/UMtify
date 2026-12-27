@@ -155,13 +155,41 @@ data class LaneHttpEvent(
 
 /**
  * Per extension+host circuit breaker. A host that keeps failing
- * (timeout, transport error, 401/403/429/5xx — Monochrome's
- * session gate is exactly this) is answered locally with a
- * synthetic 408 for a while instead of re-burning lane budget on
- * every track. 408 never cools a script provider down and never
- * counts as a failure itself; 404 and other per-track 4xx do not
- * count either. Half-open: after the open window one probe is
- * let through; success closes, failure reopens with backoff.
+ * is answered locally with a synthetic 408 for a while instead
+ * of re-burning lane budget on every track. 408 never cools a
+ * script provider down and never counts as a failure itself;
+ * 404 and other per-track 4xx do not count either (the host
+ * answered, so they clear the streak). Half-open: after the
+ * open window one probe is let through; an answer closes,
+ * a counted failure reopens with backoff.
+ *
+ * Reform (2026-12-27, after GDStudio — the slow-but-working
+ * NetEase leg, 11-13s answers — was benched for whole sessions):
+ * the breaker was tuned for dead hosts and treated slow ones
+ * the same. Now:
+ * - Counting is per hook invocation (one track query), not per
+ *   request: search+url+probe failures inside one invocation
+ *   count once, via [record]'s invocation key.
+ * - A timeout the host cap caused (granted timeout below the
+ *   script's own ask, so the deadline reserve ended the
+ *   request, not the server) never counts. A timeout after the
+ *   server got at least the script's ask — including a lane
+ *   floor above the ask, e.g. GDStudio's 16s — is real evidence.
+ * - Thresholds are higher (5 transient failures / 4 timeouts,
+ *   across distinct tracks) so a slow host with occasional
+ *   503s keeps serving; successes clear the streak.
+ * - Auth-gated hosts (401/403/429 — Monochrome's session gate)
+ *   still open at 3 and keep the long 5min-doubling-to-30min
+ *   backoff. Transient opens (timeout/transport/5xx) back off
+ *   60s doubling to a 2min cap, so a bad patch costs at most
+ *   ~2min of benching, never most of a session.
+ * - Only auth-gated state persists across restarts (see
+ *   [snapshot]); a transient open from yesterday must not
+ *   bench today's first tracks.
+ * - [check]'s refusal names the remaining bench time and the
+ *   last counted reason, e.g. "circuit-open 90s last http-503",
+ *   so diagnostics say how long and why instead of a bare
+ *   host-circuit-open.
  */
 class HostCircuitBreaker(
     private val nowMs: () -> Long = System::currentTimeMillis,
@@ -169,103 +197,199 @@ class HostCircuitBreaker(
     internal data class Record(
         var failures: Int = 0,
         var timeouts: Int = 0,
+        var authFailures: Int = 0,
         var openUntilMs: Long = 0L,
-        var backoffMs: Long = OPEN_MS,
+        var authBackoffMs: Long = OPEN_MS,
+        var transientBackoffMs: Long = TRANSIENT_OPEN_MS,
         var probeClaimedAtMs: Long = 0L,
         var lastReason: String = "",
+        /** True when the current open (or streak) is auth-gated. */
+        var authGated: Boolean = false,
+        /** Invocation key of the last counted failure. */
+        var lastCountedKey: String? = null,
     )
 
     private val records = mutableMapOf<String, Record>()
 
-    /** Non-null refusal reason when the circuit is open. */
+    /**
+     * Non-null refusal reason when the circuit is open, naming
+     * the remaining bench seconds and the last counted reason:
+     * "circuit-open 90s last http-503".
+     */
     @Synchronized
     fun check(extensionId: String, host: String): String? {
         val record = records[key(extensionId, host)] ?: return null
+        if (record.openUntilMs <= 0L) return null
         val now = nowMs()
         if (record.openUntilMs <= now) {
             // Half-open: one probe at a time, with a lease so a
             // cancelled probe cannot wedge the circuit forever.
-            if (record.openUntilMs > 0L &&
-                now - record.probeClaimedAtMs < PROBE_LEASE_MS &&
-                record.probeClaimedAtMs > 0L
+            if (record.probeClaimedAtMs > 0L &&
+                now - record.probeClaimedAtMs < PROBE_LEASE_MS
             ) {
-                return "circuit-open"
+                return refusal(
+                    record,
+                    record.probeClaimedAtMs + PROBE_LEASE_MS - now,
+                )
             }
-            if (record.openUntilMs > 0L) record.probeClaimedAtMs = now
+            record.probeClaimedAtMs = now
             return null
         }
-        return "circuit-open"
+        return refusal(record, record.openUntilMs - now)
     }
 
+    private fun refusal(record: Record, remainingMs: Long): String {
+        val seconds = (remainingMs.coerceAtLeast(0L) + 999L) / 1_000L
+        return if (record.lastReason.isBlank()) {
+            "circuit-open ${seconds}s"
+        } else {
+            "circuit-open ${seconds}s last ${record.lastReason}"
+        }
+    }
+
+    /**
+     * Records one request outcome. [invocationKey] identifies
+     * the hook invocation (one track query): repeated counted
+     * failures for the same extension+host inside one invocation
+     * count once. Null keys never dedupe (legacy callers/tests).
+     * [hostCapped] marks a timeout the host deadline cap caused
+     * (granted below the script's ask); it never counts.
+     */
     @Synchronized
     fun record(
         extensionId: String,
         host: String,
         status: Int?,
         failure: Throwable?,
+        invocationKey: String? = null,
+        hostCapped: Boolean = false,
     ) {
         if (status == 408) return // host refusal, never evidence
         val record = records.getOrPut(key(extensionId, host)) { Record() }
         val now = nowMs()
+        val timeout = failure != null &&
+            HookSoftDeadline.isHostTimeout(failure)
+        if (timeout && hostCapped) return // host decision, not the server's
+        val auth = status != null && status in COUNTED_STATUSES
         val counted = when {
             failure != null -> true
             status == null -> false
-            status < 400 -> false
-            status in COUNTED_STATUSES -> true
+            auth -> true
             status >= 500 -> true
             else -> false
         }
         if (!counted) {
-            if (status != null && status < 400) {
-                record.failures = 0
-                record.timeouts = 0
-                record.openUntilMs = 0L
-                record.backoffMs = OPEN_MS
-                record.probeClaimedAtMs = 0L
-            }
+            // Any real HTTP answer that is not a counted failure
+            // proves the host is alive — including a per-track
+            // 404 during a half-open probe, which used to leave
+            // the probe lease held and refuse the rest of the
+            // invocation.
+            if (status != null) clear(record)
             return
         }
-        val timeout = failure != null &&
-            HookSoftDeadline.isHostTimeout(failure)
+        if (invocationKey != null &&
+            invocationKey == record.lastCountedKey
+        ) {
+            // Same track, same host: already counted once. Keep
+            // the freshest reason for diagnostics, change nothing
+            // else (in particular, no second backoff doubling).
+            record.lastReason = reason(timeout, failure, status)
+            return
+        }
+        record.lastCountedKey = invocationKey
         record.failures += 1
         if (timeout) record.timeouts += 1
-        record.lastReason = when {
-            timeout -> "host-timeout"
-            failure != null -> "transport"
-            else -> "http-$status"
-        }
-        val wasOpen = record.openUntilMs > 0L &&
+        if (auth) record.authFailures += 1
+        record.authGated = auth
+        record.lastReason = reason(timeout, failure, status)
+        val wasProbe = record.openUntilMs > 0L &&
             record.probeClaimedAtMs > 0L
-        if (wasOpen || record.failures >= MAX_FAILURES ||
-            record.timeouts >= MAX_TIMEOUTS
-        ) {
-            record.openUntilMs = now + record.backoffMs
-            record.backoffMs =
-                (record.backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
-            record.probeClaimedAtMs = 0L
+        val shouldOpen = wasProbe ||
+            record.authFailures >= MAX_AUTH_FAILURES ||
+            record.timeouts >= MAX_TIMEOUTS ||
+            record.failures >= MAX_FAILURES
+        if (!shouldOpen) return
+        if (auth) {
+            record.openUntilMs = now + record.authBackoffMs
+            record.authBackoffMs =
+                (record.authBackoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
+        } else {
+            record.openUntilMs = now + record.transientBackoffMs
+            record.transientBackoffMs = (record.transientBackoffMs * 2)
+                .coerceAtMost(TRANSIENT_MAX_BACKOFF_MS)
         }
+        record.probeClaimedAtMs = 0L
     }
 
-    /** Snapshot for persistence: key to compact record text. */
-    @Synchronized
-    fun snapshot(): Map<String, String> = records.mapValues { (_, r) ->
-        listOf(
-            r.failures, r.timeouts, r.openUntilMs, r.backoffMs,
-            r.lastReason,
-        ).joinToString(" ")
+    private fun reason(
+        timeout: Boolean,
+        failure: Throwable?,
+        status: Int?,
+    ): String = when {
+        timeout -> "host-timeout"
+        failure != null -> "transport"
+        else -> "http-$status"
     }
+
+    private fun clear(record: Record) {
+        record.failures = 0
+        record.timeouts = 0
+        record.authFailures = 0
+        record.openUntilMs = 0L
+        record.authBackoffMs = OPEN_MS
+        record.transientBackoffMs = TRANSIENT_OPEN_MS
+        record.probeClaimedAtMs = 0L
+        record.authGated = false
+        record.lastCountedKey = null
+    }
+
+    /** User reset (Sources screen): every circuit closes now. */
+    @Synchronized
+    fun clearAll() {
+        records.clear()
+    }
+
+    /**
+     * Snapshot for persistence: key to compact record text.
+     * Only auth-gated records persist — a session-gated host is
+     * still gated after a restart, while a transient open
+     * (timeout/transport/5xx) is exactly the state that must
+     * not bench the next launch's first tracks.
+     */
+    @Synchronized
+    fun snapshot(): Map<String, String> = records
+        .filterValues { it.authGated && it.authFailures > 0 }
+        .mapValues { (_, r) ->
+            listOf(
+                r.failures, r.timeouts, r.openUntilMs,
+                r.authBackoffMs, r.lastReason, r.authFailures,
+                r.transientBackoffMs, 1,
+            ).joinToString(" ")
+        }
 
     @Synchronized
     fun restore(snapshot: Map<String, String>) {
         snapshot.forEach { (key, text) ->
             val parts = text.split(' ')
             if (parts.size < 4) return@forEach
+            val lastReason = parts.getOrNull(4).orEmpty()
+            // Pre-reform snapshots persisted transient opens too;
+            // drop those on upgrade instead of restoring the
+            // bench. Auth reasons (http-401/403/429) restore.
+            val authGated = parts.getOrNull(7)?.toIntOrNull() == 1 ||
+                lastReason in AUTH_REASONS
+            if (!authGated) return@forEach
             records[key] = Record(
                 failures = parts[0].toIntOrNull() ?: 0,
                 timeouts = parts[1].toIntOrNull() ?: 0,
+                authFailures = parts.getOrNull(5)?.toIntOrNull()
+                    ?: (parts[0].toIntOrNull() ?: 0),
                 openUntilMs = parts[2].toLongOrNull() ?: 0L,
-                backoffMs = parts[3].toLongOrNull() ?: OPEN_MS,
-                lastReason = parts.getOrNull(4).orEmpty(),
+                authBackoffMs = parts[3].toLongOrNull() ?: OPEN_MS,
+                transientBackoffMs = parts.getOrNull(6)?.toLongOrNull()
+                    ?: TRANSIENT_OPEN_MS,
+                lastReason = lastReason,
+                authGated = true,
             )
         }
     }
@@ -274,12 +398,31 @@ class HostCircuitBreaker(
         "$extensionId|$host"
 
     companion object {
-        const val MAX_FAILURES = 3
-        const val MAX_TIMEOUTS = 2
+        /** Transient failures (distinct tracks) before opening. */
+        const val MAX_FAILURES = 5
+
+        /** Timeouts (distinct tracks) before opening. */
+        const val MAX_TIMEOUTS = 4
+
+        /** 401/403/429 answers before opening (gated host). */
+        const val MAX_AUTH_FAILURES = 3
+
+        /** First auth-gated open window. */
         const val OPEN_MS = 5 * 60_000L
+
+        /** Auth-gated backoff ceiling. */
         const val MAX_BACKOFF_MS = 30 * 60_000L
+
+        /** First transient open window. */
+        const val TRANSIENT_OPEN_MS = 60_000L
+
+        /** Transient backoff ceiling: ~2min, never a session. */
+        const val TRANSIENT_MAX_BACKOFF_MS = 2 * 60_000L
+
         const val PROBE_LEASE_MS = 60_000L
         private val COUNTED_STATUSES = setOf(401, 403, 429)
+        private val AUTH_REASONS =
+            setOf("http-401", "http-403", "http-429")
     }
 }
 

@@ -1557,6 +1557,9 @@
     <string name="pipeline_bypass_reason_multichannel">Multichannel</string>
     <string name="extensions_title">Extensions</string>
     <string name="extensions_subtitle">Store, repositories and installed extensions</string>
+    <string name="reset_provider_health">Redefinir o estado dos provedores</string>
+    <string name="reset_provider_health_subtitle">Limpar provedores pausados e tempos de espera de scripts para tentar cada fonte novamente</string>
+    <string name="reset_provider_health_done">Estado redefinido — as fontes serão tentadas novamente</string>
     <string name="extensions_tab_store">Store</string>
     <string name="extensions_tab_installed">Installed</string>
     <string name="extensions_search_hint">Search extensions</string>

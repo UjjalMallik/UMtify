@@ -1348,6 +1348,9 @@
     <string name="pipeline_bypass_reason_multichannel">Multichannel</string>
     <string name="extensions_title">Extensions</string>
     <string name="extensions_subtitle">Store, repositories and installed extensions</string>
+    <string name="reset_provider_health">প্রোভাইডারের অবস্থা রিসেট করুন</string>
+    <string name="reset_provider_health_subtitle">বিরত থাকা প্রোভাইডার ও স্ক্রিপ্ট কুলডাউন মুছে ফেলুন, যাতে প্রতিটি সোর্স আবার চেষ্টা করা হয়</string>
+    <string name="reset_provider_health_done">প্রোভাইডারের অবস্থা রিসেট হয়েছে — সোর্সগুলো আবার চেষ্টা করা হবে</string>
     <string name="extensions_tab_store">Store</string>
     <string name="extensions_tab_installed">Installed</string>
     <string name="extensions_search_hint">Search extensions</string>

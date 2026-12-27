@@ -157,8 +157,9 @@ class ProviderRaceTest {
         repeat(3) {
             breaker.record("ext", "tracks.monochrome.st", 401, null)
         }
+        // Diagnostic names remaining bench time and last reason.
         assertEquals(
-            "circuit-open",
+            "circuit-open 300s last http-401",
             breaker.check("ext", "tracks.monochrome.st"),
         )
         // Per-track 404s and host 408s never count.
@@ -176,19 +177,162 @@ class ProviderRaceTest {
     }
 
     @Test
-    fun `circuit breaker opens faster on timeouts`() {
+    fun `timeouts need four tracks and bench at most two minutes`() {
         var now = 0L
         val breaker = HostCircuitBreaker { now }
         val timeout = java.net.SocketTimeoutException("host-timeout")
+        // Slow-but-working: two or three timed-out tracks (the
+        // old threshold was two requests) must not bench it.
+        repeat(3) {
+            breaker.record("ext", "music-api.gdstudio.xyz", null, timeout)
+            assertNull(breaker.check("ext", "music-api.gdstudio.xyz"))
+        }
         breaker.record("ext", "music-api.gdstudio.xyz", null, timeout)
+        assertEquals(
+            "circuit-open 60s last host-timeout",
+            breaker.check("ext", "music-api.gdstudio.xyz"),
+        )
+        // Probe failure doubles once, then caps at ~2min.
+        now += 60_001L
         assertNull(breaker.check("ext", "music-api.gdstudio.xyz"))
         breaker.record("ext", "music-api.gdstudio.xyz", null, timeout)
         assertEquals(
-            "circuit-open",
+            "circuit-open 120s last host-timeout",
+            breaker.check("ext", "music-api.gdstudio.xyz"),
+        )
+        now += 120_001L
+        assertNull(breaker.check("ext", "music-api.gdstudio.xyz"))
+        breaker.record("ext", "music-api.gdstudio.xyz", null, timeout)
+        assertEquals(
+            "circuit-open 120s last host-timeout",
+            breaker.check("ext", "music-api.gdstudio.xyz"),
+        )
+    }
+
+    @Test
+    fun `failures count per invocation not per request`() {
+        var now = 0L
+        val breaker = HostCircuitBreaker { now }
+        // One track making search+url+probe requests that all
+        // 503 counts once, however many requests it makes.
+        repeat(6) {
+            breaker.record(
+                "ext", "music-api.gdstudio.xyz", 503, null,
+                invocationKey = "ext#1",
+            )
+        }
+        assertNull(breaker.check("ext", "music-api.gdstudio.xyz"))
+        // Distinct tracks accumulate to the threshold.
+        repeat(3) { i ->
+            breaker.record(
+                "ext", "music-api.gdstudio.xyz", 503, null,
+                invocationKey = "ext#${i + 2}",
+            )
+            assertNull(breaker.check("ext", "music-api.gdstudio.xyz"))
+        }
+        breaker.record(
+            "ext", "music-api.gdstudio.xyz", 503, null,
+            invocationKey = "ext#5",
+        )
+        assertEquals(
+            "circuit-open 60s last http-503",
             breaker.check("ext", "music-api.gdstudio.xyz"),
         )
         now += 1
         assertTrue(now > 0)
+    }
+
+    @Test
+    fun `host capped timeouts never count`() {
+        val breaker = HostCircuitBreaker { 0L }
+        val timeout = java.net.SocketTimeoutException("host-timeout")
+        // The deadline reserve ended these requests below the
+        // script's ask; the server never got its time.
+        repeat(10) { i ->
+            breaker.record(
+                "ext", "music-api.gdstudio.xyz", null, timeout,
+                invocationKey = "ext#$i", hostCapped = true,
+            )
+        }
+        assertNull(breaker.check("ext", "music-api.gdstudio.xyz"))
+    }
+
+    @Test
+    fun `success and per track 404 clear the streak and probe`() {
+        var now = 0L
+        val breaker = HostCircuitBreaker { now }
+        repeat(4) { i ->
+            breaker.record(
+                "ext", "h", 503, null, invocationKey = "ext#$i",
+            )
+        }
+        breaker.record("ext", "h", 200, null)
+        repeat(4) { i ->
+            breaker.record(
+                "ext", "h", 503, null, invocationKey = "ext#${i + 10}",
+            )
+        }
+        assertNull(breaker.check("ext", "h"))
+        breaker.record("ext", "h", 503, null, invocationKey = "ext#99")
+        assertTrue(breaker.check("ext", "h")!!.startsWith("circuit-open"))
+        // Half-open probe answering 404 proves the host alive:
+        // circuit closes instead of wedging on the probe lease.
+        now += 60_001L
+        assertNull(breaker.check("ext", "h"))
+        breaker.record("ext", "h", 404, null)
+        assertNull(breaker.check("ext", "h"))
+    }
+
+    @Test
+    fun `only auth gated state persists across restarts`() {
+        var now = 0L
+        val breaker = HostCircuitBreaker { now }
+        val timeout = java.net.SocketTimeoutException("host-timeout")
+        repeat(4) {
+            breaker.record("ext", "music-api.gdstudio.xyz", null, timeout)
+        }
+        repeat(3) { breaker.record("ext", "tracks.monochrome.st", 401, null) }
+        val snapshot = breaker.snapshot()
+        assertFalse(snapshot.keys.any { "gdstudio" in it })
+        assertTrue(snapshot.keys.any { "monochrome" in it })
+        val restored = HostCircuitBreaker { now }
+        restored.restore(snapshot)
+        assertNull(restored.check("ext", "music-api.gdstudio.xyz"))
+        assertEquals(
+            "circuit-open 300s last http-401",
+            restored.check("ext", "tracks.monochrome.st"),
+        )
+        // Pre-reform snapshots persisted transient opens; those
+        // are dropped on restore, auth opens kept.
+        val legacy = HostCircuitBreaker { now }
+        legacy.restore(
+            mapOf(
+                "ext|music-api.gdstudio.xyz" to
+                    "3 2 300000 300000 host-timeout",
+                "ext|tracks.monochrome.st" to
+                    "3 0 300000 300000 http-401",
+            ),
+        )
+        assertNull(legacy.check("ext", "music-api.gdstudio.xyz"))
+        assertTrue(
+            legacy.check("ext", "tracks.monochrome.st")!!
+                .startsWith("circuit-open"),
+        )
+        now += 1
+        assertTrue(now > 0)
+    }
+
+    @Test
+    fun `clearAll is the user reset`() {
+        val breaker = HostCircuitBreaker { 0L }
+        repeat(3) { breaker.record("ext", "tracks.monochrome.st", 429, null) }
+        assertTrue(
+            breaker.check("ext", "tracks.monochrome.st")!!
+                .startsWith("circuit-open"),
+        )
+        breaker.clearAll()
+        assertNull(breaker.check("ext", "tracks.monochrome.st"))
+        assertTrue(breaker.snapshot().isEmpty())
     }
 
     @Test
