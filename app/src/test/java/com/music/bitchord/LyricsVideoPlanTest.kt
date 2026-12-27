@@ -161,17 +161,147 @@ class LyricsVideoPlanTest {
         val layout = LyricsVideoFrameLayout
         assertEquals(1080, layout.WIDTH)
         assertEquals(1920, layout.HEIGHT)
-        // Large cover, tall lyric viewport, bands spanning the frame.
-        assertTrue(layout.coverFraction >= 0.27f)
-        assertTrue(layout.viewportFraction >= 0.36f)
+        // Compact horizontal header; the lyric viewport owns the full
+        // remaining height, roughly two thirds of the frame.
+        assertTrue(layout.headerFraction <= 0.15f)
+        assertTrue(layout.viewportFraction >= 0.64f)
         assertTrue(layout.filledFraction >= 0.9f)
-        // Bands stack in order without overlap or a gaping hole.
-        assertTrue(layout.COVER_TOP + layout.COVER_SIZE <= layout.TITLE_TOP)
-        assertTrue(layout.TITLE_TOP < layout.VIEWPORT_TOP)
-        assertTrue(layout.VIEWPORT_BOTTOM < layout.PROGRESS_Y)
-        assertTrue(layout.PROGRESS_Y < layout.FOOTER_BASELINE)
-        assertTrue(layout.FOOTER_BASELINE < layout.HEIGHT)
-        assertTrue(layout.VIEWPORT_TOP - layout.TITLE_TOP <= layout.HEIGHT * 0.16f)
+        // Bands stack in order: header, lyrics, seekbar, time, brand,
+        // with only small breathing gaps between them.
+        assertTrue(layout.HEADER_TOP + layout.COVER_SIZE == layout.HEADER_BOTTOM)
+        assertTrue(layout.HEADER_BOTTOM < layout.VIEWPORT_TOP)
+        assertTrue(layout.VIEWPORT_TOP - layout.HEADER_BOTTOM <= 64f)
+        assertTrue(layout.VIEWPORT_BOTTOM < layout.SEEK_Y)
+        assertTrue(layout.SEEK_Y - layout.VIEWPORT_BOTTOM <= 64f)
+        assertTrue(layout.SEEK_Y + layout.SEEK_HEIGHT < layout.TIME_LABEL_BASELINE)
+        assertTrue(layout.TIME_LABEL_BASELINE < layout.FOOTER_BASELINE)
+        assertTrue(layout.FOOTER_BASELINE < layout.HEIGHT - layout.BORDER_INSET)
+    }
+
+    @Test
+    fun `inner border frame sits inside the edges around all content`() {
+        val layout = LyricsVideoFrameLayout
+        // Outer hairline inside the frame edge, inner hairline inside it,
+        // and every content band inside the inner hairline.
+        assertTrue(layout.BORDER_INSET in 16f..40f)
+        assertTrue(layout.BORDER_INNER_INSET > layout.BORDER_INSET)
+        assertTrue(layout.BORDER_INNER_INSET < layout.MARGIN_X)
+        assertTrue(layout.BORDER_INNER_INSET < layout.HEADER_TOP)
+        assertTrue(layout.FOOTER_BASELINE < layout.HEIGHT - layout.BORDER_INNER_INSET)
+        assertTrue(layout.seekLeft > layout.BORDER_INNER_INSET)
+        assertTrue(layout.seekRight < layout.WIDTH - layout.BORDER_INNER_INSET)
+        assertTrue(layout.BORDER_RADIUS > layout.BORDER_INNER_RADIUS)
+    }
+
+    @Test
+    fun `seekbar geometry is thick rounded and clamped`() {
+        val layout = LyricsVideoFrameLayout
+        // Thicker than the old 8px plain bar, thumb larger than the track.
+        assertTrue(layout.SEEK_HEIGHT >= 14f)
+        assertTrue(layout.SEEK_THUMB_RADIUS * 2 > layout.SEEK_HEIGHT)
+        assertTrue(layout.SEEK_GLOW_RADIUS > layout.SEEK_THUMB_RADIUS)
+        // Thumb travels the full track and clamps outside 0..1.
+        assertEquals(layout.seekLeft, layout.seekThumbCenterX(0f), 0.01f)
+        assertEquals(layout.seekRight, layout.seekThumbCenterX(1f), 0.01f)
+        assertEquals(layout.seekLeft, layout.seekThumbCenterX(-0.5f), 0.01f)
+        assertEquals(layout.seekRight, layout.seekThumbCenterX(1.5f), 0.01f)
+        assertTrue(layout.seekThumbCenterX(0.25f) < layout.seekThumbCenterX(0.75f))
+        // Fill: nothing at zero, at least a rounded cap once playing,
+        // the whole track at the end.
+        assertEquals(0f, layout.seekFillWidth(0f), 0.01f)
+        assertTrue(layout.seekFillWidth(0.001f) >= layout.SEEK_HEIGHT)
+        assertEquals(layout.seekWidth, layout.seekFillWidth(1f), 0.01f)
+        // Thumb and glow stay inside the border frame vertically.
+        assertTrue(layout.seekCenterY - layout.SEEK_GLOW_RADIUS > layout.VIEWPORT_BOTTOM)
+        assertTrue(
+            layout.seekCenterY + layout.SEEK_GLOW_RADIUS <
+                layout.HEIGHT - layout.BORDER_INNER_INSET,
+        )
+    }
+
+    @Test
+    fun `few lines distribute across the full viewport height`() {
+        val viewport = LyricsVideoFrameLayout.viewportHeight
+        // Four single-row blocks at poster size: the gap grows so the
+        // passage spans viewport top to bottom exactly.
+        val blockH = 106f * 1.2f
+        val gap = LyricsVideoLayout.distributedGap(
+            blocksHeight = blockH * 4,
+            viewportHeight = viewport,
+            blockCount = 4,
+            baseGap = 106f * 0.52f,
+            maxGap = 106f * 2.7f,
+        )
+        assertTrue(gap > 106f * 0.52f)
+        assertEquals(viewport, blockH * 4 + gap * 3, 0.5f)
+        // A passage already taller than the viewport keeps the base gap.
+        assertEquals(
+            50f,
+            LyricsVideoLayout.distributedGap(2000f, viewport, 9, 50f, 300f),
+            0.01f,
+        )
+        // Two short lines hit the cap instead of drifting absurdly apart.
+        assertEquals(
+            300f,
+            LyricsVideoLayout.distributedGap(240f, viewport, 2, 50f, 300f),
+            0.01f,
+        )
+        // One line has no gap to distribute.
+        assertEquals(
+            50f,
+            LyricsVideoLayout.distributedGap(120f, viewport, 1, 50f, 300f),
+            0.01f,
+        )
+    }
+
+    @Test
+    fun `scroll clamps so lyrics fill top to bottom with active centred`() {
+        val layout = LyricsVideoFrameLayout
+        val top = layout.VIEWPORT_TOP
+        val bottom = layout.VIEWPORT_BOTTOM
+        val centre = (top + bottom) / 2f
+        val content = 2400f // taller than the viewport: it scrolls
+        // First line: passage top flush with the viewport top, no dead
+        // band above it.
+        assertEquals(
+            top,
+            LyricsVideoLayout.scrollOffset(80f, content, top, bottom),
+            0.01f,
+        )
+        // Middle line: sung line centred in the viewport.
+        val midFocus = 1200f
+        assertEquals(
+            centre - midFocus,
+            LyricsVideoLayout.scrollOffset(midFocus, content, top, bottom),
+            0.01f,
+        )
+        // Last line: passage bottom flush with the viewport bottom.
+        assertEquals(
+            bottom - content,
+            LyricsVideoLayout.scrollOffset(content - 80f, content, top, bottom),
+            0.01f,
+        )
+        // Short passage is centred as one group inside the viewport.
+        val short = 600f
+        val offset = LyricsVideoLayout.scrollOffset(300f, short, top, bottom)
+        assertEquals(top + (layout.viewportHeight - short) / 2f, offset, 0.01f)
+    }
+
+    @Test
+    fun `seek time labels read as minutes and seconds`() {
+        assertEquals("0:00", LyricsVideoLayout.seekTimeLabel(0))
+        assertEquals("0:07", LyricsVideoLayout.seekTimeLabel(7_400))
+        assertEquals("0:30", LyricsVideoLayout.seekTimeLabel(30_000))
+        assertEquals("1:23", LyricsVideoLayout.seekTimeLabel(83_000))
+        assertEquals("0:00", LyricsVideoLayout.seekTimeLabel(-5_000))
+    }
+
+    @Test
+    fun `lyric type runs poster large in the tall viewport`() {
+        // Typical selections now sing far larger than the old 68-88px cap.
+        assertTrue(LyricsVideoLayout.activeFontSize(24, 4) >= 100f)
+        assertTrue(LyricsVideoLayout.activeFontSize(30, 6) >= 92f)
+        assertTrue(LyricsVideoLayout.activeFontSize(40, 9) >= 80f)
     }
 
     @Test

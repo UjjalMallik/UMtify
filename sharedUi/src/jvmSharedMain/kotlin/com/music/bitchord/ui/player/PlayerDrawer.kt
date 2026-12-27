@@ -18,11 +18,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -49,6 +49,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -87,6 +89,35 @@ internal val SCRIM_COLOR = Color.Black.copy(alpha = 0.5f)
  * and little enough that a flick reads as one.
  */
 private const val DISMISS_DRAG_FRACTION = 0.25f
+
+/**
+ * The tall drawer's height in dp: [fraction] of the taller of the window
+ * and the host it was composed in.
+ *
+ * The window is the point. A plain `Modifier.height(maxHeight * fraction)`
+ * is coerced by whatever constraints the host hands down — the player
+ * sheet, the enter animation's wrapper — so a drawer asked to open at
+ * 92% of the screen could be measured at a fraction of a shorter host
+ * and open half-height, and with the drag clamped at zero (there is no
+ * expand gesture; upward scrolls belong to the content) nothing the
+ * reader did could grow it. Sizing off the window and applying it with
+ * `requiredHeight`, which host constraints cannot coerce, makes the
+ * tall form open near full-screen from the first frame wherever it is
+ * hosted. There is no partially-expanded stop to drag past: this drawer
+ * is not a ModalBottomSheet, and the player sheet it lives in already
+ * skips its own partially-expanded anchor.
+ */
+internal fun drawerTallHeightDp(
+    windowHeightDp: Float,
+    hostHeightDp: Float,
+    fraction: Float,
+): Float {
+    // An unbounded host reports an infinite max height; it must not
+    // turn into an infinite required height.
+    val host = hostHeightDp.takeIf { it.isFinite() } ?: 0f
+    val window = windowHeightDp.takeIf { it.isFinite() } ?: 0f
+    return maxOf(window, host) * fraction.coerceIn(0f, 1f)
+}
 
 /**
  * The bottom-edge drawer shell every player sheet in this package puts up —
@@ -150,7 +181,10 @@ fun PlayerDrawer(
     // answers to its own drag alone, because a scroll leftover means something
     // else there and must not be read as a pull.
     val dismissOnRelease: () -> Unit = {
-        if (height > 0 && drag > height * DISMISS_DRAG_FRACTION) onDismiss() else drag = 0f
+        // A quarter of a near-full-screen drawer is a very long pull;
+        // the tall form dismisses on a shorter, still deliberate drag.
+        val fraction = if (heightFraction != null) 0.16f else DISMISS_DRAG_FRACTION
+        if (height > 0 && drag > height * fraction) onDismiss() else drag = 0f
     }
     val drawerScroll = remember {
         object : NestedScrollConnection {
@@ -188,6 +222,11 @@ fun PlayerDrawer(
         }
     }
 
+    val density = LocalDensity.current
+    val windowHeightDp = with(density) {
+        LocalWindowInfo.current.containerSize.height.toDp()
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -213,7 +252,17 @@ fun PlayerDrawer(
                 // opens at its full height and scrolls inside it.
                 .then(
                     if (heightFraction != null) {
-                        Modifier.height(maxHeight * heightFraction)
+                        // requiredHeight, not height: see
+                        // [drawerTallHeightDp]. Host constraints must not
+                        // be able to shrink the tall form back to a
+                        // half-height sheet with no way to expand it.
+                        Modifier.requiredHeight(
+                            drawerTallHeightDp(
+                                windowHeightDp = windowHeightDp.value,
+                                hostHeightDp = maxHeight.value,
+                                fraction = heightFraction,
+                            ).dp,
+                        )
                     } else {
                         Modifier.heightIn(max = 560.dp)
                     },
