@@ -166,7 +166,7 @@ class ExtensionIdentityTest {
         )
         assertNull(
             ExtensionIdentity.rejectionReason(
-                claim("Tum Mere Na Hue", "Sachin", durationMs = 205_000),
+                claim("Tum Mere Na Hue", "Sachin-Jigar", durationMs = 205_000),
                 film,
             ),
         )
