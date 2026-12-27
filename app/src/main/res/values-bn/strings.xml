@@ -723,6 +723,14 @@
     <string name="hour_pm">%1$dPM</string>
     <string name="hours_minutes_short">%1$dh%2$dমি</string>
     <string name="listen_most_around">আপনি%1$sএর চারপাশে সবচেয়ে বেশি শোনেন.</string>
+    <string name="lyrics_video_create">সিঙ্ক করা ভিডিও বানান</string>
+    <string name="lyrics_video_rendering">ভিডিও তৈরি হচ্ছে… %1$d%%</string>
+    <string name="lyrics_video_trimmed">৩০ সেকেন্ডে ছোট করা হয়েছে</string>
+    <string name="lyrics_video_untimed">সিঙ্ক টাইমিং নেই — হাইলাইট আনুমানিক</string>
+    <string name="lyrics_video_no_audio">ভিডিওর জন্য গানের অডিও পাওয়া যায়নি</string>
+    <string name="lyrics_video_save">ভিডিও সেভ করুন</string>
+    <string name="lyrics_video_share">ভিডিও শেয়ার করুন</string>
+    <string name="lyrics_video_duration">শব্দসহ %1$d সেকেন্ডের সিঙ্ক ভিডিও</string>
     <string name="lyrics_share_title">গানের কথা শেয়ার করুন</string>
     <string name="lyrics_share_description">আপনি বাছাই করা লাইন, কভার সহ একটি কার্ডে পাড়া.</string>
     <string name="lyrics_share_story">এটি একটি গল্প করুন</string>

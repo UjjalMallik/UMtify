@@ -478,6 +478,14 @@
     <string name="hour_pm">%1$d PM</string>
     <string name="hours_minutes_short">%1$dh %2$dmin</string>
     <string name="listen_most_around">Vous écoutez surtout vers %1$s.</string>
+    <string name="lyrics_video_create">Create synced video</string>
+    <string name="lyrics_video_rendering">Creating video… %1$d%%</string>
+    <string name="lyrics_video_trimmed">Trimmed to 30 seconds</string>
+    <string name="lyrics_video_untimed">No synced timing — highlight is approximate</string>
+    <string name="lyrics_video_no_audio">Could not get the song audio for the video</string>
+    <string name="lyrics_video_save">Save video</string>
+    <string name="lyrics_video_share">Share video</string>
+    <string name="lyrics_video_duration">%1$d second synced video with sound</string>
     <string name="lyrics_share_title">Partager les paroles</string>
     <string name="lyrics_share_description">Les lignes que vous avez choisies, mises en page sur une carte avec la pochette.</string>
     <string name="lyrics_share_story">Convertir en story</string>

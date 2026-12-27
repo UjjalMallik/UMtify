@@ -440,6 +440,14 @@
     <string name="hour_pm">%1$d PM</string>
     <string name="hours_minutes_short">%1$dh %2$dm</string>
     <string name="listen_most_around">אתה מאזין בעיקר סביב %1$s.</string>
+    <string name="lyrics_video_create">Create synced video</string>
+    <string name="lyrics_video_rendering">Creating video… %1$d%%</string>
+    <string name="lyrics_video_trimmed">Trimmed to 30 seconds</string>
+    <string name="lyrics_video_untimed">No synced timing — highlight is approximate</string>
+    <string name="lyrics_video_no_audio">Could not get the song audio for the video</string>
+    <string name="lyrics_video_save">Save video</string>
+    <string name="lyrics_video_share">Share video</string>
+    <string name="lyrics_video_duration">%1$d second synced video with sound</string>
     <string name="lyrics_share_title">שיתוף המילים</string>
     <string name="lyrics_share_description">השורות שבחרת, על כרטיס עם העטיפה.</string>
     <string name="lyrics_share_story">המר לסטורי</string>

@@ -497,6 +497,14 @@
     <string name="hour_pm">%1$d CH</string>
     <string name="hours_minutes_short">%1$d giờ %2$d phút</string>
     <string name="listen_most_around">Bạn nghe nhiều nhất vào khoảng %1$s.</string>
+    <string name="lyrics_video_create">Create synced video</string>
+    <string name="lyrics_video_rendering">Creating video… %1$d%%</string>
+    <string name="lyrics_video_trimmed">Trimmed to 30 seconds</string>
+    <string name="lyrics_video_untimed">No synced timing — highlight is approximate</string>
+    <string name="lyrics_video_no_audio">Could not get the song audio for the video</string>
+    <string name="lyrics_video_save">Save video</string>
+    <string name="lyrics_video_share">Share video</string>
+    <string name="lyrics_video_duration">%1$d second synced video with sound</string>
     <string name="lyrics_share_title">Chia sẻ lời bài hát</string>
     <string name="lyrics_share_description">Những dòng bạn chọn, được bố trí trên một thẻ cùng ảnh bìa.</string>
     <string name="lyrics_share_story">Chuyển thành story</string>

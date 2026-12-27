@@ -25,6 +25,7 @@ enum class LyricsCardStyle(val label: String) {
     AMBIENT_BLUR("Ambient Blur"),
     DEEP_GLASS("Deep Glass"),
     MINIMAL_DARK("Minimal Dark"),
+    GOLDEN_AURORA("Golden Aurora"),
 }
 
 /**
@@ -72,6 +73,26 @@ internal suspend fun renderLyricsShareCard(
                 shader = RadialGradient(
                     cardW / 2f, cardH * 0.38f, cardW * 0.72f,
                     Color.argb(75, 45, 95, 190),
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawPaint(glowPaint)
+        }
+        LyricsCardStyle.GOLDEN_AURORA -> {
+            val bgPaint = Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, cardH.toFloat(),
+                    Color.rgb(26, 18, 8),
+                    Color.rgb(10, 7, 4),
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawRect(0f, 0f, cardW.toFloat(), cardH.toFloat(), bgPaint)
+            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    cardW / 2f, cardH * 0.36f, cardW * 0.72f,
+                    Color.argb(85, 255, 190, 90),
                     Color.TRANSPARENT,
                     Shader.TileMode.CLAMP,
                 )

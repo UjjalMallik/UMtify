@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.PhoneIphone
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -63,6 +64,7 @@ import com.music.bitchord.ui.replay.saveToGallery
 import com.music.bitchord.ui.replay.sendIntent
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -94,6 +96,13 @@ internal fun LyricsCardShareSheet(
     var saved by remember(request) { mutableStateOf(false) }
     var storyFormat by remember(request) { mutableStateOf(true) } // true = 9:16 Story, false = Square 1:1
     var selectedStyle by remember(request) { mutableStateOf(LyricsCardStyle.AMBIENT_BLUR) }
+    var videoMode by remember(request) { mutableStateOf(false) }
+    var videoProgress by remember(request) { mutableStateOf<Float?>(null) }
+    var videoFile by remember(request) { mutableStateOf<File?>(null) }
+    var videoFailed by remember(request) { mutableStateOf(false) }
+    var videoSaved by remember(request) { mutableStateOf(false) }
+    var renderJob by remember(request) { mutableStateOf<Job?>(null) }
+    val videoPlan = remember(request) { LyricsVideoPlan.plan(request.lines) }
 
     LaunchedEffect(request, storyFormat, selectedStyle) {
         image = null
@@ -135,7 +144,20 @@ internal fun LyricsCardShareSheet(
                     },
                 )
 
-                // 3 Background style chips
+                GlassPillChip(
+                    label = "Image",
+                    icon = null,
+                    selected = !videoMode,
+                    onClick = { videoMode = false },
+                )
+                GlassPillChip(
+                    label = "Video",
+                    icon = null,
+                    selected = videoMode,
+                    onClick = { videoMode = true },
+                )
+
+                // Background style chips
                 LyricsCardStyle.values().forEach { style ->
                     GlassPillChip(
                         label = style.label,
@@ -184,6 +206,131 @@ internal fun LyricsCardShareSheet(
                     color = MaterialTheme.colorScheme.error,
                     textAlign = TextAlign.Center,
                 )
+            }
+
+            if (videoMode) {
+                Text(
+                    text = stringResource(
+                        R.string.lyrics_video_duration,
+                        (videoPlan.durationMs / 1000).toInt().coerceAtLeast(1),
+                    ) + when {
+                        videoPlan.trimmed -> " · " +
+                            stringResource(R.string.lyrics_video_trimmed)
+                        !videoPlan.timed -> " · " +
+                            stringResource(R.string.lyrics_video_untimed)
+                        else -> ""
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.8f),
+                    textAlign = TextAlign.Center,
+                )
+                val progress = videoProgress
+                if (progress != null) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.lyrics_video_rendering,
+                            (progress * 100).toInt(),
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.8f),
+                    )
+                    ShareAction(
+                        label = stringResource(R.string.cancel),
+                        icon = Icons.Rounded.Share,
+                        accent = false,
+                        enabled = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { renderJob?.cancel() },
+                    )
+                } else if (videoFile == null) {
+                    ShareAction(
+                        label = stringResource(R.string.lyrics_video_create),
+                        icon = Icons.Rounded.Share,
+                        accent = true,
+                        enabled = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            videoFailed = false
+                            videoSaved = false
+                            videoProgress = 0f
+                            renderJob = scope.launch {
+                                try {
+                                    val result = LyricsVideoRenderer.render(
+                                        context, request, selectedStyle,
+                                    ) { videoProgress = it }
+                                    videoFile = result.file
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    videoFailed = true
+                                } finally {
+                                    videoProgress = null
+                                }
+                            }
+                        },
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ShareAction(
+                            label = stringResource(R.string.lyrics_video_save),
+                            icon = Icons.Rounded.Download,
+                            accent = false,
+                            enabled = true,
+                            modifier = Modifier.weight(1f),
+                            saved = videoSaved,
+                            savedLabel = stringResource(R.string.saved_bang),
+                            onClick = {
+                                val file = videoFile ?: return@ShareAction
+                                scope.launch {
+                                    videoSaved = LyricsVideoRenderer.saveToGallery(
+                                        context, file, request.song.title,
+                                    )
+                                }
+                            },
+                        )
+                        ShareAction(
+                            label = stringResource(R.string.lyrics_video_share),
+                            icon = Icons.Rounded.IosShare,
+                            accent = true,
+                            enabled = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val file = videoFile ?: return@ShareAction
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    file,
+                                )
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "video/mp4"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(
+                                    Intent.createChooser(
+                                        intent,
+                                        context.getString(R.string.lyrics_video_share),
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                }
+                if (videoFailed) {
+                    Text(
+                        text = stringResource(R.string.lyrics_video_no_audio),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
 
             // Quick-action Direct Share Buttons: WhatsApp, Facebook, Instagram Story, More

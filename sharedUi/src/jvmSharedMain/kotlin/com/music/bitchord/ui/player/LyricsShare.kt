@@ -55,10 +55,16 @@ import org.jetbrains.compose.resources.stringResource
  * @property isGap A stand-in for the lines skipped between two picked ones,
  * drawn as a centred ellipsis rather than as words.
  */
+data class LyricsShareWord(val text: String, val startMs: Long, val endMs: Long)
+
 data class LyricsShareLine(
     val text: String,
     val subText: String?,
     val isGap: Boolean = false,
+    /** Sung window in the track, for the synced video; null when untimed. */
+    val startMs: Long? = null,
+    val endMs: Long? = null,
+    val words: List<LyricsShareWord> = emptyList(),
 )
 
 /**
@@ -261,10 +267,16 @@ internal fun rememberLyricsPicker(
                 }
                 val line = source.getOrNull(index) ?: return@forEachIndexed
                 val sub = subLines?.getOrNull(index)?.text
+                val nextStart = source.getOrNull(index + 1)?.timeMs
                 add(
                     LyricsShareLine(
                         text = line.text,
                         subText = sub?.takeIf { it.isNotBlank() && it != line.text },
+                        startMs = line.timeMs.takeIf { it > 0 },
+                        endMs = line.sungUntilMs ?: nextStart?.takeIf { it > line.timeMs },
+                        words = line.words.map {
+                            LyricsShareWord(it.text, it.startMs, it.endMs)
+                        },
                     ),
                 )
             }
