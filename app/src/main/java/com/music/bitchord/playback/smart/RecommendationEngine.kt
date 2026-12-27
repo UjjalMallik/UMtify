@@ -1864,15 +1864,24 @@ object RecommendationEngine {
                     "vibe" -> "${identity.artist} ${identity.label.removeSuffix(" Mix")}"
                     else -> "${identity.artist} songs"
                 }.trim()
-                val radioTracks = identity.seedVideoId?.let { seedId ->
-                    runCatching {
-                        YtMusicRepository.radio(seedId).getOrNull().orEmpty()
-                    }.getOrDefault(emptyList())
-                }.orEmpty()
-                val searchTracks = if (query.isNotBlank()) {
-                    runCatching { searchSongs(query) }.getOrDefault(emptyList())
-                } else {
-                    emptyList()
+                // Radio and search are independent; running them in
+                // sequence doubled the tap-to-queue wait.
+                val (radioTracks, searchTracks) = coroutineScope {
+                    val radio = async {
+                        identity.seedVideoId?.let { seedId ->
+                            runCatching {
+                                YtMusicRepository.radio(seedId).getOrNull().orEmpty()
+                            }.getOrDefault(emptyList())
+                        }.orEmpty()
+                    }
+                    val search = async {
+                        if (query.isNotBlank()) {
+                            runCatching { searchSongs(query) }.getOrDefault(emptyList())
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    radio.await() to search.await()
                 }
                 val candidates = deduplicateSongs(
                     (radioTracks + searchTracks).filter {
@@ -1896,15 +1905,24 @@ object RecommendationEngine {
                     "$artist songs",
                     language?.let { "$it $artist songs" },
                 )
-                val searchTracks = searchSongGroups(queries).flatten()
-                val radioTracks = UserTasteEngine.topAffinitySongs(8)
-                    .filter { it.artist.contains(artist, ignoreCase = true) }
-                    .take(3)
-                    .flatMap { seed ->
-                        val id = youtubeSeedFor(seed) ?: return@flatMap emptyList()
-                        runCatching { YtMusicRepository.radio(id).getOrNull().orEmpty() }
-                            .getOrDefault(emptyList())
+                val (searchTracks, radioTracks) = coroutineScope {
+                    val search = async { searchSongGroups(queries).flatten() }
+                    val radio = async {
+                        UserTasteEngine.topAffinitySongs(8)
+                            .filter { it.artist.contains(artist, ignoreCase = true) }
+                            .take(3)
+                            .map { seed ->
+                                async {
+                                    val id = youtubeSeedFor(seed)
+                                        ?: return@async emptyList()
+                                    runCatching {
+                                        YtMusicRepository.radio(id).getOrNull().orEmpty()
+                                    }.getOrDefault(emptyList())
+                                }
+                            }.awaitAll().flatten()
                     }
+                    search.await() to radio.await()
+                }
                 val songs = deduplicateSongs(
                     (searchTracks + radioTracks).filter {
                         SongContentFilter.isAllowed(it) &&
@@ -1924,16 +1942,28 @@ object RecommendationEngine {
                     "chill" -> listOfNotNull(topArtists.firstOrNull(), "acoustic chill lofi").joinToString(" ")
                     else -> listOfNotNull(topArtists.drop(1).firstOrNull() ?: topArtists.firstOrNull(), "acoustic indie").joinToString(" ")
                 }.trim()
-                val radioTracks = topSeeds.take(3).flatMap { seed ->
-                    val id = youtubeSeedFor(seed) ?: return@flatMap emptyList()
-                    runCatching { YtMusicRepository.radio(id).getOrNull().orEmpty() }.getOrDefault(emptyList())
-                }
-                val searchTracks = if (query.isNotBlank()) {
-                    runCatching {
-                        searchSongs(query)
-                    }.getOrDefault(emptyList())
-                } else {
-                    emptyList()
+                val (radioTracks, searchTracks) = coroutineScope {
+                    val radio = async {
+                        topSeeds.take(3).map { seed ->
+                            async {
+                                val id = youtubeSeedFor(seed)
+                                    ?: return@async emptyList()
+                                runCatching {
+                                    YtMusicRepository.radio(id).getOrNull().orEmpty()
+                                }.getOrDefault(emptyList())
+                            }
+                        }.awaitAll().flatten()
+                    }
+                    val search = async {
+                        if (query.isNotBlank()) {
+                            runCatching {
+                                searchSongs(query)
+                            }.getOrDefault(emptyList())
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    radio.await() to search.await()
                 }
                 val songs = deduplicateSongs(
                     (radioTracks + searchTracks + topSeeds).filter {

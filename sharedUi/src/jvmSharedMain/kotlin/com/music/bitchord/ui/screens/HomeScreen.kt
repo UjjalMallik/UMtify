@@ -339,6 +339,8 @@ fun HomeScreen(
     categoryLoading: Boolean = false,
     onPlayCategorySongs: ((List<Song>, Int, String) -> Unit)? = null,
     onInstantMixClick: (() -> Unit)? = null,
+    /** Title of a tapped card still resolving over the network, if any. */
+    pendingTapTitle: String? = null,
 ) {
     val recentsViewType by AppUi.host.homeRecentsViewType.collectAsStateWithLifecycle()
     // Written from an effect, not during composition: the top-level cache
@@ -549,6 +551,33 @@ fun HomeScreen(
                         )
                         if (loadingMore) feedMoreSkeleton()
                     }
+                }
+            }
+        }
+        // A tapped mix/playlist card that must resolve over the network
+        // answers at once: the pill names it while the queue is fetched,
+        // instead of the tap looking ignored for seconds.
+        if (pendingTapTitle != null) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(bottom = 104.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(50))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(50))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = pendingTapTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

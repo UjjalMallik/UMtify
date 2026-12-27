@@ -631,6 +631,14 @@ fun homeTapAction(item: ShelfItem, shelfTitle: String): HomeTapAction {
     return HomeTapAction.OpenPage(browseId)
 }
 
+/**
+ * The part of a resolved Home mix appended behind its seed when the
+ * seed already started playing on tap (seed-first): every resolved
+ * track in order, minus the seed itself, which is already playing.
+ */
+fun homeMixTail(seedVideoId: String, songs: List<Song>): List<Song> =
+    songs.filter { it.videoId != seedVideoId }
+
 /** The signed-in Google account, as YouTube Music reports it. */
 data class Account(
     val name: String,

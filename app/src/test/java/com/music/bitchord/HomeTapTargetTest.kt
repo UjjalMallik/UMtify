@@ -5,6 +5,7 @@ import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.HomeTapAction
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.homeMixTail
 import com.music.bitchord.data.model.homeTapAction
 import com.music.bitchord.playback.QueueShuffle
 import com.music.bitchord.playback.QueueTimeline
@@ -285,5 +286,14 @@ class HomeTapTargetTest {
         assertEquals(3, result.startIndex)
         assertEquals("dup", result.timeline[result.startIndex].videoId)
         assertTrue(result.timeline.size >= 4)
+    }
+
+    @Test
+    fun `seed-first mix tail drops only the seed and keeps order`() {
+        val songs = listOf("seed", "a", "b", "seed", "c").map {
+            Song(videoId = it, title = it, artist = "Artist", thumbnailUrl = null)
+        }
+        assertEquals(listOf("a", "b", "c"), homeMixTail("seed", songs).map { it.videoId })
+        assertEquals(emptyList<Song>(), homeMixTail("seed", songs.take(1)))
     }
 }
