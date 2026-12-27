@@ -450,4 +450,60 @@ class ExtensionIdentityTest {
                 .flacDurationMs(b),
         )
     }
+
+    @Test
+    fun `film part suffix in claimed title is packaging not a version`() {
+        val film = target.copy(
+            title = "Chuttamalle", artist = "Shilpa Rao",
+            artists = listOf("Shilpa Rao"), isrc = null,
+        )
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                claim(
+                    "Chuttamalle (From \"Devara Part 1\")", "Shilpa Rao",
+                    durationMs = 198_000,
+                ),
+                film,
+            ),
+        )
+        // A bare part marker still names a different take.
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Chuttamalle (Part 2)", "Shilpa Rao", durationMs = 198_000),
+                film,
+            ),
+        )
+    }
+
+    @Test
+    fun `one singer of the full credit and duo spelling variants pass`() {
+        val ensemble = target.copy(
+            title = "MANWA LAAGE", artist = "VISHAL-SHEKHAR",
+            artists = listOf("VISHAL-SHEKHAR", "SHREYA GHOSHAL", "ARIJIT SINGH"),
+            isrc = null,
+        )
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Manwa Laage", "Shreya Ghoshal", durationMs = 198_000),
+                ensemble,
+            ),
+        )
+        assertNull(
+            ExtensionIdentity.rejectionReason(
+                claim(
+                    "Manwa Laage",
+                    "Vishal & Shekhar, Arijit Singh, Shreya Ghoshal",
+                    durationMs = 198_000,
+                ),
+                ensemble,
+            ),
+        )
+        // A genuinely different artist still rejects.
+        assertNotNull(
+            ExtensionIdentity.rejectionReason(
+                claim("Manwa Laage", "Atif Aslam", durationMs = 198_000),
+                ensemble,
+            ),
+        )
+    }
 }

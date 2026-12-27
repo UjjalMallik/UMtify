@@ -171,19 +171,28 @@ object ExtensionIdentity {
 
         val claimedTitle = claim.title?.takeIf { it.isNotBlank() }
         val claimedArtist = claim.artist?.takeIf { it.isNotBlank() }
+        // The hook is asked with the primary artist only, but the
+        // recording's full credit rides in [TrackInfo.artists]: a
+        // catalogue crediting one singer of the ensemble ("Shreya
+        // Ghoshal" for a Vishal-Shekhar/Shreya/Arijit track) names
+        // this recording, not a different artist.
+        val targetCredit = (listOf(target.artist) + target.artists)
+            .map { it.trim() }.filter { it.isNotBlank() }
+            .distinct().joinToString(", ")
+            .ifBlank { target.artist }
         // A claimed artist must share a credit with the target.
         // This stays required in every loosened shape below: the
         // near-title path never substitutes for it.
-        if (claimedArtist != null && target.artist.isNotBlank() &&
-            !TrackMatcher.sharesArtist(target.artist, claimedArtist) &&
+        if (claimedArtist != null && targetCredit.isNotBlank() &&
+            !TrackMatcher.sharesArtist(targetCredit, claimedArtist) &&
             TrackMatcher.normalize(claimedArtist).trim() !=
-            TrackMatcher.normalize(target.artist).trim()
+            TrackMatcher.normalize(targetCredit).trim()
         ) {
             return "rejected wrong track: artist \"$claimedArtist\" " +
-                "is not \"${target.artist}\""
+                "is not \"$targetCredit\""
         }
         val wanted = claimedTitle?.let {
-            TrackMatcher.parseTitle(target.title, target.artist)
+            TrackMatcher.parseTitle(target.title, targetCredit)
         }
         val got = claimedTitle?.let {
             TrackMatcher.parseTitle(it, claimedArtist.orEmpty())

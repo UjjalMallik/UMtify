@@ -548,7 +548,22 @@ object TrackMatcher {
             .filter { it.isNotEmpty() }
         if (words.isEmpty()) return
         if (words.joinToString("") in NEUTRAL_SEGMENTS) return
-        val marks = words.filter { it in VERSION_WORDS }
+        // "(From \"Devara Part 1\")" names the film, not a take: the
+        // "part" in a film title is packaging. A from-segment is
+        // context however many version-shaped words the film's own
+        // name carries.
+        if (words.firstOrNull() == "from") {
+            context += words.filter { it.length > 2 && it !in NOISE_WORDS }
+            return
+        }
+        var marks = words.filter { it in VERSION_WORDS }
+        // "(Devara Part 1)" without the "from": part/pt beside a
+        // film name is still packaging; a bare "(Part 2)" is a take.
+        if (marks.isNotEmpty() && marks.all { it == "part" || it == "pt" } &&
+            words.any { it !in VERSION_WORDS && it !in NOISE_WORDS && !it.all { c -> c.isDigit() } }
+        ) {
+            marks = emptyList()
+        }
         if (marks.isNotEmpty()) {
             versions += marks
             // The qualifier is identity too: "(Arabic Version)"
@@ -729,7 +744,10 @@ object TrackMatcher {
     internal fun artistNames(value: String): Set<List<String>> = normalize(value)
         .split(ARTIST_SEPARATORS)
         .map { name ->
-            name.split(WORD_SPLIT)
+            // A duo credit hyphenates one side and ampersands the
+            // other ("VISHAL-SHEKHAR" vs "Vishal & Shekhar"): the
+            // hyphen joins two credited names, not one word.
+            name.split(ARTIST_WORD_SPLIT)
                 .map { it.replace(NON_ALNUM, "") }
                 .filter { it.length > 1 }
         }
@@ -884,6 +902,7 @@ object TrackMatcher {
     private val FEATURING = Regex("""\b(feat|ft|featuring|with)\b.*""")
     /** `~` and the wave dash `〜` join words in Japanese titles ("真夜中のドア〜stay"). */
     private val WORD_SPLIT = Regex("""[\s.·~〜]+""")
+    private val ARTIST_WORD_SPLIT = Regex("""[\s.·~〜-]+""")
     /**
      * What survives into identity: any language's letters and digits.
      * ASCII-only (`[^a-z0-9]`) is what emptied every CJK/Devanagari title to

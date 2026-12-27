@@ -212,6 +212,15 @@ Contributions are welcome — please open an issue first for anything larger tha
 
 UMtify is developed by [Ujjal Mallik](https://github.com/UjjalMallik) and is a fork of the open-source [BitChord](https://github.com/kushagrasinghx/BitChord) project by Kushagra Singh and its contributors — sincere thanks to the upstream project for the foundation. The sandboxed extension runner — the engine that installs and runs third-party audio/download extensions — was ported from [Orpheon](https://github.com/kota-zo/Orpheon) (GPL-3.0); Orpheon is that upstream engine, not a music source itself. Plus Jakarta Sans is included under the SIL Open Font License.
 
+### Bundled extensions
+
+Two audio extensions ship with the app and are seeded on first run; full credit to their authors, as named in each extension's manifest:
+
+- **Lossless FLAC** by **Lossless Audio** — login-free lossless streaming and downloads, querying its upstream providers (including NetEase and Monochrome/Tidal) in parallel.
+- **Qobuz** by **You** — Qobuz lossless streaming, downloads and lyrics through the extension author's API proxy.
+
+Other extensions you install yourself (from a file, a URL, or Browse Community) are the work of their respective authors and are credited in Sources → Extensions by the name and author in their manifest.
+
 UMtify is an unofficial, personal music client. It is not affiliated with YouTube, Google, Spotify, SoundCloud, JioSaavn, Dolby, Vivo, Tencent, or any other service it can connect to; all trademarks belong to their owners. Streams and lyrics come from the sources and providers you enable, on your own connection.
 
 ## License
