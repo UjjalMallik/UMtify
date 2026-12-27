@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,12 +49,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,6 +96,7 @@ internal fun LyricsVideoShareSheet(
     val haptics = rememberHaptics()
 
     var theme by remember(request) { mutableStateOf(LyricsVideoTheme.AMBIENT_BLUR) }
+    var style by remember(request) { mutableStateOf(LyricsVideoStyle.DEFAULT) }
     var cover by remember(request) { mutableStateOf<Bitmap?>(null) }
     var progress by remember(request) { mutableStateOf<Float?>(null) }
     var videoFile by remember(request) { mutableStateOf<File?>(null) }
@@ -108,6 +118,10 @@ internal fun LyricsVideoShareSheet(
         onDismiss = onDismiss,
         modifier = modifier,
         titleGap = 10.dp,
+        // Opens near full-screen, expanded from the first frame: preview,
+        // styles and themes are all in reach without dragging the sheet up
+        // first, and the rest scrolls inside it.
+        heightFraction = 0.92f,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -120,10 +134,11 @@ internal fun LyricsVideoShareSheet(
             ) {
                 VideoPreview(
                     theme = theme,
+                    style = style,
                     request = request,
                     cover = cover,
                     modifier = Modifier
-                        .width(148.dp)
+                        .width(164.dp)
                         .aspectRatio(9f / 16f),
                 )
                 Column(
@@ -167,7 +182,8 @@ internal fun LyricsVideoShareSheet(
                         )
                     }
                     Text(
-                        text = theme.label,
+                        text = theme.label + " · " +
+                            stringResource(styleLabelRes(style)),
                         style = MaterialTheme.typography.labelLarge,
                         color = Color.White.copy(alpha = 0.9f),
                         fontWeight = FontWeight.SemiBold,
@@ -210,10 +226,11 @@ internal fun LyricsVideoShareSheet(
                                 saved = false
                                 progress = 0f
                                 val chosenTheme = theme
+                                val chosenStyle = style
                                 renderJob = scope.launch {
                                     try {
                                         val result = LyricsVideoRenderer.render(
-                                            context, request, chosenTheme,
+                                            context, request, chosenTheme, chosenStyle,
                                         ) { progress = it }
                                         videoFile = result.file
                                     } catch (e: CancellationException) {
@@ -280,6 +297,40 @@ internal fun LyricsVideoShareSheet(
                 }
             }
 
+            // ── Lyric style ──────────────────────────────────────────────
+            Text(
+                text = stringResource(R.string.lyrics_video_style),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                modifier = Modifier.padding(start = 2.dp),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                LyricsVideoStyle.entries.forEach { candidate ->
+                    StyleChip(
+                        style = candidate,
+                        theme = theme,
+                        selected = candidate == style,
+                        onClick = {
+                            if (candidate != style && progress == null) {
+                                haptics.play(Haptic.Select)
+                                style = candidate
+                                // As with a theme change, the created file
+                                // is the old style's video.
+                                videoFile = null
+                                saved = false
+                                failed = false
+                            }
+                        },
+                    )
+                }
+            }
+
             // ── Theme grid ───────────────────────────────────────────────
             Text(
                 text = stringResource(R.string.lyrics_video_theme),
@@ -296,6 +347,8 @@ internal fun LyricsVideoShareSheet(
                     rowThemes.forEach { candidate ->
                         ThemeTile(
                             theme = candidate,
+                            cover = cover,
+                            sampleLines = request.lines.take(2).map { it.text },
                             selected = candidate == theme,
                             modifier = Modifier.weight(1f),
                             onClick = {
@@ -319,10 +372,185 @@ internal fun LyricsVideoShareSheet(
     }
 }
 
-/** The live 9:16 preview: theme art, header, first lines, UMtify footer. */
+/** The string naming a lyric style, for the facts column and the chips. */
+private fun styleLabelRes(style: LyricsVideoStyle): Int = when (style) {
+    LyricsVideoStyle.MULTICOLOR_KARAOKE -> R.string.lyrics_video_style_multicolor
+    LyricsVideoStyle.ELEGANT_SERIF -> R.string.lyrics_video_style_serif
+    LyricsVideoStyle.BOLD_POSTER -> R.string.lyrics_video_style_poster
+    LyricsVideoStyle.SOFT_GLOW -> R.string.lyrics_video_style_glow
+    LyricsVideoStyle.UNDERLINE_SWEEP -> R.string.lyrics_video_style_underline
+}
+
+/**
+ * The preview's sung line in the chosen style, part-sung so the sweep reads
+ * at a glance: multicolor words in the player's palette, an accent sweep
+ * for serif and glow, a poster highlight, an accent underline. The rest of
+ * the line stays soft neutral, as it does in the video.
+ */
+private fun styledPreviewLine(
+    style: LyricsVideoStyle,
+    theme: LyricsVideoTheme,
+    text: String,
+    lineStartMs: Long,
+) = buildAnnotatedString {
+    val neutral = Color(theme.text).copy(alpha = 0.55f)
+    val accent = Color(theme.accent)
+    val shown = if (style == LyricsVideoStyle.BOLD_POSTER) text.uppercase() else text
+    val sungChars = (shown.length * 0.62f).toInt().coerceAtLeast(1)
+    if (style == LyricsVideoStyle.MULTICOLOR_KARAOKE) {
+        var wordIndex = 0
+        var cursor = 0
+        for (match in Regex("\\S+|\\s+").findAll(shown)) {
+            val token = match.value
+            if (token.isBlank()) {
+                append(token)
+            } else {
+                val sung = cursor < sungChars
+                withStyle(
+                    SpanStyle(
+                        color = if (sung) {
+                            Color(lyricsVideoWordColor(lineStartMs, wordIndex))
+                        } else {
+                            neutral
+                        },
+                    ),
+                ) { append(token) }
+                wordIndex++
+            }
+            cursor += token.length
+        }
+        return@buildAnnotatedString
+    }
+    val sungStyle = when (style) {
+        LyricsVideoStyle.BOLD_POSTER -> SpanStyle(
+            color = Color(theme.bottom),
+            background = accent,
+        )
+        LyricsVideoStyle.SOFT_GLOW -> SpanStyle(
+            color = accent,
+            shadow = Shadow(color = accent.copy(alpha = 0.75f), blurRadius = 12f),
+        )
+        LyricsVideoStyle.UNDERLINE_SWEEP -> SpanStyle(
+            color = Color(theme.text),
+            textDecoration = TextDecoration.Underline,
+        )
+        else -> SpanStyle(color = accent)
+    }
+    withStyle(sungStyle) { append(shown.take(sungChars)) }
+    withStyle(SpanStyle(color = neutral)) { append(shown.drop(sungChars)) }
+}
+
+/** One lyric style in the picker: the style itself, on the chosen theme. */
+@Composable
+private fun StyleChip(
+    style: LyricsVideoStyle,
+    theme: LyricsVideoTheme,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .width(96.dp)
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(theme.top), Color(theme.mid), Color(theme.bottom),
+                        ),
+                    ),
+                )
+                .border(
+                    width = if (selected) 2.dp else 1.dp,
+                    color = if (selected) {
+                        Color(theme.accent)
+                    } else {
+                        Color.White.copy(alpha = 0.14f)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = styledPreviewLine(style, theme, "Aa lyric", 0L),
+                    fontSize = 15.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = if (style == LyricsVideoStyle.ELEGANT_SERIF) {
+                        FontFamily.Serif
+                    } else {
+                        FontFamily.Default
+                    },
+                    fontStyle = if (style == LyricsVideoStyle.ELEGANT_SERIF) {
+                        FontStyle.Italic
+                    } else {
+                        FontStyle.Normal
+                    },
+                    maxLines = 1,
+                )
+                if (style == LyricsVideoStyle.MULTICOLOR_KARAOKE) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        LYRICS_VIDEO_VIVID_PALETTE.forEach { color ->
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(color)),
+                            )
+                        }
+                    }
+                }
+            }
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(Color(theme.accent)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = Color.Black.copy(alpha = 0.8f),
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
+            }
+        }
+        Text(
+            text = stringResource(styleLabelRes(style)),
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * The live 9:16 preview, composed as the video is: cover wash, the large
+ * cover card, title and artist, accent rule, the passage centred in the
+ * space below with its first line in the chosen style, UMtify footer.
+ */
 @Composable
 private fun VideoPreview(
     theme: LyricsVideoTheme,
+    style: LyricsVideoStyle,
     request: LyricsShareRequest,
     cover: Bitmap?,
     modifier: Modifier = Modifier,
@@ -333,57 +561,86 @@ private fun VideoPreview(
             .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(18.dp)),
     ) {
         ThemeArtwork(theme = theme, modifier = Modifier.fillMaxSize())
+        val coverBitmap = cover
+        if (coverBitmap != null) {
+            Image(
+                bitmap = coverBitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = 0.32f,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(theme.bottom).copy(alpha = 0.42f)),
+            )
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(12.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val coverBitmap = cover
-                if (coverBitmap != null) {
-                    Image(
-                        bitmap = coverBitmap.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(8.dp)),
-                    )
-                } else {
+            if (coverBitmap != null) {
+                Image(
+                    bitmap = coverBitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(
+                            1.dp,
+                            Color(theme.accent).copy(alpha = 0.55f),
+                            RoundedCornerShape(14.dp),
+                        ),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .border(
+                            1.dp,
+                            Color(theme.accent).copy(alpha = 0.55f),
+                            RoundedCornerShape(14.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.14f)),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = request.song.title,
-                        fontSize = 11.sp,
-                        lineHeight = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(theme.text),
-                        maxLines = 2,
-                        overflow = TextOverflow.Clip,
-                    )
-                    Text(
-                        text = request.song.artist,
-                        fontSize = 9.sp,
-                        lineHeight = 11.sp,
-                        color = Color(theme.text).copy(alpha = 0.75f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Clip,
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(Color(theme.accent)),
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(9.dp))
+            Text(
+                text = request.song.title,
+                fontSize = 12.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(theme.text),
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Clip,
+            )
+            Text(
+                text = request.song.artist,
+                fontSize = 9.5.sp,
+                lineHeight = 12.sp,
+                color = Color(theme.text).copy(alpha = 0.75f),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
+            )
+            Spacer(Modifier.height(7.dp))
             Box(
                 modifier = Modifier
-                    .width(34.dp)
+                    .width(28.dp)
                     .height(2.dp)
                     .clip(RoundedCornerShape(1.dp))
                     .background(Color(theme.accent)),
@@ -391,22 +648,43 @@ private fun VideoPreview(
             Spacer(Modifier.weight(1f))
             val align = if (theme.leftAligned) TextAlign.Start else TextAlign.Center
             request.lines.take(3).forEachIndexed { index, line ->
-                Text(
-                    text = line.text,
-                    fontSize = if (index == 0) 15.sp else 12.sp,
-                    lineHeight = if (index == 0) 19.sp else 16.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = (theme.letterSpacing * 14).sp,
-                    color = if (index == 0) {
-                        Color(theme.accent)
-                    } else {
-                        Color(theme.text).copy(alpha = 0.62f)
-                    },
-                    textAlign = align,
-                    maxLines = 3,
-                    overflow = TextOverflow.Clip,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (index == 0) {
+                    Text(
+                        text = styledPreviewLine(
+                            style, theme, line.text, line.startMs ?: 0L,
+                        ),
+                        fontSize = 16.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = if (style == LyricsVideoStyle.ELEGANT_SERIF) {
+                            FontFamily.Serif
+                        } else {
+                            FontFamily.Default
+                        },
+                        fontStyle = if (style == LyricsVideoStyle.ELEGANT_SERIF) {
+                            FontStyle.Italic
+                        } else {
+                            FontStyle.Normal
+                        },
+                        letterSpacing = (theme.letterSpacing * 14).sp,
+                        textAlign = align,
+                        maxLines = 3,
+                        overflow = TextOverflow.Clip,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Text(
+                        text = line.text,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(theme.text).copy(alpha = 0.55f),
+                        textAlign = align,
+                        maxLines = 2,
+                        overflow = TextOverflow.Clip,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 Spacer(Modifier.height(5.dp))
             }
             Spacer(Modifier.weight(1f))
@@ -434,10 +712,16 @@ private fun VideoPreview(
     }
 }
 
-/** One theme in the grid: mini artwork, sample lines, name, selected ring. */
+/**
+ * One theme in the grid: a miniature of the real composition — cover thumb,
+ * title bar, accent rule, the passage's own first lines in the theme's
+ * colours, footer dot — not flat bars, so the tile is the video in small.
+ */
 @Composable
 private fun ThemeTile(
     theme: LyricsVideoTheme,
+    cover: Bitmap?,
+    sampleLines: List<String>,
     selected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -450,7 +734,7 @@ private fun ThemeTile(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(96.dp)
+                .height(124.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .border(
                     width = if (selected) 2.dp else 1.dp,
@@ -466,29 +750,101 @@ private fun ThemeTile(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 10.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.Center,
+                    .padding(horizontal = 9.dp, vertical = 9.dp),
                 horizontalAlignment = if (theme.leftAligned) {
                     Alignment.Start
                 } else {
                     Alignment.CenterHorizontally
                 },
             ) {
-                listOf(0.82f, 0.58f, 0.7f).forEachIndexed { index, widthFraction ->
-                    Box(
+                if (cover != null) {
+                    Image(
+                        bitmap = cover.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .fillMaxWidth(widthFraction)
-                            .height(if (index == 0) 7.dp else 5.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(
-                                if (index == 0) {
-                                    Color(theme.accent)
-                                } else {
-                                    Color(theme.text).copy(alpha = 0.55f)
-                                },
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(
+                                1.dp,
+                                Color(theme.accent).copy(alpha = 0.55f),
+                                RoundedCornerShape(8.dp),
                             ),
                     )
-                    Spacer(Modifier.height(6.dp))
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(Color(theme.accent)),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                // Title bar and accent rule, as the frame composes them.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.58f)
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(2.5.dp))
+                        .background(Color(theme.text).copy(alpha = 0.88f)),
+                )
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .width(18.dp)
+                        .height(2.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(Color(theme.accent)),
+                )
+                Spacer(Modifier.height(7.dp))
+                sampleLines.forEachIndexed { index, line ->
+                    Text(
+                        text = line,
+                        fontSize = if (index == 0) 8.5.sp else 7.5.sp,
+                        lineHeight = if (index == 0) 10.5.sp else 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (index == 0) {
+                            Color(theme.accent)
+                        } else {
+                            Color(theme.text).copy(alpha = 0.58f)
+                        },
+                        textAlign = if (theme.leftAligned) {
+                            TextAlign.Start
+                        } else {
+                            TextAlign.Center
+                        },
+                        maxLines = if (index == 0) 2 else 1,
+                        overflow = TextOverflow.Clip,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(3.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(4.dp)
+                            .clip(CircleShape)
+                            .background(Color(theme.accent)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(22.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(1.5.dp))
+                            .background(Color(theme.text).copy(alpha = 0.8f)),
+                    )
                 }
             }
             if (selected) {
@@ -534,7 +890,7 @@ private fun ThemeArtwork(theme: LyricsVideoTheme, modifier: Modifier = Modifier)
         val canvasH = size.height
         drawRect(
             brush = Brush.verticalGradient(
-                colors = listOf(Color(theme.top), Color(theme.bottom)),
+                colors = listOf(Color(theme.top), Color(theme.mid), Color(theme.bottom)),
             ),
         )
         drawCircle(

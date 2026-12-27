@@ -11,6 +11,7 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -46,6 +47,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -61,7 +64,7 @@ import kotlinx.coroutines.withContext
 internal object LyricsVideoRenderer {
     const val WIDTH = 1080
     const val HEIGHT = 1920
-    private const val FPS = 30
+    private const val FPS = LyricsVideoFrameLayout.FPS
     private const val MAX_AUDIO_BYTES = 90L * 1024 * 1024
 
     class NoAudioException(message: String) : Exception(message)
@@ -72,27 +75,36 @@ internal object LyricsVideoRenderer {
         context: Context,
         request: LyricsShareRequest,
         theme: LyricsVideoTheme,
+        style: LyricsVideoStyle = LyricsVideoStyle.DEFAULT,
         onProgress: (Float) -> Unit,
     ): Result = withContext(Dispatchers.Default) {
         val plan = LyricsVideoPlan.plan(request.lines)
         require(plan.durationMs > 0) { "no lines" }
         onProgress(0.02f)
-        val audioFile = obtainAudio(context, request.song) { p ->
-            onProgress(0.02f + p * 0.23f)
-        }
-        val tempAudio = audioFile.second
-        try {
-            val pcm = decodeSlice(context, audioFile.first, plan)
-            onProgress(0.35f)
-            val cover = request.artworkUrl?.let { loadBitmap(context, it) }
-            val dir = File(context.cacheDir, "shared_lyrics").apply { mkdirs() }
-            val out = File(dir, "umtify_lyrics_video.mp4")
-            encode(context, request, theme, plan, cover, pcm, out) { p ->
-                onProgress(0.35f + p * 0.65f)
+        // The cover loads beside the audio work instead of after it: on a
+        // slow network the sleeve no longer queues behind the download and
+        // decode it has nothing to do with.
+        coroutineScope {
+            val coverDeferred = async(Dispatchers.IO) {
+                request.artworkUrl?.let { loadBitmap(context, it) }
             }
-            Result(out, plan)
-        } finally {
-            tempAudio?.delete()
+            val audioFile = obtainAudio(context, request.song) { p ->
+                onProgress(0.02f + p * 0.23f)
+            }
+            val tempAudio = audioFile.second
+            try {
+                val pcm = decodeSlice(context, audioFile.first, plan)
+                onProgress(0.35f)
+                val cover = coverDeferred.await()
+                val dir = File(context.cacheDir, "shared_lyrics").apply { mkdirs() }
+                val out = File(dir, "umtify_lyrics_video.mp4")
+                encode(context, request, theme, style, plan, cover, pcm, out) { p ->
+                    onProgress(0.35f + p * 0.65f)
+                }
+                Result(out, plan)
+            } finally {
+                tempAudio?.delete()
+            }
         }
     }
 
@@ -306,6 +318,7 @@ internal object LyricsVideoRenderer {
         context: Context,
         request: LyricsShareRequest,
         theme: LyricsVideoTheme,
+        style: LyricsVideoStyle,
         plan: LyricsVideoPlan.Plan,
         cover: Bitmap?,
         pcm: Pcm,
@@ -319,9 +332,18 @@ internal object LyricsVideoRenderer {
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
             )
-            setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
+            // 24fps of mostly-still type needs less bitrate than 30 did;
+            // VBR lets quiet passages spend almost nothing, a five-second
+            // keyframe interval stops re-encoding the still backdrop, and
+            // the lowest complexity setting is the encoder's fast path.
+            setInteger(MediaFormat.KEY_BIT_RATE, 6_500_000)
             setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5)
+            setInteger(MediaFormat.KEY_COMPLEXITY, 0)
+            setInteger(
+                MediaFormat.KEY_BITRATE_MODE,
+                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
+            )
         }
         val audioFormat = MediaFormat.createAudioFormat(
             MediaFormat.MIMETYPE_AUDIO_AAC, pcm.sampleRate, pcm.channels,
@@ -342,7 +364,7 @@ internal object LyricsVideoRenderer {
             audioEncoder.configure(audioFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             audioEncoder.start()
             egl = EglSurface(surface)
-            val painter = FramePainter(context, request, theme, plan, cover)
+            val painter = FramePainter(context, request, theme, style, plan, cover)
 
             var videoTrack = -1
             var audioTrack = -1
@@ -420,7 +442,7 @@ internal object LyricsVideoRenderer {
                 feedAudio(tMs)
                 drain(videoEncoder, true, false)
                 drain(audioEncoder, false, false)
-                if (frame % 15 == 0) onProgress(frame.toFloat() / frameCount)
+                if (frame % 12 == 0) onProgress(frame.toFloat() / frameCount)
             }
             feedAudio(Long.MAX_VALUE)
             videoEncoder.signalEndOfInputStream()
@@ -446,16 +468,22 @@ internal object LyricsVideoRenderer {
     // ── Frame painting ───────────────────────────────────────────────────
 
     /**
-     * Paints one 1080x1920 frame: the theme's procedural background, the
-     * header and UMtify footer baked into a backdrop, then the passage in a
-     * focus layout — the sung line large and centred, its neighbours smaller
-     * and dimmer, the whole block scrolling smoothly as lines advance.
-     * Lines wrap in full; nothing is ever ellipsised.
+     * Paints one 1080x1920 frame. Everything that does not move — the
+     * full-bleed cover wash or gradient mesh, the theme decoration, grain,
+     * vignette, the large cover card, title, artist, accent rule, progress
+     * track and brand — is baked once into [backdrop]. A frame then costs
+     * one backdrop blit, the passage, and the progress fill, with paints,
+     * rects, paths and text measurements all reused or cached: the hot loop
+     * allocates nothing. The passage is a focus layout — the sung line large
+     * and centred in its viewport, neighbours smaller and dimmer, the block
+     * scrolling smoothly as lines advance. Lines wrap in full; nothing is
+     * ever ellipsised.
      */
     private class FramePainter(
         context: Context,
         private val request: LyricsShareRequest,
         private val theme: LyricsVideoTheme,
+        private val style: LyricsVideoStyle,
         private val plan: LyricsVideoPlan.Plan,
         cover: Bitmap?,
     ) {
@@ -466,12 +494,44 @@ internal object LyricsVideoRenderer {
         private val accent = theme.accent.toInt()
         private val secondary = theme.secondary.toInt()
         private val textColor = theme.text.toInt()
+        private val bottomColor = theme.bottom.toInt()
+
+        // Reused every frame; configured in place, never reallocated.
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val wordPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val subPaint = type.body(30f, textColor)
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.STROKE
+        }
+        private val rect = RectF()
+        private val path = Path()
+        private val headingFace = type.heading(10f, textColor).typeface
+        private val serifFace = Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC)
+
+        /** One word of a wrapped row, measured once for the multicolor sweep. */
+        private class WordSpan(
+            val text: String,
+            val startChar: Int,
+            val wordIndex: Int,
+            val xOffset: Float,
+            val width: Float,
+        )
+
+        /** One wrapped row with its cached width and word spans. */
+        private class RowLayout(
+            val text: String,
+            val startChar: Int,
+            val width: Float,
+            val words: List<WordSpan>,
+        )
 
         /** One line laid out: wrapped rows, sub rows, and its place in the block. */
         private class Block(
             val timed: LyricsVideoPlan.TimedLine,
-            val rows: List<LyricsVideoLayout.WrappedRow>,
-            val subRows: List<String>,
+            val rows: List<RowLayout>,
+            val subRows: List<Pair<String, Float>>,
             val top: Float,
             val height: Float,
         ) {
@@ -484,26 +544,41 @@ internal object LyricsVideoRenderer {
 
         init {
             val longest = plan.lines.maxOfOrNull { it.line.text.length } ?: 0
-            activeSize = LyricsVideoLayout.activeFontSize(longest, plan.lines.size)
-            subSize = activeSize * 0.5f
-            val measurePaint = type.heading(activeSize, textColor).apply {
-                letterSpacing = theme.letterSpacing
-            }
-            val subPaint = type.body(subSize, textColor)
+            val baseSize = LyricsVideoLayout.activeFontSize(longest, plan.lines.size)
+            // Poster type runs larger; wrapping is measured at the drawn
+            // size, so rows still fit and nothing is cut to make room.
+            activeSize = baseSize * if (style == LyricsVideoStyle.BOLD_POSTER) 1.08f else 1f
+            subSize = baseSize * 0.46f
+            configureLyricPaint(textPaint, textColor)
+            subPaint.textSize = subSize
             // Wrap inside a reserve so the active line's focus scale still
             // fits the frame: rows are laid out once, then scaled to focus.
             val wrapWidth = CONTENT_W / FOCUS_SCALE
             var cursor = 0f
             blocks = plan.lines.map { timed ->
+                var wordIndex = 0
                 val rows = LyricsVideoLayout.wrap(timed.line.text, wrapWidth) {
-                    measurePaint.measureText(it)
+                    textPaint.measureText(it)
+                }.map { row ->
+                    val words = Regex("\\S+").findAll(row.text).map { match ->
+                        WordSpan(
+                            text = match.value,
+                            startChar = row.startChar + match.range.first,
+                            wordIndex = wordIndex++,
+                            xOffset = textPaint.measureText(
+                                row.text.substring(0, match.range.first),
+                            ),
+                            width = textPaint.measureText(match.value),
+                        )
+                    }.toList()
+                    RowLayout(row.text, row.startChar, textPaint.measureText(row.text), words)
                 }
                 val sub = timed.line.subText?.takeIf { it.isNotBlank() }
                 val subRows = if (sub == null) {
                     emptyList()
                 } else {
-                    LyricsVideoLayout.wrap(sub, CONTENT_W / FOCUS_SCALE) { subPaint.measureText(it) }
-                        .map { it.text }
+                    LyricsVideoLayout.wrap(sub, wrapWidth) { subPaint.measureText(it) }
+                        .map { it.text to subPaint.measureText(it.text) }
                 }
                 val height = rows.size * activeSize * ROW_LEAD +
                     if (subRows.isEmpty()) {
@@ -518,98 +593,160 @@ internal object LyricsVideoRenderer {
             paintBackdrop(cover)
         }
 
+        /** The sung line's type: the style picks the face and tracking. */
+        private fun configureLyricPaint(paint: Paint, color: Int) {
+            paint.textSize = activeSize
+            paint.color = color
+            paint.typeface = if (style == LyricsVideoStyle.ELEGANT_SERIF) {
+                serifFace
+            } else {
+                headingFace
+            }
+            paint.isFakeBoldText = style == LyricsVideoStyle.BOLD_POSTER
+            paint.letterSpacing = when (style) {
+                LyricsVideoStyle.BOLD_POSTER -> 0.015f
+                LyricsVideoStyle.ELEGANT_SERIF -> 0.01f
+                else -> theme.letterSpacing
+            }
+            paint.clearShadowLayer()
+        }
+
         private fun paintBackdrop(cover: Bitmap?) {
             val bg = Canvas(backdrop)
-            if (theme.decoration == LyricsVideoDecoration.COVER_BLUR && cover != null) {
+            if (cover != null) {
+                // Full-bleed blurred cover wash under every theme, veiled by
+                // the theme's own three-stop gradient so the palette the
+                // reader picked still dresses the frame.
                 drawBackdrop(bg, cover, 0f, HEIGHT.toFloat())
-                bg.drawRect(
-                    0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(),
-                    Paint().apply { color = Color.argb(120, 6, 8, 14) },
+                fillPaint.shader = LinearGradient(
+                    0f, 0f, WIDTH * 0.3f, HEIGHT.toFloat(),
+                    intArrayOf(
+                        withAlpha(theme.top.toInt(), 172),
+                        withAlpha(theme.mid.toInt(), 148),
+                        withAlpha(theme.bottom.toInt(), 196),
+                    ),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP,
                 )
+                bg.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), fillPaint)
+                fillPaint.shader = null
             } else {
-                bg.drawRect(
-                    0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(),
-                    Paint().apply {
-                        shader = LinearGradient(
-                            0f, 0f, WIDTH * 0.35f, HEIGHT.toFloat(),
-                            theme.top.toInt(), theme.bottom.toInt(),
-                            Shader.TileMode.CLAMP,
-                        )
-                    },
+                fillPaint.shader = LinearGradient(
+                    0f, 0f, WIDTH * 0.35f, HEIGHT.toFloat(),
+                    intArrayOf(theme.top.toInt(), theme.mid.toInt(), theme.bottom.toInt()),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP,
                 )
-                // A cover-derived wash even on procedural themes, kept faint
-                // so the theme palette stays in charge.
-                if (theme.decoration == LyricsVideoDecoration.COVER_BLUR) {
-                    glow(bg, WIDTH / 2f, HEIGHT * 0.34f, WIDTH * 0.8f, theme.glow.toInt(), 90)
-                }
+                bg.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), fillPaint)
+                fillPaint.shader = null
+                // Gradient mesh: three wide, quiet colour fields.
+                glow(bg, WIDTH * 0.14f, HEIGHT * 0.16f, WIDTH * 0.85f, accent, 54)
+                glow(bg, WIDTH * 0.9f, HEIGHT * 0.44f, WIDTH * 0.8f, secondary, 42)
+                glow(bg, WIDTH * 0.3f, HEIGHT * 0.86f, WIDTH * 0.9f, theme.glow.toInt(), 50)
             }
+            // The decoration is part of the still: drawn once here at a
+            // composed moment, not re-animated (and re-allocated) per frame.
+            drawDecoration(bg, DECORATION_TIME_MS)
+            paintGrain(bg)
+            // Vignette, so the eye settles on the cover and the sung line.
+            fillPaint.shader = RadialGradient(
+                WIDTH / 2f, HEIGHT * 0.46f, HEIGHT * 0.72f,
+                Color.TRANSPARENT, Color.argb(104, 0, 0, 0),
+                Shader.TileMode.CLAMP,
+            )
+            bg.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), fillPaint)
+            fillPaint.shader = null
             if (theme.glassPanel) {
-                val panel = RectF(56f, VIEWPORT_TOP - 56f, WIDTH - 56f, VIEWPORT_BOTTOM + 56f)
-                bg.drawRoundRect(
-                    panel, 60f, 60f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.argb(110, 10, 14, 24)
-                    },
+                rect.set(52f, VIEWPORT_TOP - 44f, WIDTH - 52f, VIEWPORT_BOTTOM + 44f)
+                fillPaint.color = Color.argb(104, 10, 14, 24)
+                bg.drawRoundRect(rect, 56f, 56f, fillPaint)
+                strokePaint.strokeWidth = 3f
+                strokePaint.shader = LinearGradient(
+                    rect.left, rect.top, rect.left, rect.bottom,
+                    withAlpha(accent, 150), withAlpha(accent, 28),
+                    Shader.TileMode.CLAMP,
                 )
-                bg.drawRoundRect(
-                    panel, 60f, 60f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        style = Paint.Style.STROKE
-                        strokeWidth = 3f
-                        shader = LinearGradient(
-                            panel.left, panel.top, panel.left, panel.bottom,
-                            withAlpha(accent, 150), withAlpha(accent, 30),
-                            Shader.TileMode.CLAMP,
-                        )
-                    },
-                )
+                bg.drawRoundRect(rect, 56f, 56f, strokePaint)
+                strokePaint.shader = null
             }
-            paintHeader(bg, cover)
+            paintCoverAndTitle(bg, cover)
             paintFooter(bg)
         }
 
-        /** Cover, then title and artist wrapped and shrunk — never cut. */
-        private fun paintHeader(bg: Canvas, cover: Bitmap?) {
-            val artX = MARGIN
-            val artY = 132f
-            val artSize = 148f
-            drawArtwork(bg, cover, request.song.title, artX, artY, artSize, false)
-            val textX = artX + artSize + 32f
-            val textW = WIDTH - MARGIN - textX
-            var y = artY + 6f
-            y += drawWrappedBlock(
-                bg, request.song.title, textX, y, textW,
-                sizes = floatArrayOf(54f, 48f, 42f, 36f, 32f),
-                maxRows = 2, heading = true, color = textColor,
-            )
-            y += 10f
-            drawWrappedBlock(
-                bg, request.song.artist, textX, y, textW,
-                sizes = floatArrayOf(38f, 34f, 30f, 27f),
-                maxRows = 2, heading = false, color = withAlpha(textColor, 205),
-            )
-            // Accent rule under the header, the theme's signature line.
-            val rule = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    MARGIN, 0f, WIDTH - MARGIN, 0f,
-                    accent, Color.TRANSPARENT, Shader.TileMode.CLAMP,
-                )
+        /** Fine deterministic grain over the still, baked in once. */
+        private fun paintGrain(bg: Canvas) {
+            var seed = 0x2545F491
+            repeat(2600) {
+                seed = seed * 1103515245 + 12345
+                val x = ((seed ushr 9) % WIDTH).toFloat()
+                seed = seed * 1103515245 + 12345
+                val y = ((seed ushr 9) % HEIGHT).toFloat()
+                fillPaint.color = if (seed and 1 == 0) {
+                    Color.argb(13, 255, 255, 255)
+                } else {
+                    Color.argb(16, 0, 0, 0)
+                }
+                bg.drawCircle(x, y, 1.4f, fillPaint)
             }
-            bg.drawRoundRect(
-                RectF(MARGIN, HEADER_RULE_Y, WIDTH - MARGIN, HEADER_RULE_Y + 5f),
-                2.5f, 2.5f, rule,
-            )
         }
 
         /**
-         * Draws [text] wrapped at the largest size in [sizes] that fits
-         * [maxRows]; at the smallest size it wraps to however many rows it
-         * needs. Returns the height consumed.
+         * The large cover card, then title and artist centred under it,
+         * wrapped and shrunk — never cut — and the theme's accent rule.
+         */
+        private fun paintCoverAndTitle(bg: Canvas, cover: Bitmap?) {
+            val coverX = (WIDTH - COVER_SIZE) / 2f
+            glow(
+                bg, WIDTH / 2f, COVER_TOP + COVER_SIZE / 2f,
+                COVER_SIZE * 0.92f, accent, 66,
+            )
+            // Soft drop shadow, then the sleeve itself with an accent rim.
+            rect.set(
+                coverX, COVER_TOP + 22f,
+                coverX + COVER_SIZE, COVER_TOP + COVER_SIZE + 22f,
+            )
+            fillPaint.color = Color.argb(128, 0, 0, 0)
+            bg.drawRoundRect(rect, COVER_SIZE * 0.18f, COVER_SIZE * 0.18f, fillPaint)
+            drawArtwork(bg, cover, request.song.title, coverX, COVER_TOP, COVER_SIZE, false)
+            rect.set(coverX, COVER_TOP, coverX + COVER_SIZE, COVER_TOP + COVER_SIZE)
+            strokePaint.strokeWidth = 3f
+            strokePaint.color = withAlpha(accent, 96)
+            bg.drawRoundRect(rect, COVER_SIZE * 0.18f, COVER_SIZE * 0.18f, strokePaint)
+
+            val textW = WIDTH - MARGIN * 2
+            var y = TITLE_TOP
+            y += drawWrappedBlock(
+                bg, request.song.title, y, textW,
+                sizes = floatArrayOf(62f, 56f, 50f, 44f, 38f),
+                maxRows = 2, heading = true, color = textColor,
+            )
+            y += 12f
+            y += drawWrappedBlock(
+                bg, request.song.artist, y, textW,
+                sizes = floatArrayOf(40f, 36f, 32f, 28f, 25f),
+                maxRows = 2, heading = false, color = withAlpha(textColor, 208),
+            )
+            // Accent rule under the title block, the theme's signature line.
+            val ruleY = min(y + 30f, VIEWPORT_TOP - 42f)
+            fillPaint.shader = LinearGradient(
+                WIDTH / 2f - 66f, 0f, WIDTH / 2f + 66f, 0f,
+                intArrayOf(Color.TRANSPARENT, accent, Color.TRANSPARENT),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            rect.set(WIDTH / 2f - 66f, ruleY, WIDTH / 2f + 66f, ruleY + 5f)
+            bg.drawRoundRect(rect, 2.5f, 2.5f, fillPaint)
+            fillPaint.shader = null
+        }
+
+        /**
+         * Draws [text] centred, wrapped at the largest size in [sizes] that
+         * fits [maxRows]; at the smallest size it wraps to however many rows
+         * it needs. Returns the height consumed.
          */
         private fun drawWrappedBlock(
             bg: Canvas,
             text: String,
-            x: Float,
             top: Float,
             width: Float,
             sizes: FloatArray,
@@ -632,6 +769,7 @@ internal object LyricsVideoRenderer {
             }
             val lead = chosenSize * 1.18f
             rows.forEachIndexed { index, row ->
+                val x = (WIDTH - paint.measureText(row.text)) / 2f
                 bg.drawText(row.text, x, top + chosenSize + index * lead, paint)
             }
             return chosenSize + (rows.size - 1).coerceAtLeast(0) * lead
@@ -639,40 +777,31 @@ internal object LyricsVideoRenderer {
 
         private fun paintFooter(bg: Canvas) {
             // Progress track; the fill is drawn per frame.
-            bg.drawRoundRect(
-                RectF(MARGIN, PROGRESS_Y, WIDTH - MARGIN, PROGRESS_Y + 8f),
-                4f, 4f,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = withAlpha(textColor, 55)
-                },
-            )
+            rect.set(MARGIN, PROGRESS_Y, WIDTH - MARGIN, PROGRESS_Y + 8f)
+            fillPaint.color = withAlpha(textColor, 55)
+            bg.drawRoundRect(rect, 4f, 4f, fillPaint)
             // UMtify branding on every theme: accent dot, letterspaced word.
             val brand = type.heading(38f, textColor).apply { letterSpacing = 0.14f }
             val brandText = "UMtify"
             val brandW = brand.measureText(brandText)
             val dotR = 9f
             val startX = (WIDTH - brandW - dotR * 2 - 18f) / 2f
-            val baseline = HEIGHT - 118f
             bg.drawCircle(
-                startX + dotR, baseline - 13f, dotR,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent },
+                startX + dotR, FOOTER_BASELINE - 13f, dotR,
+                fillPaint.apply { color = accent },
             )
-            bg.drawText(brandText, startX + dotR * 2 + 18f, baseline, brand)
+            bg.drawText(brandText, startX + dotR * 2 + 18f, FOOTER_BASELINE, brand)
         }
 
         fun draw(positionMs: Long, fraction: Float): Bitmap {
             canvas.drawBitmap(backdrop, 0f, 0f, null)
-            val elapsedMs = (fraction * plan.durationMs).toLong()
-            drawDecoration(elapsedMs)
             drawPassage(positionMs)
             // Progress fill.
             val fillW = (WIDTH - MARGIN * 2) * fraction.coerceIn(0f, 1f)
             if (fillW > 0f) {
-                canvas.drawRoundRect(
-                    RectF(MARGIN, PROGRESS_Y, MARGIN + fillW, PROGRESS_Y + 8f),
-                    4f, 4f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent },
-                )
+                rect.set(MARGIN, PROGRESS_Y, MARGIN + fillW, PROGRESS_Y + 8f)
+                fillPaint.color = accent
+                canvas.drawRoundRect(rect, 4f, 4f, fillPaint)
             }
             return bitmap
         }
@@ -701,12 +830,12 @@ internal object LyricsVideoRenderer {
                     return@forEachIndexed
                 }
                 val distance = kotlin.math.abs(index - focusIndex)
-                val scale = (FOCUS_SCALE - distance * 0.20f).coerceIn(0.84f, FOCUS_SCALE)
+                val scale = (FOCUS_SCALE - distance * 0.16f).coerceIn(0.86f, FOCUS_SCALE)
                 val baseAlpha = when {
                     distance < 0.5f -> 255
-                    distance < 1.5f -> 155
-                    distance < 2.5f -> 100
-                    else -> 58
+                    distance < 1.5f -> 150
+                    distance < 2.5f -> 96
+                    else -> 54
                 }
                 // Fade toward the viewport edges so scrolling lines melt out
                 // instead of being sliced by the clip.
@@ -733,96 +862,167 @@ internal object LyricsVideoRenderer {
             canvas.translate(centerX, centerY)
             canvas.scale(scale, scale)
             canvas.translate(-centerX, -centerY)
-            val paint = type.heading(activeSize, withAlpha(textColor, alpha)).apply {
-                letterSpacing = theme.letterSpacing
+            // Past and upcoming lines stay soft neutral in every style; the
+            // style's colour belongs to the line being sung.
+            val baseAlpha = if (isActive && style == LyricsVideoStyle.MULTICOLOR_KARAOKE) {
+                alpha * 55 / 100
+            } else if (isActive && style == LyricsVideoStyle.UNDERLINE_SWEEP) {
+                alpha * 80 / 100
+            } else {
+                alpha
             }
-            var y = top + activeSize
+            configureLyricPaint(textPaint, withAlpha(textColor, baseAlpha))
             val sungChars = progress * block.timed.line.text.trim().length
+            var y = top + activeSize
             block.rows.forEach { row ->
-                val x = if (theme.leftAligned) {
-                    MARGIN
+                val x = if (theme.leftAligned) MARGIN else (WIDTH - row.width) / 2f
+                val rowSung = if (row.text.isEmpty()) {
+                    0f
                 } else {
-                    (WIDTH - paint.measureText(row.text)) / 2f
+                    ((sungChars - row.startChar) / row.text.length).coerceIn(0f, 1f)
                 }
-                canvas.drawText(row.text, x, y, paint)
-                if (isActive) {
-                    // Karaoke sweep in the accent colour, mapped onto this
-                    // wrapped row by character offset so every row sweeps.
-                    val rowSung = ((sungChars - row.startChar) / row.text.length)
-                        .coerceIn(0f, 1f)
-                    if (rowSung > 0f) {
-                        val sweep = type.heading(activeSize, accent).apply {
-                            letterSpacing = theme.letterSpacing
-                        }
-                        canvas.save()
-                        canvas.clipRect(
-                            x, y - activeSize * 1.25f,
-                            x + paint.measureText(row.text) * rowSung,
-                            y + activeSize * 0.4f,
+                if (isActive && style == LyricsVideoStyle.BOLD_POSTER && rowSung > 0f) {
+                    rect.set(
+                        x - 12f, y - activeSize * 0.94f,
+                        x + row.width * rowSung + 12f, y + activeSize * 0.3f,
+                    )
+                    fillPaint.color = withAlpha(accent, 232)
+                    canvas.drawRoundRect(rect, 18f, 18f, fillPaint)
+                }
+                canvas.drawText(row.text, x, y, textPaint)
+                if (isActive && rowSung > 0f) {
+                    when (style) {
+                        LyricsVideoStyle.MULTICOLOR_KARAOKE -> drawMulticolorRow(
+                            block, row, x, y, sungChars, alpha,
                         )
-                        canvas.drawText(row.text, x, y, sweep)
-                        canvas.restore()
+                        LyricsVideoStyle.ELEGANT_SERIF,
+                        LyricsVideoStyle.SOFT_GLOW,
+                        -> {
+                            configureLyricPaint(sweepPaint, withAlpha(accent, alpha))
+                            if (style == LyricsVideoStyle.SOFT_GLOW) {
+                                sweepPaint.setShadowLayer(
+                                    activeSize * 0.34f, 0f, 0f, withAlpha(accent, 190),
+                                )
+                            }
+                            canvas.save()
+                            canvas.clipRect(
+                                x, y - activeSize * 1.3f,
+                                x + row.width * rowSung, y + activeSize * 0.45f,
+                            )
+                            canvas.drawText(row.text, x, y, sweepPaint)
+                            canvas.restore()
+                            sweepPaint.clearShadowLayer()
+                        }
+                        LyricsVideoStyle.BOLD_POSTER -> {
+                            configureLyricPaint(sweepPaint, withAlpha(bottomColor, alpha))
+                            canvas.save()
+                            canvas.clipRect(
+                                x, y - activeSize * 1.3f,
+                                x + row.width * rowSung, y + activeSize * 0.45f,
+                            )
+                            canvas.drawText(row.text, x, y, sweepPaint)
+                            canvas.restore()
+                        }
+                        LyricsVideoStyle.UNDERLINE_SWEEP -> {
+                            rect.set(
+                                x, y + activeSize * 0.22f,
+                                x + row.width * rowSung, y + activeSize * 0.22f + 8f,
+                            )
+                            fillPaint.color = withAlpha(accent, alpha)
+                            canvas.drawRoundRect(rect, 4f, 4f, fillPaint)
+                            configureLyricPaint(sweepPaint, withAlpha(textColor, alpha))
+                            canvas.save()
+                            canvas.clipRect(
+                                x, y - activeSize * 1.3f,
+                                x + row.width * rowSung, y + activeSize * 0.45f,
+                            )
+                            canvas.drawText(row.text, x, y, sweepPaint)
+                            canvas.restore()
+                        }
                     }
                 }
                 y += activeSize * ROW_LEAD
             }
             if (block.subRows.isNotEmpty()) {
-                val subPaint = type.body(subSize, withAlpha(textColor, alpha * 3 / 4))
+                subPaint.color = withAlpha(textColor, alpha * 3 / 4)
                 var subY = top + block.rows.size * activeSize * ROW_LEAD +
                     activeSize * 0.16f + subSize
-                block.subRows.forEach { row ->
-                    val x = if (theme.leftAligned) {
-                        MARGIN
-                    } else {
-                        (WIDTH - subPaint.measureText(row)) / 2f
-                    }
-                    canvas.drawText(row, x, subY, subPaint)
+                block.subRows.forEach { (rowText, rowWidth) ->
+                    val x = if (theme.leftAligned) MARGIN else (WIDTH - rowWidth) / 2f
+                    canvas.drawText(rowText, x, subY, subPaint)
                     subY += subSize * SUB_LEAD
                 }
             }
             canvas.restore()
         }
 
-        // ── Theme decoration, animated by elapsed time ───────────────────
+        /**
+         * The player's multicolor look: each sung word in its palette colour
+         * (seeded by the line's start second), the word being sung sweeping
+         * in, upcoming words still soft neutral underneath.
+         */
+        private fun drawMulticolorRow(
+            block: Block,
+            row: RowLayout,
+            x: Float,
+            y: Float,
+            sungChars: Float,
+            alpha: Int,
+        ) {
+            configureLyricPaint(wordPaint, textColor)
+            val lineStartMs = block.timed.line.startMs ?: block.timed.startMs
+            row.words.forEach { word ->
+                val wordSung = ((sungChars - word.startChar) / word.text.length)
+                    .coerceIn(0f, 1f)
+                if (wordSung <= 0f) return@forEach
+                wordPaint.color = withAlpha(
+                    lyricsVideoWordColor(lineStartMs, word.wordIndex).toInt(), alpha,
+                )
+                if (wordSung >= 1f) {
+                    canvas.drawText(word.text, x + word.xOffset, y, wordPaint)
+                } else {
+                    canvas.save()
+                    canvas.clipRect(
+                        x + word.xOffset, y - activeSize * 1.3f,
+                        x + word.xOffset + word.width * wordSung,
+                        y + activeSize * 0.45f,
+                    )
+                    canvas.drawText(word.text, x + word.xOffset, y, wordPaint)
+                    canvas.restore()
+                }
+            }
+        }
 
-        private fun drawDecoration(elapsedMs: Long) {
+        // ── Theme decoration, composed once into the backdrop ────────────
+
+        private fun drawDecoration(bg: Canvas, elapsedMs: Long) {
             val t = elapsedMs / 1000f
-            val drift = sin(t * 0.55f)
-            // Every theme breathes: a slow glow drifting behind the passage.
-            glow(
-                canvas,
-                WIDTH / 2f + drift * 170f,
-                HEIGHT * (0.36f + 0.05f * sin(t * 0.4f)),
-                WIDTH * 0.78f, theme.glow.toInt(), 64,
-            )
-            canvas.save()
-            canvas.clipRect(0f, 0f, WIDTH.toFloat(), PROGRESS_Y - 24f)
+            // Every theme breathes once, in the still: a quiet glow behind
+            // the passage.
+            glow(bg, WIDTH / 2f, HEIGHT * 0.62f, WIDTH * 0.8f, theme.glow.toInt(), 58)
+            bg.save()
+            bg.clipRect(0f, 0f, WIDTH.toFloat(), PROGRESS_Y - 24f)
             when (theme.decoration) {
                 LyricsVideoDecoration.COVER_BLUR -> Unit // the cover is the art
                 LyricsVideoDecoration.GLASS_PANEL -> {
-                    glow(canvas, WIDTH * 0.18f, HEIGHT * 0.22f, 340f, secondary, 52)
-                    glow(canvas, WIDTH * 0.86f, HEIGHT * 0.72f, 380f, accent, 44)
+                    glow(bg, WIDTH * 0.14f, HEIGHT * 0.2f, 340f, secondary, 52)
+                    glow(bg, WIDTH * 0.88f, HEIGHT * 0.78f, 380f, accent, 44)
                 }
                 LyricsVideoDecoration.MINIMAL_RULES -> {
-                    val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = withAlpha(textColor, 34)
-                    }
-                    for (row in 0..5) {
+                    fillPaint.color = withAlpha(textColor, 30)
+                    for (row in 0..4) {
                         for (col in 0..7) {
-                            canvas.drawCircle(
-                                120f + col * 120f, 560f + row * 170f, 3.5f, dot,
-                            )
+                            bg.drawCircle(120f + col * 120f, 990f + row * 150f, 3.5f, fillPaint)
                         }
                     }
-                    canvas.drawRect(
-                        MARGIN, VIEWPORT_BOTTOM + 36f, MARGIN + 72f, VIEWPORT_BOTTOM + 41f,
-                        Paint().apply { color = accent },
-                    )
+                    fillPaint.color = accent
+                    rect.set(MARGIN, VIEWPORT_BOTTOM + 30f, MARGIN + 72f, VIEWPORT_BOTTOM + 35f)
+                    bg.drawRect(rect, fillPaint)
                 }
                 LyricsVideoDecoration.AURORA_RIBBONS -> {
                     for (band in 0..2) {
-                        val path = Path()
-                        val baseY = 430f + band * 150f
+                        path.reset()
+                        val baseY = 700f + band * 170f
                         path.moveTo(-60f, baseY)
                         var x = -60f
                         while (x <= WIDTH + 60f) {
@@ -830,140 +1030,130 @@ internal object LyricsVideoRenderer {
                             path.lineTo(x, y)
                             x += 36f
                         }
-                        path.lineTo(WIDTH + 60f, baseY + 260f)
-                        path.lineTo(-60f, baseY + 260f)
+                        path.lineTo(WIDTH + 60f, baseY + 280f)
+                        path.lineTo(-60f, baseY + 280f)
                         path.close()
-                        canvas.drawPath(
-                            path,
-                            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                color = withAlpha(
-                                    if (band == 1) secondary else accent,
-                                    30 - band * 7,
-                                )
-                            },
+                        fillPaint.color = withAlpha(
+                            if (band == 1) secondary else accent,
+                            30 - band * 7,
                         )
+                        bg.drawPath(path, fillPaint)
                     }
                 }
                 LyricsVideoDecoration.NEON_GRID -> {
-                    val horizon = VIEWPORT_BOTTOM + 30f
-                    val pulse = 0.75f + 0.25f * sin(t * 2.4f)
-                    val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        style = Paint.Style.STROKE
-                        strokeWidth = 2.5f
-                        color = withAlpha(accent, (120 * pulse).toInt())
-                    }
-                    canvas.drawLine(0f, horizon, WIDTH.toFloat(), horizon, line)
+                    val horizon = VIEWPORT_BOTTOM + 26f
+                    strokePaint.strokeWidth = 2.5f
+                    strokePaint.color = withAlpha(accent, 110)
+                    bg.drawLine(0f, horizon, WIDTH.toFloat(), horizon, strokePaint)
+                    strokePaint.color = withAlpha(secondary, 72)
                     for (i in -6..6) {
-                        canvas.drawLine(
+                        bg.drawLine(
                             WIDTH / 2f + i * 46f, horizon,
-                            WIDTH / 2f + i * 210f, HEIGHT.toFloat(), line,
+                            WIDTH / 2f + i * 210f, HEIGHT.toFloat(), strokePaint,
                         )
                     }
-                    for (i in 1..5) {
-                        val y = horizon + i * i * 13f
-                        canvas.drawLine(0f, y, WIDTH.toFloat(), y, line)
+                    for (i in 1..4) {
+                        val y = horizon + i * i * 11f
+                        bg.drawLine(0f, y, WIDTH.toFloat(), y, strokePaint)
                     }
-                    glow(canvas, WIDTH / 2f, 430f, 420f, secondary, 56)
+                    glow(bg, WIDTH / 2f, 330f, 430f, secondary, 54)
                 }
                 LyricsVideoDecoration.SUNSET_SUN -> {
-                    val sunY = 520f + sin(t * 0.3f) * 14f
-                    glow(canvas, WIDTH / 2f, sunY, 560f, accent, 110)
-                    canvas.drawCircle(
-                        WIDTH / 2f, sunY, 215f,
-                        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            shader = LinearGradient(
-                                0f, sunY - 215f, 0f, sunY + 215f,
-                                accent, secondary, Shader.TileMode.CLAMP,
-                            )
-                        },
+                    // The sun sits behind the cover card; its halo rings it.
+                    val sunY = COVER_TOP + COVER_SIZE / 2f
+                    glow(bg, WIDTH / 2f, sunY, 600f, accent, 116)
+                    fillPaint.shader = LinearGradient(
+                        0f, sunY - 330f, 0f, sunY + 330f,
+                        accent, secondary, Shader.TileMode.CLAMP,
                     )
-                    // Retro horizon bands slicing the sun's lower half.
-                    val bandPaint = Paint().apply { color = withAlpha(theme.bottom.toInt(), 200) }
+                    bg.drawCircle(WIDTH / 2f, sunY, 330f, fillPaint)
+                    fillPaint.shader = null
+                    fillPaint.color = withAlpha(theme.bottom.toInt(), 190)
                     for (i in 0..3) {
-                        val y = sunY + 60f + i * 44f
-                        canvas.drawRect(0f, y, WIDTH.toFloat(), y + 10f + i * 5f, bandPaint)
+                        val y = sunY + 120f + i * 52f
+                        rect.set(0f, y, WIDTH.toFloat(), y + 10f + i * 5f)
+                        bg.drawRect(rect, fillPaint)
                     }
                 }
                 LyricsVideoDecoration.OCEAN_WAVES -> {
                     for (layer in 0..2) {
-                        val path = Path()
-                        val baseY = VIEWPORT_BOTTOM - 60f + layer * 74f
+                        path.reset()
+                        val baseY = VIEWPORT_BOTTOM - 40f + layer * 64f
                         path.moveTo(0f, HEIGHT.toFloat())
                         path.lineTo(0f, baseY)
                         var x = 0f
                         while (x <= WIDTH) {
-                            val y = baseY + sin(x / 170f + t * (0.8f + layer * 0.35f)) * 34f
+                            val y = baseY + sin(x / 170f + t * (0.8f + layer * 0.35f)) * 32f
                             path.lineTo(x, y)
                             x += 30f
                         }
                         path.lineTo(WIDTH.toFloat(), HEIGHT.toFloat())
                         path.close()
-                        canvas.drawPath(
-                            path,
-                            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                color = withAlpha(
-                                    if (layer == 0) accent else secondary,
-                                    34 + layer * 22,
-                                )
-                            },
+                        fillPaint.color = withAlpha(
+                            if (layer == 0) accent else secondary,
+                            34 + layer * 22,
                         )
+                        bg.drawPath(path, fillPaint)
                     }
-                    glow(canvas, WIDTH * 0.8f, 420f, 360f, accent, 48)
+                    glow(bg, WIDTH * 0.82f, 300f, 370f, accent, 50)
+                    glow(bg, WIDTH * 0.16f, HEIGHT * 0.58f, 340f, secondary, 36)
                 }
                 LyricsVideoDecoration.ROSE_PETALS -> {
-                    val petal = Paint(Paint.ANTI_ALIAS_FLAG)
                     for (i in 0 until 16) {
                         val seedX = ((i * 271) % 980 + 50).toFloat()
                         val fall = ((i * 389) % 1500 + t * (26f + i % 5 * 7f)) % 1650f
                         val x = seedX + sin(t * 0.9f + i * 1.3f) * 36f
-                        val y = 240f + fall
-                        petal.color = withAlpha(if (i % 2 == 0) accent else secondary, 66)
-                        canvas.save()
-                        canvas.translate(x, y)
-                        canvas.rotate(sin(t + i) * 40f + i * 23f)
-                        canvas.drawOval(RectF(-26f, -13f, 26f, 13f), petal)
-                        canvas.restore()
+                        val y = 200f + fall
+                        fillPaint.color = withAlpha(
+                            if (i % 2 == 0) accent else secondary, 62,
+                        )
+                        bg.save()
+                        bg.translate(x, y)
+                        bg.rotate(sin(t + i) * 40f + i * 23f)
+                        rect.set(-26f, -13f, 26f, 13f)
+                        bg.drawOval(rect, fillPaint)
+                        bg.restore()
                     }
-                    glow(canvas, WIDTH / 2f, HEIGHT * 0.4f, WIDTH * 0.66f, theme.glow.toInt(), 72)
+                    glow(bg, WIDTH / 2f, HEIGHT * 0.62f, WIDTH * 0.66f, theme.glow.toInt(), 68)
                 }
                 LyricsVideoDecoration.EDITORIAL_RULES -> {
-                    val rule = Paint().apply { color = withAlpha(textColor, 46) }
-                    canvas.drawRect(MARGIN, 470f, WIDTH - MARGIN, 472f, rule)
-                    canvas.drawRect(MARGIN, VIEWPORT_BOTTOM + 44f, WIDTH - MARGIN, VIEWPORT_BOTTOM + 46f, rule)
-                    canvas.drawRect(
-                        MARGIN, 470f, MARGIN + 4f, VIEWPORT_BOTTOM + 44f,
-                        Paint().apply { color = withAlpha(accent, 170) },
-                    )
-                    val index = type.heading(150f, withAlpha(textColor, 26))
+                    fillPaint.color = withAlpha(textColor, 42)
+                    rect.set(MARGIN, VIEWPORT_TOP - 26f, WIDTH - MARGIN, VIEWPORT_TOP - 24f)
+                    bg.drawRect(rect, fillPaint)
+                    rect.set(MARGIN, VIEWPORT_BOTTOM + 30f, WIDTH - MARGIN, VIEWPORT_BOTTOM + 32f)
+                    bg.drawRect(rect, fillPaint)
+                    fillPaint.color = withAlpha(accent, 170)
+                    rect.set(MARGIN - 22f, VIEWPORT_TOP - 26f, MARGIN - 18f, VIEWPORT_BOTTOM + 32f)
+                    bg.drawRect(rect, fillPaint)
+                    val index = type.heading(150f, withAlpha(textColor, 24))
                     val indexText = "01"
-                    canvas.drawText(
+                    bg.drawText(
                         indexText,
                         WIDTH - MARGIN - index.measureText(indexText),
-                        640f, index,
+                        VIEWPORT_TOP + 150f, index,
                     )
                 }
                 LyricsVideoDecoration.STARFIELD -> {
-                    val star = Paint(Paint.ANTI_ALIAS_FLAG)
                     for (i in 0 until 130) {
                         val x = ((i * 337 + 91) % WIDTH).toFloat()
-                        val y = ((i * 521 + 47) % 1620).toFloat()
+                        val y = ((i * 521 + 47) % 1660).toFloat()
                         val twinkle = 0.45f + 0.55f *
                             (0.5f + 0.5f * sin(t * (1.2f + i % 7 * 0.31f) + i * 2.1f))
-                        star.color = withAlpha(
+                        fillPaint.color = withAlpha(
                             if (i % 9 == 0) secondary else textColor,
                             (200 * twinkle).toInt(),
                         )
-                        canvas.drawCircle(x, y, if (i % 11 == 0) 3.4f else 2f, star)
+                        bg.drawCircle(x, y, if (i % 11 == 0) 3.4f else 2f, fillPaint)
                     }
-                    glow(canvas, WIDTH * 0.24f, HEIGHT * 0.3f, 460f, theme.glow.toInt(), 66)
-                    glow(canvas, WIDTH * 0.82f, HEIGHT * 0.62f, 400f, secondary, 34)
+                    glow(bg, WIDTH * 0.2f, HEIGHT * 0.3f, 460f, theme.glow.toInt(), 62)
+                    glow(bg, WIDTH * 0.84f, HEIGHT * 0.66f, 400f, secondary, 32)
                 }
                 LyricsVideoDecoration.MIST_LAYERS -> {
                     for (layer in 0..3) {
-                        val y = 620f + layer * 260f + sin(t * 0.35f + layer * 1.9f) * 42f
+                        val y = 760f + layer * 240f + sin(t * 0.35f + layer * 1.9f) * 42f
                         val x = WIDTH / 2f + sin(t * 0.22f + layer * 2.4f) * 190f
                         glow(
-                            canvas, x, y, 560f,
+                            bg, x, y, 560f,
                             if (layer % 2 == 0) theme.glow.toInt() else accent,
                             40,
                         )
@@ -974,39 +1164,40 @@ internal object LyricsVideoRenderer {
                         val originX = if (side == 0) 90f else WIDTH - 90f
                         val sway = sin(t * 0.8f + side * 2.6f) * 190f
                         val targetX = WIDTH / 2f + sway + if (side == 0) -130f else 130f
-                        val path = Path().apply {
-                            moveTo(originX, 0f)
-                            lineTo(targetX - 150f, VIEWPORT_BOTTOM + 60f)
-                            lineTo(targetX + 150f, VIEWPORT_BOTTOM + 60f)
-                            close()
-                        }
-                        canvas.drawPath(
-                            path,
-                            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                shader = LinearGradient(
-                                    0f, 0f, 0f, VIEWPORT_BOTTOM,
-                                    withAlpha(if (side == 0) accent else secondary, 58),
-                                    Color.TRANSPARENT, Shader.TileMode.CLAMP,
-                                )
-                            },
+                        path.reset()
+                        path.moveTo(originX, 0f)
+                        path.lineTo(targetX - 150f, VIEWPORT_BOTTOM + 60f)
+                        path.lineTo(targetX + 150f, VIEWPORT_BOTTOM + 60f)
+                        path.close()
+                        fillPaint.shader = LinearGradient(
+                            0f, 0f, 0f, VIEWPORT_BOTTOM,
+                            withAlpha(if (side == 0) accent else secondary, 54),
+                            Color.TRANSPARENT, Shader.TileMode.CLAMP,
                         )
-                        glow(canvas, originX, 30f, 150f, accent, 90)
+                        bg.drawPath(path, fillPaint)
+                        fillPaint.shader = null
+                        glow(bg, originX, 30f, 150f, accent, 88)
                     }
                 }
             }
-            canvas.restore()
+            bg.restore()
         }
 
-        private fun glow(canvas: Canvas, cx: Float, cy: Float, radius: Float, color: Int, alpha: Int) {
-            canvas.drawPaint(
-                Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    shader = RadialGradient(
-                        cx, cy, radius,
-                        withAlpha(color, alpha), Color.TRANSPARENT,
-                        Shader.TileMode.CLAMP,
-                    )
-                },
+        private fun glow(
+            target: Canvas,
+            cx: Float,
+            cy: Float,
+            radius: Float,
+            color: Int,
+            alpha: Int,
+        ) {
+            fillPaint.shader = RadialGradient(
+                cx, cy, radius,
+                withAlpha(color, alpha), Color.TRANSPARENT,
+                Shader.TileMode.CLAMP,
             )
+            target.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), fillPaint)
+            fillPaint.shader = null
         }
 
         private fun withAlpha(color: Int, alpha: Int): Int =
@@ -1015,17 +1206,23 @@ internal object LyricsVideoRenderer {
         private fun smoothStep(x: Float): Float = x * x * (3f - 2f * x)
 
         private companion object {
-            const val MARGIN = 112f
+            const val MARGIN = LyricsVideoFrameLayout.MARGIN_X
             const val CONTENT_W = WIDTH - MARGIN * 2
-            const val HEADER_RULE_Y = 392f
-            const val VIEWPORT_TOP = 500f
-            const val VIEWPORT_BOTTOM = 1560f
+            const val COVER_TOP = LyricsVideoFrameLayout.COVER_TOP
+            const val COVER_SIZE = LyricsVideoFrameLayout.COVER_SIZE
+            const val TITLE_TOP = LyricsVideoFrameLayout.TITLE_TOP
+            const val VIEWPORT_TOP = LyricsVideoFrameLayout.VIEWPORT_TOP
+            const val VIEWPORT_BOTTOM = LyricsVideoFrameLayout.VIEWPORT_BOTTOM
             const val VIEWPORT_CENTER = (VIEWPORT_TOP + VIEWPORT_BOTTOM) / 2f
-            const val PROGRESS_Y = 1648f
-            const val FOCUS_SCALE = 1.14f
+            const val PROGRESS_Y = LyricsVideoFrameLayout.PROGRESS_Y
+            const val FOOTER_BASELINE = LyricsVideoFrameLayout.FOOTER_BASELINE
+            const val FOCUS_SCALE = 1.08f
             const val ROW_LEAD = 1.24f
             const val SUB_LEAD = 1.28f
             const val BLOCK_GAP = 0.62f
+
+            /** The composed moment the still decoration is drawn at. */
+            const val DECORATION_TIME_MS = 1_200L
         }
     }
 
@@ -1069,6 +1266,9 @@ private class EglSurface(surface: Surface) {
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var program = 0
     private var texture = 0
+    private var positionHandle = 0
+    private var texCoordHandle = 0
+    private lateinit var vertices: FloatBuffer
 
     init {
         val version = IntArray(2)
@@ -1102,6 +1302,13 @@ private class EglSurface(surface: Surface) {
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glViewport(0, 0, LyricsVideoRenderer.WIDTH, LyricsVideoRenderer.HEIGHT)
+        // Attribute locations and the full-screen quad never change; looking
+        // them up and allocating a buffer per frame was pure overhead.
+        positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
+        texCoordHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
+        vertices = floatBuffer(
+            floatArrayOf(-1f, -1f, 0f, 1f, 1f, -1f, 1f, 1f, -1f, 1f, 0f, 0f, 1f, 1f, 1f, 0f),
+        )
     }
 
     private fun buildProgram(): Int {
@@ -1141,29 +1348,16 @@ private class EglSurface(surface: Surface) {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
         // Flip Y: bitmap rows are top-down, GL texture space is bottom-up.
-        val vertices = floatBuffer(
-            floatArrayOf(-1f, -1f, 0f, 1f, 1f, -1f, 1f, 1f, -1f, 1f, 0f, 0f, 1f, 1f, 1f, 0f),
-        )
-        val position = GLES20.glGetAttribLocation(program, "aPosition")
-        val texCoord = GLES20.glGetAttribLocation(program, "aTexCoord")
         vertices.position(0)
-        GLES20.glEnableVertexAttribArray(position)
-        GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 16, vertices)
+        GLES20.glEnableVertexAttribArray(positionHandle)
+        GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, 16, vertices)
         vertices.position(2)
-        GLES20.glEnableVertexAttribArray(texCoord)
-        GLES20.glVertexAttribPointer(texCoord, 2, GLES20.GL_FLOAT, false, 16, vertices)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTexture"), 0)
+        GLES20.glEnableVertexAttribArray(texCoordHandle)
+        GLES20.glVertexAttribPointer(texCoordHandle, 2, GLES20.GL_FLOAT, false, 16, vertices)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-        GLES20.glDisableVertexAttribArray(position)
-        GLES20.glDisableVertexAttribArray(texCoord)
+        GLES20.glDisableVertexAttribArray(positionHandle)
+        GLES20.glDisableVertexAttribArray(texCoordHandle)
     }
-
-    private fun floatBuffer(values: FloatArray): FloatBuffer =
-        ByteBuffer.allocateDirect(values.size * 4)
-            .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-                put(values)
-                position(0)
-            }
 
     fun setPresentationTime(nanos: Long) {
         android.opengl.EGLExt.eglPresentationTimeANDROID(display, eglSurface, nanos)

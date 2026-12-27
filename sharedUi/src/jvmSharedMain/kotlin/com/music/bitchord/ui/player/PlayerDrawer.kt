@@ -13,10 +13,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -106,6 +108,14 @@ fun PlayerDrawer(
     modifier: Modifier = Modifier,
     /** Air between the title and whatever the drawer opens with. */
     titleGap: Dp = 14.dp,
+    /**
+     * Open near full-screen instead of at the capped sheet height: the
+     * drawer takes this fraction of the window height from the first frame
+     * (no partially-expanded stop to drag past), for content — a preview,
+     * style and theme pickers — that needs the room. The grab handle and
+     * drag-down-to-dismiss behave exactly as in the capped form.
+     */
+    heightFraction: Float? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val reduceDynamicBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
@@ -178,7 +188,7 @@ fun PlayerDrawer(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .containSheetGestures()
@@ -198,8 +208,16 @@ fun PlayerDrawer(
         Column(
             modifier = Modifier
                 // Capped so a phone full of rows scrolls inside the drawer
-                // rather than growing one into a full-screen page.
-                .heightIn(max = 560.dp)
+                // rather than growing one into a full-screen page — unless
+                // the caller asked for the near-full-screen form, which
+                // opens at its full height and scrolls inside it.
+                .then(
+                    if (heightFraction != null) {
+                        Modifier.height(maxHeight * heightFraction)
+                    } else {
+                        Modifier.heightIn(max = 560.dp)
+                    },
+                )
                 // Capped before the fill, so [Modifier.fillMaxWidth] fills to
                 // the cap rather than to the window. Centred by the parent's
                 // own BottomCenter alignment once it is narrower.

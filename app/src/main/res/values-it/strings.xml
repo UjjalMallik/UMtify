@@ -533,6 +533,12 @@
     <string name="lyrics_video_share">Share video</string>
     <string name="lyrics_video_duration">%1$d second synced video with sound</string>
     <string name="lyrics_video_theme">Theme</string>
+    <string name="lyrics_video_style">Lyric style</string>
+    <string name="lyrics_video_style_multicolor">Multicolor Karaoke</string>
+    <string name="lyrics_video_style_serif">Elegant Serif</string>
+    <string name="lyrics_video_style_poster">Bold Poster</string>
+    <string name="lyrics_video_style_glow">Soft Glow</string>
+    <string name="lyrics_video_style_underline">Underline Sweep</string>
     <string name="lyrics_share_title">Condividi il testo</string>
     <string name="listening_shape">Il tuo andamento di ascolto</string>
     <string name="member_since">Membro da</string>

@@ -2,7 +2,11 @@ package com.music.bitchord
 
 import com.music.bitchord.ui.player.LyricsShareLine
 import com.music.bitchord.ui.player.LyricsVideoLayout
+import com.music.bitchord.ui.player.LYRICS_VIDEO_VIVID_PALETTE
+import com.music.bitchord.ui.player.LyricsVideoFrameLayout
+import com.music.bitchord.ui.player.LyricsVideoStyle
 import com.music.bitchord.ui.player.LyricsVideoTheme
+import com.music.bitchord.ui.player.lyricsVideoWordColor
 import com.music.bitchord.ui.player.LyricsShareWord
 import com.music.bitchord.ui.player.LyricsVideoPlan
 import org.junit.Assert.assertEquals
@@ -118,5 +122,60 @@ class LyricsVideoPlanTest {
         assertEquals(themes.size, themes.map { it.accent }.distinct().size)
         assertEquals(themes.size, themes.map { it.top to it.bottom }.distinct().size)
         assertEquals(themes.size, themes.map { it.decoration }.distinct().size)
+        // Richer palettes: every theme carries its own three-stop gradient.
+        assertEquals(
+            themes.size,
+            themes.map { Triple(it.top, it.mid, it.bottom) }.distinct().size,
+        )
+        assertTrue(themes.all { it.mid != it.top && it.mid != it.bottom })
+    }
+
+    @Test
+    fun `five lyric styles with multicolor karaoke the default`() {
+        assertTrue(LyricsVideoStyle.entries.size >= 4)
+        assertEquals(5, LyricsVideoStyle.entries.size)
+        assertEquals(LyricsVideoStyle.MULTICOLOR_KARAOKE, LyricsVideoStyle.DEFAULT)
+        assertEquals(LyricsVideoStyle.DEFAULT, LyricsVideoStyle.entries.first())
+    }
+
+    @Test
+    fun `multicolor palette is the in-app vivid palette`() {
+        assertEquals(8, LYRICS_VIDEO_VIVID_PALETTE.size)
+        assertEquals(8, LYRICS_VIDEO_VIVID_PALETTE.distinct().size)
+        assertEquals(0xFFFF3B5C, LYRICS_VIDEO_VIVID_PALETTE.first())
+        assertEquals(0xFFFF4FD8, LYRICS_VIDEO_VIVID_PALETTE.last())
+        // The player's rule: (lineSeed * 3 + wordIndex) % 8, lineSeed in
+        // whole seconds of the line start.
+        assertEquals(
+            LYRICS_VIDEO_VIVID_PALETTE[(5 * 3 + 2) % 8],
+            lyricsVideoWordColor(5_400, 2),
+        )
+        assertEquals(
+            LYRICS_VIDEO_VIVID_PALETTE[0],
+            lyricsVideoWordColor(0, 8),
+        )
+    }
+
+    @Test
+    fun `frame layout fills the height with no dead band`() {
+        val layout = LyricsVideoFrameLayout
+        assertEquals(1080, layout.WIDTH)
+        assertEquals(1920, layout.HEIGHT)
+        // Large cover, tall lyric viewport, bands spanning the frame.
+        assertTrue(layout.coverFraction >= 0.27f)
+        assertTrue(layout.viewportFraction >= 0.36f)
+        assertTrue(layout.filledFraction >= 0.9f)
+        // Bands stack in order without overlap or a gaping hole.
+        assertTrue(layout.COVER_TOP + layout.COVER_SIZE <= layout.TITLE_TOP)
+        assertTrue(layout.TITLE_TOP < layout.VIEWPORT_TOP)
+        assertTrue(layout.VIEWPORT_BOTTOM < layout.PROGRESS_Y)
+        assertTrue(layout.PROGRESS_Y < layout.FOOTER_BASELINE)
+        assertTrue(layout.FOOTER_BASELINE < layout.HEIGHT)
+        assertTrue(layout.VIEWPORT_TOP - layout.TITLE_TOP <= layout.HEIGHT * 0.16f)
+    }
+
+    @Test
+    fun `render runs at twenty four frames per second`() {
+        assertEquals(24, LyricsVideoFrameLayout.FPS)
     }
 }

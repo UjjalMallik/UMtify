@@ -155,19 +155,50 @@ internal object LyricsVideoLayout {
      */
     fun activeFontSize(longestLineChars: Int, lineCount: Int): Float {
         val byLength = when {
-            longestLineChars <= 18 -> 74f
-            longestLineChars <= 26 -> 66f
-            longestLineChars <= 34 -> 58f
-            longestLineChars <= 44 -> 52f
-            longestLineChars <= 58 -> 46f
-            else -> 40f
+            longestLineChars <= 18 -> 96f
+            longestLineChars <= 26 -> 88f
+            longestLineChars <= 34 -> 78f
+            longestLineChars <= 44 -> 68f
+            longestLineChars <= 58 -> 60f
+            else -> 52f
         }
         val byCount = when {
-            lineCount <= 3 -> 74f
-            lineCount <= 5 -> 66f
-            lineCount <= 7 -> 58f
-            else -> 52f
+            lineCount <= 3 -> 96f
+            lineCount <= 5 -> 88f
+            lineCount <= 7 -> 78f
+            else -> 68f
         }
         return minOf(byLength, byCount)
     }
+}
+
+/**
+ * The 1080x1920 frame's composition, as plain numbers both the renderer and
+ * the tests can read. The cover is large and near the top, title and artist
+ * sit under it, the passage is centred in the tall viewport below, and the
+ * progress track and brand close the frame — every band is spoken for, so
+ * there is no dead half for the lyrics to sink into. Fractions are of the
+ * frame height; the bands together fill it.
+ */
+internal object LyricsVideoFrameLayout {
+    const val WIDTH = 1080
+    const val HEIGHT = 1920
+
+    /** 24fps: lyric sweeps stay smooth, a fifth fewer frames than 30. */
+    const val FPS = 24
+
+    const val MARGIN_X = 80f
+    const val COVER_TOP = 64f
+    const val COVER_SIZE = 536f
+    const val TITLE_TOP = 632f
+    const val VIEWPORT_TOP = 916f
+    const val VIEWPORT_BOTTOM = 1652f
+    const val PROGRESS_Y = 1704f
+    const val FOOTER_BASELINE = 1808f
+
+    val coverFraction: Float get() = COVER_SIZE / HEIGHT
+    val viewportFraction: Float get() = (VIEWPORT_BOTTOM - VIEWPORT_TOP) / HEIGHT
+
+    /** Share of the height from the cover's top to the brand baseline. */
+    val filledFraction: Float get() = (FOOTER_BASELINE - COVER_TOP) / HEIGHT
 }
