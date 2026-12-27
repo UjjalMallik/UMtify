@@ -133,6 +133,7 @@ fun lyricsRangeAfterTap(current: IntRange?, tapped: Int): IntRange? = when {
     tapped > current.last -> current.first..tapped
     current.first == current.last -> null
     tapped == current.first -> (current.first + 1)..current.last
+    tapped == current.last -> current.first..(current.last - 1)
     else -> current.first..tapped
 }
 
