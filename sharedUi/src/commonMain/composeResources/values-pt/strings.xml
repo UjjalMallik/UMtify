@@ -91,7 +91,9 @@
     <string name="lyrics_romanization_unavailable">A romanização não está disponível para esta letra</string>
     <string name="lyrics_romanized">Pronúncia romanizada</string>
     <string name="lyrics_saved_with_download">Letras salvas com este download</string>
-    <string name="lyrics_share_pick_limit">O cartão está cheio</string>
+    <string name="lyrics_share_pick_limit">30 seconds max — choose a shorter passage</string>
+    <string name="create_lyrics_video">Create video</string>
+    <string name="lyrics_video_selected_duration">%1$d s / 30 s</string>
     <string name="lyrics_translated_to">Traduzida para %1$s</string>
     <string name="lyrics_translation_unavailable">A tradução não está disponível agora</string>
     <string name="medium_quality">Medium Quality</string>

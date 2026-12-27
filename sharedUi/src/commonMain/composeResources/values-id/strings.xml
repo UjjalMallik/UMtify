@@ -91,7 +91,9 @@
     <string name="lyrics_romanization_unavailable">Romanisasi tidak tersedia untuk lirik ini</string>
     <string name="lyrics_romanized">Pelafalan romanisasi</string>
     <string name="lyrics_saved_with_download">Lirik disimpan bersama unduhan ini</string>
-    <string name="lyrics_share_pick_limit">Kartu sudah penuh</string>
+    <string name="lyrics_share_pick_limit">30 seconds max — choose a shorter passage</string>
+    <string name="create_lyrics_video">Create video</string>
+    <string name="lyrics_video_selected_duration">%1$d s / 30 s</string>
     <string name="lyrics_translated_to">Diterjemahkan ke %1$s</string>
     <string name="lyrics_translation_unavailable">Terjemahan tidak tersedia saat ini</string>
     <string name="medium_quality">Medium Quality</string>

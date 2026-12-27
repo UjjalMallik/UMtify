@@ -448,10 +448,8 @@
     <string name="lyrics_video_save">Save video</string>
     <string name="lyrics_video_share">Share video</string>
     <string name="lyrics_video_duration">%1$d second synced video with sound</string>
+    <string name="lyrics_video_theme">Theme</string>
     <string name="lyrics_share_title">שיתוף המילים</string>
-    <string name="lyrics_share_description">השורות שבחרת, על כרטיס עם העטיפה.</string>
-    <string name="lyrics_share_story">המר לסטורי</string>
-    <string name="lyrics_share_story_revert">חזרה לכרטיס</string>
     <string name="listening_shape">דפוס ההאזנה שלך</string>
     <string name="member_since">חבר מאז</string>
     <string name="member_since_value">חבר מאז %1$s</string>
@@ -497,7 +495,6 @@
     <string name="saved">נשמר</string>
     <string name="saved_bang">נשמר!</string>
     <string name="share_my_replay">שתף את ה-Replay שלי</string>
-    <string name="share_your_lyrics">שליחת כרטיס המילים</string>
     <string name="share_your_replay">שתף את ה-Replay שלך</string>
     <string name="tap_share_for_picture">הקש שתף כדי ליצור תמונה</string>
     <string name="top_album">אלבום מוביל</string>
@@ -507,7 +504,6 @@
     <string name="when_you_listen_the_most">מתי אתה מאזין הכי הרבה</string>
     <string name="your_biggest_day">היום הגדול ביותר שלך: %1$s</string>
     <string name="your_listening_experience">חווית ההאזנה שלך</string>
-    <string name="your_lyrics_card">כרטיס המילים שלך</string>
     <string name="your_replay">ה-Replay שלך</string>
     <string name="all_audio_folders">כל תיקיות האודיו</string>
     <string name="local_music_folder">תיקיית מוזיקה מקומית</string>

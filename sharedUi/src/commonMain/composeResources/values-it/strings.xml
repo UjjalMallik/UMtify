@@ -91,7 +91,9 @@
     <string name="lyrics_romanization_unavailable">La traslitterazione non è disponibile per questo testo</string>
     <string name="lyrics_romanized">Pronuncia traslitterata</string>
     <string name="lyrics_saved_with_download">Testi salvati con questo download</string>
-    <string name="lyrics_share_pick_limit">La scheda è piena</string>
+    <string name="lyrics_share_pick_limit">30 seconds max — choose a shorter passage</string>
+    <string name="create_lyrics_video">Create video</string>
+    <string name="lyrics_video_selected_duration">%1$d s / 30 s</string>
     <string name="lyrics_translated_to">Tradotto in %1$s</string>
     <string name="lyrics_translation_unavailable">La traduzione non è disponibile al momento</string>
     <string name="medium_quality">Medium Quality</string>

@@ -731,10 +731,8 @@
     <string name="lyrics_video_save">ভিডিও সেভ করুন</string>
     <string name="lyrics_video_share">ভিডিও শেয়ার করুন</string>
     <string name="lyrics_video_duration">শব্দসহ %1$d সেকেন্ডের সিঙ্ক ভিডিও</string>
-    <string name="lyrics_share_title">গানের কথা শেয়ার করুন</string>
-    <string name="lyrics_share_description">আপনি বাছাই করা লাইন, কভার সহ একটি কার্ডে পাড়া.</string>
-    <string name="lyrics_share_story">এটি একটি গল্প করুন</string>
-    <string name="lyrics_share_story_revert">কার্ডে ফিরে যান</string>
+    <string name="lyrics_video_theme">থিম</string>
+    <string name="lyrics_share_title">লিরিক্স ভিডিও</string>
     <string name="listening_shape">আপনার শোনার ধরণ</string>
     <string name="member_since">সদস্য হয়েছেন</string>
     <string name="member_since_value">%1$sথেকে সদস্য</string>
@@ -784,7 +782,6 @@
     <string name="saved">সেভ করা হয়েছে</string>
     <string name="saved_bang">সংরক্ষিত !</string>
     <string name="share_my_replay">আমার রিপ্লে শেয়ার করুন</string>
-    <string name="share_your_lyrics">আপনার গানের কার্ড পাঠান</string>
     <string name="share_your_replay">আপনার রিপ্লে শেয়ার করুন</string>
     <string name="tap_share_for_picture">একটি ছবি তৈরি করতে ভাগ করুন আলতো চাপুন৷</string>
     <string name="top_album">সেরা অ্যালবাম</string>
@@ -794,7 +791,6 @@
     <string name="when_you_listen_the_most">যখন আপনি সবচেয়ে বেশি শোনেন</string>
     <string name="your_biggest_day">আপনার সবচেয়ে বড় দিন:%1$s</string>
     <string name="your_listening_experience">আপনার গান শোনার অভিজ্ঞতা</string>
-    <string name="your_lyrics_card">আপনার গানের কার্ড</string>
     <string name="your_replay">আপনার রিপ্লে</string>
     <plurals name="replay_artist_count">
         <item quantity="one">%1$s শিল্পী</item>

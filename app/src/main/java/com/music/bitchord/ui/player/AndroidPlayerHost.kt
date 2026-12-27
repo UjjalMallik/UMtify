@@ -386,7 +386,7 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         hazeState: HazeState,
         request: LyricsShareRequest,
         onDismiss: () -> Unit,
-    ) = LyricsCardShareSheet(hazeState = hazeState, request = request, onDismiss = onDismiss)
+    ) = LyricsVideoShareSheet(hazeState = hazeState, request = request, onDismiss = onDismiss)
 }
 
 private fun AudioOutputStatus.Snapshot.toOutputFormat(): OutputFormatUi {

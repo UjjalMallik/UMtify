@@ -94,7 +94,7 @@ private const val DISMISS_DRAG_FRACTION = 0.25f
  * identical between the two and worth keeping in exactly one place.
  *
  * Public because a platform's own player sheet draws in it too: the phone's
- * lyrics card goes up in this same shell rather than in a second one that would
+ * lyrics video sheet goes up in this same shell rather than in a second one that would
  * have to re-learn the drag gesture, the scrim fade and the frosted material.
  */
 @OptIn(ExperimentalHazeMaterialsApi::class)

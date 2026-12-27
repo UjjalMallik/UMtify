@@ -1094,9 +1094,9 @@ fun NowPlayingScreen(
         loadingText = lyricsLoadingText,
         haptics = haptics,
     )
-    // The drawer holding the finished card, set the moment Share is confirmed.
-    // Nothing is drawn here: the picture is a bitmap and a canvas, which is the
-    // phone's to make, so the request is handed down and the sheet comes back
+    // The drawer holding the video sheet, set the moment Create is confirmed.
+    // Nothing is rendered here: the video is the phone's to make, so the
+    // request is handed down and the sheet comes back
     // through [PlayerHost.LyricsShareSheet].
     var lyricsShare by remember { mutableStateOf<LyricsShareRequest?>(null) }
     val lyricsShareEnabled = lyricsShareAvailable
@@ -2313,8 +2313,8 @@ fun NowPlayingScreen(
                             picking = lyricPicker.picking,
                             pickBar = {
                                 LyricsPickBar(
-                                    shareEnabled = lyricPicker.picks.isNotEmpty() &&
-                                        !lyricPicker.overBudget,
+                                    shareEnabled = lyricPicker.picks.isNotEmpty(),
+                                    selectedDurationMs = lyricPicker.selectedDurationMs,
                                     onCancel = lyricPicker.cancel,
                                     onShare = lyricPicker.share,
                                 )
@@ -4288,8 +4288,8 @@ fun NowPlayingScreen(
                             // would be over the reader's first pick anyway.
                             if (lyricPicker.picking) {
                                 LyricsPickBar(
-                                    shareEnabled = lyricPicker.picks.isNotEmpty() &&
-                                        !lyricPicker.overBudget,
+                                    shareEnabled = lyricPicker.picks.isNotEmpty(),
+                                    selectedDurationMs = lyricPicker.selectedDurationMs,
                                     onCancel = lyricPicker.cancel,
                                     onShare = lyricPicker.share,
                                     modifier = Modifier.align(Alignment.BottomCenter),

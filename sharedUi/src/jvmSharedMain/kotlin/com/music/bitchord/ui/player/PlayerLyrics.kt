@@ -1765,9 +1765,9 @@ internal fun LyricsPanel(
     /** Reports whether the lyric list is mid-scroll, so the player above it
      * can stand down its own swipe gestures for as long as it is. */
     onScrollingChange: (Boolean) -> Unit = {},
-    /** Whether this platform can turn picked lines into a card at all. */
+    /** Whether this platform can turn picked lines into a video at all. */
     canPick: Boolean = false,
-    /** Whether the reader is choosing lines to put on a share card. */
+    /** Whether the reader is choosing lines for a lyrics video. */
     picking: Boolean = false,
     /** Which lines are chosen, as indices into [lines]. */
     picked: Set<Int> = emptySet(),

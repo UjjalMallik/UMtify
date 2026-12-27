@@ -3,11 +3,14 @@ package com.music.bitchord.ui.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,49 +33,44 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.sharedui.resources.Res
 import com.music.bitchord.sharedui.resources.cancel
+import com.music.bitchord.sharedui.resources.create_lyrics_video
 import com.music.bitchord.sharedui.resources.lyrics_share_pick_limit
-import com.music.bitchord.sharedui.resources.share
+import com.music.bitchord.sharedui.resources.lyrics_video_selected_duration
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.Haptics
 import com.music.bitchord.ui.haptics.rememberHaptics
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * One picked passage, as the string that goes on the card.
- *
- * Held as text rather than as [LyricLine] because the card has no idea what a
- * line's timing is: it is handed what the reader was looking at, translation and
- * all, and nothing else.
+ * One picked line, with the timing the synced video needs.
  *
  * @property subText The romanization or translation drawn small underneath, or
  * null when the panel was showing the original alone.
- * @property isGap A stand-in for the lines skipped between two picked ones,
- * drawn as a centred ellipsis rather than as words.
+ * @property startMs Sung start in the track; null for untimed lyrics.
+ * @property endMs Sung end where known (the line's own end, else the next
+ * line's start); null for untimed lyrics.
  */
 data class LyricsShareWord(val text: String, val startMs: Long, val endMs: Long)
 
 data class LyricsShareLine(
     val text: String,
     val subText: String?,
-    val isGap: Boolean = false,
-    /** Sung window in the track, for the synced video; null when untimed. */
     val startMs: Long? = null,
     val endMs: Long? = null,
     val words: List<LyricsShareWord> = emptyList(),
 )
 
 /**
- * Everything the platform's card renderer needs, gathered once by the player.
- *
- * The drawing itself is not here: it needs a bitmap and a canvas, which the
- * desktop has no answer for. The player builds one of these and hands it to
- * [PlayerHost.LyricsShareSheet], and the phone is what turns it into a picture.
+ * Everything the platform's video renderer needs, gathered once by the player.
+ * The lines are always one continuous passage — the picker cannot produce a
+ * selection with skipped lines in the middle.
  */
 data class LyricsShareRequest(
     val song: Song,
@@ -81,76 +79,123 @@ data class LyricsShareRequest(
     val lines: List<LyricsShareLine>,
 )
 
+/** Longest passage one lyrics video may hold, lead-in and tail included. */
+const val LYRICS_VIDEO_MAX_MS = 30_000L
+
+/** Lead-in before the first line plus tail after the last, inside the cap. */
+const val LYRICS_VIDEO_LEAD_TAIL_MS = 1_000L
+
 /**
- * How much text one card is allowed to hold: the picked words, in characters.
- *
- * About five short lines — the point where the size ladder still lands near its
- * top rung and the type stays big enough to read in a chat without pinching.
- * Past it the only ways to keep going would be to shrink the type or to grow
- * the card past the 9:16 it is meant to be, so the player stops the pick
- * instead: the line is not added, and the bar says why. Nothing already picked
- * is ever dropped.
+ * How long an untimed line is estimated to take to sing, from its length.
+ * The picker caps untimed selections with this and the video plan spreads
+ * untimed lines by it, so the counter the reader sees is the video they get.
  */
-/** Maximum number of lines that can be selected for sharing. */
-const val MAX_SHARE_LINES = 8
-
-const val SHARE_CARD_CHAR_BUDGET = 500
+fun lyricsLineEstimateMs(text: String): Long =
+    (1_400L + text.trim().length * 85L).coerceIn(1_800L, 4_500L)
 
 /**
- * Whether a line of [text] can still join a card already holding [taken]
- * characters — the whole of the rule the player enforces at the pick.
- *
- * Only the words are counted. The translation or romanization drawn under each
- * line rides along and costs the card height, which the ladder pays for by
- * taking a rung or two; counting it here instead would make the same five lines
- * pickable or not depending on a toggle that has nothing to do with how long
- * the verse is.
+ * The video length of the continuous passage [range] over [lines]: sung span
+ * plus lead-in and tail for timed lyrics, the sum of per-line estimates for
+ * untimed ones. Blank (instrumental) lines inside the range cost their real
+ * time when timed and nothing when untimed, matching what is rendered.
  */
-fun fitsOnCard(taken: Int, text: String?): Boolean =
-    taken + (text?.length ?: 0) <= SHARE_CARD_CHAR_BUDGET
+fun lyricsSelectionDurationMs(lines: List<LyricLine>, range: IntRange): Long {
+    if (lines.isEmpty() || range.isEmpty()) return 0L
+    val first = range.first.coerceIn(lines.indices)
+    val last = range.last.coerceIn(lines.indices)
+    if (last < first) return 0L
+    val synced = lines.any { it.timeMs > 0 }
+    if (!synced) {
+        return (first..last).sumOf { index ->
+            val text = lines[index].text
+            if (text.isBlank()) 0L else lyricsLineEstimateMs(text)
+        }
+    }
+    val startMs = lines[first].timeMs
+    val lastLine = lines[last]
+    val endMs = lastLine.sungUntilMs?.takeIf { it > lastLine.timeMs }
+        ?: lines.getOrNull(last + 1)?.timeMs?.takeIf { it > lastLine.timeMs }
+        ?: (lastLine.timeMs + lyricsLineEstimateMs(lastLine.text))
+    return (endMs - startMs + LYRICS_VIDEO_LEAD_TAIL_MS).coerceAtLeast(0L)
+}
 
 /**
- * Whether lines can be put on a card at all here.
+ * The continuous range one tap produces — never a set with holes.
  *
- * Reading false on a platform is the whole of what keeps the pick mode off a
- * desktop: there is nowhere to put the finished picture, so a mode whose Share
- * button did nothing would be worse than no mode.
+ * No selection yet: the tapped line alone. Tapping outside the range extends
+ * it to the tapped line, filling every line between. Tapping an endpoint
+ * shrinks the range from that end (the only line tapped away clears the
+ * selection). Tapping an interior line shrinks the range to end there.
+ */
+fun lyricsRangeAfterTap(current: IntRange?, tapped: Int): IntRange? = when {
+    current == null || current.isEmpty() -> tapped..tapped
+    tapped < current.first -> tapped..current.last
+    tapped > current.last -> current.first..tapped
+    current.first == current.last -> null
+    tapped == current.first -> (current.first + 1)..current.last
+    else -> current.first..tapped
+}
+
+/** The outcome of one tap: the range to keep, and whether the cap refused it. */
+data class LyricsRangeResult(val range: IntRange?, val refusedForCap: Boolean)
+
+/**
+ * [lyricsRangeAfterTap] with the 30-second cap applied. Extending past the cap
+ * is refused and the previous range is kept whole; shrinking is always
+ * allowed, and a single line longer than the cap may still be picked alone
+ * (the video trims it and says so) rather than being unpickable.
+ */
+fun lyricsRangeAfterTapCapped(
+    lines: List<LyricLine>,
+    current: IntRange?,
+    tapped: Int,
+    maxMs: Long = LYRICS_VIDEO_MAX_MS,
+): LyricsRangeResult {
+    val candidate = lyricsRangeAfterTap(current, tapped)
+        ?: return LyricsRangeResult(null, refusedForCap = false)
+    val expanding = current == null ||
+        candidate.first < current.first || candidate.last > current.last
+    if (expanding && candidate.count() > 1 &&
+        lyricsSelectionDurationMs(lines, candidate) > maxMs
+    ) {
+        return LyricsRangeResult(current, refusedForCap = true)
+    }
+    return LyricsRangeResult(candidate, refusedForCap = false)
+}
+
+/**
+ * Whether a lyrics video can be made here at all. Reading false on a platform
+ * keeps the pick mode off a desktop: there is nowhere to render the video.
  */
 val lyricsShareAvailable: Boolean
     get() = PlayerPlatform.host.lyricsShareAvailable
 
 /**
- * The pick mode: which lines are chosen, and what can be done with them.
- *
- * One value rather than a scatter of state, because the panel, the bar and the
- * two layouts read them together and none of them can be right on its own — a
- * line is chosen, over budget, or the mode is off.
+ * The pick mode: one continuous range of lines, how long it runs, and what
+ * can be done with it.
  */
 internal class LyricsPicker(
-    /** Whether the reader is choosing lines to put on a share card. */
+    /** Whether the reader is choosing lines for a lyrics video. */
     val picking: Boolean,
-    /** Which lines are chosen, as indices into the panel's own list. */
+    /** The chosen continuous range, as indices into the panel's own list. */
     val picks: Set<Int>,
-    /** Set when a tap would have pushed the selection past what one card holds. */
-    val overBudget: Boolean,
-    /** Long-press on a line: start picking, or fold that line into the pick. */
+    /** Length of the chosen passage in milliseconds, for the 30s counter. */
+    val selectedDurationMs: Long,
+    /** Long-press on a line: start picking, or fold that line into the range. */
     val pick: (Int) -> Unit,
-    /** Tap while picking: add or drop that line. */
+    /** Tap while picking: extend or shrink the continuous range. */
     val toggle: (Int) -> Unit,
     val cancel: () -> Unit,
-    /** Hands the chosen lines over as a card request. */
+    /** Hands the chosen passage over as a video request. */
     val share: () -> Unit,
     /** Header share button: enter picking with nothing preselected. */
     val beginPicking: () -> Unit,
 )
 
 /**
- * The pick mode's state machine: the lines, what may be added to them, and the
- * card the chosen ones make.
- *
- * Adding is subject to [SHARE_CARD_CHAR_BUDGET], counted across everything
- * already chosen: the card draws every line it is handed, so the pick is the
- * only place a limit can sit without dropping words afterwards.
+ * The pick mode's state machine. The selection is a single [IntRange] so a
+ * skipped line in the middle is unrepresentable, and every extension is
+ * checked against the 30-second video cap before it lands.
  */
 @Composable
 internal fun rememberLyricsPicker(
@@ -161,138 +206,115 @@ internal fun rememberLyricsPicker(
     subLines: List<LyricLine>?,
     artworkUrl: String?,
     haptics: Haptics,
-    /** Where the finished card goes; never called on a platform that has none. */
+    /** Where the finished request goes; never called on a platform that has none. */
     onCard: (LyricsShareRequest) -> Unit,
 ): LyricsPicker {
-    // Said once, when a line is refused, and gone by the time the finger moves
-    // on — the way every other refusal in this player is worded.
-    val cardFullMessage = stringResource(Res.string.lyrics_share_pick_limit)
+    val capMessage = stringResource(Res.string.lyrics_share_pick_limit)
 
-    // Whether the reader is picking lines for a share card, and which ones.
-    // Kept as two values rather than as `Set<Int>?`: the mode opens with nothing
-    // chosen yet, and a null-means-off set cannot represent being in the mode and
-    // having not picked anything.
     var picking by remember { mutableStateOf(false) }
-    var picks by remember { mutableStateOf<Set<Int>>(emptySet()) }
-    // Set when a tap would have pushed the selection past what one card can hold,
-    // and cleared by the next successful change. Nothing on screen reads it —
-    // the bar is two buttons and a row that will not light up is the whole of
-    // the answer — but the line that refused says so for itself, the way every
-    // other "that will not do" in this player does.
-    var overBudget by remember { mutableStateOf(false) }
+    var range by remember { mutableStateOf<IntRange?>(null) }
 
-    // The picks index into [lines], and the panel outlives changes to it —
-    // another track or a re-fetched verse would otherwise leave a stale set
+    // The range indexes into [lines], and the panel outlives changes to it —
+    // another track or a re-fetched verse would otherwise leave a stale range
     // pointing at lines that are no longer there.
     LaunchedEffect(song.videoId, lines) {
         picking = false
-        picks = emptySet()
-        overBudget = false
+        range = null
     }
 
-    val usedChars: () -> Int = {
-        picks.sumOf { index -> lines.orEmpty().getOrNull(index)?.text?.length ?: 0 }
-    }
     val toggle: (Int) -> Unit = { index ->
-        val text = lines.orEmpty().getOrNull(index)?.text
-        when {
-            index in picks -> {
-                picks = picks - index
-                overBudget = false
-            }
-
-            picks.size >= MAX_SHARE_LINES -> {
-                overBudget = true
-                PlayerPlatform.host.showMessage("Select up to 8 lines")
-            }
-
-            fitsOnCard(usedChars(), text) -> {
-                picks = picks + index
-                overBudget = false
-            }
-
-            // A line that will not fit says so and nothing else lights up. The
-            // bar is not the place to say it: it is two buttons over somebody's
-            // words, and a line that stays dim is the answer.
-            else -> {
-                overBudget = true
-                PlayerPlatform.host.showMessage(cardFullMessage)
+        val source = lines.orEmpty()
+        val line = source.getOrNull(index)
+        // An instrumental blank cannot start a passage, but one inside or at
+        // the end of a range is part of the passage's real time.
+        if (line != null && !(range == null && line.text.isBlank())) {
+            val result = lyricsRangeAfterTapCapped(source, range, index)
+            if (result.refusedForCap) {
+                haptics.play(Haptic.Tap)
+                PlayerPlatform.host.showMessage(capMessage)
+            } else {
+                // Shrinking can leave only an instrumental blank; that is
+                // no passage at all, so the selection clears instead.
+                val candidate = result.range
+                range = if (candidate != null &&
+                    candidate.all { source.getOrNull(it)?.text.isNullOrBlank() }
+                ) {
+                    null
+                } else {
+                    candidate
+                }
             }
         }
     }
-    // The only way in, so it has to open the mode *and* — once the mode is open
-    // — behave exactly as a tap does. Otherwise the same press on the same line
-    // means one thing before and another after, which is a rule the reader has
-    // to learn for no reason.
+    // The only way in, so it has to open the mode *and* — once the mode is
+    // open — behave exactly as a tap does.
     val pick: (Int) -> Unit = { index ->
         if (picking) {
             toggle(index)
         } else {
             haptics.play(Haptic.Select)
             picking = true
-            picks = emptySet()
-            overBudget = false
-            // The first line goes through the same budget as the rest, so one
-            // very long one opens the mode with nothing chosen rather than
-            // opening it already too big to send.
+            range = null
             toggle(index)
         }
     }
     val cancel: () -> Unit = {
         picking = false
-        picks = emptySet()
-        overBudget = false
+        range = null
     }
     // Header share button: the same mode a long-press opens, but with nothing
     // preselected — the header names no line, so there is nothing to fold in.
-    // Kept separate from [pick] so a tap on it can never seek or toggle.
     val beginPicking: () -> Unit = {
         if (!picking) {
             haptics.play(Haptic.Select)
             picking = true
-            picks = emptySet()
-            overBudget = false
+            range = null
         }
     }
     val share: () -> Unit = {
         val source = lines.orEmpty()
-        val chosen = picks.sorted()
-        val picked = buildList {
-            chosen.forEachIndexed { position, index ->
-                // A jump over unchosen lines is marked on the card, so the
-                // picture says the verse was cut here rather than letting two
-                // distant halves read as if they ran on from each other.
-                if (position > 0 && index > chosen[position - 1] + 1) {
-                    add(LyricsShareLine(text = "", subText = null, isGap = true))
-                }
-                val line = source.getOrNull(index) ?: return@forEachIndexed
+        val chosen = range
+        // Synced lyrics stamp every line, including one sung from 0:00; only
+        // a verse with no stamps at all is untimed.
+        val synced = source.any { it.timeMs > 0 }
+        val picked = if (chosen == null) {
+            emptyList()
+        } else {
+            chosen.mapNotNull { index ->
+                val line = source.getOrNull(index) ?: return@mapNotNull null
+                if (line.text.isBlank()) return@mapNotNull null
                 val sub = subLines?.getOrNull(index)?.text
                 val nextStart = source.getOrNull(index + 1)?.timeMs
-                add(
-                    LyricsShareLine(
-                        text = line.text,
-                        subText = sub?.takeIf { it.isNotBlank() && it != line.text },
-                        startMs = line.timeMs.takeIf { it > 0 },
-                        endMs = line.sungUntilMs ?: nextStart?.takeIf { it > line.timeMs },
-                        words = line.words.map {
-                            LyricsShareWord(it.text, it.startMs, it.endMs)
-                        },
-                    ),
+                LyricsShareLine(
+                    text = line.text,
+                    subText = sub?.takeIf { it.isNotBlank() && it != line.text },
+                    startMs = if (synced) line.timeMs else null,
+                    endMs = if (synced) {
+                        line.sungUntilMs ?: nextStart?.takeIf { it > line.timeMs }
+                    } else {
+                        null
+                    },
+                    words = line.words.map {
+                        LyricsShareWord(it.text, it.startMs, it.endMs)
+                    },
                 )
             }
-        }.filter { it.isGap || it.text.isNotBlank() }
-        // An empty pick draws nothing worth sending, so it is simply left alone
-        // rather than putting an empty card on screen to be dismissed.
+        }
         if (picked.isNotEmpty()) {
             onCard(LyricsShareRequest(song = song, artworkUrl = artworkUrl, lines = picked))
         }
         cancel()
     }
 
+    val currentRange = range
     return LyricsPicker(
         picking = picking,
-        picks = picks,
-        overBudget = overBudget,
+        picks = currentRange?.toSet() ?: emptySet(),
+        selectedDurationMs = if (currentRange == null) {
+            0L
+        } else {
+            lyricsSelectionDurationMs(lines.orEmpty(), currentRange)
+        },
         pick = pick,
         toggle = toggle,
         cancel = cancel,
@@ -302,29 +324,23 @@ internal fun rememberLyricsPicker(
 }
 
 /**
- * The floating bar while lines are being picked: Cancel, and Share.
- *
- * A pill over the words rather than a row in the controls, for the reason the
- * translate toggle floats too — the controls fade away on their own, and a mode
- * that can vanish while it is still on reads as the panel having started
- * ignoring taps. It sits centred, where neither the translate nor the romanize
- * corner was, which is why those two stand down for as long as this is up.
- *
- * Nothing else. No count of lines, no budget, no warning: the bar is an
- * instruction over somebody's words, and a line counter is a third thing to read
- * between the verse and the two buttons. What has been chosen is already said by
- * the rows themselves, which light up, and what is left of the budget is not the
- * reader's problem — a line that will not fit simply does not light up.
+ * The floating bar while lines are being picked: Cancel, the selected-length
+ * counter against the 30-second cap, and Create video.
  */
 @Composable
 internal fun LyricsPickBar(
-    /** False until something is picked, and again once the pick is over budget. */
+    /** False until something is picked. */
     shareEnabled: Boolean,
+    /** Length of the current continuous selection, for the counter. */
+    selectedDurationMs: Long,
     onCancel: () -> Unit,
     onShare: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
+    val selectedSeconds = ((selectedDurationMs + 500L) / 1_000L).toInt()
+    val fraction = (selectedDurationMs.toFloat() / LYRICS_VIDEO_MAX_MS)
+        .coerceIn(0f, 1f)
     Row(
         modifier = modifier
             .padding(horizontal = 16.dp, vertical = 12.dp)
@@ -333,6 +349,7 @@ internal fun LyricsPickBar(
             .background(Color(0xFF141414).copy(alpha = 0.92f))
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         PickAction(
             label = stringResource(Res.string.cancel),
@@ -345,12 +362,54 @@ internal fun LyricsPickBar(
                 onCancel()
             },
         )
+        Column(
+            modifier = Modifier.width(88.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = stringResource(
+                    Res.string.lyrics_video_selected_duration,
+                    selectedSeconds,
+                ),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.W700,
+                color = if (fraction >= 1f) {
+                    Color(0xFFFFC46B)
+                } else {
+                    Color.White.copy(alpha = 0.9f)
+                },
+                maxLines = 1,
+                textAlign = TextAlign.Center,
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color.White.copy(alpha = 0.18f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(
+                            if (fraction >= 1f) {
+                                Color(0xFFFFC46B)
+                            } else {
+                                Color.White.copy(alpha = 0.9f)
+                            },
+                        ),
+                )
+            }
+        }
         PickAction(
-            label = "Create Lyrics Card",
+            label = stringResource(Res.string.create_lyrics_video),
             icon = Icons.Rounded.Share,
             accent = true,
             enabled = shareEnabled,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1.2f),
             onClick = {
                 haptics.play(Haptic.Select)
                 onShare()
@@ -359,15 +418,7 @@ internal fun LyricsPickBar(
     }
 }
 
-/**
- * One button of [LyricsPickBar], in the player's own colours.
- *
- * White alphas rather than the theme's, because that is what every other
- * control in this player is drawn with — see [AudioOutputSheet] — and a bar
- * picked out of a different palette reads as a sheet borrowed from another app.
- * Share is the solid one: it is the only thing the whole mode is for, and it
- * should be the thing the eye lands on.
- */
+/** One button of [LyricsPickBar], in the player's own colours. */
 @Composable
 private fun RowScope.PickAction(
     label: String,
@@ -383,8 +434,6 @@ private fun RowScope.PickAction(
     } else {
         Color.White.copy(alpha = if (enabled) 0.10f else 0.05f)
     }
-    // The drawer's own base colour, so the label on the solid button reads as
-    // cut out of it rather than as black paint laid over white.
     val foreground = if (accent) {
         Color(0xFF121212).copy(alpha = if (enabled) 1f else 0.4f)
     } else {
@@ -395,7 +444,7 @@ private fun RowScope.PickAction(
             .clip(RoundedCornerShape(14.dp))
             .background(background)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 15.dp),
+            .padding(horizontal = 14.dp, vertical = 15.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -405,7 +454,7 @@ private fun RowScope.PickAction(
             tint = foreground,
             modifier = Modifier.size(19.dp),
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.titleMedium,

@@ -91,7 +91,9 @@
     <string name="lyrics_romanization_unavailable">תעתיק לטיני לא זמין למילים האלה</string>
     <string name="lyrics_romanized">הגייה בתעתיק לטיני</string>
     <string name="lyrics_saved_with_download">מילים נשמרו יחד עם ההורדה הזו</string>
-    <string name="lyrics_share_pick_limit">הכרטיס מלא</string>
+    <string name="lyrics_share_pick_limit">30 seconds max — choose a shorter passage</string>
+    <string name="create_lyrics_video">Create video</string>
+    <string name="lyrics_video_selected_duration">%1$d s / 30 s</string>
     <string name="lyrics_translated_to">תורגם ל%1$s</string>
     <string name="lyrics_translation_unavailable">התרגום אינו זמין כרגע</string>
     <string name="medium_quality">Medium Quality</string>

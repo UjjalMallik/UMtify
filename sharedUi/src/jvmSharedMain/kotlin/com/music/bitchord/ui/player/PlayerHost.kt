@@ -179,13 +179,13 @@ interface PlayerHost {
     fun CastDialog(hazeState: HazeState, onDismiss: () -> Unit) = Unit
 
     /**
-     * Whether lines can be put on a share card here. False hides the pick mode
+     * Whether picked lines can become a lyrics video here. False hides the pick mode
      * altogether rather than offering a mode with nowhere to put its result.
      */
     val lyricsShareAvailable: Boolean get() = false
 
     /**
-     * The picked lines, drawn as a picture this platform can write out and send.
+     * The picked passage, rendered as a synced video this platform can save and send.
      * Absent, and so never called, where [lyricsShareAvailable] is false.
      */
     @Composable

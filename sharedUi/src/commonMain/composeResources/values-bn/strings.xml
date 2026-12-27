@@ -75,7 +75,9 @@
     <string name="lyrics_romanization_unavailable">এই লিরিক্সের রোমানাইজেশন উপলব্ধ নয়</string>
     <string name="lyrics_romanized">রোমানাইজড উচ্চারণ</string>
     <string name="lyrics_saved_with_download">ডাউনলোডের সাথে লিরিক্স সেভ হয়েছে</string>
-    <string name="lyrics_share_pick_limit">কার্ড পূর্ণ হয়েছে</string>
+    <string name="lyrics_share_pick_limit">সর্বোচ্চ ৩০ সেকেন্ড — আরও ছোট অংশ সিলেক্ট করুন</string>
+    <string name="create_lyrics_video">ভিডিও তৈরি করুন</string>
+    <string name="lyrics_video_selected_duration">%1$d সেকেন্ড / ৩০ সেকেন্ড</string>
     <string name="lyrics_translated_to">%1$s ভাষায় অনুবাদিত</string>
     <string name="lyrics_translation_unavailable">বর্তমানে অনুবাদ পাওয়া যাচ্ছে না</string>
     <string name="medium_quality">মিডিয়াম কোয়ালিটি</string>
