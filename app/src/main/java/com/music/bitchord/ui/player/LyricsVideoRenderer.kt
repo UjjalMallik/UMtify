@@ -1306,9 +1306,10 @@ private class EglSurface(surface: Surface) {
         // them up and allocating a buffer per frame was pure overhead.
         positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
         texCoordHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
-        vertices = floatBuffer(
-            floatArrayOf(-1f, -1f, 0f, 1f, 1f, -1f, 1f, 1f, -1f, 1f, 0f, 0f, 1f, 1f, 1f, 0f),
-        )
+        vertices = ByteBuffer.allocateDirect(16 * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer()
+            .put(floatArrayOf(-1f, -1f, 0f, 1f, 1f, -1f, 1f, 1f, -1f, 1f, 0f, 0f, 1f, 1f, 1f, 0f))
+            .apply { position(0) }
     }
 
     private fun buildProgram(): Int {
