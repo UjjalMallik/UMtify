@@ -227,4 +227,29 @@ class ReplaySourceResolutionTest {
             ),
         )
     }
+
+    @Test
+    fun `fast stream skips pools for catalogue entry online`() {
+        val entry = song("abcdefghijk", localUri = "content://media/external/audio/media/9")
+        val fast = ReplaySourceResolution.fastStream(entry, isOffline = false, permanentSnapshot = emptyList())
+        assertEquals("abcdefghijk", fast?.videoId)
+        assertNull(fast?.localUri)
+        // No snapshot yet: still streams, no scan in front of playback.
+        assertEquals(
+            "abcdefghijk",
+            ReplaySourceResolution.fastStream(entry, false, null)?.videoId,
+        )
+    }
+
+    @Test
+    fun `fast stream yields to exact device copy and never runs offline or for device files`() {
+        val entry = song("abcdefghijk")
+        assertNull(ReplaySourceResolution.fastStream(entry, false, listOf(download)))
+        assertNull(ReplaySourceResolution.fastStream(entry, true, emptyList()))
+        assertNull(
+            ReplaySourceResolution.fastStream(
+                song("content://media/external/audio/media/1"), false, emptyList(),
+            ),
+        )
+    }
 }

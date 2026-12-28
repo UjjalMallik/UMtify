@@ -75,6 +75,43 @@ object InnertubeParser {
         return (responsiveItems + twoRowItems).distinctBy { it.browseId }
     }
 
+    /**
+     * The server refused the search (error object, consent wall, bot
+     * check) rather than answering it. Typed, so callers show a failure
+     * and can rotate the visitor id and retry — a refusal must never
+     * render as "No results" for a query that plainly has results.
+     */
+    class SearchRefusedException(message: String) : Exception(message)
+
+    /** Why [response] is a refusal, or null when it is a real answer. */
+    fun searchRefusalMessage(response: JsonObject): String? {
+        (response["error"] as? JsonObject)?.let { error ->
+            val message = (error["message"] as? JsonPrimitive)?.contentOrNull
+            val status = (error["status"] as? JsonPrimitive)?.contentOrNull
+            return message ?: status ?: "Search refused by server"
+        }
+        fun scan(node: JsonElement): String? = when (node) {
+            is JsonObject -> {
+                if (node.containsKey("consentRenderer")) {
+                    "Search blocked by a consent wall"
+                } else {
+                    val text = (node["text"] as? JsonPrimitive)?.contentOrNull
+                        ?.lowercase(Locale.ROOT)
+                    if (text != null &&
+                        ("not a bot" in text || "sign in to confirm" in text)
+                    ) {
+                        "Search blocked by a bot check"
+                    } else {
+                        node.values.firstNotNullOfOrNull { scan(it) }
+                    }
+                }
+            }
+            is JsonArray -> node.firstNotNullOfOrNull { scan(it) }
+            else -> null
+        }
+        return scan(response)
+    }
+
     /** One page of search rows, plus the token for the next page if YouTube offers one. */
     data class SearchPage(val rows: List<SearchResult>, val continuation: String?)
 
@@ -89,6 +126,7 @@ object InnertubeParser {
         response: JsonObject,
         filter: SearchFilter = SearchFilter.ALL,
     ): SearchPage {
+        searchRefusalMessage(response)?.let { throw SearchRefusedException(it) }
         val topResults: List<SearchResult> = if (filter == SearchFilter.VIDEOS) emptyList() else {
             collectRenderers(response, "musicCardShelfRenderer")
                 .mapNotNull { card ->

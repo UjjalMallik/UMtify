@@ -768,4 +768,45 @@ class SearchPagingTest {
         assertEquals("ep_1_vid", page?.songs?.single()?.videoId)
         assertEquals("Every Episode of 2 Cents Podcast - Ep 1", page?.songs?.single()?.title)
     }
+
+    @Test
+    fun `error shaped search response is a typed refusal not no results`() {
+        val json = """{ "error": { "code": 400, "message": "Request blocked", "status": "FAILED_PRECONDITION" } }"""
+        val response = Json.parseToJsonElement(json).jsonObject
+        assertEquals("Request blocked", InnertubeParser.searchRefusalMessage(response))
+        var thrown = false
+        try {
+            InnertubeParser.parseSearchPage(response)
+        } catch (expected: InnertubeParser.SearchRefusedException) {
+            thrown = true
+        }
+        assertTrue(thrown)
     }
+
+    @Test
+    fun `bot check message is a refusal and a real empty answer is not`() {
+        val bot = Json.parseToJsonElement(
+            """{ "contents": [{ "messageRenderer": { "text": { "runs": [{ "text": "Sign in to confirm you're not a bot" }] } } }] }""",
+        ).jsonObject
+        assertTrue(InnertubeParser.searchRefusalMessage(bot) != null)
+        val empty = Json.parseToJsonElement(
+            """{ "contents": [{ "messageRenderer": { "text": { "runs": [{ "text": "No results found" }] } } }] }""",
+        ).jsonObject
+        assertNull(InnertubeParser.searchRefusalMessage(empty))
+    }
+
+    @Test
+    fun `search cache key carries locale and normalized query and entries expire`() {
+        val policy = com.music.bitchord.ui.SearchCachePolicy
+        assertEquals(
+            policy.key("  Arijit   Singh ", SearchFilter.SONGS, "en"),
+            policy.key("arijit singh", SearchFilter.SONGS, "en"),
+        )
+        assertTrue(
+            policy.key("arijit singh", SearchFilter.SONGS, "en") !=
+                policy.key("arijit singh", SearchFilter.SONGS, "bn"),
+        )
+        assertTrue(policy.isFresh(1_000L, 1_000L + policy.TTL_MS - 1))
+        assertFalse(policy.isFresh(1_000L, 1_000L + policy.TTL_MS))
+    }
+}

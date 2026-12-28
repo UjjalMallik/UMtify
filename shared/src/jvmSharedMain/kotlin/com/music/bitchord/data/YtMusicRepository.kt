@@ -301,11 +301,23 @@ object YtMusicRepository {
      */
     suspend fun searchPage(query: String, filter: SearchFilter, anonymous: Boolean = true): Result<SearchPage> =
         call("search:${filter.name}") {
-            InnertubeParser.parseSearchPage(
+            suspend fun fetch(): SearchPage = InnertubeParser.parseSearchPage(
                 Innertube.search(query, filter.params, anonymous),
                 filter = filter,
             ).let { page ->
                 SearchPage(page.rows.distinctBy { it.identityKey() }, page.continuation)
+            }
+            val first = fetch()
+            if (first.rows.isNotEmpty()) {
+                first
+            } else {
+                // An empty page for a real query is how a burned visitor
+                // id presents. Rotate it and ask exactly once more before
+                // believing "no results" — the old behaviour stayed empty
+                // until the process restarted.
+                Innertube.rotateVisitorData(anonymous)
+                val second = fetch()
+                if (second.rows.isNotEmpty()) second else first
             }
         }
 

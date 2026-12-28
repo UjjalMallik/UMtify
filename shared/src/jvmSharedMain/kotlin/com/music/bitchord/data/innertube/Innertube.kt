@@ -122,6 +122,7 @@ object Innertube {
                 scopeFailureAtNanos = 0L
                 visitorData = null
                 visitorDataIsSessionBound = false
+                anonymousVisitorData = null
                 // The chosen channel belonged to the account that just left.
                 // A `dataSyncId` from one login sent under another's cookie is
                 // answered with 401 on every request, so it goes with it.
@@ -166,6 +167,36 @@ object Innertube {
      *   exactly once when a request comes back accusing us of being a bot,
      *   since an id can be burned while the session around it is fine.
      */
+    /**
+     * Visitor id for anonymous requests only, minted anonymously and
+     * adopted from anonymous responses. The session-bound [visitorData]
+     * must never ride a cookie-less request: the mismatch can earn
+     * empty/bot answers, and with no refresh path one poisoned id made
+     * every anonymous search return nothing until process restart
+     * ("cache clear দিলে search আসে" was really the restart).
+     */
+    @Volatile
+    private var anonymousVisitorData: String? = null
+
+    private suspend fun ensureAnonymousVisitorData(refresh: Boolean = false): String? {
+        if (!refresh && anonymousVisitorData != null) return anonymousVisitorData
+        if (refresh) anonymousVisitorData = null
+        runCatching { fetchVisitorData() }
+            .onFailure { Log.w(TAG, "could not mint an anonymous visitor id: ${it.message}") }
+            .getOrNull()
+            ?.let { anonymousVisitorData = it }
+        return anonymousVisitorData
+    }
+
+    /** Discard the current visitor id and mint a fresh one. */
+    suspend fun rotateVisitorData(anonymous: Boolean) {
+        if (anonymous) {
+            ensureAnonymousVisitorData(refresh = true)
+        } else {
+            ensureVisitorData(refresh = true)
+        }
+    }
+
     suspend fun ensureVisitorData(refresh: Boolean = false): String? {
         if (!refresh && visitorData != null) return visitorData
         runCatching { fetchVisitorData() }
@@ -691,8 +722,8 @@ object Innertube {
         put("params", Base64.getEncoder().encodeToString(bytes))
     }
 
-    suspend fun search(query: String, params: String? = null, anonymous: Boolean = true): JsonObject =
-        if (anonymous) {
+    suspend fun search(query: String, params: String? = null, anonymous: Boolean = true): JsonObject {
+        suspend fun once(): JsonObject = if (anonymous) {
             postMusicAnonymous("search") {
                 put("query", query)
                 params?.let { put("params", it) }
@@ -703,6 +734,19 @@ object Innertube {
                 params?.let { put("params", it) }
             }
         }
+        val first = once()
+        if (InnertubeParser.searchRefusalMessage(first) == null) return first
+        // Refused, not empty: the visitor id is the usual suspect and it
+        // can be burned while everything else is fine. Rotate it and ask
+        // exactly once more; a second refusal surfaces as a typed
+        // failure from the parser instead of a fake "No results".
+        if (anonymous) {
+            ensureAnonymousVisitorData(refresh = true)
+        } else {
+            ensureVisitorData(refresh = true)
+        }
+        return once()
+    }
 
     /** The next page of a filtered search result. */
     suspend fun searchContinuation(token: String): JsonObject = postMusic(
@@ -1259,7 +1303,9 @@ object Innertube {
         bodyExtras: JsonObjectBuilder.() -> Unit,
     ): JsonObject {
         val clientVersion = webRemixVersion
-        return withRetry {
+        // Anonymous-minted id only — never the session-bound one.
+        val anonVisitor = ensureAnonymousVisitorData()
+        val response = withRetry {
             client.post("$MUSIC_BASE/$endpoint") {
                 contentType(ContentType.Application.Json)
                 parameter("prettyPrint", "false")
@@ -1270,7 +1316,7 @@ object Innertube {
                 header("X-YouTube-Client-Version", clientVersion)
                 header("Accept-Language", acceptLanguageHeader)
                 parameter("hl", currentLanguage)
-                visitorData?.let { header("X-Goog-Visitor-Id", it) }
+                anonVisitor?.let { header("X-Goog-Visitor-Id", it) }
                 // No Cookie / Authorization headers — anonymous request.
                 setBody(
                     buildJsonObject {
@@ -1280,7 +1326,7 @@ object Innertube {
                                 put("clientVersion", clientVersion)
                                 put("hl", currentLanguage)
                                 put("gl", currentRegion)
-                                visitorData?.let { put("visitorData", it) }
+                                anonVisitor?.let { put("visitorData", it) }
                             }
                             putJsonObject("user") {
                                 put("lockedSafetyMode", false)
@@ -1293,6 +1339,13 @@ object Innertube {
                 )
             }.body<JsonObject>()
         }
+        // Adopt the id the anonymous answer itself carries, so it stays
+        // fresh instead of aging in place for the process lifetime.
+        response["responseContext"]?.jsonObject
+            ?.get("visitorData")?.jsonPrimitive?.content
+            ?.takeIf { it.isNotBlank() }
+            ?.let { anonymousVisitorData = it }
+        return response
     }
 
     /** First string value under [key] anywhere in [element], depth-first. */

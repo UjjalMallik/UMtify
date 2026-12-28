@@ -16,6 +16,9 @@ import com.music.bitchord.download.DownloadStore
 import com.music.bitchord.download.Downloads
 import com.music.bitchord.download.MediaTagger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -48,23 +51,81 @@ object ReplayPlaybackResolver {
         val cached: List<Song>,
     )
 
+    /**
+     * Memoized pool snapshot. Gathering downloads is a MediaStore binder
+     * query per file and the cache walk touches every cached key, so a
+     * tap must not pay it again: the snapshot is reused while the
+     * download registry and local index are unchanged (their flow values
+     * are the invalidation signal) and it is younger than the TTL.
+     * Winners are still existence-verified per tap, so a file deleted
+     * behind the snapshot's back is dropped and re-decided, never played.
+     */
+    private class PoolSnapshot(
+        val pools: Pools,
+        val downloadsFingerprint: Int,
+        val localFingerprint: Int,
+        val offline: Boolean,
+        val gatheredAtMs: Long,
+    )
+
+    @Volatile
+    private var poolSnapshot: PoolSnapshot? = null
+
+    private fun freshSnapshot(): Pools? {
+        val snapshot = poolSnapshot ?: return null
+        val fresh = snapshot.offline == AppSettings.isOffline &&
+            snapshot.downloadsFingerprint == Downloads.saved.value.hashCode() &&
+            snapshot.localFingerprint ==
+                LocalMediaRepository.allLocalSongsFlow.value.hashCode() &&
+            System.currentTimeMillis() - snapshot.gatheredAtMs < POOL_SNAPSHOT_TTL_MS
+        if (!fresh) return null
+        // Copy: resolveOne mutates its pools when a winner turns out dead.
+        return Pools(
+            snapshot.pools.downloads.toList(),
+            snapshot.pools.local.toList(),
+            snapshot.pools.cached.toList(),
+        )
+    }
+
     private suspend fun gatherPools(context: Context): Pools {
-        val downloads = runCatching { Downloads.getDownloadedSongs(context) }
-            .getOrDefault(emptyList())
-        val local = if (
-            LocalMediaRepository.hasStoragePermission(context) ||
-            LocalMediaRepository.hasCustomFolders()
-        ) {
-            runCatching { LocalMediaRepository.getLocalMusic(context) }
-                .getOrDefault(emptyList())
-        } else {
-            // The in-memory index may still hold rows a folder scan left;
-            // they are verified below before anything plays from them.
-            LocalMediaRepository.allLocalSongsFlow.value
+        freshSnapshot()?.let { return it }
+        val offline = AppSettings.isOffline
+        val pools = coroutineScope {
+            val downloadsDeferred = async(Dispatchers.IO) {
+                runCatching { Downloads.getDownloadedSongs(context) }
+                    .getOrDefault(emptyList())
+            }
+            val localDeferred = async(Dispatchers.IO) {
+                if (
+                    LocalMediaRepository.hasStoragePermission(context) ||
+                    LocalMediaRepository.hasCustomFolders()
+                ) {
+                    runCatching { LocalMediaRepository.getLocalMusic(context) }
+                        .getOrDefault(emptyList())
+                } else {
+                    // The in-memory index may still hold rows a folder scan
+                    // left; they are verified before anything plays.
+                    LocalMediaRepository.allLocalSongsFlow.value
+                }
+            }
+            // Online the cached pool never decides anything (the stream
+            // serves the same bytes), so its walk is skipped entirely.
+            val cached = if (offline) {
+                runCatching { AudioCache.cachedSongs().map { it.song } }
+                    .getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            Pools(downloadsDeferred.await(), localDeferred.await(), cached)
         }
-        val cached = runCatching { AudioCache.cachedSongs().map { it.song } }
-            .getOrDefault(emptyList())
-        return Pools(downloads, local, cached)
+        poolSnapshot = PoolSnapshot(
+            pools = Pools(pools.downloads.toList(), pools.local.toList(), pools.cached.toList()),
+            downloadsFingerprint = Downloads.saved.value.hashCode(),
+            localFingerprint = LocalMediaRepository.allLocalSongsFlow.value.hashCode(),
+            offline = offline,
+            gatheredAtMs = System.currentTimeMillis(),
+        )
+        return pools
     }
 
     /**
@@ -74,7 +135,22 @@ object ReplayPlaybackResolver {
      */
     suspend fun resolve(context: Context, song: Song): Song? = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
+        fastStart(song)?.let { return@withContext it }
         resolveOne(appContext, song, gatherPools(appContext), allowSearch = true)
+    }
+
+    /**
+     * Catalogue-id entry, online, no exact device copy in the snapshot:
+     * stream now, no pool scan, title scoring or artwork enrich in front
+     * of playback — the Home tap path. Null means full resolution.
+     */
+    private fun fastStart(song: Song): Song? {
+        val snapshot = freshSnapshot()
+        return ReplaySourceResolution.fastStream(
+            song = song,
+            isOffline = AppSettings.isOffline,
+            permanentSnapshot = snapshot?.let { it.downloads + it.local },
+        )
     }
 
     /**
@@ -83,11 +159,20 @@ object ReplayPlaybackResolver {
      * queue, so a Most Played tap pays the downloads/local scan once
      * while still starting playback on the selected entry alone.
      */
-    class Session internal constructor(internal val pools: Pools)
+    class Session internal constructor(private val appContext: Context) {
+        private var gathered: Pools? = null
 
-    suspend fun openSession(context: Context): Session = withContext(Dispatchers.IO) {
-        Session(gatherPools(context.applicationContext))
+        /** Pools, gathered (or snapshot-reused) on first real need. */
+        suspend fun pools(): Pools =
+            gathered ?: gatherPools(appContext).also { gathered = it }
     }
+
+    /**
+     * Opens instantly: no pool scan in front of the selected entry. The
+     * pools gather lazily for the background queue (or immediately when
+     * the selected entry itself needs them: offline / device file).
+     */
+    fun openSession(context: Context): Session = Session(context.applicationContext)
 
     /** The tapped entry, full treatment including a catalogue search. */
     suspend fun resolveSelected(
@@ -95,7 +180,8 @@ object ReplayPlaybackResolver {
         session: Session,
         song: Song,
     ): Song? = withContext(Dispatchers.IO) {
-        resolveOne(context.applicationContext, song, session.pools, allowSearch = true)
+        fastStart(song)?.let { return@withContext it }
+        resolveOne(context.applicationContext, song, session.pools(), allowSearch = true)
     }
 
     /**
@@ -111,13 +197,21 @@ object ReplayPlaybackResolver {
         songs: List<Song>,
     ): List<Song> = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
+        val pools = session.pools()
+        // Let the selected track buffer first, then resolve the rest in
+        // chunks with breathing room — 99 decide/enrich passes at once
+        // competed with the stream resolve that "load নিয়ে চলে" felt like.
+        if (songs.isNotEmpty()) delay(BACKGROUND_QUEUE_DELAY_MS)
         val resolved = ArrayList<Song>(songs.size)
-        for (song in songs) {
-            val winner = resolveOne(appContext, song, session.pools, allowSearch = false)
+        for ((index, song) in songs.withIndex()) {
+            if (index > 0 && index % BACKGROUND_QUEUE_CHUNK == 0) {
+                delay(BACKGROUND_QUEUE_CHUNK_DELAY_MS)
+            }
+            val winner = resolveOne(appContext, song, pools, allowSearch = false)
             when {
                 winner != null -> resolved += winner
                 AppSettings.isOffline -> Unit
-                else -> resolved += enrich(appContext, song, song, session.pools)
+                else -> resolved += enrich(appContext, song, song, pools)
             }
         }
         resolved
@@ -307,4 +401,9 @@ object ReplayPlaybackResolver {
 
     /** Dead winners to drop before giving up; each retry re-decides. */
     private const val MAX_VERIFICATION_ATTEMPTS = 8
+
+    private const val POOL_SNAPSHOT_TTL_MS = 90_000L
+    private const val BACKGROUND_QUEUE_DELAY_MS = 1_200L
+    private const val BACKGROUND_QUEUE_CHUNK = 12
+    private const val BACKGROUND_QUEUE_CHUNK_DELAY_MS = 60L
 }

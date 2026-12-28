@@ -155,6 +155,26 @@ data class OfflineHome(
 internal fun homeTitleKey(title: String): String = title.trim().lowercase(Locale.ROOT)
 
 /**
+ * Search-cache identity and freshness. The key carries locale and a
+ * normalized query, and entries expire: before this, one partial page
+ * (LTE flap, duration-filtered) was served for that query for the whole
+ * process lifetime on every anonymous path, and a language switch kept
+ * serving the old language's rows.
+ */
+internal object SearchCachePolicy {
+    const val TTL_MS = 10 * 60_000L
+
+    fun normalize(query: String): String =
+        query.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+
+    fun key(query: String, filter: SearchFilter, localeTag: String): String =
+        "$localeTag:${filter.name}:${normalize(query)}"
+
+    fun isFresh(storedAtMs: Long, nowMs: Long): Boolean =
+        nowMs - storedAtMs in 0 until TTL_MS
+}
+
+/**
  * Which shelves survive the stale prune after a completed Home
  * generation. Generated/smart shelves are exempt by title: they arrive
  * from smart generation, which settles after the feed legs, so at
@@ -835,6 +855,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private data class SearchCacheEntry(
         val rows: List<SearchResult>,
         val continuation: String?,
+        val storedAtMs: Long = System.currentTimeMillis(),
+        val normalizedQuery: String = "",
+        val filter: SearchFilter = SearchFilter.ALL,
+        val localeTag: String = "",
     )
 
     private data class SearchSession(
@@ -4056,18 +4080,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val anonymous: Boolean = true,
     )
 
-    private fun cacheKey(query: String, filter: SearchFilter) = "${filter.name}:$query"
+    private fun cacheKey(query: String, filter: SearchFilter) =
+        SearchCachePolicy.key(query, filter, Locale.getDefault().toLanguageTag())
 
     /**
      * The results of the longest earlier query this one starts with — near
      * enough to leave up while the narrower search runs.
      */
     private fun prefixMatch(query: String, filter: SearchFilter): List<SearchResult>? {
-        val prefix = "${filter.name}:"
-        return searchCache.snapshot()
-            .filterKeys { it.startsWith(prefix) && query.startsWith(it.removePrefix(prefix), true) }
-            .maxByOrNull { it.key.length }
-            ?.value
+        val normalized = SearchCachePolicy.normalize(query)
+        val localeTag = Locale.getDefault().toLanguageTag()
+        return searchCache.snapshot().values
+            .filter {
+                it.filter == filter && it.localeTag == localeTag &&
+                    it.normalizedQuery.isNotEmpty() &&
+                    normalized.startsWith(it.normalizedQuery)
+            }
+            .maxByOrNull { it.normalizedQuery.length }
             ?.rows
     }
 
@@ -4138,7 +4167,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // An explicit submit still has to reach the server even when
                 // an anonymous lookup cached the same query: that call is what
                 // records it in the account's history.
-                if (exact != null && request.anonymous) {
+                if (exact != null && request.anonymous &&
+                    SearchCachePolicy.isFresh(exact.storedAtMs, System.currentTimeMillis())
+                ) {
                     searchSession = SearchSession(key, request.requestId, request.filter, exact.continuation)
                     return@collectLatest
                 }
@@ -4161,7 +4192,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // whether it succeeded or failed.
                 if (request.requestId != newestRequestId.get()) return@collectLatest
                 _results.value = result.fold(
-                    onSuccess = { page -> published(page, key, request.requestId) },
+                    onSuccess = { page -> published(page, key, request) },
                     onFailure = { failure -> UiState.Error(failure.friendly()) },
                 )
             }
@@ -4187,7 +4218,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 next.onSuccess { page ->
                     val current = (_results.value as? UiState.Success)?.data.orEmpty()
                     val merged = (current + page.rows.filterValidDurationResults()).distinctBy(::searchResultKey)
-                    searchCache.put(session.key, SearchCacheEntry(merged, page.continuation))
+                    val previous = searchCache.get(session.key)
+                    searchCache.put(
+                        session.key,
+                        SearchCacheEntry(
+                            rows = merged,
+                            continuation = page.continuation,
+                            storedAtMs = previous?.storedAtMs
+                                ?: System.currentTimeMillis(),
+                            normalizedQuery = previous?.normalizedQuery.orEmpty(),
+                            filter = session.filter,
+                            localeTag = previous?.localeTag.orEmpty(),
+                        ),
+                    )
                     searchSession = session.copy(continuation = page.continuation)
                     _results.value = UiState.Success(merged)
                 }
@@ -4294,12 +4337,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun published(
         page: YtMusicRepository.SearchPage,
         key: String,
-        requestId: Long,
+        request: SearchRequest,
     ): UiState<List<SearchResult>> {
         val rows = page.rows.filterValidDurationResults()
         if (rows.isEmpty()) return UiState.Error(text(R.string.no_results))
-        searchCache.put(key, SearchCacheEntry(rows, page.continuation))
-        searchSession = SearchSession(key, requestId, _filter.value, page.continuation)
+        searchCache.put(
+            key,
+            SearchCacheEntry(
+                rows = rows,
+                continuation = page.continuation,
+                normalizedQuery = SearchCachePolicy.normalize(request.query),
+                filter = request.filter,
+                localeTag = Locale.getDefault().toLanguageTag(),
+            ),
+        )
+        searchSession = SearchSession(key, request.requestId, _filter.value, page.continuation)
         prefetchTopResult(rows)
         return UiState.Success(rows)
     }

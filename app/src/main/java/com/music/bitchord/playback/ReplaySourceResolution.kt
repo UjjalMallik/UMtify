@@ -87,6 +87,24 @@ object ReplaySourceResolution {
         }
     }
 
+    /**
+     * Instant online start for a catalogue-id entry: stream it directly
+     * when no exact permanent copy is known, without title scoring or
+     * artwork enrichment blocking playback. A known exact download/local
+     * copy still wins (null here, full resolution plays the file), and
+     * offline or device-file entries never take this path — they need the
+     * pools / catalogue search exactly as before.
+     */
+    fun fastStream(song: Song, isOffline: Boolean, permanentSnapshot: List<Song>?): Song? {
+        if (isOffline || song.videoId.isBlank() || isDeviceFileId(song.videoId)) return null
+        if (permanentSnapshot != null &&
+            exactMatch(song, permanentSnapshot.filter { it.isOfflineStarEligible() }) != null
+        ) {
+            return null
+        }
+        return song.copy(localUri = null, localPath = null, folderUri = null)
+    }
+
     /** The same track by identity: catalogue id, file URI, or path. */
     fun exactMatch(song: Song, pool: List<Song>): Song? {
         val songUri = song.localUri?.takeIf { it.isNotBlank() }
