@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * The square quality badge states only factual quality: Hi-Res only past
+ * The Type Only quality badge states only factual quality: Hi-Res only past
  * 16-bit/48 kHz lossless, extension only for unambiguous containers,
  * unknown quality gets no badge.
  */

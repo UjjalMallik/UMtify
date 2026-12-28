@@ -148,7 +148,7 @@ data class Song(
      * file itself (local) or stated by the source at download time.
      * Null means not known — never inferred from a file extension here,
      * and bit depth / sample rate / kbps are only set when measured or
-     * stated. Drives the square quality badge in Downloads/Local lists.
+     * stated. Drives the quality badge in Downloads/Local lists.
      */
     val audioCodec: String? = null,
     val audioBitDepth: Int? = null,

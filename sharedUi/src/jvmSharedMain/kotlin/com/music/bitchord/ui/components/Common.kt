@@ -787,7 +787,7 @@ private fun SongRowContent(
             val qualityBadge = if (showQualityBadge) song.qualityBadge() else null
             val subtitle = listOfNotNull(
                 display.artist.takeIf { it.isNotBlank() },
-                // The square badge says it now; the subtitle repeating
+                // The quality badge says it now; the subtitle repeating
                 // "FLAC 24-bit" beside it would say it twice.
                 song.downloadFormat.takeIf { qualityBadge == null },
             ).joinToString(" · ")

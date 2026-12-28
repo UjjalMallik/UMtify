@@ -1,35 +1,43 @@
 package com.music.bitchord.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.bitchord.data.model.Song
 
 /**
- * Square premium audio-quality badge: gold for lossless, black-gold for DSD,
- * platinum for lossy. An original design in the shape of a certification
- * mark; it never uses the JAS Hi-Res Audio logo.
+ * "Type Only" audio-quality badge: no box or chip, just a vertical accent
+ * bar beside stacked type — bold format over a letter-spaced spec. Gold for
+ * lossless, gold bar with white type for Dolby/DSD, silver for lossy. An
+ * original design; it never uses the JAS Hi-Res Audio logo.
  *
  * Accuracy rules, in order:
  *  - structured fields on [Song] (probed from the file, or stated by the
@@ -192,81 +200,104 @@ fun qualityBadgeFromMeasured(
     return qualityBadgeInfo(codec, bitDepth, sampleRateHz, kbps)
 }
 
+/**
+ * Type Only badge. [size] is the old square badge's footprint and only
+ * scales the type: list rows pass 40.dp (12sp format), covers 48-54.dp
+ * (about 17-19sp). [onArtwork] switches to white format type with a strong
+ * shadow over a soft borderless dark fade, so it stays readable on light
+ * cover art without a visible box.
+ */
 @Composable
 fun AudioQualityBadge(
     info: QualityBadgeInfo,
     modifier: Modifier = Modifier,
     size: Dp = 40.dp,
+    onArtwork: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(size * 0.2f)
-    val brush = when (info.style) {
-        QualityBadgeStyle.GOLD -> Brush.linearGradient(
-            listOf(Color(0xFFFFF3C4), Color(0xFFF0CD5E), Color(0xFFB8860B), Color(0xFFE9C860)),
-        )
-        QualityBadgeStyle.BLACK_GOLD -> Brush.linearGradient(
-            listOf(Color(0xFF3D3520), Color(0xFF14110A), Color(0xFF000000)),
-        )
-        QualityBadgeStyle.PLATINUM -> Brush.linearGradient(
-            listOf(Color(0xFFFFFFFF), Color(0xFFD9D9DE), Color(0xFF9A9AA2)),
-        )
+    val barColor = when (info.style) {
+        QualityBadgeStyle.PLATINUM -> Color(0xFFCFD4DA)
+        else -> Color(0xFFF3C95C)
     }
-    val titleColor = when (info.style) {
-        QualityBadgeStyle.BLACK_GOLD -> Color(0xFFF2D06B)
-        QualityBadgeStyle.GOLD -> Color(0xFF241A02)
-        QualityBadgeStyle.PLATINUM -> Color(0xFF17171C)
+    val formatColor = when {
+        onArtwork || info.style == QualityBadgeStyle.BLACK_GOLD -> Color.White
+        info.style == QualityBadgeStyle.GOLD -> Color(0xFFF3C95C)
+        else -> Color(0xFFEEF2F6)
     }
-    val subtitleColor = when (info.style) {
+    val specColor = when (info.style) {
+        QualityBadgeStyle.GOLD -> if (onArtwork) Color(0xFFFFD98A) else Color(0xFFC9B18C)
         QualityBadgeStyle.BLACK_GOLD -> Color(0xFFE9C860)
-        QualityBadgeStyle.GOLD -> Color(0xFF4A3505)
-        QualityBadgeStyle.PLATINUM -> Color(0xFF3C3C44)
+        QualityBadgeStyle.PLATINUM -> if (onArtwork) Color(0xFFDFE5EC) else Color(0xFFAEB6BF)
     }
-    val borderColor = when (info.style) {
-        QualityBadgeStyle.BLACK_GOLD -> Color(0xFFD4AF37)
-        QualityBadgeStyle.GOLD -> Color(0xFFFFEDB0)
-        QualityBadgeStyle.PLATINUM -> Color(0xFFFFFFFF)
+    val formatSize = (size.value * if (onArtwork) 0.35f else 0.30f).sp
+    val specSize = (size.value * 0.17f).sp
+    val shadow = if (onArtwork) {
+        Shadow(color = Color.Black.copy(alpha = 0.65f), offset = Offset(0f, 2f), blurRadius = 8f)
+    } else {
+        null
     }
-    val waveColor = when (info.style) {
-        QualityBadgeStyle.BLACK_GOLD -> Color(0xFFD4AF37)
-        else -> Color(0xFF14100A)
+    val scrim = if (onArtwork) {
+        Modifier.drawBehind {
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(Color.Black.copy(alpha = 0.38f), Color.Transparent),
+                    center = center,
+                    radius = maxOf(this.size.width, this.size.height) * 0.72f,
+                ),
+            )
+        }
+    } else {
+        Modifier
     }
     Box(
         modifier = modifier
-            .size(size)
-            .clip(shape)
-            .background(brush)
-            .border(1.dp, borderColor, shape),
-        contentAlignment = Alignment.Center,
+            .clearAndSetSemantics {
+                contentDescription = "${info.title} ${info.subtitle}"
+            }
+            .then(scrim)
+            .padding(
+                horizontal = if (onArtwork) 8.dp else 0.dp,
+                vertical = if (onArtwork) 5.dp else 0.dp,
+            ),
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = size * 0.08f),
-        ) {
-            Text(
-                text = info.title,
-                color = titleColor,
-                fontSize = (size.value * 0.23f).sp,
-                fontWeight = FontWeight.Black,
-                maxLines = 1,
-                textAlign = TextAlign.Center,
-            )
+        Row(Modifier.height(IntrinsicSize.Min).widthIn(max = size * 2.1f)) {
             Box(
                 Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = size * 0.04f)
-                    .height((size.value * 0.07f).coerceAtLeast(2f).dp)
-                    .clip(RoundedCornerShape(topStartPercent = 50, topEndPercent = 50))
-                    .background(waveColor),
+                    .width(if (onArtwork && size >= 48.dp) 4.dp else 3.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(barColor),
             )
-            Text(
-                text = info.subtitle,
-                color = subtitleColor,
-                fontSize = (size.value * 0.135f).sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 1.sp,
-                maxLines = 1,
-                textAlign = TextAlign.Center,
-            )
+            Spacer(Modifier.width(if (onArtwork) 8.dp else 7.dp))
+            Column {
+                Text(
+                    text = info.title,
+                    style = TextStyle(
+                        color = formatColor,
+                        fontSize = formatSize,
+                        fontWeight = FontWeight.Black,
+                        lineHeight = formatSize * 1.05f,
+                        letterSpacing = 0.5.sp,
+                        shadow = shadow,
+                    ),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = info.subtitle,
+                    style = TextStyle(
+                        color = specColor,
+                        fontSize = specSize,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = specSize * 1.15f,
+                        letterSpacing = 2.sp,
+                        shadow = shadow,
+                    ),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -295,6 +326,6 @@ fun CoverQualityBadge(
         )
     } ?: song.qualityBadge()
     if (info != null) {
-        AudioQualityBadge(info, modifier = modifier, size = size)
+        AudioQualityBadge(info, modifier = modifier, size = size, onArtwork = true)
     }
 }

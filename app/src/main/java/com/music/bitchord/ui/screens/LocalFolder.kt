@@ -487,8 +487,9 @@ private fun SongGridCard(
             song.qualityBadge()?.let { badge ->
                 com.music.bitchord.ui.components.AudioQualityBadge(
                     badge,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp),
                     size = 40.dp,
+                    onArtwork = true,
                 )
             }
         }
