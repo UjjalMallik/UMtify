@@ -561,7 +561,7 @@ fun HomeScreen(
                         key = { index, _ -> categorySongKeys[index] },
                         contentType = { _, _ -> "category-song" },
                     ) { index, song ->
-                        val rowClick = remember(validCategorySongs, index, selectedCategory, onPlayCategorySongs) {
+                        val rowClick: () -> Unit = remember(validCategorySongs, index, selectedCategory, onPlayCategorySongs) {
                             {
                                 onPlayCategorySongs?.invoke(validCategorySongs, index, selectedCategory.label)
                             }

@@ -4004,7 +4004,7 @@ private fun BitChordApp(
                 )
             }
         }
-        val homeOnSignIn = remember { { webSession = WebSessionMode.SIGN_IN } }
+        val homeOnSignIn: () -> Unit = remember { { webSession = WebSessionMode.SIGN_IN } }
         val homeOnRefresh = remember { { viewModel.refresh(MainViewModel.Feed.HOME) } }
         val latestOnTabSelected by rememberUpdatedState(onTabSelected)
         val homeOnSearchClick = remember { { latestOnTabSelected(TAB_SEARCH) } }
@@ -4016,7 +4016,7 @@ private fun BitChordApp(
                 viewModel.loadHistory()
             }
         }
-        val homeOnListenTogetherClick = remember {
+        val homeOnListenTogetherClick: () -> Unit = remember {
             {
                 settingsSubScreen = "listen_together"
                 showListenTogether = true
