@@ -37,6 +37,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -720,6 +721,73 @@ object RecommendationEngine {
     @Volatile
     private var cachedTasteShelves: List<HomeShelf> = emptyList()
 
+    /**
+     * True once a favorite-artists generation completed and genuinely
+     * found no evidence. Distinguishes "no artists to show" (freshness
+     * gate may skip regeneration) from "not generated yet / timed out"
+     * (gate must not skip, or the shelf stays missing until a manual
+     * refresh — the 2026-12-28 first-open report).
+     */
+    @Volatile
+    private var topArtistsResolvedEmpty = false
+
+    fun hasFavoriteArtistsShelf(): Boolean =
+        cachedTopArtistsShelf?.items?.isNotEmpty() == true
+
+    /** Artists shelf present, or generation proved there is none. */
+    fun hasResolvedFavoriteArtists(): Boolean =
+        hasFavoriteArtistsShelf() || topArtistsResolvedEmpty
+
+    /**
+     * Seeds the in-memory smart shelves from the persisted Home
+     * snapshot, filling only empty slots. Without this the snapshot's
+     * generated shelves rendered once, then the first feed publish
+     * re-injected from an empty engine cache and they vanished until
+     * regeneration landed.
+     */
+    fun seedSmartShelvesFromSnapshot(shelves: List<HomeShelf>) {
+        for (shelf in shelves) {
+            if (shelf.items.isEmpty()) continue
+            val titleLower = shelf.title.trim().lowercase(Locale.ROOT)
+            when {
+                titleLower == "your favorite artists" ||
+                    titleLower == "your top artists" ||
+                    titleLower == "top artists" -> {
+                    if (cachedTopArtistsShelf == null) {
+                        cachedTopArtistsShelf = shelf
+                        topArtistsResolvedEmpty = false
+                    }
+                }
+                isTimeOfDayTitle(shelf.title) -> {
+                    if (cachedTimeOfDayShelf == null) cachedTimeOfDayShelf = shelf
+                }
+                shelf.isGeneratedHomeShelf -> {
+                    if (cachedTasteShelves.none {
+                            it.title.equals(shelf.title, ignoreCase = true)
+                        }
+                    ) {
+                        cachedTasteShelves = cachedTasteShelves + shelf
+                    }
+                }
+            }
+        }
+    }
+
+    /** Publishes a locally generated favorite-artists shelf (first-frame seed). */
+    fun seedTopArtistsShelf(shelf: HomeShelf) {
+        if (shelf.items.isEmpty()) return
+        cachedTopArtistsShelf = shelf
+        topArtistsResolvedEmpty = false
+    }
+
+    /** Test-only: drop seeded/generated smart state between cases. */
+    internal fun clearSmartShelfStateForTest() {
+        cachedTimeOfDayShelf = null
+        cachedTopArtistsShelf = null
+        cachedTasteShelves = emptyList()
+        topArtistsResolvedEmpty = false
+    }
+
     @Volatile
     private var timeOfDayRotationOffset: Int = 0
 
@@ -952,12 +1020,33 @@ object RecommendationEngine {
         // that deleted a good shelf and persisted the deletion.
         supervisorScope {
             val topArtists = async {
-                withTimeoutOrNull(6_000) { generateTopArtistsShelf(context) }
-                    ?.takeIf { it.items.isNotEmpty() }
-                    ?.let {
-                        cachedTopArtistsShelf = it
-                        notifySmartShelvesUpdated()
+                // Local-only and cheap: retry with backoff instead of
+                // leaving the shelf missing until a manual refresh. A
+                // timeout is not "no artists"; only a completed empty
+                // generation resolves empty (freshness gate input).
+                var attempt = 0
+                while (true) {
+                    val outcome = withTimeoutOrNull(6_000) {
+                        generateTopArtistsShelf(context) to true
                     }
+                    val shelf = outcome?.first?.takeIf { it.items.isNotEmpty() }
+                    if (shelf != null) {
+                        cachedTopArtistsShelf = shelf
+                        topArtistsResolvedEmpty = false
+                        notifySmartShelvesUpdated()
+                        break
+                    }
+                    if (outcome != null) {
+                        // Completed with no evidence: genuinely none.
+                        if (cachedTopArtistsShelf == null) {
+                            topArtistsResolvedEmpty = true
+                        }
+                        break
+                    }
+                    attempt++
+                    if (attempt > 2) break
+                    delay(if (attempt == 1) 1_500L else 4_000L)
+                }
             }
             val timeOfDay = async {
                 withTimeoutOrNull(20_000) { generateTimeOfDayShelf(context) }
@@ -1174,6 +1263,17 @@ object RecommendationEngine {
                     if (!isArtistRow && !isHistoryShelf && !isPopulationShelf &&
                         !reserveArtistSlot(item, homeArtistCounts)
                     ) return@filter false
+                    true
+                } else if (isArtistRow && item.title.isNotBlank()) {
+                    // Favorite-artist rows are built from listening
+                    // evidence and may carry no channel id at all; the
+                    // tap fallback resolves them by name. Dropping
+                    // id-less rows here shrank the shelf below the
+                    // three-card floor until background avatar resolves
+                    // filled browse ids over several refreshes.
+                    val dedupeKey = "artist:${item.title.lowercase(Locale.ROOT).trim()}"
+                    if (!shelfSeenIds.add(dedupeKey)) return@filter false
+                    if (!seenBrowseIds.add(dedupeKey)) return@filter false
                     true
                 } else if (browseId.isNotBlank()) {
                     // Deduplicate non-track cards (albums, playlists, artists, mixes)

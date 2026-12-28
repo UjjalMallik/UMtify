@@ -82,6 +82,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -297,34 +298,47 @@ fun Modifier.liquidGlassCard(
             )
         }
     }
-    // The sheen fades over the rect it is drawn into (the top 35%), so a
-    // size-free vertical gradient remembered on glassOn draws identically
-    // without allocating a brush on every draw pass.
-    val sheenBrush = remember(glassOn) {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = if (glassOn) 0.18f else 0.05f),
-                Color.Transparent,
-            ),
-        )
-    }
-
     return this
         .clip(shape)
         .background(surfaceBrush)
-        // Layer 2 (Top Glossy Specular Sheen across upper 35%):
-        .drawWithContent {
-            drawContent()
-            if (!isLight) {
-                val sheenHeight = size.height * 0.35f
-                drawRect(
-                    brush = sheenBrush,
-                    size = Size(size.width, sheenHeight),
-                )
+        // Layer 2 (Top Glossy Specular Sheen across upper 35%): the
+        // gradient MUST end at the sheen rect's bottom edge. A size-free
+        // verticalGradient ends at +infinity, so inside the rect it is a
+        // flat white wash with a hard edge at 35% — the white top-half
+        // cards of 2026-12-28. drawWithCache rebuilds the brush only
+        // when the card's size (or glassOn) changes, keeping the perf win.
+        .drawWithCache {
+            val sheenHeight = size.height * LIQUID_GLASS_SHEEN_FRACTION
+            val sheenBrush = Brush.verticalGradient(
+                colorStops = liquidGlassSheenStops(glassOn)
+                    .map { (stop, alpha) -> stop to Color.White.copy(alpha = alpha) }
+                    .toTypedArray(),
+                startY = 0f,
+                endY = sheenHeight,
+            )
+            onDrawWithContent {
+                drawContent()
+                if (!isLight) {
+                    drawRect(
+                        brush = sheenBrush,
+                        size = Size(size.width, sheenHeight),
+                    )
+                }
             }
         }
         .border(1.2.dp, borderBrush, shape)
 }
+
+/** Fraction of a glass card's height the specular sheen fades over. */
+internal const val LIQUID_GLASS_SHEEN_FRACTION = 0.35f
+
+/**
+ * Sheen gradient stops as (position, white alpha): full specular at the
+ * top edge fading to fully transparent at the sheen rect's bottom edge,
+ * so the gloss melts into the card instead of ending in a hard line.
+ */
+internal fun liquidGlassSheenStops(glassOn: Boolean): List<Pair<Float, Float>> =
+    listOf(0f to if (glassOn) 0.18f else 0.05f, 1f to 0f)
 
 /** How many cards sit across a library grid row, and how wide each lands. */
 data class LibraryGridSpec(val columns: Int, val cardWidth: Dp)

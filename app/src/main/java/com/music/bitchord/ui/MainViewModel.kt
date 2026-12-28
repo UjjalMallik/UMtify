@@ -438,6 +438,60 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var homeSnapshotSaveJob: kotlinx.coroutines.Job? = null
 
     /**
+     * First-frame gate: feed legs must not publish a Home page before
+     * the snapshot decode + local favorite-artists seed settle, or the
+     * first page lacks the artists shelf and a later publish inserts
+     * it, pushing everything down ("first one page, then it changes").
+     * Early leg results buffer here and flush as one publish; the seed
+     * is bounded, so this never holds Home hostage.
+     */
+    @Volatile
+    private var homeInitialSeedDone = false
+    private val homeInitialSeedBuffer = mutableListOf<HomeShelf>()
+    private var homeSmartRetryJob: kotlinx.coroutines.Job? = null
+
+    private fun finishHomeInitialSeed() {
+        val buffered: List<HomeShelf>
+        synchronized(homeInitialSeedBuffer) {
+            if (homeInitialSeedDone) return
+            homeInitialSeedDone = true
+            buffered = homeInitialSeedBuffer.toList()
+            homeInitialSeedBuffer.clear()
+        }
+        if (buffered.isNotEmpty()) publishMergedHomeShelves(buffered)
+    }
+
+    /**
+     * Auto-refresh safety net: if smart generation settles without a
+     * resolved favorite-artists shelf (LTE timeouts), retry in the
+     * background with backoff instead of staying incomplete until a
+     * manual pull-refresh. Updates land in place via re-injection.
+     */
+    private fun scheduleSmartAutoRetry(identity: String?) {
+        if (RecommendationEngine.hasResolvedFavoriteArtists()) return
+        if (homeSmartRetryJob?.isActive == true) return
+        homeSmartRetryJob = viewModelScope.launch(Dispatchers.IO) {
+            for (backoffMs in listOf(6_000L, 18_000L, 45_000L)) {
+                kotlinx.coroutines.delay(backoffMs)
+                if (AppSettings.isOffline) return@launch
+                if (identity != listenerKey()) return@launch
+                if (RecommendationEngine.hasResolvedFavoriteArtists()) return@launch
+                smartShelvesRefreshStarted()
+                try {
+                    HomeRefreshPolicy.timed(HomeRefreshPolicy.SMART_SHELF_TIMEOUT_MS) {
+                        RecommendationEngine.refreshSmartShelves(getApplication())
+                    }
+                } finally {
+                    smartShelvesRefreshFinished()
+                }
+                refreshHomeWithRecents()
+                scheduleHomeSnapshotSave()
+                if (RecommendationEngine.hasResolvedFavoriteArtists()) return@launch
+            }
+        }
+    }
+
+    /**
      * Identity snapshots are keyed by: account:profile when known,
      * the account alone before a profile resolves, else signed-out.
      * A snapshot from another listener never renders.
@@ -472,8 +526,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (identity != snapshotIdentity()) return@launch
             if (generation != homeLoadGeneration.get()) return@launch
-            val shelves = (_home.value as? UiState.Success)?.data
+            val current = (_home.value as? UiState.Success)?.data
                 ?.takeIf { it.isNotEmpty() } ?: return@launch
+            // Re-inject at save time: a publish that raced ahead of
+            // smart generation must not persist a snapshot without the
+            // favorite-artists shelf the engine already holds.
+            val shelves = injectSmartShelves(current)
             HomeCache.save(getApplication(), shelves, identity)
         }
     }
@@ -2126,22 +2184,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ?.let { _librarySnapshotShelves.value = it }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val cached = HomeCache.loadAsync(getApplication(), snapshotIdentity())
-                ?.filterValidDurationShelves().orEmpty()
-            if (cached.isNotEmpty()) {
-                // Merge the snapshot UNDER any fresher state instead of
-                // CAS-or-drop: if a feed leg beat the disk read, the
-                // whole snapshot (incl. snapshot-only shelves like
-                // favorite artists) used to be thrown away.
-                _home.update { state ->
-                    val existing = (state as? UiState.Success)?.data.orEmpty()
-                    val merged = if (existing.isEmpty()) {
-                        cached
-                    } else {
-                        mergeNonEmptyHomeShelves(cached, existing)
+            // Deterministic first frame: decode the snapshot, seed the
+            // engine's smart cache from it, and — when the snapshot
+            // has no favorite-artists shelf — generate that local-only
+            // shelf BEFORE the first publish. Feed legs buffer behind
+            // homeInitialSeedDone meanwhile, so Home opens as one live
+            // page instead of a page that rearranges itself.
+            smartShelvesRefreshStarted()
+            try {
+                kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                    val cached = HomeCache.loadAsync(
+                        getApplication(),
+                        snapshotIdentity(),
+                    )?.filterValidDurationShelves().orEmpty()
+                    if (cached.isNotEmpty()) {
+                        RecommendationEngine.seedSmartShelvesFromSnapshot(cached)
                     }
-                    UiState.Success(injectSmartShelves(merged))
+                    if (!RecommendationEngine.hasFavoriteArtistsShelf()) {
+                        com.music.bitchord.data.stats.UserTasteEngine
+                            .awaitProfileLoaded(1_500L)
+                        kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                            RecommendationEngine.generateTopArtistsShelf(
+                                getApplication(),
+                            )
+                        }?.takeIf { it.items.isNotEmpty() }
+                            ?.let { RecommendationEngine.seedTopArtistsShelf(it) }
+                    }
+                    if (cached.isNotEmpty()) {
+                        _home.update { state ->
+                            val existing =
+                                (state as? UiState.Success)?.data.orEmpty()
+                            val merged = if (existing.isEmpty()) {
+                                cached
+                            } else {
+                                mergeNonEmptyHomeShelves(cached, existing)
+                            }
+                            UiState.Success(injectSmartShelves(merged))
+                        }
+                    }
                 }
+            } finally {
+                smartShelvesRefreshFinished()
+                finishHomeInitialSeed()
+                scheduleSmartAutoRetry(listenerKey())
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -2801,7 +2886,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // reconnect flap and tab return all used to re-run it).
         if (!forceRefresh && hasCachedHome &&
             HomeCache.isSnapshotFresh(HOME_FRESH_SNAPSHOT_MS) &&
-            RecommendationEngine.getSmartShelves().isNotEmpty()
+            RecommendationEngine.getSmartShelves().isNotEmpty() &&
+            RecommendationEngine.hasResolvedFavoriteArtists()
         ) {
             return
         }
@@ -2862,7 +2948,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     viewModelScope.launch(Dispatchers.IO) {
                         if (!forceRefresh &&
                             HomeCache.isSnapshotFresh(HOME_FRESH_SNAPSHOT_MS) &&
-                            RecommendationEngine.getSmartShelves().isNotEmpty()
+                            RecommendationEngine.getSmartShelves().isNotEmpty() &&
+                            RecommendationEngine.hasResolvedFavoriteArtists()
                         ) {
                             return@launch
                         }
@@ -2878,6 +2965,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             refreshHomeWithRecents()
                             scheduleHomeSnapshotSave()
                         }
+                        scheduleSmartAutoRetry(identity)
                     }
 
                     // Recents/supplement collectors are created BEFORE
@@ -2982,6 +3070,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Merges [updates] into the current Home shelves and re-injects smart/Recents. */
     private fun publishMergedHomeShelves(updates: List<HomeShelf>) {
         if (updates.isEmpty()) return
+        if (!homeInitialSeedDone &&
+            (_home.value as? UiState.Success)?.data.isNullOrEmpty()
+        ) {
+            // Buffer behind the first-frame seed; flushed as one
+            // publish by finishHomeInitialSeed.
+            synchronized(homeInitialSeedBuffer) {
+                if (!homeInitialSeedDone) {
+                    homeInitialSeedBuffer += updates
+                    return
+                }
+            }
+        }
         _home.update { state ->
             val existing = (state as? UiState.Success)?.data.orEmpty()
             val merged = mergeNonEmptyHomeShelves(existing, updates)
@@ -3327,6 +3427,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 smartShelvesRefreshFinished()
             }
             if (isCurrentHomeLoad(identity, generation)) refreshHomeWithRecents()
+            scheduleSmartAutoRetry(identity)
         }
         viewModelScope.launch(Dispatchers.IO) {
             supervisorScope {

@@ -4,6 +4,7 @@ import com.music.bitchord.data.HomeCache
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.ui.HomeShelfPrunePolicy
+import com.music.bitchord.playback.smart.RecommendationEngine
 import com.music.bitchord.ui.homeTitleKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -66,6 +67,57 @@ class HomeLagFixTest {
     fun `title key is trim plus lowercase everywhere`() {
         assertEquals("popular albums", homeTitleKey("  Popular Albums "))
         assertEquals(homeTitleKey("Discover"), homeTitleKey(" discover "))
+    }
+
+    @Test
+    fun `favorite artists without channel ids survive dedupe`() {
+        // Rows built from listening evidence may have no browse id;
+        // dropping them shrank the shelf below the three-card floor
+        // until background resolves filled ids over several refreshes.
+        val artists = HomeShelf(
+            title = "Your favorite artists",
+            subtitle = "Based on your listening & library",
+            items = listOf("Arijit Singh", "Shubh", "Ajay-Atul", "Pritam").map { name ->
+                ShelfItem(
+                    title = name,
+                    subtitle = "Artist",
+                    thumbnailUrl = null,
+                    videoId = null,
+                    browseId = null,
+                )
+            },
+        )
+        val out = RecommendationEngine.deduplicateAndFilterHomeShelves(listOf(artists))
+        assertEquals(listOf("Your favorite artists"), out.map { it.title })
+        assertEquals(4, out.single().items.size)
+    }
+
+    @Test
+    fun `snapshot seeding restores smart shelves for first frame`() {
+        RecommendationEngine.clearSmartShelfStateForTest()
+        try {
+            assertFalse(RecommendationEngine.hasResolvedFavoriteArtists())
+            RecommendationEngine.seedSmartShelvesFromSnapshot(
+                listOf(shelf("Your favorite artists"), shelf("Discover")),
+            )
+            assertTrue(RecommendationEngine.hasFavoriteArtistsShelf())
+            assertTrue(RecommendationEngine.hasResolvedFavoriteArtists())
+            assertEquals(
+                setOf("Your favorite artists", "Discover"),
+                RecommendationEngine.getSmartShelves().map { it.title }.toSet(),
+            )
+            // Seeding fills empty slots only; a fresher shelf wins.
+            RecommendationEngine.seedSmartShelvesFromSnapshot(
+                listOf(shelf("Your favorite artists", count = 3)),
+            )
+            assertEquals(
+                5,
+                RecommendationEngine.getSmartShelves()
+                    .single { it.title == "Your favorite artists" }.items.size,
+            )
+        } finally {
+            RecommendationEngine.clearSmartShelfStateForTest()
+        }
     }
 
     @Test
