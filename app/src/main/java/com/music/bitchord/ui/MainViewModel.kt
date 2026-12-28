@@ -2287,10 +2287,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // guests, for local files, and updates the instant a play is
             // recorded instead of waiting for the network feed.
             com.music.bitchord.data.stats.RecentPlays.init(getApplication())
+            // songs is a StateFlow: flowOn on it is a deprecated error and
+            // would have no effect anyway, so the inject/dedupe work moves
+            // to Default inside collect instead.
             com.music.bitchord.data.stats.RecentPlays.songs
-                .flowOn(Dispatchers.Default)
                 .collect { songs ->
-                    if (songs.isNotEmpty()) publishLocalRecents(songs)
+                    if (songs.isNotEmpty()) {
+                        withContext(Dispatchers.Default) { publishLocalRecents(songs) }
+                    }
                 }
         }
         viewModelScope.launch(Dispatchers.IO) {
