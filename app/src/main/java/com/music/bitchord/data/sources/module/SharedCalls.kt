@@ -99,7 +99,13 @@ internal class SharedCalls<T>(
                 live
             } else {
                 if (entries.size >= MAX_ENTRIES) prune()
-                Pending(scope.async { produce() }, now()).also { entries[key] = it }
+                // Stamp the start before launching: the producer can run (and
+                // be observed running) on another thread before the Pending
+                // is built, so a now() evaluated after async could date the
+                // call from whenever that thread happened to be scheduled —
+                // making a hung call look brand new to the ceiling above.
+                val startedAtMs = now()
+                Pending(scope.async { produce() }, startedAtMs).also { entries[key] = it }
             }
         }
         return entry.work.await().also { result ->
