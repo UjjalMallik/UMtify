@@ -163,7 +163,7 @@ object ReplayPlaybackResolver {
         private var gathered: Pools? = null
 
         /** Pools, gathered (or snapshot-reused) on first real need. */
-        suspend fun pools(): Pools =
+        internal suspend fun pools(): Pools =
             gathered ?: gatherPools(appContext).also { gathered = it }
     }
 
