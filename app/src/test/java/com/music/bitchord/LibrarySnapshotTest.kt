@@ -144,7 +144,9 @@ class LibrarySnapshotTest {
         assertTrue(HomeCache.isUsable(home, "listener-a", versionCode = 42))
         assertFalse(HomeCache.isUsable(home, "listener-b", versionCode = 42))
         assertFalse(HomeCache.isUsable(home, "signed-out", versionCode = 42))
-        assertFalse(HomeCache.isUsable(home, "listener-a", versionCode = 43))
+        // A plain app update no longer invalidates the Home snapshot:
+        // only schema/identity do (cold network-only first Home fix).
+        assertTrue(HomeCache.isUsable(home, "listener-a", versionCode = 43))
         assertFalse(
             HomeCache.isUsable(home.copy(schemaVersion = 4), "listener-a", versionCode = 42),
         )

@@ -109,6 +109,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -3809,6 +3810,275 @@ private fun BitChordApp(
         }
         val hazeRecording = !reduceDynamicBlur &&
             (!glassActive || transientHazeSurfaceOpen || hazeExitTail)
+
+        // Home callbacks, remembered once: inline lambdas at the HomeScreen
+        // call site were recreated on every root recomposition (player
+        // state ticks included), handing the whole feed fresh parameters
+        // and defeating skipping shelf by shelf. The rememberUpdatedState
+        // holders keep the latest body — with its current captures — while
+        // the wrapper handed down never changes identity.
+        val latestHomeItemClick by rememberUpdatedState<(ShelfItem, String) -> Unit>(
+            { item, shelfTitle ->
+            // Time-of-Day shelf only (never a card
+            // whose title happens to match a slot):
+            // exact tapped track, or that track
+            // alone — never mix[0] by fallback.
+            if (com.music.bitchord.playback.smart.RecommendationEngine.isTimeOfDayTitle(shelfTitle)) {
+                val mix = com.music.bitchord.playback.smart.RecommendationEngine.getTimeOfDayTracks()
+                val startIndex = mix.indexOfFirst { it.videoId == item.videoId }
+                when {
+                    startIndex >= 0 -> playFrom(
+                        mix, startIndex,
+                        QueueSource(shelfTitle, PlaybackSourceType.HOME),
+                    )
+                    shelfSong(item) != null -> playRadio(
+                        shelfSong(item)!!,
+                        QueueSource(shelfTitle, PlaybackSourceType.HOME),
+                    )
+                    else -> openShelfEntity(item)
+                }
+                return@rememberUpdatedState
+            }
+            if (shelfTitle.equals("Your favorite artists", ignoreCase = true) ||
+                shelfTitle.equals("Your Top Artists", ignoreCase = true) ||
+                shelfTitle.equals("Top Artists", ignoreCase = true)
+            ) {
+                viewModel.openFavoriteArtist(
+                    name = com.music.bitchord.data.ArtistAvatarCache.getDisplayName(item.title) ?: item.title,
+                    browseId = item.browseId
+                        ?: com.music.bitchord.data.ArtistAvatarCache.getBrowseId(item.title),
+                    thumbnailUrl = com.music.bitchord.data.ArtistAvatarCache.get(item.title) ?: item.thumbnailUrl,
+                )
+                return@rememberUpdatedState
+            }
+            // Exact card-to-action mapping: the
+            // card's own identity decides, never
+            // an index or recomputed taste.
+            when (val action = com.music.bitchord.data.model.homeTapAction(item, shelfTitle)) {
+                is com.music.bitchord.data.model.HomeTapAction.SmartCollection -> {
+                    // Seed-first when the card carries
+                    // its seed: the exact cover track
+                    // starts now, the resolved mix
+                    // appends behind it. Without a
+                    // seed the loading pill answers
+                    // while the collection resolves.
+                    val identity = com.music.bitchord.playback.smart
+                        .RecommendationEngine.parseSmartMix(action.browseId)
+                    val seedSong = identity?.seedVideoId?.let { seedId ->
+                        Song(
+                            videoId = seedId,
+                            title = identity.seedTitle ?: item.title,
+                            artist = identity.seedArtist ?: identity.artist,
+                            thumbnailUrl = item.thumbnailUrl,
+                        )
+                    }
+                    if (seedSong != null) {
+                        pendingHomeTapTitle = null
+                        playFrom(
+                            listOf(seedSong), 0,
+                            QueueSource(item.title, PlaybackSourceType.HOME),
+                        )
+                        val request = playRequestGeneration
+                        scope.launch {
+                            val (resolvedTitle, songs) =
+                                viewModel.resolveSmartCollection(action.browseId)
+                            if (request != playRequestGeneration) return@launch
+                            appendResolvedMix(
+                                seedSong, songs,
+                                QueueSource(
+                                    resolvedTitle.ifBlank { item.title },
+                                    PlaybackSourceType.HOME,
+                                ),
+                                request,
+                            )
+                        }
+                    } else {
+                        val request = ++playRequestGeneration
+                        pendingHomeTapTitle = item.title
+                        scope.launch {
+                            val (resolvedTitle, songs) =
+                                viewModel.resolveSmartCollection(action.browseId)
+                            // A later tap wins: a slow
+                            // resolve must not overwrite it.
+                            if (request != playRequestGeneration) return@launch
+                            pendingHomeTapTitle = null
+                            if (songs.isNotEmpty()) {
+                                playFrom(
+                                    songs, 0,
+                                    QueueSource(
+                                        resolvedTitle.ifBlank { item.title },
+                                        PlaybackSourceType.HOME,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+                is com.music.bitchord.data.model.HomeTapAction.RadioMix -> {
+                    // Seed-first: the exact track the
+                    // card displays starts at once;
+                    // the mix appends behind it when
+                    // the radio lookup lands.
+                    val seedSong = shelfSong(item)?.takeIf {
+                        it.videoId == action.seedVideoId
+                    } ?: Song(
+                        videoId = action.seedVideoId,
+                        title = item.title,
+                        artist = InnertubeParser.artistFromSubtitle(item.subtitle),
+                        thumbnailUrl = item.thumbnailUrl,
+                    )
+                    pendingHomeTapTitle = null
+                    playFrom(
+                        listOf(seedSong), 0,
+                        QueueSource(item.title, PlaybackSourceType.HOME),
+                    )
+                    val request = playRequestGeneration
+                    scope.launch {
+                        val mixSongs = withContext(Dispatchers.IO) {
+                            YtMusicRepository.radio(
+                                action.seedVideoId,
+                                action.playlistId,
+                            ).getOrNull().orEmpty()
+                        }
+                        if (request != playRequestGeneration) return@launch
+                        appendResolvedMix(
+                            seedSong, mixSongs,
+                            QueueSource(item.title, PlaybackSourceType.HOME),
+                            request,
+                        )
+                    }
+                }
+                is com.music.bitchord.data.model.HomeTapAction.PlayPlaylist -> {
+                    val request = ++playRequestGeneration
+                    pendingHomeTapTitle = item.title
+                    viewModel.collectSongs(action.browseId, item.thumbnailUrl) { result ->
+                        if (request != playRequestGeneration) return@collectSongs
+                        pendingHomeTapTitle = null
+                        val songs = result.getOrNull().orEmpty()
+                        if (songs.isNotEmpty()) {
+                            playFrom(
+                                songs, 0,
+                                QueueSource(item.title, PlaybackSourceType.HOME),
+                            )
+                        } else {
+                            openShelfEntity(item)
+                        }
+                    }
+                }
+                is com.music.bitchord.data.model.HomeTapAction.PlayTrack -> {
+                    pendingHomeTapTitle = null
+                    val song = shelfSong(item)
+                    if (song != null) {
+                        playRadio(
+                            song,
+                            QueueSource(shelfTitle, PlaybackSourceType.HOME),
+                        )
+                    } else {
+                        openShelfEntity(item)
+                    }
+                }
+                is com.music.bitchord.data.model.HomeTapAction.OpenPage -> {
+                    pendingHomeTapTitle = null
+                    openShelfEntity(item)
+                }
+            }
+            },
+        )
+        val homeItemClick = remember {
+            { item: ShelfItem, shelfTitle: String -> latestHomeItemClick(item, shelfTitle) }
+        }
+        // onShelfLongPress/openSongMenu are plain vals rebuilt each root
+        // recomposition; same latest-holder treatment.
+        val latestOnShelfLongPress by rememberUpdatedState(onShelfLongPress)
+        val homeOnItemLongPress = remember {
+            { item: ShelfItem -> latestOnShelfLongPress(item) }
+        }
+        val latestOpenSongMenu by rememberUpdatedState(openSongMenu)
+        val offlineOnSongMenu = remember { { song: Song -> latestOpenSongMenu(song) } }
+        val homeWordmark: @Composable () -> Unit = remember {
+            {
+                val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+                com.music.bitchord.ui.components.UmifyBrand(
+                    height = 36.dp,
+                    color = if (isLight) Color(0xFF121212) else Color.White,
+                )
+            }
+        }
+        val homeOnSignIn = remember { { webSession = WebSessionMode.SIGN_IN } }
+        val homeOnRefresh = remember { { viewModel.refresh(MainViewModel.Feed.HOME) } }
+        val latestOnTabSelected by rememberUpdatedState(onTabSelected)
+        val homeOnSearchClick = remember { { latestOnTabSelected(TAB_SEARCH) } }
+        val latestHasDownloadError by rememberUpdatedState(hasDownloadError)
+        val homeOnHistoryClick = remember {
+            {
+                focusErroredDownloads = latestHasDownloadError
+                showHistory = true
+                viewModel.loadHistory()
+            }
+        }
+        val homeOnListenTogetherClick = remember {
+            {
+                settingsSubScreen = "listen_together"
+                showListenTogether = true
+            }
+        }
+        val homeOnCategoryOrderChanged = remember {
+            { order: List<com.music.bitchord.ui.screens.HomeMusicCategory> ->
+                viewModel.saveCustomHomeCategoryOrder(order.map { it.name })
+            }
+        }
+        val homeOnPlayCategorySongs = remember {
+            { songs: List<Song>, index: Int, label: String ->
+                playFrom(songs, index, QueueSource(label, PlaybackSourceType.HOME))
+            }
+        }
+        val latestHomeInstantMixClick by rememberUpdatedState<() -> Unit>({
+            val request = ++playRequestGeneration
+            pendingHomeTapTitle = "Auto Mix"
+            scope.launch {
+                val mix = viewModel.getInstantMixQueue()
+                if (request != playRequestGeneration) return@launch
+                pendingHomeTapTitle = null
+                if (mix.isNotEmpty()) {
+                    playFrom(
+                        mix,
+                        0,
+                        QueueSource("Auto Mix", PlaybackSourceType.HOME),
+                    )
+                }
+            }
+        })
+        val homeOnInstantMixClick = remember { { latestHomeInstantMixClick() } }
+        val offlineOnExitOfflineMode = remember {
+            { AppSettings.setOfflineModeEnabled(false) }
+        }
+        val offlineOnOpenFolder = remember {
+            { browseId: String, folderTitle: String, subtitle: String ->
+                viewModel.openDetail(browseId, folderTitle, subtitle)
+            }
+        }
+        val offlineOnPlay = remember {
+            { songs: List<Song>, index: Int, source: String ->
+                if (songs.isNotEmpty() && index in songs.indices) {
+                    playFrom(songs, index, QueueSource(source, PlaybackSourceType.HOME))
+                }
+            }
+        }
+        val offlineOnShuffleAll = remember {
+            { songs: List<Song>, source: String ->
+                if (songs.isNotEmpty()) {
+                    // Shuffled on the way in, like every other
+                    // shuffle here: the queue is built in the
+                    // service's own order, not reordered after.
+                    QueueShuffle.enableForNextQueue()
+                    playFrom(
+                        songs,
+                        songs.indices.random(),
+                        QueueSource(source, PlaybackSourceType.HOME),
+                    )
+                }
+            }
+        }
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 AnimatedContent(
@@ -3871,12 +4141,18 @@ private fun BitChordApp(
                         val libraryTabKey = "$TAB_KEY$TAB_LIBRARY"
                         val libraryShowAllSwap = (initialState == "library_show_all" && targetState == libraryTabKey) ||
                             (targetState == "library_show_all" && initialState == libraryTabKey)
-                        if (libraryShowAllSwap) {
+                        // Tab to tab swaps outright, as the comment above
+                        // always said: fading two full pages composed both
+                        // at once and dipped through a dim frame. Only
+                        // pushed/non-tab pages keep the fade below.
+                        val tabToTab = initialState.startsWith(TAB_KEY) &&
+                            targetState.startsWith(TAB_KEY)
+                        if (libraryShowAllSwap || tabToTab) {
                             EnterTransition.None togetherWith ExitTransition.None
                         } else {
-                            // One lightweight motion for every page change —
-                            // Home, Explore, Library, Settings and every
-                            // sub-screen: a 180ms fade with the faintest scale
+                            // One lightweight motion for every pushed page
+                            // change — Settings and every sub-screen: a
+                            // 180ms fade with the faintest scale
                             // up from 0.98 on the way in, and a 150ms fade out.
                             // Deliberately no slide: a tab is not a place you
                             // travel to, and a pushed page should feel like the
@@ -4399,13 +4675,14 @@ private fun BitChordApp(
                         )
                         }
                     } else when (key.removePrefix(TAB_KEY).toIntOrNull() ?: selectedTab) {
+                        // Online/offline is the same tab changing face,
+                        // not a pushed page: swap outright instead of
+                        // composing both feeds through a fade (which also
+                        // compounded with the outer page transition).
                         TAB_HOME -> AnimatedContent(
                             targetState = showOfflineHome,
                             transitionSpec = {
-                                (
-                                    fadeIn(tween(180)) +
-                                        scaleIn(initialScale = 0.98f, animationSpec = tween(180))
-                                    ) togetherWith fadeOut(tween(150))
+                                EnterTransition.None togetherWith ExitTransition.None
                             },
                             label = "HomeFeed",
                         ) { offline ->
@@ -4417,35 +4694,17 @@ private fun BitChordApp(
                                     title = stringResource(R.string.listen_now),
                                     networkAvailable = internetAvailable,
                                     manualOffline = offlineModeEnabled,
-                                    onExitOfflineMode = { AppSettings.setOfflineModeEnabled(false) },
-                                    onOpenFolder = { browseId, folderTitle, subtitle ->
-                                        viewModel.openDetail(browseId, folderTitle, subtitle)
-                                    },
+                                    onExitOfflineMode = offlineOnExitOfflineMode,
+                                    onOpenFolder = offlineOnOpenFolder,
                                     onOpenOfflineStar = viewModel::openOfflineStar,
                                     onOpenGroup = viewModel::openLocalGroup,
-                                    onPlay = { songs, index, source ->
-                                        if (songs.isNotEmpty() && index in songs.indices) {
-                                            playFrom(songs, index, QueueSource(source, PlaybackSourceType.HOME))
-                                        }
-                                    },
-                                    onShuffleAll = { songs, source ->
-                                        if (songs.isNotEmpty()) {
-                                            // Shuffled on the way in, like every other
-                                            // shuffle here: the queue is built in the
-                                            // service's own order, not reordered after.
-                                            QueueShuffle.enableForNextQueue()
-                                            playFrom(
-                                                songs,
-                                                songs.indices.random(),
-                                                QueueSource(source, PlaybackSourceType.HOME),
-                                            )
-                                        }
-                                    },
+                                    onPlay = offlineOnPlay,
+                                    onShuffleAll = offlineOnShuffleAll,
                                     currentSong = player.song,
                                     isPlaying = player.isPlaying,
                                     segment = offlineSegment,
                                     onSegmentChange = viewModel::selectOfflineSegment,
-                                    onSongMenu = openSongMenu,
+                                    onSongMenu = offlineOnSongMenu,
                                 )
                             } else {
                                 HomeScreen(
@@ -4454,184 +4713,14 @@ private fun BitChordApp(
                                     currentSong = player.song,
                                     isPlaying = player.isPlaying,
                                     title = stringResource(R.string.listen_now),
-                                    wordmark = {
-                                        val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-                                        com.music.bitchord.ui.components.UmifyBrand(
-                                            height = 36.dp,
-                                            color = if (isLight) Color(0xFF121212) else Color.White,
-                                        )
-                                    },
+                                    wordmark = homeWordmark,
                                     signedIn = signedIn,
-                                    onSignIn = { webSession = WebSessionMode.SIGN_IN },
-                                    onItemClick = { item, shelfTitle ->
-                                        // Time-of-Day shelf only (never a card
-                                        // whose title happens to match a slot):
-                                        // exact tapped track, or that track
-                                        // alone — never mix[0] by fallback.
-                                        if (com.music.bitchord.playback.smart.RecommendationEngine.isTimeOfDayTitle(shelfTitle)) {
-                                            val mix = com.music.bitchord.playback.smart.RecommendationEngine.getTimeOfDayTracks()
-                                            val startIndex = mix.indexOfFirst { it.videoId == item.videoId }
-                                            when {
-                                                startIndex >= 0 -> playFrom(
-                                                    mix, startIndex,
-                                                    QueueSource(shelfTitle, PlaybackSourceType.HOME),
-                                                )
-                                                shelfSong(item) != null -> playRadio(
-                                                    shelfSong(item)!!,
-                                                    QueueSource(shelfTitle, PlaybackSourceType.HOME),
-                                                )
-                                                else -> openShelfEntity(item)
-                                            }
-                                            return@HomeScreen
-                                        }
-                                        if (shelfTitle.equals("Your favorite artists", ignoreCase = true) ||
-                                            shelfTitle.equals("Your Top Artists", ignoreCase = true) ||
-                                            shelfTitle.equals("Top Artists", ignoreCase = true)
-                                        ) {
-                                            viewModel.openFavoriteArtist(
-                                                name = com.music.bitchord.data.ArtistAvatarCache.getDisplayName(item.title) ?: item.title,
-                                                browseId = item.browseId
-                                                    ?: com.music.bitchord.data.ArtistAvatarCache.getBrowseId(item.title),
-                                                thumbnailUrl = com.music.bitchord.data.ArtistAvatarCache.get(item.title) ?: item.thumbnailUrl,
-                                            )
-                                            return@HomeScreen
-                                        }
-                                        // Exact card-to-action mapping: the
-                                        // card's own identity decides, never
-                                        // an index or recomputed taste.
-                                        when (val action = com.music.bitchord.data.model.homeTapAction(item, shelfTitle)) {
-                                            is com.music.bitchord.data.model.HomeTapAction.SmartCollection -> {
-                                                // Seed-first when the card carries
-                                                // its seed: the exact cover track
-                                                // starts now, the resolved mix
-                                                // appends behind it. Without a
-                                                // seed the loading pill answers
-                                                // while the collection resolves.
-                                                val identity = com.music.bitchord.playback.smart
-                                                    .RecommendationEngine.parseSmartMix(action.browseId)
-                                                val seedSong = identity?.seedVideoId?.let { seedId ->
-                                                    Song(
-                                                        videoId = seedId,
-                                                        title = identity.seedTitle ?: item.title,
-                                                        artist = identity.seedArtist ?: identity.artist,
-                                                        thumbnailUrl = item.thumbnailUrl,
-                                                    )
-                                                }
-                                                if (seedSong != null) {
-                                                    pendingHomeTapTitle = null
-                                                    playFrom(
-                                                        listOf(seedSong), 0,
-                                                        QueueSource(item.title, PlaybackSourceType.HOME),
-                                                    )
-                                                    val request = playRequestGeneration
-                                                    scope.launch {
-                                                        val (resolvedTitle, songs) =
-                                                            viewModel.resolveSmartCollection(action.browseId)
-                                                        if (request != playRequestGeneration) return@launch
-                                                        appendResolvedMix(
-                                                            seedSong, songs,
-                                                            QueueSource(
-                                                                resolvedTitle.ifBlank { item.title },
-                                                                PlaybackSourceType.HOME,
-                                                            ),
-                                                            request,
-                                                        )
-                                                    }
-                                                } else {
-                                                    val request = ++playRequestGeneration
-                                                    pendingHomeTapTitle = item.title
-                                                    scope.launch {
-                                                        val (resolvedTitle, songs) =
-                                                            viewModel.resolveSmartCollection(action.browseId)
-                                                        // A later tap wins: a slow
-                                                        // resolve must not overwrite it.
-                                                        if (request != playRequestGeneration) return@launch
-                                                        pendingHomeTapTitle = null
-                                                        if (songs.isNotEmpty()) {
-                                                            playFrom(
-                                                                songs, 0,
-                                                                QueueSource(
-                                                                    resolvedTitle.ifBlank { item.title },
-                                                                    PlaybackSourceType.HOME,
-                                                                ),
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            is com.music.bitchord.data.model.HomeTapAction.RadioMix -> {
-                                                // Seed-first: the exact track the
-                                                // card displays starts at once;
-                                                // the mix appends behind it when
-                                                // the radio lookup lands.
-                                                val seedSong = shelfSong(item)?.takeIf {
-                                                    it.videoId == action.seedVideoId
-                                                } ?: Song(
-                                                    videoId = action.seedVideoId,
-                                                    title = item.title,
-                                                    artist = InnertubeParser.artistFromSubtitle(item.subtitle),
-                                                    thumbnailUrl = item.thumbnailUrl,
-                                                )
-                                                pendingHomeTapTitle = null
-                                                playFrom(
-                                                    listOf(seedSong), 0,
-                                                    QueueSource(item.title, PlaybackSourceType.HOME),
-                                                )
-                                                val request = playRequestGeneration
-                                                scope.launch {
-                                                    val mixSongs = withContext(Dispatchers.IO) {
-                                                        YtMusicRepository.radio(
-                                                            action.seedVideoId,
-                                                            action.playlistId,
-                                                        ).getOrNull().orEmpty()
-                                                    }
-                                                    if (request != playRequestGeneration) return@launch
-                                                    appendResolvedMix(
-                                                        seedSong, mixSongs,
-                                                        QueueSource(item.title, PlaybackSourceType.HOME),
-                                                        request,
-                                                    )
-                                                }
-                                            }
-                                            is com.music.bitchord.data.model.HomeTapAction.PlayPlaylist -> {
-                                                val request = ++playRequestGeneration
-                                                pendingHomeTapTitle = item.title
-                                                viewModel.collectSongs(action.browseId, item.thumbnailUrl) { result ->
-                                                    if (request != playRequestGeneration) return@collectSongs
-                                                    pendingHomeTapTitle = null
-                                                    val songs = result.getOrNull().orEmpty()
-                                                    if (songs.isNotEmpty()) {
-                                                        playFrom(
-                                                            songs, 0,
-                                                            QueueSource(item.title, PlaybackSourceType.HOME),
-                                                        )
-                                                    } else {
-                                                        openShelfEntity(item)
-                                                    }
-                                                }
-                                            }
-                                            is com.music.bitchord.data.model.HomeTapAction.PlayTrack -> {
-                                                pendingHomeTapTitle = null
-                                                val song = shelfSong(item)
-                                                if (song != null) {
-                                                    playRadio(
-                                                        song,
-                                                        QueueSource(shelfTitle, PlaybackSourceType.HOME),
-                                                    )
-                                                } else {
-                                                    openShelfEntity(item)
-                                                }
-                                            }
-                                            is com.music.bitchord.data.model.HomeTapAction.OpenPage -> {
-                                                pendingHomeTapTitle = null
-                                                openShelfEntity(item)
-                                            }
-                                        }
-                                    },
-                                    onItemLongPress = onShelfLongPress,
+                                    onSignIn = homeOnSignIn,
+                                    onItemClick = homeItemClick,
+                                    onItemLongPress = homeOnItemLongPress,
                                     onRetry = viewModel::loadHome,
                                     refreshing = MainViewModel.Feed.HOME in refreshing,
-                                    onRefresh = { viewModel.refresh(MainViewModel.Feed.HOME) },
+                                    onRefresh = homeOnRefresh,
                                     pullState = homePull,
                                     contentPadding = homeListPadding,
                                     onLoadMore = viewModel::loadMoreHome,
@@ -4639,46 +4728,20 @@ private fun BitChordApp(
                                     recentlyPlayedLoading = homeRecentlyPlayedLoading,
                                     smartShelvesLoading = homeSmartShelvesLoading,
                                     pendingTapTitle = pendingHomeTapTitle,
-                                    onSearchClick = { onTabSelected(TAB_SEARCH) },
-                                    onHistoryClick = {
-                                        focusErroredDownloads = hasDownloadError
-                                        showHistory = true
-                                        viewModel.loadHistory()
-                                    },
+                                    onSearchClick = homeOnSearchClick,
+                                    onHistoryClick = homeOnHistoryClick,
                                     hasDownloadError = hasDownloadError,
                                     activeDownloadsCount = activeDownloadsCount,
-                                    onListenTogetherClick = {
-                                        settingsSubScreen = "listen_together"
-                                        showListenTogether = true
-                                    },
+                                    onListenTogetherClick = homeOnListenTogetherClick,
                                     categories = viewModel.rankedHomeCategories.collectAsStateWithLifecycle().value,
                                     showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.collectAsStateWithLifecycle().value,
-                                    onCategoryOrderChanged = { order ->
-                                        viewModel.saveCustomHomeCategoryOrder(order.map { it.name })
-                                    },
+                                    onCategoryOrderChanged = homeOnCategoryOrderChanged,
                                     selectedCategory = viewModel.selectedHomeCategory.collectAsStateWithLifecycle().value,
                                     onCategorySelected = viewModel::selectHomeCategory,
                                     categorySongs = viewModel.homeCategorySongs.collectAsStateWithLifecycle().value,
                                     categoryLoading = viewModel.homeCategoryLoading.collectAsStateWithLifecycle().value,
-                                    onPlayCategorySongs = { songs, index, label ->
-                                        playFrom(songs, index, QueueSource(label, PlaybackSourceType.HOME))
-                                    },
-                                    onInstantMixClick = {
-                                        val request = ++playRequestGeneration
-                                        pendingHomeTapTitle = "Auto Mix"
-                                        scope.launch {
-                                            val mix = viewModel.getInstantMixQueue()
-                                            if (request != playRequestGeneration) return@launch
-                                            pendingHomeTapTitle = null
-                                            if (mix.isNotEmpty()) {
-                                                playFrom(
-                                                    mix,
-                                                    0,
-                                                    QueueSource("Auto Mix", PlaybackSourceType.HOME),
-                                                )
-                                            }
-                                        }
-                                    },
+                                    onPlayCategorySongs = homeOnPlayCategorySongs,
+                                    onInstantMixClick = homeOnInstantMixClick,
                                 )
                             }
                         }

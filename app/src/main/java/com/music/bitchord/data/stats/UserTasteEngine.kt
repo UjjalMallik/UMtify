@@ -74,10 +74,30 @@ object UserTasteEngine {
         if (fromListenerAction) _tasteActionRevision.value++
     }
 
+    @Volatile
+    private var profileLoaded = false
+
+    /** True once the persisted profile has been read (or found absent). */
+    fun isProfileLoaded(): Boolean = profileLoaded
+
+    /**
+     * Waits (bounded) for the persisted profile so a first smart
+     * generation never reads an empty profile and concludes the
+     * listener has no favorite artists.
+     */
+    suspend fun awaitProfileLoaded(timeoutMs: Long = 3_000L) {
+        if (profileLoaded) return
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            while (!profileLoaded) kotlinx.coroutines.delay(25L)
+        }
+    }
+
     fun init(context: Context) {
         file = File(context.filesDir, FILE_NAME)
         scope.launch {
             load()
+            profileLoaded = true
+            bumpTasteRevision()
             backfillFromListeningStats()
             val imported = LocalPlaylistStore.playlists.value
             if (imported.isNotEmpty()) {

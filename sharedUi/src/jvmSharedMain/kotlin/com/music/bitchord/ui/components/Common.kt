@@ -244,68 +244,86 @@ fun Modifier.liquidGlassCard(
         else -> 0.12f
     }
 
-    val darkSurface = Brush.linearGradient(
-        colors = listOf(
-            surfaceHigh.copy(alpha = if (glassOn) 0.55f else 0.88f),
-            primary.copy(alpha = accentStopAlpha),
-            surfaceNormal.copy(alpha = if (glassOn) 0.38f else 0.82f),
-        ),
-        start = Offset.Zero,
-        end = Offset.Infinite,
-    )
-    val lightSurface = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.92f),
-            primary.copy(alpha = 0.10f),
-            Color.White.copy(alpha = 0.78f),
-        ),
-        start = Offset.Zero,
-        end = Offset.Infinite,
-    )
+    // Only the pair for the current theme is built, and remembered on the
+    // colours it is made from: this runs per scrolling card, and four
+    // fresh gradient brushes (plus a fifth in the draw block) per card
+    // per recomposition was pure allocation churn.
+    val surfaceBrush = remember(isLight, primary, surfaceHigh, surfaceNormal, glassOn, accentStopAlpha) {
+        if (isLight) {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.92f),
+                    primary.copy(alpha = 0.10f),
+                    Color.White.copy(alpha = 0.78f),
+                ),
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+        } else {
+            Brush.linearGradient(
+                colors = listOf(
+                    surfaceHigh.copy(alpha = if (glassOn) 0.55f else 0.88f),
+                    primary.copy(alpha = accentStopAlpha),
+                    surfaceNormal.copy(alpha = if (glassOn) 0.38f else 0.82f),
+                ),
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+        }
+    }
 
     // Layer 3 (Crisp Dual-Stop Glass Border):
     // 1.2.dp border that gleams at top-left
-    val darkBorder = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = if (glassOn) 0.38f else 0.14f),
-            primary.copy(alpha = accentBorderAlpha),
-            Color.White.copy(alpha = if (glassOn) 0.10f else 0.06f),
-        ),
-        start = Offset.Zero,
-        end = Offset.Infinite,
-    )
-    val lightBorder = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.60f),
-            primary.copy(alpha = 0.30f),
-            Color.Black.copy(alpha = 0.12f),
-        ),
-        start = Offset.Zero,
-        end = Offset.Infinite,
-    )
+    val borderBrush = remember(isLight, primary, glassOn, accentBorderAlpha) {
+        if (isLight) {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.60f),
+                    primary.copy(alpha = 0.30f),
+                    Color.Black.copy(alpha = 0.12f),
+                ),
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+        } else {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (glassOn) 0.38f else 0.14f),
+                    primary.copy(alpha = accentBorderAlpha),
+                    Color.White.copy(alpha = if (glassOn) 0.10f else 0.06f),
+                ),
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+        }
+    }
+    // The sheen fades over the rect it is drawn into (the top 35%), so a
+    // size-free vertical gradient remembered on glassOn draws identically
+    // without allocating a brush on every draw pass.
+    val sheenBrush = remember(glassOn) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (glassOn) 0.18f else 0.05f),
+                Color.Transparent,
+            ),
+        )
+    }
 
     return this
         .clip(shape)
-        .background(if (isLight) lightSurface else darkSurface)
+        .background(surfaceBrush)
         // Layer 2 (Top Glossy Specular Sheen across upper 35%):
         .drawWithContent {
             drawContent()
             if (!isLight) {
                 val sheenHeight = size.height * 0.35f
                 drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (glassOn) 0.18f else 0.05f),
-                            Color.Transparent,
-                        ),
-                        startY = 0f,
-                        endY = sheenHeight,
-                    ),
+                    brush = sheenBrush,
                     size = Size(size.width, sheenHeight),
                 )
             }
         }
-        .border(1.2.dp, if (isLight) lightBorder else darkBorder, shape)
+        .border(1.2.dp, borderBrush, shape)
 }
 
 /** How many cards sit across a library grid row, and how wide each lands. */

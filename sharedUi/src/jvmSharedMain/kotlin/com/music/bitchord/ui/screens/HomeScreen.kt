@@ -35,7 +35,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import com.music.bitchord.ui.components.ShelfRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
@@ -240,26 +239,52 @@ fun orderHomeShelvesStrictly(
         timeOfDay
     } else {
         val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-        val preferredKeyword = when (hour) {
-            in 5..11 -> "morning"
-            in 12..16 -> "afternoon"
-            in 17..20 -> "evening"
-            else -> "late night"
+        // Deterministic fallback: walk the fixed slot order starting at the
+        // current slot (wrapping), never arrival order — the old last()
+        // pick changed with whichever supplement landed most recently.
+        val slots = listOf("morning", "afternoon", "evening", "late night")
+        val preferredIndex = when (hour) {
+            in 5..11 -> 0
+            in 12..16 -> 1
+            in 17..20 -> 2
+            else -> 3
         }
-        listOf(
-            timeOfDay.firstOrNull { it.title.contains(preferredKeyword, ignoreCase = true) }
-                ?: timeOfDay.last(),
-        )
+        val pick = (0 until slots.size).firstNotNullOfOrNull { step ->
+            val keyword = slots[(preferredIndex + step) % slots.size]
+            timeOfDay.firstOrNull { it.title.contains(keyword, ignoreCase = true) }
+        } ?: timeOfDay.minByOrNull { it.title.lowercase(Locale.ROOT) }
+        listOfNotNull(pick)
     }
+    // Every bucket sorts by title so variant titles in one bucket (and the
+    // whole others tail) land in the same place regardless of arrival
+    // order; others first by fixed shelf-kind priority, then title.
+    fun List<HomeShelf>.byTitle() = sortedBy { it.title.lowercase(Locale.ROOT) }
+    val orderedOthers = others.sortedWith(
+        compareBy<HomeShelf> { otherShelfPriority(it.title) }
+            .thenBy { it.title.lowercase(Locale.ROOT) }
+            .thenBy { it.title },
+    )
     return singleTimeOfDay +
-        recents +
-        favoriteArtists +
-        popularAlbums +
-        discover +
-        newReleases +
-        recommendedPlaylists +
-        listenAgain +
-        others
+        recents.byTitle() +
+        favoriteArtists.byTitle() +
+        popularAlbums.byTitle() +
+        discover.byTitle() +
+        newReleases.byTitle() +
+        recommendedPlaylists.byTitle() +
+        listenAgain.byTitle() +
+        orderedOthers
+}
+
+/** Fixed priority for shelves outside the named buckets; lower renders first. */
+private fun otherShelfPriority(title: String): Int = when {
+    isRankedTrendingShelf(title) -> 0
+    isSpotlightDiscoverShelf(title) -> 1
+    title.equals("Forgotten favorites", ignoreCase = true) ||
+        title.equals("Archive Mix", ignoreCase = true) -> 2
+    isMoodMixShelf(title) -> 3
+    title.trim().equals("Charts", ignoreCase = true) -> 4
+    isAlbumVinylShelf(title) -> 5
+    else -> 6
 }
 
 private fun List<ShelfItem>.playingItemMatcher(song: Song?): (ShelfItem) -> Boolean {
@@ -274,6 +299,26 @@ private fun List<ShelfItem>.playingItemMatcher(song: Song?): (ShelfItem) -> Bool
                 song.artist.contains(it.subtitle, ignoreCase = true))
     } ?: return { false }
     return { it == byName }
+}
+
+/**
+ * A card's tap handler, remembered per item so a shelf recomposition
+ * (currentSong/isPlaying fan-out) does not hand every card a fresh lambda
+ * and defeat skipping. Keyed on the item and the shelf callback, which
+ * the caller now keeps stable.
+ */
+@Composable
+private fun rememberItemClick(
+    item: ShelfItem,
+    onItemClick: (ShelfItem) -> Unit,
+): () -> Unit = remember(item, onItemClick) { { onItemClick(item) } }
+
+@Composable
+private fun rememberItemLongPress(
+    item: ShelfItem,
+    onItemLongPress: ((ShelfItem) -> Unit)?,
+): (() -> Unit)? = remember(item, onItemLongPress) {
+    onItemLongPress?.let { longPress -> { longPress(item) } }
 }
 
 private var cachedHomeShelves: List<HomeShelf>? = null
@@ -379,6 +424,17 @@ fun HomeScreen(
         label = "homeEntranceFade",
     )
 
+    val onRecentsViewTypeToggle = remember(recentsViewType) {
+        {
+            AppUi.host.setHomeRecentsViewType(
+                if (recentsViewType == LibraryViewType.LIST) {
+                    LibraryViewType.GRID
+                } else {
+                    LibraryViewType.LIST
+                },
+            )
+        }
+    }
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     // Transparent: the app-level ambient dynamic gradient is the floor
     // (true #000000 only in Dark AMOLED), so glass refracts colour.
@@ -390,7 +446,16 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(homeBg)
-            .graphicsLayer { alpha = entranceAlpha },
+            // The layer exists only for the entrance fade; keeping a
+            // whole-page graphicsLayer at alpha 1 forever forces an
+            // offscreen pass on every scroll frame.
+            .then(
+                if (entranceAlpha < 1f) {
+                    Modifier.graphicsLayer { alpha = entranceAlpha }
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         LazyColumn(
             state = listState,
@@ -430,9 +495,14 @@ fun HomeScreen(
                 val timeOfDayShelf = displayShelves.firstOrNull { isTimeOfDayShelf(it.title) && it.items.isNotEmpty() }
                 if (timeOfDayShelf != null) {
                     item(key = "home-time-of-day-pill", contentType = "time-of-day-pill") {
+                        val pillTitle = timeOfDayShelf.title
+                        val pillItemClick = remember(onItemClick, pillTitle) {
+                            { item: ShelfItem -> onItemClick(item, pillTitle) }
+                        }
                         SlimTimeOfDayPill(
                             shelf = timeOfDayShelf,
-                            onItemClick = { item -> onItemClick(item, timeOfDayShelf.title) },
+                            listState = listState,
+                            onItemClick = pillItemClick,
                             onAutoMixClick = onInstantMixClick,
                         )
                     }
@@ -440,20 +510,26 @@ fun HomeScreen(
             }
             if (selectedCategory != HomeMusicCategory.ALL) {
                 item(key = "home-category-header", contentType = "category-header") {
-                    HomeCategoryFeedHeader(
-                        category = selectedCategory,
-                        hasSongs = validCategorySongs.isNotEmpty(),
-                        onPlayAll = {
+                    val onPlayAllCategory = remember(validCategorySongs, selectedCategory, onPlayCategorySongs) {
+                        {
                             if (validCategorySongs.isNotEmpty()) {
                                 onPlayCategorySongs?.invoke(validCategorySongs, 0, selectedCategory.label)
                             }
-                        },
-                        onShuffle = {
+                        }
+                    }
+                    val onShuffleCategory = remember(validCategorySongs, selectedCategory, onPlayCategorySongs) {
+                        {
                             if (validCategorySongs.isNotEmpty()) {
                                 val shuffled = validCategorySongs.shuffled()
                                 onPlayCategorySongs?.invoke(shuffled, 0, selectedCategory.label)
                             }
-                        },
+                        }
+                    }
+                    HomeCategoryFeedHeader(
+                        category = selectedCategory,
+                        hasSongs = validCategorySongs.isNotEmpty(),
+                        onPlayAll = onPlayAllCategory,
+                        onShuffle = onShuffleCategory,
                     )
                 }
                 if (categoryLoading && validCategorySongs.isEmpty()) {
@@ -485,12 +561,15 @@ fun HomeScreen(
                         key = { index, _ -> categorySongKeys[index] },
                         contentType = { _, _ -> "category-song" },
                     ) { index, song ->
+                        val rowClick = remember(validCategorySongs, index, selectedCategory, onPlayCategorySongs) {
+                            {
+                                onPlayCategorySongs?.invoke(validCategorySongs, index, selectedCategory.label)
+                            }
+                        }
                         HomeCategorySongRow(
                             song = song,
                             isCurrent = currentSong?.videoId == song.videoId,
-                            onClick = {
-                                onPlayCategorySongs?.invoke(validCategorySongs, index, selectedCategory.label)
-                            },
+                            onClick = rowClick,
                         )
                     }
                 }
@@ -505,15 +584,7 @@ fun HomeScreen(
                             isPlaying = isPlaying,
                             firstIsHero = false,
                             recentsViewType = recentsViewType,
-                            onRecentsViewTypeToggle = {
-                                AppUi.host.setHomeRecentsViewType(
-                                    if (recentsViewType == LibraryViewType.LIST) {
-                                        LibraryViewType.GRID
-                                    } else {
-                                        LibraryViewType.LIST
-                                    },
-                                )
-                            },
+                            onRecentsViewTypeToggle = onRecentsViewTypeToggle,
                             showTimeOfDayMixes = showTimeOfDayMixes,
                             smartShelvesLoading = smartShelvesLoading,
                         )
@@ -537,15 +608,7 @@ fun HomeScreen(
                             isPlaying = isPlaying,
                             firstIsHero = false,
                             recentsViewType = recentsViewType,
-                            onRecentsViewTypeToggle = {
-                                AppUi.host.setHomeRecentsViewType(
-                                    if (recentsViewType == LibraryViewType.LIST) {
-                                        LibraryViewType.GRID
-                                    } else {
-                                        LibraryViewType.LIST
-                                    },
-                                )
-                            },
+                            onRecentsViewTypeToggle = onRecentsViewTypeToggle,
                             showTimeOfDayMixes = showTimeOfDayMixes,
                             smartShelvesLoading = smartShelvesLoading,
                         )
@@ -658,17 +721,34 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
         // Keyed by title rather than by position: the order is now stable, so a
         // section arriving late must not take the identity of the one below it
         // and re-compose it. Titles are unique after the ordering pass.
-        item(key = "shelf-${shelf.title.lowercase(Locale.ROOT)}", contentType = "shelf") {
-            val openItem: (ShelfItem) -> Unit = { item -> onItemClick(item, shelf.title) }
+        // Per-kind contentType: one shared "shelf" type let the lazy list
+        // reuse a Recents composition for a card row (and vice versa) when
+        // shelves moved, paying a full rebind of the wrong shape.
+        val isSparseSection = shelf.title.equals("Forgotten favorites", ignoreCase = true) ||
+            shelf.title.equals("Archive Mix", ignoreCase = true)
+        val shelfKind = when {
+            shelf.title.equals(RECENTS_TITLE, ignoreCase = true) -> "shelf-recents"
+            shelf.title.equals("Your favorite artists", ignoreCase = true) ||
+                shelf.title.equals("Your Top Artists", ignoreCase = true) ||
+                shelf.title.equals("Top Artists", ignoreCase = true) -> "shelf-artists"
+            isSparseSection -> "shelf-wide"
+            isSpotlightDiscoverShelf(shelf.title) -> "shelf-spotlight"
+            isRankedTrendingShelf(shelf.title) -> "shelf-ranked"
+            isCompactTrackListShelf(shelf.title) -> "shelf-compact"
+            isAlbumVinylShelf(shelf.title) -> "shelf-vinyl"
+            isMoodMixShelf(shelf.title) -> "shelf-mix"
+            else -> "shelf-cards"
+        }
+        item(key = "shelf-${shelf.title.lowercase(Locale.ROOT)}", contentType = shelfKind) {
+            val openItem: (ShelfItem) -> Unit = remember(onItemClick, shelf.title) {
+                { item -> onItemClick(item, shelf.title) }
+            }
             // Only the two explicitly banner-shaped shelves get the wide
             // treatment. Everything else keeps its own row even with one or two
             // items: a two-track album shelf rendered as a full-bleed banner
             // was the oversized card the layout is meant to avoid.
-            val isSparseSection = shelf.title.equals("Forgotten favorites", ignoreCase = true) ||
-                shelf.title.equals("Archive Mix", ignoreCase = true)
-
             when {
-                shelf.title.equals(RECENTS_TITLE, ignoreCase = true) -> {
+                shelfKind == "shelf-recents" -> {
                     RecentShelf(
                         shelf = shelf,
                         onItemClick = openItem,
@@ -679,15 +759,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                         onViewTypeToggle = onRecentsViewTypeToggle,
                     )
                 }
-                shelf.title.equals("Your favorite artists", ignoreCase = true) ||
-                shelf.title.equals("Your Top Artists", ignoreCase = true) ||
-                shelf.title.equals("Top Artists", ignoreCase = true) -> {
+                shelfKind == "shelf-artists" -> {
                     CircularTopArtistsShelf(
                         shelf = shelf,
                         onItemClick = openItem,
                     )
                 }
-                isSparseSection && shelf.items.isNotEmpty() -> {
+                shelfKind == "shelf-wide" && shelf.items.isNotEmpty() -> {
                     WideFeatureShelf(
                         shelf = shelf,
                         onItemClick = openItem,
@@ -696,7 +774,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                         isPlaying = isPlaying,
                     )
                 }
-                isSpotlightDiscoverShelf(shelf.title) && shelf.items.isNotEmpty() -> {
+                shelfKind == "shelf-spotlight" && shelf.items.isNotEmpty() -> {
                     SpotlightDiscoverShelf(
                         shelf = shelf,
                         onItemClick = openItem,
@@ -705,7 +783,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                         isPlaying = isPlaying,
                     )
                 }
-                isRankedTrendingShelf(shelf.title) && shelf.items.isNotEmpty() -> {
+                shelfKind == "shelf-ranked" && shelf.items.isNotEmpty() -> {
                     RankedTrendingShelf(
                         shelf = shelf,
                         onItemClick = openItem,
@@ -714,7 +792,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                         isPlaying = isPlaying,
                     )
                 }
-                isCompactTrackListShelf(shelf.title) && shelf.items.isNotEmpty() -> {
+                shelfKind == "shelf-compact" && shelf.items.isNotEmpty() -> {
                     CompactTrackListShelf(
                         shelf = shelf,
                         onItemClick = openItem,
@@ -811,6 +889,7 @@ private fun CircularTopArtistsShelf(
     Column(Modifier.padding(bottom = 18.dp)) {
         SectionHeader(shelf.title, shelf.subtitle)
         ShelfRow(
+            stateKey = shelf.title,
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -821,7 +900,7 @@ private fun CircularTopArtistsShelf(
             ) { _, item ->
                 CircularArtistItem(
                     item = item,
-                    onClick = { onItemClick(item) },
+                    onClick = rememberItemClick(item, onItemClick),
                 )
             }
         }
@@ -956,15 +1035,18 @@ private fun WideFeatureShelf(
                 .padding(horizontal = PAGE_GUTTER),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+            val isCurrentItem = remember(shelf.items, currentSong?.videoId, currentSong?.title, currentSong?.artist) {
+                shelf.items.playingItemMatcher(currentSong)
+            }
             shelf.items.forEachIndexed { _, item ->
+                val current = isCurrentItem(item)
                 WideFeatureCard(
                     item = item,
                     sectionTitle = shelf.title,
-                    onClick = { onItemClick(item) },
-                    onLongPress = onItemLongPress?.let { { it(item) } },
-                    isCurrent = isCurrentItem(item),
-                    isPlaying = isCurrentItem(item) && isPlaying,
+                    onClick = rememberItemClick(item, onItemClick),
+                    onLongPress = rememberItemLongPress(item, onItemLongPress),
+                    isCurrent = current,
+                    isPlaying = current && isPlaying,
                 )
             }
         }
@@ -1002,9 +1084,14 @@ private fun WideFeatureCard(
         // Subtle ambient blurred background from cover thumbnail
         if (!item.thumbnailUrl.isNullOrBlank() && !FailedArtworkCache.isFailed(item.thumbnailUrl)) {
             val context = LocalPlatformContext.current
+            // Same CARD_ART_PX decode as the thumb below, not a second
+            // HEADER_ART_PX one: under the 0.82-0.96 alpha overlay at
+            // 0.28 layer alpha the extra resolution is invisible, and
+            // sharing the size lets Coil serve both from one bitmap.
             val bgRequest = remember(item.thumbnailUrl) {
                 ImageRequest.Builder(context)
-                    .data(item.thumbnailUrl.artworkAt(HEADER_ART_PX))
+                    .data(item.thumbnailUrl.artworkAt(CARD_ART_PX))
+                    .size(CARD_ART_PX)
                     .placeholderMemoryCacheKey("home_" + item.thumbnailUrl)
                     .crossfade(false)
                     .build()
@@ -1070,6 +1157,7 @@ private fun WideFeatureCard(
                     val thumbRequest = remember(item.thumbnailUrl) {
                         ImageRequest.Builder(context)
                             .data(item.thumbnailUrl.artworkAt(CARD_ART_PX))
+                            .size(CARD_ART_PX)
                             .placeholderMemoryCacheKey("home_" + item.thumbnailUrl)
                             .crossfade(false)
                             .build()
@@ -1218,7 +1306,9 @@ private fun RecentShelf(
             viewType = viewType,
             onViewTypeToggle = onViewTypeToggle,
         )
-        val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val isCurrentItem = remember(shelf.items, currentSong?.videoId, currentSong?.title, currentSong?.artist) {
+            shelf.items.playingItemMatcher(currentSong)
+        }
         val historyItems = recentHistoryItems(shelf.items)
         val historyKeys = remember(historyItems) {
             stableOccurrenceKeys(historyItems) { "recent-${shelfItemId(it)}" }
@@ -1246,12 +1336,13 @@ private fun RecentShelf(
                         contentType = { _, _ -> "recent_row" },
                     ) { _, item ->
                         Box(modifier = Modifier.width(itemWidth)) {
+                            val current = isCurrentItem(item)
                             RecentTrackRow(
                                 item = item,
-                                onClick = { onItemClick(item) },
-                                onLongPress = onItemLongPress?.let { { it(item) } },
-                                isCurrent = isCurrentItem(item),
-                                isPlaying = isCurrentItem(item) && isPlaying,
+                                onClick = rememberItemClick(item, onItemClick),
+                                onLongPress = rememberItemLongPress(item, onItemLongPress),
+                                isCurrent = current,
+                                isPlaying = current && isPlaying,
                             )
                         }
                     }
@@ -1261,6 +1352,7 @@ private fun RecentShelf(
             BoxWithConstraints {
                 val cardWidth = heroCardWidth(maxWidth)
                 ShelfRow(
+                    stateKey = shelf.title,
                     contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
@@ -1269,13 +1361,14 @@ private fun RecentShelf(
                         key = { position, _ -> historyKeys[position] },
                         contentType = { _, _ -> "hero_card" },
                     ) { _, item ->
+                        val current = isCurrentItem(item)
                         HeroCard(
                             item = item,
-                            onClick = { onItemClick(item) },
-                            onLongPress = onItemLongPress?.let { { it(item) } },
+                            onClick = rememberItemClick(item, onItemClick),
+                            onLongPress = rememberItemLongPress(item, onItemLongPress),
                             modifier = Modifier.width(cardWidth),
-                            isCurrent = isCurrentItem(item),
-                            isPlaying = isCurrentItem(item) && isPlaying,
+                            isCurrent = current,
+                            isPlaying = current && isPlaying,
                         )
                     }
                 }
@@ -1695,6 +1788,7 @@ internal fun SectionHeader(
 @Composable
 private fun SlimTimeOfDayPill(
     shelf: HomeShelf,
+    listState: LazyListState,
     onItemClick: (ShelfItem) -> Unit,
     onAutoMixClick: (() -> Unit)? = null,
 ) {
@@ -1740,14 +1834,24 @@ private fun SlimTimeOfDayPill(
         showFreshMix = false
     }
 
-    // Auto-advance only while the app is RESUMED and motion is allowed:
-    // this delay loop otherwise pages the shelf with the screen off and
-    // under the raised player sheet.
+    // Auto-advance only while the app is RESUMED, motion is allowed and
+    // the pill is actually on screen: this delay loop otherwise pages the
+    // shelf with the screen off, under the raised player sheet, and while
+    // scrolled past it (the lazy item stays composed in the prefetch
+    // window), burning a 750ms animation nobody sees every 3s.
     val foreground = rememberIsForeground()
     val reduceAnimation by com.music.bitchord.ui.player.PlayerSettings.reduceAnimation
         .collectAsStateWithLifecycle()
-    LaunchedEffect(items.size, foreground, reduceAnimation) {
-        if (items.size <= 1 || !foreground || reduceAnimation) return@LaunchedEffect
+    var pillVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.any { it.key == "home-time-of-day-pill" }
+        }.collect { pillVisible = it }
+    }
+    LaunchedEffect(items.size, foreground, reduceAnimation, pillVisible) {
+        if (items.size <= 1 || !foreground || reduceAnimation || !pillVisible) {
+            return@LaunchedEffect
+        }
         while (true) {
             delay(3_000L)
             if (!pagerState.isScrollInProgress) {
@@ -1850,32 +1954,36 @@ private fun SlimTimeOfDayPill(
                 pageSize = PageSize.Fixed(cardWidth),
                 contentPadding = PaddingValues(horizontal = centeredPadding),
                 pageSpacing = 4.dp,
-                beyondViewportPageCount = 2,
+                beyondViewportPageCount = 1,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(148.dp),
             ) { page ->
                 val item = items[page % items.size]
-                val signedOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                val absOffset = signedOffset.absoluteValue
-                val scale = when {
-                    absOffset <= 1f -> 1.04f - (0.16f * absOffset)
-                    else -> (0.88f - 0.12f * (absOffset - 1f).coerceAtMost(1f))
-                }
-                val cardAlpha = when {
-                    absOffset <= 1f -> 1.0f - (0.28f * absOffset)
-                    else -> (0.72f - 0.30f * (absOffset - 1f).coerceAtMost(1f))
-                }
+                // Only the page index is read in composition (border and
+                // play badge); the per-frame offset fraction is read
+                // inside graphicsLayer below so scrolling the pager does
+                // not recompose every visible card each frame.
                 val isFront = page == pagerState.currentPage
 
                 Column(
                     modifier = Modifier
                         .width(cardWidth)
-                        .zIndex(if (isFront) 2f else (1f - absOffset.coerceAtMost(1f)))
+                        .zIndex(if (isFront) 2f else 1f)
                         .graphicsLayer {
+                            val signedOffset =
+                                (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                            val absOffset = signedOffset.absoluteValue
+                            val scale = when {
+                                absOffset <= 1f -> 1.04f - (0.16f * absOffset)
+                                else -> 0.88f - 0.12f * (absOffset - 1f).coerceAtMost(1f)
+                            }
                             scaleX = scale
                             scaleY = scale
-                            alpha = cardAlpha
+                            alpha = when {
+                                absOffset <= 1f -> 1.0f - (0.28f * absOffset)
+                                else -> 0.72f - 0.30f * (absOffset - 1f).coerceAtMost(1f)
+                            }
                             rotationY = (-signedOffset * 14f).coerceIn(-18f, 18f)
                             translationY = absOffset.coerceAtMost(2f) * 6.dp.toPx()
                             cameraDistance = 12f * density
@@ -1995,11 +2103,14 @@ private fun RankedTrendingShelf(
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     Column(Modifier.padding(bottom = 18.dp)) {
         SectionHeader(shelf.title, shelf.subtitle)
-        val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val isCurrentItem = remember(shelf.items, currentSong?.videoId, currentSong?.title, currentSong?.artist) {
+            shelf.items.playingItemMatcher(currentSong)
+        }
         val itemKeys = remember(shelf.items) {
             stableOccurrenceKeys(shelf.items) { "ranked-${shelfItemId(it)}" }
         }
         ShelfRow(
+            stateKey = shelf.title,
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -2009,12 +2120,13 @@ private fun RankedTrendingShelf(
                 contentType = { _, _ -> "ranked_trending_card" },
             ) { index, item ->
                 Box {
+                    val current = isCurrentItem(item)
                     ShelfCard(
                         item = item,
-                        onClick = { onItemClick(item) },
-                        onLongPress = onItemLongPress?.let { { it(item) } },
-                        isCurrent = isCurrentItem(item),
-                        isPlaying = isCurrentItem(item) && isPlaying,
+                        onClick = rememberItemClick(item, onItemClick),
+                        onLongPress = rememberItemLongPress(item, onItemLongPress),
+                        isCurrent = current,
+                        isPlaying = current && isPlaying,
                     )
                     Box(
                         modifier = Modifier
@@ -2070,7 +2182,9 @@ private fun SpotlightDiscoverShelf(
     val restKeys = remember(restItems) {
         stableOccurrenceKeys(restItems) { shelfItemId(it) }
     }
-    val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+    val isCurrentItem = remember(shelf.items, currentSong?.videoId, currentSong?.title, currentSong?.artist) {
+        shelf.items.playingItemMatcher(currentSong)
+    }
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val primary = MaterialTheme.colorScheme.primary
     val cardShape = RoundedCornerShape(20.dp)
@@ -2089,16 +2203,20 @@ private fun SpotlightDiscoverShelf(
                 .border(1.dp, glassBorder, cardShape)
                 .background(if (isLight) Color(0xFFF2F4F8).copy(alpha = 0.95f) else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f))
                 .longPressMenuClickable(
-                    onClick = { onItemClick(leadItem) },
-                    onLongClick = onItemLongPress?.let { { it(leadItem) } },
+                    onClick = rememberItemClick(leadItem, onItemClick),
+                    onLongClick = rememberItemLongPress(leadItem, onItemLongPress),
                 )
-                .contextClick(onItemLongPress?.let { { it(leadItem) } }),
+                .contextClick(rememberItemLongPress(leadItem, onItemLongPress)),
         ) {
             if (!leadItem.thumbnailUrl.isNullOrBlank() && !FailedArtworkCache.isFailed(leadItem.thumbnailUrl)) {
                 val context = LocalPlatformContext.current
+                // CARD_ART_PX, shared with the thumb decode below: see
+                // WideFeatureCard — a second HEADER_ART_PX bitmap under
+                // this overlay buys nothing visible.
                 val bgRequest = remember(leadItem.thumbnailUrl) {
                     ImageRequest.Builder(context)
-                        .data(leadItem.thumbnailUrl.artworkAt(HEADER_ART_PX))
+                        .data(leadItem.thumbnailUrl.artworkAt(CARD_ART_PX))
+                        .size(CARD_ART_PX)
                         .placeholderMemoryCacheKey("home_" + leadItem.thumbnailUrl)
                         .crossfade(false)
                         .build()
@@ -2158,6 +2276,7 @@ private fun SpotlightDiscoverShelf(
                         val thumbRequest = remember(leadItem.thumbnailUrl) {
                             ImageRequest.Builder(context)
                                 .data(leadItem.thumbnailUrl.artworkAt(CARD_ART_PX))
+                                .size(CARD_ART_PX)
                                 .placeholderMemoryCacheKey("home_" + leadItem.thumbnailUrl)
                                 .crossfade(false)
                                 .build()
@@ -2246,7 +2365,7 @@ private fun SpotlightDiscoverShelf(
                         .clip(CircleShape)
                         .background(if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.18f))
                         .border(1.dp, if (isLight) Color.Black.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.35f), CircleShape)
-                        .clickable { onItemClick(leadItem) },
+                        .clickable(onClick = rememberItemClick(leadItem, onItemClick)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -2261,6 +2380,7 @@ private fun SpotlightDiscoverShelf(
         if (restItems.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             ShelfRow(
+                stateKey = shelf.title,
                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -2269,12 +2389,13 @@ private fun SpotlightDiscoverShelf(
                     key = { position, _ -> restKeys[position] },
                     contentType = { _, _ -> "shelf_card" },
                 ) { _, item ->
+                    val current = isCurrentItem(item)
                     ShelfCard(
                         item = item,
-                        onClick = { onItemClick(item) },
-                        onLongPress = onItemLongPress?.let { { it(item) } },
-                        isCurrent = isCurrentItem(item),
-                        isPlaying = isCurrentItem(item) && isPlaying,
+                        onClick = rememberItemClick(item, onItemClick),
+                        onLongPress = rememberItemLongPress(item, onItemLongPress),
+                        isCurrent = current,
+                        isPlaying = current && isPlaying,
                     )
                 }
             }
@@ -2295,7 +2416,9 @@ private fun CompactTrackListShelf(
 ) {
     Column(Modifier.padding(bottom = 18.dp)) {
         SectionHeader(shelf.title, shelf.subtitle)
-        val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val isCurrentItem = remember(shelf.items, currentSong?.videoId, currentSong?.title, currentSong?.artist) {
+            shelf.items.playingItemMatcher(currentSong)
+        }
         val columns = remember(shelf.items) {
             shelf.items.take(HOME_HISTORY_LIMIT).chunked(3)
         }
@@ -2310,6 +2433,7 @@ private fun CompactTrackListShelf(
             val columnWidth = ((maxWidth - PAGE_GUTTER * 2f - 12.dp) / 2f)
                 .coerceIn(140.dp, 340.dp)
             ShelfRow(
+                stateKey = shelf.title,
                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -2323,14 +2447,15 @@ private fun CompactTrackListShelf(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         column.forEach { item ->
+                            val current = isCurrentItem(item)
                             CompactTrackRow(
                                 title = item.title,
                                 subtitle = localizeCardSubtitle(item.subtitle),
                                 thumbnailUrl = item.thumbnailUrl,
-                                onClick = { onItemClick(item) },
-                                onLongPress = onItemLongPress?.let { { it(item) } },
-                                isCurrent = isCurrentItem(item),
-                                isPlaying = isCurrentItem(item) && isPlaying,
+                                onClick = rememberItemClick(item, onItemClick),
+                                onLongPress = rememberItemLongPress(item, onItemLongPress),
+                                isCurrent = current,
+                                isPlaying = current && isPlaying,
                             )
                         }
                     }
@@ -2519,7 +2644,9 @@ private fun HeroShelf(
 ) {
     Column(Modifier.padding(bottom = 26.dp)) {
         SectionHeader(shelf.title, shelf.subtitle)
-        val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val isCurrentItem = remember(shelf.items, currentSong?.videoId, currentSong?.title, currentSong?.artist) {
+            shelf.items.playingItemMatcher(currentSong)
+        }
         val itemKeys = remember(shelf.items) {
             stableOccurrenceKeys(shelf.items) { shelfItemId(it) }
         }
@@ -2530,7 +2657,7 @@ private fun HeroShelf(
         BoxWithConstraints {
             val cardWidth = heroCardWidth(maxWidth)
             ShelfRow(
-                state = rememberLazyListState(),
+                stateKey = shelf.title,
                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -2539,13 +2666,14 @@ private fun HeroShelf(
                     key = { position, _ -> itemKeys[position] },
                     contentType = { _, _ -> "hero_card" },
                 ) { _, item ->
+                    val current = isCurrentItem(item)
                     HeroCard(
                         item = item,
-                        onClick = { onItemClick(item) },
-                        onLongPress = onItemLongPress?.let { { it(item) } },
+                        onClick = rememberItemClick(item, onItemClick),
+                        onLongPress = rememberItemLongPress(item, onItemLongPress),
                         modifier = Modifier.width(cardWidth),
-                        isCurrent = isCurrentItem(item),
-                        isPlaying = isCurrentItem(item) && isPlaying,
+                        isCurrent = current,
+                        isPlaying = current && isPlaying,
                     )
                 }
             }
@@ -2687,11 +2815,14 @@ internal fun Shelf(
             onRefresh = onRefresh,
             isRefreshing = isRefreshing,
         )
-        val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+        val isCurrentItem = remember(shelf.items, currentSong?.videoId, currentSong?.title, currentSong?.artist) {
+            shelf.items.playingItemMatcher(currentSong)
+        }
         val itemKeys = remember(shelf.items) {
             stableOccurrenceKeys(shelf.items) { shelfItemId(it) }
         }
         ShelfRow(
+            stateKey = shelf.title,
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -2701,12 +2832,13 @@ internal fun Shelf(
                 key = { position, _ -> itemKeys[position] },
                 contentType = { _, _ -> "shelf_card" },
             ) { _, item ->
+                val current = isCurrentItem(item)
                 ShelfCard(
                     item = item,
-                    onClick = { onItemClick(item) },
-                    onLongPress = onItemLongPress?.let { { it(item) } },
-                    isCurrent = isCurrentItem(item),
-                    isPlaying = isCurrentItem(item) && isPlaying,
+                    onClick = rememberItemClick(item, onItemClick),
+                    onLongPress = rememberItemLongPress(item, onItemLongPress),
+                    isCurrent = current,
+                    isPlaying = current && isPlaying,
                     cardStyle = cardStyle,
                 )
             }

@@ -36,7 +36,7 @@ object HomeCache {
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
-        encodeDefaults = true
+        encodeDefaults = false
     }
 
     @Serializable
@@ -57,14 +57,25 @@ object HomeCache {
     internal fun isUsable(
         snapshot: Snapshot,
         identityKey: String?,
-        versionCode: Int = BuildConfig.VERSION_CODE,
+        // Kept for call-site compatibility; deliberately unused. A plain
+        // app update must not cold-start Home: only a schema change (or a
+        // different listener) invalidates the snapshot.
+        @Suppress("UNUSED_PARAMETER") versionCode: Int = BuildConfig.VERSION_CODE,
     ): Boolean =
         snapshot.schemaVersion == HOME_CACHE_SCHEMA_VERSION &&
-            snapshot.versionCode == versionCode &&
             snapshot.identityKey == identityKey
+
+    /** Age of the in-memory snapshot, or null when none has loaded/saved. */
+    fun snapshotAgeMs(nowMs: Long = System.currentTimeMillis()): Long? =
+        inMemory?.savedAtMs?.takeIf { it > 0L }?.let { (nowMs - it).coerceAtLeast(0L) }
+
+    /** Freshness gate: a just-saved snapshot skips full regeneration. */
+    fun isSnapshotFresh(maxAgeMs: Long): Boolean =
+        snapshotAgeMs()?.let { it <= maxAgeMs } == true
 
     private const val FILE_NAME = "umtify_cached_home_feed.json"
     private const val CACHE_MAX_AGE_MS = 30 * 60 * 1000L // 30 minutes
+    private const val MAX_ITEMS_PER_SHELF = 30
 
     @Volatile
     private var inMemory: Snapshot? = null
@@ -104,14 +115,8 @@ object HomeCache {
             _snapshotReady.value = true
         }
 
-    fun isCacheFresh(context: Context): Boolean {
-        return runCatching {
-            val file = File(context.filesDir, FILE_NAME)
-            if (!file.exists() || load(context) == null) return false
-            val age = System.currentTimeMillis() - file.lastModified()
-            age in 0..CACHE_MAX_AGE_MS
-        }.getOrDefault(false)
-    }
+    fun isCacheFresh(context: Context): Boolean =
+        isSnapshotFresh(CACHE_MAX_AGE_MS)
 
     fun load(context: Context, identityKey: String? = null): List<HomeShelf>? {
         val startGeneration = generation
@@ -176,7 +181,9 @@ object HomeCache {
         identityKey: String? = null,
     ) = withContext(Dispatchers.IO) {
         val startGeneration = generation
-        val validShelves = shelves.filter { it.title.isNotBlank() && it.items.isNotEmpty() }.take(16)
+        val validShelves = shelves.filter { it.title.isNotBlank() && it.items.isNotEmpty() }
+            .take(16)
+            .map { it.copy(items = it.items.take(MAX_ITEMS_PER_SHELF)) }
         if (validShelves.isEmpty()) return@withContext
         val snapshot = Snapshot(
             versionCode = BuildConfig.VERSION_CODE,

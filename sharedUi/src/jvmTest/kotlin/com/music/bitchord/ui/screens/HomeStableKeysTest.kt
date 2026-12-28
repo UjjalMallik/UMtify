@@ -66,4 +66,31 @@ class HomeStableKeysTest {
         assertEquals(ordered, orderHomeShelvesStrictly(ordered))
         assertTrue(orderHomeShelvesStrictly(emptyList()).isEmpty())
     }
+
+    @Test
+    fun othersTailIsDeterministicRegardlessOfArrivalOrder() {
+        // Unbucketed shelves sort by fixed kind priority, then title, so a
+        // supplement arriving late cannot reshuffle the tail on refresh.
+        val shelves = listOf(
+            shelf("Zebra picks", count = 3),
+            shelf("Charts", count = 3),
+            shelf("Apple picks", count = 3),
+            shelf("Trending songs for you", count = 3),
+            shelf("Mixed for you", count = 3),
+            shelf("Recents"),
+        )
+        val expected = listOf(
+            "Recents",
+            "Trending songs for you",
+            "Mixed for you",
+            "Charts",
+            "Apple picks",
+            "Zebra picks",
+        )
+        assertEquals(expected, orderHomeShelvesStrictly(shelves).map { it.title })
+        assertEquals(
+            expected,
+            orderHomeShelvesStrictly(shelves.reversed()).map { it.title },
+        )
+    }
 }

@@ -46,6 +46,7 @@ import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.DetailPage
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.withoutRepeatsOf
+import com.music.bitchord.data.model.isGeneratedHomeShelf
 import com.music.bitchord.data.model.LibraryPage
 import com.music.bitchord.data.model.LibraryState
 import com.music.bitchord.data.model.LikeStatus
@@ -149,6 +150,35 @@ data class OfflineHome(
     /** Starred Downloads/Local Music files, as their current on-device copies. */
     val starred: List<Song> = emptyList(),
 )
+
+/** Normalized shelf-title identity: one form everywhere (trim + lowercase). */
+internal fun homeTitleKey(title: String): String = title.trim().lowercase(Locale.ROOT)
+
+/**
+ * Which shelves survive the stale prune after a completed Home
+ * generation. Generated/smart shelves are exempt by title: they arrive
+ * from smart generation, which settles after the feed legs, so at
+ * prune time their absence from the generation proves nothing — that
+ * exemption missing is what deleted "Your favorite artists" on first
+ * open and persisted the deletion in the snapshot.
+ */
+internal object HomeShelfPrunePolicy {
+    fun keep(
+        shelf: HomeShelf,
+        generationTitles: Set<String>,
+        smartTitles: Set<String>,
+        recentsKey: String,
+        listenAgainKey: String,
+        isTimeOfDay: Boolean,
+        isPopulation: Boolean,
+    ): Boolean {
+        if (shelf.isGeneratedHomeShelf) return true
+        val key = homeTitleKey(shelf.title)
+        return key in generationTitles || key in smartTitles ||
+            key == recentsKey || key == listenAgainKey ||
+            isTimeOfDay || isPopulation
+    }
+}
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -399,6 +429,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val homeSeenTitles: MutableSet<String> =
         java.util.Collections.synchronizedSet(HashSet<String>())
 
+    private fun titleKey(title: String): String = homeTitleKey(title)
+
+    private var homeLoadJob: Job? = null
+    private var reconnectJob: Job? = null
+
     /** Debounced Home snapshot save, rescheduled on every publish. */
     private var homeSnapshotSaveJob: kotlinx.coroutines.Job? = null
 
@@ -418,12 +453,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * stale or absent snapshot for the next launch.
      */
     private fun scheduleHomeSnapshotSave() {
+        // Capture identity + generation now: saving whatever _home holds
+        // 800ms later under whatever identity then returns wrote the old
+        // listener's shelves under the new identity after an account
+        // switch inside the window.
+        val identity = snapshotIdentity()
+        val generation = homeLoadGeneration.get()
         homeSnapshotSaveJob?.cancel()
         homeSnapshotSaveJob = viewModelScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(800L)
+            // Never persist a smart-pending state: that is how a pruned
+            // artist shelf became the next cold start's snapshot. Wait
+            // (bounded) for generation to land, then save the full set.
+            var waitedMs = 0L
+            while (homeSmartShelvesInFlight.get() > 0 && waitedMs < 25_000L) {
+                kotlinx.coroutines.delay(500L)
+                waitedMs += 500L
+            }
+            if (identity != snapshotIdentity()) return@launch
+            if (generation != homeLoadGeneration.get()) return@launch
             val shelves = (_home.value as? UiState.Success)?.data
                 ?.takeIf { it.isNotEmpty() } ?: return@launch
-            HomeCache.save(getApplication(), shelves, snapshotIdentity())
+            HomeCache.save(getApplication(), shelves, identity)
         }
     }
 
@@ -585,21 +636,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     val homeRecentlyPlayedLoading: StateFlow<Boolean> = _homeRecentlyPlayedLoading.asStateFlow()
     private val homeLoadGeneration = AtomicLong(0L)
-
-    /**
-     * Shelves from the first Home fan-out that arrived before the fan-out
-     * settled, held back rather than published one at a time.
-     *
-     * Publishing as each supplement landed is what made the page reorder
-     * itself a second after launch: a "Because you play…" shelf could be on
-     * screen before "Your Top Artists" had arrived, and inserting the latter
-     * above it moved everything the listener was looking at. Nothing here is
-     * lost — [flushHomeSupplementBuffer] merges the whole set in the strict
-     * order once the core feed and every supplement have answered, so the
-     * first layout the feed settles on is also its final one.
-     */
-    private val homeSupplementBuffer = mutableListOf<HomeShelf>()
-    private var homeSupplementBufferGeneration = -1L
 
     private val _explore = MutableStateFlow<UiState<List<MoodGenreSection>>>(UiState.Loading)
     val explore: StateFlow<UiState<List<MoodGenreSection>>> = _explore.asStateFlow()
@@ -2064,6 +2100,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        // Per-generator publish: re-inject as soon as any smart shelf
+        // lands (favorite artists first, local-only), even if the
+        // caller's 20s wrapper already fired.
+        RecommendationEngine.onSmartShelvesUpdated = {
+            viewModelScope.launch(Dispatchers.Default) {
+                _home.update { state ->
+                    val current = (state as? UiState.Success)?.data.orEmpty()
+                    if (current.isEmpty()) {
+                        state
+                    } else {
+                        UiState.Success(injectSmartShelves(current))
+                    }
+                }
+                scheduleHomeSnapshotSave()
+            }
+        }
         // Library listening snapshot + shelves load in parallel with
         // Home, so the Library head has real values on first frame
         // whenever the tab is first opened.
@@ -2077,10 +2129,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val cached = HomeCache.loadAsync(getApplication(), snapshotIdentity())
                 ?.filterValidDurationShelves().orEmpty()
             if (cached.isNotEmpty()) {
-                val initial = injectSmartShelves(cached)
-                // Publish only over Loading: a network refresh that beat the
-                // disk read is fresher and must not be clobbered by it.
-                _home.compareAndSet(UiState.Loading, UiState.Success(initial))
+                // Merge the snapshot UNDER any fresher state instead of
+                // CAS-or-drop: if a feed leg beat the disk read, the
+                // whole snapshot (incl. snapshot-only shelves like
+                // favorite artists) used to be thrown away.
+                _home.update { state ->
+                    val existing = (state as? UiState.Success)?.data.orEmpty()
+                    val merged = if (existing.isEmpty()) {
+                        cached
+                    } else {
+                        mergeNonEmptyHomeShelves(cached, existing)
+                    }
+                    UiState.Success(injectSmartShelves(merged))
+                }
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -2094,7 +2155,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     lib?.librarySongs.orEmpty(),
                     importedPlaylists to lib?.shelves.orEmpty(),
                 )
-            }.collect { (liked, libSongs, playlistsAndShelves) ->
+            }.distinctUntilChanged()
+                .debounce(1_500L)
+                .collect { (liked, libSongs, playlistsAndShelves) ->
                 val (imported, shelves) = playlistsAndShelves
                 if (liked.isNotEmpty() || libSongs.isNotEmpty() || imported.isNotEmpty() || shelves.isNotEmpty()) {
                     com.music.bitchord.data.stats.UserTasteEngine.ingestLibraryAnchors(
@@ -2108,11 +2171,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         context = getApplication(),
                     ) {
                         smartShelvesRefreshFinished()
-                        val current = (_home.value as? UiState.Success)?.data.orEmpty()
-                        if (current.isNotEmpty()) {
-                            val updated = injectSmartShelves(current)
-                            _home.value = UiState.Success(updated)
+                        _home.update { state ->
+                            val current = (state as? UiState.Success)?.data.orEmpty()
+                            if (current.isEmpty()) {
+                                state
+                            } else {
+                                UiState.Success(injectSmartShelves(current))
+                            }
                         }
+                        scheduleHomeSnapshotSave()
                     }
                 }
             }
@@ -2152,7 +2219,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         loadOfflineHome()
                     } else {
                         com.music.bitchord.data.Http.evictIdleConnections()
-                        loadHome()
+                        // Debounce reconnect storms: fluctuating LTE used
+                        // to re-run the full fan-out (and prune) on every
+                        // flap. Only a connection still up after the
+                        // quiet window reloads Home.
+                        reconnectJob?.cancel()
+                        reconnectJob = viewModelScope.launch {
+                            delay(1_500L)
+                            if (!AppSettings.isOffline) loadHome()
+                        }
                         scheduleDeferredExplore()
                         if (_signedIn.value) {
                             scheduleDeferredLibrary()
@@ -2212,9 +2287,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // guests, for local files, and updates the instant a play is
             // recorded instead of waiting for the network feed.
             com.music.bitchord.data.stats.RecentPlays.init(getApplication())
-            com.music.bitchord.data.stats.RecentPlays.songs.collect { songs ->
-                if (songs.isNotEmpty()) publishLocalRecents(songs)
-            }
+            com.music.bitchord.data.stats.RecentPlays.songs
+                .flowOn(Dispatchers.Default)
+                .collect { songs ->
+                    if (songs.isNotEmpty()) publishLocalRecents(songs)
+                }
         }
         viewModelScope.launch(Dispatchers.IO) {
             // Last resort, only when there is no local or remote history to
@@ -2230,7 +2307,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 .take(30)
             if (local.isNotEmpty()) {
-                withContext(Dispatchers.Main) { publishMediaStoreRecents(local) }
+                withContext(Dispatchers.Default) { publishMediaStoreRecents(local) }
             }
         }
         viewModelScope.launch {
@@ -2294,17 +2371,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         // reading the taste profile, so joining that run
                         // would drop the action's effect. It queues the
                         // engine's single follow-up instead.
-                        RecommendationEngine.refreshSmartShelves(
-                            getApplication(),
-                            coalesce = false,
-                        )
+                        HomeRefreshPolicy.timed(25_000L) {
+                            RecommendationEngine.refreshSmartShelves(
+                                getApplication(),
+                                coalesce = false,
+                            )
+                        }
                     } finally {
                         smartShelvesRefreshFinished()
                     }
-                    val current = (_home.value as? UiState.Success)?.data.orEmpty()
-                    if (current.isNotEmpty()) {
-                        _home.value = UiState.Success(injectSmartShelves(current))
+                    _home.update { state ->
+                        val current = (state as? UiState.Success)?.data.orEmpty()
+                        if (current.isEmpty()) {
+                            state
+                        } else {
+                            UiState.Success(injectSmartShelves(current))
+                        }
                     }
+                    scheduleHomeSnapshotSave()
                 }
         }
     }
@@ -2707,8 +2791,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val identity = listenerKey()
-        val generation = homeLoadGeneration.incrementAndGet()
         val hasCachedHome = (_home.value as? UiState.Success)?.data?.isNotEmpty() == true
+        // Freshness gate: a snapshot saved moments ago plus shelves on
+        // screen does not need the full fan-out again (cold start,
+        // reconnect flap and tab return all used to re-run it).
+        if (!forceRefresh && hasCachedHome &&
+            HomeCache.isSnapshotFresh(HOME_FRESH_SNAPSHOT_MS) &&
+            RecommendationEngine.getSmartShelves().isNotEmpty()
+        ) {
+            return
+        }
+        // Cancel the superseded load: its legs kept competing for the
+        // same struggling link and claiming shelf titles.
+        homeLoadJob?.cancel()
+        val generation = homeLoadGeneration.incrementAndGet()
         // Cached shelves render immediately and stay on screen while fresh
         // legs land; only a cold start with nothing cached shows Loading.
         if (!hasCachedHome) {
@@ -2716,17 +2812,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         homeContinuation = null
         homeSeenTitles.clear()
-        homeSupplementBuffer.clear()
-        homeSupplementBufferGeneration = generation
         _homeLoadingMore.value = false
         _homeRecentlyPlayedLoading.value = _signedIn.value && !hasCachedHome
-        _homePendingShelves.value = 1 + YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size
-        viewModelScope.launch(Dispatchers.IO) {
+        _homePendingShelves.value = 1 + YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size +
+            if (_signedIn.value) 1 else 0
+        homeLoadJob = viewModelScope.launch(Dispatchers.IO) {
             // Titles this generation actually produced, for the stale prune
             // at the end: a shelf absent from a completed generation is
             // dropped instead of being retained forever.
             val generationTitles = java.util.Collections.synchronizedSet(HashSet<String>())
             var homeSucceeded = false
+            // Per-leg outcome: a supplement that timed out/failed is not
+            // "legitimately absent", and its snapshot shelf must not be
+            // pruned. Prune only when every leg actually answered.
+            val supplementLegsAnswered = java.util.concurrent.atomic.AtomicInteger(0)
+            val supplementLegCount = YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size
             try {
                 supervisorScope {
                     // Every leg in parallel, each with a strict 6s budget: a
@@ -2756,6 +2856,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // snapshot save) is not gated on up to 20s of
                     // smart generation.
                     viewModelScope.launch(Dispatchers.IO) {
+                        if (!forceRefresh &&
+                            HomeCache.isSnapshotFresh(HOME_FRESH_SNAPSHOT_MS) &&
+                            RecommendationEngine.getSmartShelves().isNotEmpty()
+                        ) {
+                            return@launch
+                        }
                         smartShelvesRefreshStarted()
                         try {
                             HomeRefreshPolicy.timed(HomeRefreshPolicy.SMART_SHELF_TIMEOUT_MS) {
@@ -2775,8 +2881,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // parallel, and an arrived supplement must publish
                     // progressively instead of sitting unpublished
                     // behind a slow (up to 6s) base feed.
-                    launch {
-                        val recentShelf = recentDeferred?.await()?.getOrNull()
+                    if (recentDeferred != null) launch {
+                        val recentShelf = recentDeferred.await()?.getOrNull()
                         if (isCurrentHomeLoad(identity, generation)) {
                             _homeRecentlyPlayedLoading.value = false
                             if (recentShelf != null && recentShelf.items.isNotEmpty()) {
@@ -2784,39 +2890,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 publishMergedHomeShelves(listOf(recentShelf))
                             }
                         }
+                        homeShelfRequestSettled(identity, generation)
                     }
                     supplementDeferreds.forEach { deferred ->
                         launch {
-                            val shelves = deferred.await()?.getOrNull().orEmpty()
-                                .filterValidDurationShelves()
-                                .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
-                            homeShelfRequestSettled(identity, generation)
-                            if (shelves.isNotEmpty() &&
-                                isCurrentHomeLoad(identity, generation)
-                            ) {
-                                shelves.forEach {
-                                    generationTitles.add(it.title.trim().lowercase(Locale.ROOT))
-                                }
-                                publishMergedHomeShelves(shelves)
+                            val result = deferred.await()
+                            if (result?.isSuccess == true) {
+                                supplementLegsAnswered.incrementAndGet()
                             }
+                            // Generation check BEFORE claiming titles: a
+                            // stale load used to claim titles and block
+                            // the new load's same-title shelf.
+                            if (isCurrentHomeLoad(identity, generation)) {
+                                val shelves = result?.getOrNull().orEmpty()
+                                    .filterValidDurationShelves()
+                                    .filter { homeSeenTitles.add(titleKey(it.title)) }
+                                if (shelves.isNotEmpty()) {
+                                    shelves.forEach {
+                                        generationTitles.add(titleKey(it.title))
+                                    }
+                                    publishMergedHomeShelves(shelves)
+                                }
+                            }
+                            homeShelfRequestSettled(identity, generation)
                         }
                     }
 
                     // Publish the base feed as soon as it lands.
                     val homeResult = homeDeferred.await()
-                    homeShelfRequestSettled(identity, generation)
-                    if (!isCurrentHomeLoad(identity, generation)) return@supervisorScope
+                    if (!isCurrentHomeLoad(identity, generation)) {
+                        homeShelfRequestSettled(identity, generation)
+                        return@supervisorScope
+                    }
                     if (homeResult == null) {
                         if (_home.value !is UiState.Success) {
                             _home.value = UiState.Error("Home timed out. Pull to retry.")
                         }
                     } else {
                         homeResult.onSuccess { feed ->
-                            homeSucceeded = true
                             homeContinuation = feed.continuation
                             val baseShelves = feed.shelves.filterValidDurationShelves()
                                 .withoutRepeatsOf(emptyList())
-                                .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
+                                .filter { homeSeenTitles.add(titleKey(it.title)) }
                             if (baseShelves.isEmpty()) {
                                 if (_home.value !is UiState.Success) {
                                     _home.value =
@@ -2824,8 +2939,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                                 return@onSuccess
                             }
+                            // Only a non-empty base counts as success:
+                            // an empty base used to prune everything.
+                            homeSucceeded = true
                             baseShelves.forEach {
-                                generationTitles.add(it.title.trim().lowercase(Locale.ROOT))
+                                generationTitles.add(titleKey(it.title))
                             }
                             publishMergedHomeShelves(
                                 baseShelves.filterNot {
@@ -2838,22 +2956,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                     }
-
+                    homeShelfRequestSettled(identity, generation)
                 }
             } finally {
                 if (isCurrentHomeLoad(identity, generation)) {
                     _homeRecentlyPlayedLoading.value = false
                     _homePendingShelves.value = 0
-                    if (homeSucceeded) {
+                    if (homeSucceeded &&
+                        supplementLegsAnswered.get() >= supplementLegCount
+                    ) {
                         pruneStaleHomeShelves(generationTitles)
-                        (_home.value as? UiState.Success)?.data
-                            ?.takeIf { it.isNotEmpty() }
-                            ?.let {
-                                HomeCache.save(
-                                    getApplication(), it, snapshotIdentity(),
-                                )
-                            }
                     }
+                    // Scheduled (smart-pending-aware) save, never a direct
+                    // save of a possibly pruned/smart-pending state.
+                    if (homeSucceeded) scheduleHomeSnapshotSave()
                 }
             }
         }
@@ -2880,16 +2996,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun pruneStaleHomeShelves(generationTitles: Set<String>) {
         val current = (_home.value as? UiState.Success)?.data ?: return
         val smartTitles = RecommendationEngine.getSmartShelves()
-            .mapTo(HashSet()) { it.title.trim().lowercase(Locale.ROOT) }
+            .mapTo(HashSet()) { titleKey(it.title) }
         val kept = current.filter { shelf ->
-            val key = shelf.title.trim().lowercase(Locale.ROOT)
-            key in generationTitles || key in smartTitles ||
-                key == RECENTS_KEY || key == LISTEN_AGAIN_TITLE.lowercase(Locale.ROOT) ||
-                RecommendationEngine.isTimeOfDayTitle(shelf.title) ||
-                RecommendationEngine.isHomePopulationShelf(shelf.title)
+            HomeShelfPrunePolicy.keep(
+                shelf = shelf,
+                generationTitles = generationTitles,
+                smartTitles = smartTitles,
+                recentsKey = RECENTS_KEY,
+                listenAgainKey = titleKey(LISTEN_AGAIN_TITLE),
+                isTimeOfDay = RecommendationEngine.isTimeOfDayTitle(shelf.title),
+                isPopulation = RecommendationEngine.isHomePopulationShelf(shelf.title),
+            )
         }
         if (kept.size != current.size && kept.isNotEmpty()) {
-            _home.value = UiState.Success(injectSmartShelves(kept))
+            _home.update { state ->
+                val latest = (state as? UiState.Success)?.data.orEmpty()
+                val stillKept = latest.filter { it in kept || it.isGeneratedHomeShelf }
+                if (stillKept.isEmpty()) {
+                    state
+                } else {
+                    UiState.Success(injectSmartShelves(stillKept))
+                }
+            }
         }
     }
 
@@ -2899,9 +3027,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ): List<HomeShelf> {
         val incoming = refreshed
             .filterValidDurationShelves()
-            .associateByTo(LinkedHashMap()) { it.title.trim().lowercase(Locale.ROOT) }
+            .associateByTo(LinkedHashMap()) { titleKey(it.title) }
         val merged = current.map { existing ->
-            incoming.remove(existing.title.trim().lowercase(Locale.ROOT)) ?: existing
+            incoming.remove(titleKey(existing.title)) ?: existing
         }.toMutableList()
         merged += incoming.values
         return merged
@@ -2913,29 +3041,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun homeShelfRequestSettled(identity: String?, generation: Long) {
         if (!isCurrentHomeLoad(identity, generation)) return
-        _homePendingShelves.value = (_homePendingShelves.value - 1).coerceAtLeast(0)
-        if (_homePendingShelves.value == 0) flushHomeSupplementBuffer(identity, generation)
-    }
-
-    /**
-     * Publishes the shelves held back during the first fan-out, in one pass.
-     *
-     * One emission rather than one per arrival: the strict order is applied
-     * once, over the whole set, so no shelf is ever inserted above one already
-     * on screen. See [homeSupplementBuffer].
-     */
-    private fun flushHomeSupplementBuffer(identity: String?, generation: Long) {
-        if (!isCurrentHomeLoad(identity, generation)) return
-        if (homeSupplementBufferGeneration != generation) return
-        val buffered = homeSupplementBuffer.toList()
-        homeSupplementBuffer.clear()
-        if (buffered.isEmpty()) return
-        val existing = (_home.value as? UiState.Success)?.data.orEmpty()
-        val added = buffered.withoutRepeatsOf(existing)
-            .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
-        if (added.isEmpty()) return
-        val withSmart = injectSmartShelves(existing + added)
-        _home.value = UiState.Success(withSmart)
+        _homePendingShelves.update { (it - 1).coerceAtLeast(0) }
     }
 
     private fun isCurrentHomeLoad(identity: String?, generation: Long) =
@@ -2991,7 +3097,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // filtering, so the feed remains a fallback rather than replacing personalization.
         for (smartShelf in smartShelves) {
             if (smartShelf.title.equals(RECENTS_TITLE, ignoreCase = true)) continue
-            val shelfKey = smartShelf.title.trim().lowercase(Locale.ROOT)
+            val shelfKey = titleKey(smartShelf.title)
             val remoteFallback = if (
                 com.music.bitchord.playback.smart.RecommendationEngine.isHomePopulationShelf(smartShelf.title)
             ) {
@@ -3007,7 +3113,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     items = (smartShelf.items + remoteFallback.items).distinctBy { item ->
                         item.videoId?.takeIf { it.isNotBlank() }?.let { "video:$it" }
                             ?: item.browseId?.takeIf { it.isNotBlank() }?.let { "browse:$it" }
-                            ?: "title:${item.title.trim().lowercase(Locale.ROOT)}|${item.subtitle.trim().lowercase(Locale.ROOT)}"
+                            ?: "title:${titleKey(item.title)}|${item.subtitle.trim().lowercase(Locale.ROOT)}"
                     },
                 )
             } else {
@@ -3015,12 +3121,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (seenTitles.add(shelfKey)) {
                 combined.add(shelf)
-                remoteFallback?.let { seenTitles.add(it.title.trim().lowercase(Locale.ROOT)) }
+                remoteFallback?.let { seenTitles.add(titleKey(it.title)) }
             }
         }
         for (shelf in shelves) {
             if (!shelf.title.equals(RECENTS_TITLE, ignoreCase = true) &&
-                seenTitles.add(shelf.title.trim().lowercase(Locale.ROOT))
+                seenTitles.add(titleKey(shelf.title))
             ) {
                 combined.add(shelf)
             }
@@ -3057,9 +3163,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun refreshHomeWithRecents() {
-        val current = (_home.value as? UiState.Success)?.data ?: return
-        val updated = injectSmartShelves(current)
-        _home.value = UiState.Success(updated)
+        _home.update { state ->
+            val current = (state as? UiState.Success)?.data.orEmpty()
+            if (current.isEmpty()) {
+                state
+            } else {
+                UiState.Success(injectSmartShelves(current))
+            }
+        }
     }
 
     private fun recentsShelf(songs: List<Song>): HomeShelf? {
@@ -3180,42 +3291,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    private fun publishHomeShelves(shelves: List<HomeShelf>, prepend: Boolean = false) {
-        val populated = shelves.filter { it.items.isNotEmpty() }
-        if (populated.isEmpty()) return
-        // The first fan-out is still running: hold this shelf for the single
-        // ordered emission in [flushHomeSupplementBuffer] rather than inserting
-        // it above sections that have not arrived yet. "Recents" is exempt —
-        // it replaces the lead shelf and cannot move anything below it.
-        if (!prepend &&
-            homeSupplementBufferGeneration == homeLoadGeneration.get() &&
-            _homePendingShelves.value > 0
-        ) {
-            homeSupplementBuffer += populated
-            return
-        }
-        val existing = (_home.value as? UiState.Success)?.data.orEmpty()
-        val updated = if (prepend) {
-            val replacing = populated.map { it.title.lowercase(Locale.ROOT) }.toSet()
-            homeSeenTitles.addAll(replacing)
-            populated + existing.filterNot { it.title.lowercase(Locale.ROOT) in replacing }
-        } else {
-            val added = populated.withoutRepeatsOf(existing).filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
-            if (added.isEmpty()) return
-            existing + added
-        }
-        val withSmart = injectSmartShelves(updated)
-        _home.value = UiState.Success(withSmart)
-    }
     private suspend fun refreshHome(identity: String?) {
         // Cached shelves stay on screen throughout. Feed + Recents run in
         // parallel with a strict per-request budget and publish as they
         // land; smart shelves and supplements refresh in the background and
         // re-inject — the pull-to-refresh indicator (reset in refresh()'s
         // finally) never waits on the slowest recommendation search.
-        homeLoadGeneration.incrementAndGet()
+        homeLoadJob?.cancel()
+        val generation = homeLoadGeneration.incrementAndGet()
         val generationTitles = java.util.Collections.synchronizedSet(HashSet<String>())
         val basePublished = java.util.concurrent.atomic.AtomicBoolean(false)
+        val supplementLegsAnswered = java.util.concurrent.atomic.AtomicInteger(0)
+        // Rebuild seen titles from what is on screen so a later
+        // loadMore cannot repeat a shelf this refresh kept.
+        homeSeenTitles.clear()
+        (_home.value as? UiState.Success)?.data.orEmpty()
+            .forEach { homeSeenTitles.add(titleKey(it.title)) }
+        _homePendingShelves.value =
+            YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size + 1 +
+                if (_signedIn.value) 1 else 0
         viewModelScope.launch(Dispatchers.IO) {
             smartShelvesRefreshStarted()
             try {
@@ -3228,7 +3322,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 smartShelvesRefreshFinished()
             }
-            if (identity == listenerKey()) refreshHomeWithRecents()
+            if (isCurrentHomeLoad(identity, generation)) refreshHomeWithRecents()
         }
         viewModelScope.launch(Dispatchers.IO) {
             supervisorScope {
@@ -3238,23 +3332,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }.forEach { deferred ->
                     launch {
-                        val shelves = deferred.await()?.getOrNull().orEmpty()
+                        val result = deferred.await()
+                        if (result?.isSuccess == true) {
+                            supplementLegsAnswered.incrementAndGet()
+                        }
+                        val shelves = result?.getOrNull().orEmpty()
                             .filterValidDurationShelves()
-                        if (shelves.isNotEmpty() && identity == listenerKey()) {
+                        if (shelves.isNotEmpty() &&
+                            isCurrentHomeLoad(identity, generation)
+                        ) {
                             shelves.forEach {
-                                generationTitles.add(it.title.trim().lowercase(Locale.ROOT))
+                                generationTitles.add(titleKey(it.title))
+                                homeSeenTitles.add(titleKey(it.title))
                             }
                             publishMergedHomeShelves(shelves)
                         }
+                        homeShelfRequestSettled(identity, generation)
                     }
                 }
             }
             // Only prune once the base feed of this generation is in, or
             // the prune would drop feed shelves it simply hasn't seen yet.
-            if (identity == listenerKey() && basePublished.get() &&
-                generationTitles.isNotEmpty()
+            if (isCurrentHomeLoad(identity, generation) && basePublished.get() &&
+                generationTitles.isNotEmpty() &&
+                supplementLegsAnswered.get() >=
+                YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size
             ) {
                 pruneStaleHomeShelves(generationTitles)
+                scheduleHomeSnapshotSave()
             }
         }
         supervisorScope {
@@ -3267,32 +3372,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             // Recents publishes as soon as it lands, not after the
             // base feed: progressive per-shelf rendering.
-            launch(Dispatchers.IO) {
-                val recentShelf = recentDeferred?.await()?.getOrNull()
+            if (recentDeferred != null) launch(Dispatchers.IO) {
+                val recentShelf = recentDeferred.await()?.getOrNull()
                 if (recentShelf != null && recentShelf.items.isNotEmpty() &&
-                    identity == listenerKey()
+                    isCurrentHomeLoad(identity, generation)
                 ) {
                     generationTitles.add(RECENTS_KEY)
                     publishMergedHomeShelves(listOf(recentShelf))
                 }
+                homeShelfRequestSettled(identity, generation)
             }
             val homeResult = withContext(Dispatchers.IO) {
                 HomeRefreshPolicy.timed { YtMusicRepository.home() }
             }
             homeResult?.onSuccess { feed ->
-                if (identity != listenerKey()) return@onSuccess
+                if (!isCurrentHomeLoad(identity, generation)) return@onSuccess
                 homeContinuation = feed.continuation
                 val shelves = feed.shelves.filterValidDurationShelves()
                     .withoutRepeatsOf(emptyList())
                     .filter { it.items.isNotEmpty() }
                 if (shelves.isEmpty()) return@onSuccess
                 shelves.forEach {
-                    generationTitles.add(it.title.trim().lowercase(Locale.ROOT))
+                    generationTitles.add(titleKey(it.title))
+                    homeSeenTitles.add(titleKey(it.title))
                 }
                 publishMergedHomeShelves(shelves)
                 basePublished.set(true)
                 scheduleHomeSnapshotSave()
             }
+            homeShelfRequestSettled(identity, generation)
         }
     }
 
@@ -3305,29 +3413,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val token = homeContinuation ?: return
         if (_homeLoadingMore.value) return
         val identity = listenerKey()
+        val generation = homeLoadGeneration.get()
         _homeLoadingMore.value = true
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             YtMusicRepository.moreHome(token).onSuccess { feed ->
-                if (identity == listenerKey()) {
+                if (isCurrentHomeLoad(identity, generation)) {
                     val existing = (_home.value as? UiState.Success)?.data ?: emptyList()
                     val added = feed.shelves.filterValidDurationShelves().withoutRepeatsOf(existing)
-                        .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
+                        .filter { homeSeenTitles.add(titleKey(it.title)) }
                     // A page with nothing new signals the feed has looped back on
                     // itself rather than run dry with a token still attached —
                     // treat it the same as exhausted so scrolling can't spin here.
                     homeContinuation = feed.continuation.takeIf { added.isNotEmpty() }
                     if (added.isNotEmpty()) {
-                        val merged = com.music.bitchord.playback.smart.RecommendationEngine.deduplicateAndFilterHomeShelves(
-                            com.music.bitchord.ui.screens.orderHomeShelvesStrictly(
-                                existing + added,
-                                showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.value,
-                            ),
-                        )
-                        _home.value = UiState.Success(merged)
+                        // No whole-feed dedupe here: it ran on Main
+                        // while scrolling and could shrink shelves
+                        // already on screen. Existing shelves are
+                        // already deduped; order the merged set only.
+                        _home.update { state ->
+                            val latest = (state as? UiState.Success)?.data.orEmpty()
+                            if (latest.isEmpty()) {
+                                state
+                            } else {
+                                UiState.Success(
+                                    com.music.bitchord.ui.screens.orderHomeShelvesStrictly(
+                                        latest + added.filter { shelf ->
+                                            latest.none { titleKey(it.title) == titleKey(shelf.title) }
+                                        },
+                                        showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.value,
+                                    ),
+                                )
+                            }
+                        }
+                        scheduleHomeSnapshotSave()
                     }
                 }
             }
-            if (identity == listenerKey()) _homeLoadingMore.value = false
+            if (isCurrentHomeLoad(identity, generation)) _homeLoadingMore.value = false
         }
     }
 
@@ -4187,6 +4309,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val DEFERRED_LIBRARY_DELAY_MS = 800L
         private const val DEFERRED_EXPLORE_DELAY_MS = 1_600L
 
+        private const val HOME_FRESH_SNAPSHOT_MS = 5 * 60 * 1000L
         private const val RECENTS_TITLE = "Recents"
         private const val RECENTS_KEY = "recents"
         /** How many history rows the Recents 3×6 grid draws. The store keeps 300. */
@@ -5600,6 +5723,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Previous listener's snapshot shelves never render for the
         // next identity; reloadForAccount refills identity-checked.
         _librarySnapshotShelves.value = emptyList()
+        localRecentsShelf = null
+        mediaStoreRecentsShelf = null
+        _home.value = UiState.Loading
+        homeSeenTitles.clear()
         if (restoreCached) listenerCache[listenerKey()]?.let { cached ->
             _account.value = cached.account
             _library.value = cached.library
@@ -5654,6 +5781,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _activeProfileId.value = null
         _library.value = UiState.Loading
         _librarySnapshotShelves.value = emptyList()
+        localRecentsShelf = null
+        mediaStoreRecentsShelf = null
+        _home.value = UiState.Loading
+        homeSeenTitles.clear()
         HomeCache.clear(getApplication())
         LibraryCache.clear(getApplication())
         // Ratings and playlists belong to the account that just left; keeping

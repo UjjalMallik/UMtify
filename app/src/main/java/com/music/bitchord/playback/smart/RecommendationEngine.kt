@@ -159,22 +159,73 @@ object RecommendationEngine {
     private val searchCache = ConcurrentHashMap<String, CachedSearch>()
     private val searchSemaphore = Semaphore(4)
     private const val SEARCH_CACHE_TTL_MS = 10 * 60 * 1000L
+    private const val SEARCH_NEGATIVE_TTL_MS = 60 * 1000L
+    private const val SEARCH_TOTAL_TIMEOUT_MS = 9_000L
+
+    private fun cachedSearch(key: String): List<SearchResult>? {
+        val hit = searchCache[key] ?: return null
+        // Empty/failed answers are cached briefly too: on a struggling
+        // link they otherwise re-fire on every generation and burn the
+        // whole budget re-asking questions that just timed out.
+        val ttl = if (hit.rows.isEmpty()) SEARCH_NEGATIVE_TTL_MS else SEARCH_CACHE_TTL_MS
+        return hit.rows.takeIf { SystemClock.elapsedRealtime() - hit.atMs < ttl }
+    }
 
     private suspend fun searchRows(query: String, filter: SearchFilter): List<SearchResult> {
         val key = "${filter.name}|${query.trim().lowercase(Locale.ROOT)}"
-        val now = SystemClock.elapsedRealtime()
-        searchCache[key]?.takeIf { now - it.atMs < SEARCH_CACHE_TTL_MS }?.let { return it.rows }
-        val rows = searchSemaphore.withPermit {
-            // Re-check inside the permit: a twin query may have filled it.
-            searchCache[key]?.takeIf {
-                SystemClock.elapsedRealtime() - it.atMs < SEARCH_CACHE_TTL_MS
-            }?.rows ?: withTimeoutOrNull(6_000) {
-                YtMusicRepository.search(query, filter).getOrNull().orEmpty()
-            }.orEmpty()
+        cachedSearch(key)?.let { return it }
+        // The timeout covers queue wait as well as the request: with the
+        // wait outside, ~14 sequential rounds hid inside a 20s budget
+        // and which queries survived was decided by LTE timing.
+        val rows = withTimeoutOrNull(SEARCH_TOTAL_TIMEOUT_MS) {
+            searchSemaphore.withPermit {
+                // Re-check inside the permit: a twin query may have filled it.
+                cachedSearch(key) ?: withTimeoutOrNull(6_000) {
+                    YtMusicRepository.search(query, filter).getOrNull().orEmpty()
+                }.orEmpty()
+            }
+        }.orEmpty()
+        if (searchCache.size > 256) {
+            val cutoff = SystemClock.elapsedRealtime() - SEARCH_CACHE_TTL_MS
+            searchCache.entries.removeIf { it.value.atMs < cutoff }
+            if (searchCache.size > 256) {
+                searchCache.keys.take(64).forEach { searchCache.remove(it) }
+            }
         }
+        searchCache[key] = CachedSearch(rows, SystemClock.elapsedRealtime())
+        return rows
+    }
+
+    /** Radio with its own timeout + cache; raw radio had neither. */
+    private val radioCache = ConcurrentHashMap<String, Pair<List<Song>, Long>>()
+
+    private suspend fun cachedRadio(seedId: String): List<Song> {
+        val now = SystemClock.elapsedRealtime()
+        radioCache[seedId]?.takeIf { now - it.second < SEARCH_CACHE_TTL_MS }
+            ?.let { return it.first }
+        val rows = withTimeoutOrNull(6_000) {
+            YtMusicRepository.radio(seedId).getOrNull().orEmpty()
+        }.orEmpty()
         if (rows.isNotEmpty()) {
-            if (searchCache.size > 128) searchCache.clear()
-            searchCache[key] = CachedSearch(rows, SystemClock.elapsedRealtime())
+            if (radioCache.size > 128) radioCache.clear()
+            radioCache[seedId] = rows to SystemClock.elapsedRealtime()
+        }
+        return rows
+    }
+
+    /** Official new-releases browse, shared instead of re-fetched per generation. */
+    @Volatile
+    private var newReleasesCache: Pair<List<HomeShelf>, Long>? = null
+
+    private suspend fun cachedNewReleases(): List<HomeShelf> {
+        val now = SystemClock.elapsedRealtime()
+        newReleasesCache?.takeIf { now - it.second < SEARCH_CACHE_TTL_MS }
+            ?.let { return it.first }
+        val rows = withTimeoutOrNull(6_000) {
+            YtMusicRepository.newReleases().getOrNull().orEmpty()
+        }.orEmpty()
+        if (rows.isNotEmpty()) {
+            newReleasesCache = rows to SystemClock.elapsedRealtime()
         }
         return rows
     }
@@ -871,6 +922,18 @@ object RecommendationEngine {
         }
     }
 
+    /**
+     * Notified (on IO) each time a generator publishes, so Home can
+     * re-inject immediately instead of waiting for the slowest leg —
+     * or for a caller whose 20s wrapper already fired.
+     */
+    @Volatile
+    var onSmartShelvesUpdated: (() -> Unit)? = null
+
+    private fun notifySmartShelvesUpdated() {
+        runCatching { onSmartShelvesUpdated?.invoke() }
+    }
+
     private suspend fun refreshSmartShelvesOnce(
         context: Context,
         rotateSeeds: Boolean,
@@ -879,30 +942,43 @@ object RecommendationEngine {
             timeOfDayRotationOffset++
             tasteSeedRotationOffset++
         }
-        // Generators in parallel, each timed; a shelf that comes back
-        // empty is cleared rather than retained stale forever.
+        // Never generate against a not-yet-loaded taste profile: it
+        // reads as "no favorite artists" and used to clear the shelf.
+        UserTasteEngine.awaitProfileLoaded()
+        // Generators in parallel, each publishing as it completes.
+        // Favorite artists is local-only and lands first; it no longer
+        // waits behind the 20s Time-of-Day network leg. A timeout or
+        // empty result NEVER clears the previous shelf — on a bad link
+        // that deleted a good shelf and persisted the deletion.
         supervisorScope {
-            val timeOfDay = async {
-                // Online-only generation resolves local/history seeds
-                // through search + radio, so it needs the same budget
-                // as the taste shelves, not the old local-pool 6s.
-                withTimeoutOrNull(20_000) { generateTimeOfDayShelf(context) }
-            }
             val topArtists = async {
                 withTimeoutOrNull(6_000) { generateTopArtistsShelf(context) }
+                    ?.takeIf { it.items.isNotEmpty() }
+                    ?.let {
+                        cachedTopArtistsShelf = it
+                        notifySmartShelvesUpdated()
+                    }
+            }
+            val timeOfDay = async {
+                withTimeoutOrNull(20_000) { generateTimeOfDayShelf(context) }
+                    ?.takeIf { it.items.isNotEmpty() }
+                    ?.let {
+                        cachedTimeOfDayShelf = it
+                        notifySmartShelvesUpdated()
+                    }
             }
             val taste = async {
-                withTimeoutOrNull(20_000) { generateTasteShelves(context) }
+                val refreshed = withTimeoutOrNull(20_000) {
+                    generateTasteShelves(context)
+                }.orEmpty().filter { it.items.isNotEmpty() }
+                if (refreshed.isNotEmpty()) {
+                    cachedTasteShelves = refreshed
+                    notifySmartShelvesUpdated()
+                }
             }
-            cachedTimeOfDayShelf = timeOfDay.await()?.takeIf { it.items.isNotEmpty() }
-            cachedTopArtistsShelf = topArtists.await()?.takeIf { it.items.isNotEmpty() }
-            val refreshed = taste.await().orEmpty().filter { it.items.isNotEmpty() }
-            // Replace, don't merge under: shelves absent from this
-            // generation are gone, not kept in their old positions.
-            // Only a total failure (offline/timeout) keeps the last set.
-            if (refreshed.isNotEmpty()) {
-                cachedTasteShelves = refreshed
-            }
+            topArtists.await()
+            timeOfDay.await()
+            taste.await()
         }
     }
 
@@ -914,7 +990,9 @@ object RecommendationEngine {
         scope.launch {
             refreshSmartShelves(context, rotateSeeds = rotateSeeds)
             val smart = getSmartShelves()
-            withContext(Dispatchers.Main) {
+            // Callback on IO: the Home re-inject/dedupe it triggers is
+            // CPU work that used to run on Main.
+            withContext(Dispatchers.IO) {
                 onNewShelves(smart)
             }
         }
@@ -930,12 +1008,43 @@ object RecommendationEngine {
      *    across ALL shelves so zero duplicates appear within a shelf or across different shelves.
      * 4. Strict Discover novelty rule: excludes known user tracks and top 5 most-played artists.
      */
+    private data class DedupeTasteCache(
+        val revision: Long,
+        val topArtistKeys: Set<String>,
+        val allUserArtistKeys: Set<String>,
+        val allowedLanguages: Set<String>,
+        val knownTrackIds: Set<String>,
+        val knownTrackSignatures: Set<String>,
+    )
+
+    @Volatile
+    private var dedupeTasteCache: DedupeTasteCache? = null
+
+    private fun dedupeTaste(): DedupeTasteCache {
+        val revision = UserTasteEngine.tasteRevision.value
+        dedupeTasteCache?.takeIf { it.revision == revision }?.let { return it }
+        val fresh = DedupeTasteCache(
+            revision = revision,
+            topArtistKeys = UserTasteEngine.topNArtistKeys(5),
+            allUserArtistKeys = UserTasteEngine.topArtists(25).mapTo(HashSet()) { it.key },
+            allowedLanguages = UserTasteEngine.allowedLanguages(),
+            knownTrackIds = UserTasteEngine.knownTrackIds(),
+            knownTrackSignatures = UserTasteEngine.knownTrackSignatures(),
+        )
+        dedupeTasteCache = fresh
+        return fresh
+    }
+
     fun deduplicateAndFilterHomeShelves(shelves: List<HomeShelf>): List<HomeShelf> {
-        val topArtistKeys = UserTasteEngine.topNArtistKeys(5)
-        val allUserArtistKeys = UserTasteEngine.topArtists(25).mapTo(HashSet()) { it.key }
-        val allowedLanguages = UserTasteEngine.allowedLanguages()
-        val knownTrackIds = UserTasteEngine.knownTrackIds()
-        val knownTrackSignatures = UserTasteEngine.knownTrackSignatures()
+        // Cached per taste revision: rebuilding known-track signatures
+        // (regex-normalizing every known track) on every publish was
+        // main-thread-visible jank.
+        val taste = dedupeTaste()
+        val topArtistKeys = taste.topArtistKeys
+        val allUserArtistKeys = taste.allUserArtistKeys
+        val allowedLanguages = taste.allowedLanguages
+        val knownTrackIds = taste.knownTrackIds
+        val knownTrackSignatures = taste.knownTrackSignatures
 
         val seenTrackIds = HashSet<String>()
         val seenTrackSignatures = HashSet<String>()
@@ -1296,11 +1405,11 @@ object RecommendationEngine {
         val rotatedSeeds = rotateSongs(diversifiedSeeds, tasteSeedRotationOffset)
         val radioSeeds = rotatedSeeds.take(4).mapNotNull { youtubeSeedFor(it) }.distinct()
         val radioDeferred = radioSeeds.map { seedId ->
-            async { runCatching { YtMusicRepository.radio(seedId).getOrNull().orEmpty() }.getOrDefault(emptyList()) }
+            async { runCatching { cachedRadio(seedId) }.getOrDefault(emptyList()) }
         }
         val rotatedArtists = rotateStrings(tasteArtistNames, tasteSeedRotationOffset)
         val baseSongMixItems = buildTopMixItems(rotatedArtists, seedTracks)
-        val albumsDeferred = rotatedArtists.take(4).map { artist ->
+        val albumsDeferred = rotatedArtists.take(3).map { artist ->
             async {
                 runCatching {
                     searchRows(artist, SearchFilter.ALBUMS)
@@ -1336,7 +1445,7 @@ object RecommendationEngine {
                 languageLabels.take(2).forEach { add("$it music mix playlist") }
                 historyEras.take(2).forEach { add("$it music mix playlist") }
             }
-        }.distinct().take(6)
+        }.distinct().take(4)
         val coversQueries = buildList {
             rotatedArtists.take(2).forEach { add("$it cover remix songs") }
             languageLabels.take(1).forEach { add("$it cover remix songs") }
@@ -1350,7 +1459,7 @@ object RecommendationEngine {
             val vibe = UserTasteEngine.topVibes(1).firstOrNull() ?: "hits"
             languageLabels.take(2).forEach { add("$it $vibe songs") }
             historyEras.take(2).forEach { add("$it songs") }
-        }.distinct().take(6)
+        }.distinct().take(4)
         val latestAlbumQueries = buildList {
             rotatedArtists.take(3).forEach { add("$it latest albums") }
             languageLabels.take(1).forEach { add("$it new albums") }
@@ -1361,7 +1470,7 @@ object RecommendationEngine {
                 add("$CURRENT_RELEASE_YEAR new songs $language")
                 add("new release $CURRENT_RELEASE_YEAR $language")
             }
-        }.distinct().take(6)
+        }.distinct().take(4)
         val popularAlbumQueries = languageLabels.take(1).map { "$it popular albums" }
 
         val mixPlaylistsDeferred = async { searchBrowseGroups(mixQueries, SearchFilter.PLAYLISTS) }
@@ -1385,7 +1494,7 @@ object RecommendationEngine {
             languageLabels.take(2).forEach { add("indie $it acoustic songs") }
             historyEras.take(2).forEach { era -> add("$era indie acoustic songs") }
             if (isEmpty()) add("indie acoustic chill songs")
-        }.distinct().take(6)
+        }.distinct().take(4)
         val discoverSearchDeferred = async { searchSongGroups(discoverQueries) }
 
         val rawCandidates = radioDeferred.awaitAll().flatten()
@@ -1427,18 +1536,23 @@ object RecommendationEngine {
                     true
                 }
             }
-        }.sortedByDescending { album: BrowseItem ->
-            val artistKey = UserTasteEngine.normalizePrimaryArtist(
-                album.subtitle.substringAfter("•").trim().ifBlank { album.subtitle },
-            )
-            RecommendationScorer.albumScore(
-                artistKey = artistKey,
-                language = LanguageTrackFilter.detectLanguage(album.title, artistKey, album.subtitle),
-                releaseYear = releaseYearOf(album.title, album.subtitle),
-                sourceRank = 0,
-                taste = UserTasteEngine.tasteSnapshot(),
-                currentYear = CURRENT_RELEASE_YEAR,
-            )
+        }.let { albums ->
+            // One snapshot for the whole sort: tasteSnapshot() inside the
+            // comparator copied/decayed the whole profile per comparison.
+            val taste = UserTasteEngine.tasteSnapshot()
+            albums.sortedByDescending { album: BrowseItem ->
+                val artistKey = UserTasteEngine.normalizePrimaryArtist(
+                    album.subtitle.substringAfter("•").trim().ifBlank { album.subtitle },
+                )
+                RecommendationScorer.albumScore(
+                    artistKey = artistKey,
+                    language = LanguageTrackFilter.detectLanguage(album.title, artistKey, album.subtitle),
+                    releaseYear = releaseYearOf(album.title, album.subtitle),
+                    sourceRank = 0,
+                    taste = taste,
+                    currentYear = CURRENT_RELEASE_YEAR,
+                )
+            }
         }.take(12).map { album: BrowseItem ->
             ShelfItem(
                 title = album.title,
@@ -1832,7 +1946,7 @@ object RecommendationEngine {
                     searchSongs(artist)
                 }.getOrDefault(emptyList())
                 val radioTracks = searchHits.firstOrNull()?.let { seed ->
-                    runCatching { YtMusicRepository.radio(seed.videoId).getOrNull().orEmpty() }.getOrDefault(emptyList())
+                    runCatching { cachedRadio(seed.videoId) }.getOrDefault(emptyList())
                 }.orEmpty()
                 val songs = deduplicateSongs(
                     (radioTracks + searchHits).filter {
@@ -1870,7 +1984,7 @@ object RecommendationEngine {
                     val radio = async {
                         identity.seedVideoId?.let { seedId ->
                             runCatching {
-                                YtMusicRepository.radio(seedId).getOrNull().orEmpty()
+                                cachedRadio(seedId)
                             }.getOrDefault(emptyList())
                         }.orEmpty()
                     }
@@ -1916,7 +2030,7 @@ object RecommendationEngine {
                                     val id = youtubeSeedFor(seed)
                                         ?: return@async emptyList()
                                     runCatching {
-                                        YtMusicRepository.radio(id).getOrNull().orEmpty()
+                                        cachedRadio(id)
                                     }.getOrDefault(emptyList())
                                 }
                             }.awaitAll().flatten()
@@ -1949,7 +2063,7 @@ object RecommendationEngine {
                                 val id = youtubeSeedFor(seed)
                                     ?: return@async emptyList()
                                 runCatching {
-                                    YtMusicRepository.radio(id).getOrNull().orEmpty()
+                                    cachedRadio(id)
                                 }.getOrDefault(emptyList())
                             }
                         }.awaitAll().flatten()
@@ -2185,7 +2299,7 @@ object RecommendationEngine {
                         emptyList()
                     } else {
                         runCatching {
-                            YtMusicRepository.radio(seedId).getOrNull().orEmpty()
+                            cachedRadio(seedId)
                         }.getOrDefault(emptyList())
                     }
                 }
