@@ -50,6 +50,8 @@ import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +71,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.Manifest
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
 import com.music.bitchord.R
 import com.music.bitchord.data.LocalGroup
@@ -135,8 +143,36 @@ fun OfflineHomeScreen(
     onSegmentChange: (OfflineSegment) -> Unit,
     /** Row ⋮ / long-press menu. Null hides the affordance until wired. */
     onSongMenu: ((Song) -> Unit)? = null,
+    /** Audio permission granted from the banner: reconcile + rescan. */
+    onAudioPermissionGranted: () -> Unit = {},
+    onDismissRecoveryNotice: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    var showLocalManager by remember { mutableStateOf(false) }
+    val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            onAudioPermissionGranted()
+        } else {
+            Toast.makeText(
+                context,
+                context.getString(R.string.storage_required_read),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+    if (showLocalManager) {
+        LocalMusicManagerDialog(
+            onDismiss = { showLocalManager = false },
+        )
+    }
     val downloadsLabel = stringResource(R.string.downloads)
     val localLabel = stringResource(R.string.local_music)
     val cachedLabel = stringResource(R.string.cached_songs)
@@ -206,6 +242,52 @@ fun OfflineHomeScreen(
             )
         }
         val snapshot = data ?: return@LazyColumn
+
+        // Recovery affordances instead of a bare zero: permission,
+        // recovered downloads, local setup, lost SAF grant.
+        if (snapshot.needsAudioPermission) {
+            item(key = "offline-permission-banner", contentType = "banner") {
+                OfflineBanner(
+                    title = stringResource(R.string.offline_permission_title),
+                    body = stringResource(R.string.offline_permission_body),
+                    actionLabel = stringResource(R.string.offline_permission_allow),
+                    onAction = { audioPermissionLauncher.launch(audioPermission) },
+                )
+            }
+        }
+        if (snapshot.recoveredDownloads > 0) {
+            item(key = "offline-recovered-banner", contentType = "banner") {
+                OfflineBanner(
+                    title = stringResource(
+                        R.string.offline_recovered_title,
+                        snapshot.recoveredDownloads,
+                    ),
+                    body = stringResource(R.string.offline_recovered_body),
+                    actionLabel = stringResource(R.string.offline_recovered_dismiss),
+                    onAction = onDismissRecoveryNotice,
+                )
+            }
+        }
+        if (snapshot.needsLocalSetup) {
+            item(key = "offline-local-setup-banner", contentType = "banner") {
+                OfflineBanner(
+                    title = stringResource(R.string.offline_local_setup_title),
+                    body = stringResource(R.string.offline_local_setup_body),
+                    actionLabel = stringResource(R.string.offline_local_setup_open),
+                    onAction = { showLocalManager = true },
+                )
+            }
+        }
+        if (snapshot.needsSafRepick) {
+            item(key = "offline-saf-banner", contentType = "banner") {
+                OfflineBanner(
+                    title = stringResource(R.string.offline_saf_lost_title),
+                    body = stringResource(R.string.offline_saf_lost_body),
+                    actionLabel = stringResource(R.string.offline_local_setup_open),
+                    onAction = { showLocalManager = true },
+                )
+            }
+        }
 
         // One quick-access row, each destination exactly once.
         item(key = "offline-quick-access", contentType = "quick_access") {
@@ -1105,4 +1187,53 @@ private class OfflinePrepCache {
     var matcherSongs: List<Song>? = null
     var matcherCurrent: Song? = null
     var isCurrentSegmentSong: (Song) -> Boolean = { false }
+}
+
+/** One recovery banner: explanation plus the single action that fixes it. */
+@Composable
+private fun OfflineBanner(
+    title: String,
+    body: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PAGE_GUTTER)
+            .padding(bottom = 12.dp)
+            .liquidGlassCard(shape = RoundedCornerShape(20.dp), isLight = isLight)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(percent = 50))
+                .background(MaterialTheme.colorScheme.primary)
+                .clickable(onClick = onAction)
+                .padding(horizontal = 18.dp, vertical = 9.dp),
+        ) {
+            Text(
+                text = actionLabel,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }

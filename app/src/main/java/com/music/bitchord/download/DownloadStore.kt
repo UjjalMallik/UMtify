@@ -2,7 +2,9 @@ package com.music.bitchord.download
 
 import android.content.ContentUris
 import android.content.ContentValues
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -11,6 +13,7 @@ import android.provider.MediaStore
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.settings.AppSettings
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import com.music.bitchord.data.model.Song
 import java.io.File
 import java.io.OutputStream
@@ -196,10 +199,63 @@ object DownloadStore {
         }
     }.onFailure { Log.w(TAG, "media store lookup failed for $name: ${it.message}") }.getOrNull()
 
-    fun exists(context: Context, uri: Uri): Boolean = runCatching {
-        if (uri.scheme == "file") return uri.path?.let { File(it).exists() } == true
-        context.contentResolver.openFileDescriptor(uri, "r")?.use { true } == true
-    }.getOrDefault(false)
+    fun exists(context: Context, uri: Uri): Boolean =
+        presence(context, uri) == DownloadReconciliation.Presence.EXISTS
+
+    private fun hasAudioReadPermission(context: Context): Boolean {
+        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(context, permission) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
+     * Tri-state existence. The old Boolean collapsed "file is gone" and
+     * "this install may not read the file" (no Music and audio
+     * permission; the file belongs to the other UMtify build or a
+     * previous install) into one false, and every caller that pruned
+     * on false then persisted that guess. Only [Presence.GONE] is
+     * positive evidence of absence; anything ambiguous is
+     * [Presence.UNREADABLE] and must keep the record.
+     */
+    internal fun presence(context: Context, uri: Uri): DownloadReconciliation.Presence {
+        if (uri.scheme == "file") {
+            val path = uri.path ?: return DownloadReconciliation.Presence.GONE
+            if (File(path).exists()) return DownloadReconciliation.Presence.EXISTS
+            // App-private paths are always readable by their owner, so
+            // absence there is real. A public path without the audio
+            // permission proves nothing: scoped storage hides other
+            // apps' files exactly like deleted ones.
+            val privateRoot = context.filesDir.absolutePath
+            val cacheRoot = context.cacheDir.absolutePath
+            val isPrivate = path.startsWith(privateRoot) || path.startsWith(cacheRoot)
+            return if (isPrivate || hasAudioReadPermission(context)) {
+                DownloadReconciliation.Presence.GONE
+            } else {
+                DownloadReconciliation.Presence.UNREADABLE
+            }
+        }
+        return try {
+            val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
+            if (descriptor == null) {
+                DownloadReconciliation.Presence.UNREADABLE
+            } else {
+                descriptor.use { }
+                DownloadReconciliation.Presence.EXISTS
+            }
+        } catch (e: java.io.FileNotFoundException) {
+            DownloadReconciliation.Presence.GONE
+        } catch (e: SecurityException) {
+            DownloadReconciliation.Presence.UNREADABLE
+        } catch (e: Exception) {
+            // Unknown failure is not evidence the file is gone.
+            Log.w(TAG, "presence check failed for $uri: ${e.message}")
+            DownloadReconciliation.Presence.UNREADABLE
+        }
+    }
 
     fun delete(context: Context, uri: Uri): Boolean = runCatching {
         if (uri.scheme == "file") {

@@ -101,6 +101,7 @@ object Downloads {
      * See [openPrefs] for how existing installs are moved over.
      */
     private const val PREFS_NAME = "umtify_downloads"
+    private const val CORRUPT_BACKUP_SUFFIX = "_corrupt_backup"
     private const val LEGACY_SETTINGS_PREFS = "umtify_settings"
     private const val LEGACY_BITCHORD_PREFS = "bitchord_settings"
 
@@ -160,6 +161,20 @@ object Downloads {
      * [collectionsAmong], which is what turns it into something drawable.
      */
     val collections: StateFlow<Map<String, SavedCollection>> = _collections.asStateFlow()
+
+    /**
+     * Downloads adopted into an empty registry by the last
+     * reconciliation — the flavor-switch / reinstall recovery. Held
+     * until the offline page's notice is dismissed, so a refresh does
+     * not make the explanation vanish before it is read.
+     */
+    @Volatile
+    var recoveryAdoptedCount: Int = 0
+        private set
+
+    fun dismissRecoveryNotice() {
+        recoveryAdoptedCount = 0
+    }
 
     /** Waiting, in the order asked for. Guarded by [lock]. */
     private val pending = LinkedHashMap<String, Song>()
@@ -253,15 +268,34 @@ object Downloads {
     fun init(context: Context) {
         rememberLocalFileRoots(context)
         val raw = openPrefs(context)
-        val rawSaved = runCatching {
-            json.decodeFromString(serializer, raw[KEY_SAVED] ?: "{}")
-        }.getOrDefault(emptyMap())
-        val rawMeta = runCatching {
-            json.decodeFromString(metadataSerializer, raw[KEY_SAVED_METADATA] ?: "{}")
-        }.getOrDefault(emptyMap())
-        val rawCollections = runCatching {
-            json.decodeFromString(collectionSerializer, raw[KEY_SAVED_COLLECTIONS] ?: "{}")
-        }.getOrDefault(emptyMap())
+        // A value that fails to decode is backed up verbatim before
+        // anything can overwrite it. Treating it as empty and then
+        // persisting that empty map (the cleaned write below, or the
+        // next record()) turned one corrupt read into permanent loss
+        // of the whole registry; the backup keeps recovery possible.
+        fun <T> decodeRegistry(key: String, decode: (String) -> T, empty: T): T {
+            val value = raw[key] ?: return empty
+            val result = runCatching { decode(value) }
+            if (DownloadReconciliation.shouldBackupCorruptRegistry(
+                    value, result.isSuccess,
+                )
+            ) {
+                Log.w(TAG, "downloads registry $key failed to decode; backing it up")
+                prefs.edit().putString(key + CORRUPT_BACKUP_SUFFIX, value).apply()
+            }
+            return result.getOrDefault(empty)
+        }
+        val rawSaved = decodeRegistry(KEY_SAVED, { json.decodeFromString(serializer, it) }, emptyMap())
+        val rawMeta = decodeRegistry(
+            KEY_SAVED_METADATA,
+            { json.decodeFromString(metadataSerializer, it) },
+            emptyMap(),
+        )
+        val rawCollections = decodeRegistry(
+            KEY_SAVED_COLLECTIONS,
+            { json.decodeFromString(collectionSerializer, it) },
+            emptyMap(),
+        )
 
         val cleanedMeta = deduplicateMetadataMap(context, rawMeta)
         val validUris = cleanedMeta.values.map { it.uri }.toSet()
@@ -400,10 +434,17 @@ object Downloads {
     suspend fun savedUri(context: Context, videoId: String): Uri? = withContext(Dispatchers.IO) {
         val recorded = _saved.value[videoId] ?: return@withContext null
         val uri = recorded.toUri()
-        if (DownloadStore.exists(context, uri)) return@withContext uri
-        Log.d(TAG, "$videoId was downloaded but the file is gone; forgetting it")
-        forget(videoId)
-        null
+        when (DownloadStore.presence(context, uri)) {
+            DownloadReconciliation.Presence.EXISTS -> uri
+            DownloadReconciliation.Presence.GONE -> {
+                Log.d(TAG, "$videoId was downloaded but the file is gone; forgetting it")
+                forget(videoId)
+                null
+            }
+            // Unreadable is not gone: keep the record for when the
+            // permission arrives, answer as not playable for now.
+            DownloadReconciliation.Presence.UNREADABLE -> null
+        }
     }
 
     /**
@@ -467,7 +508,8 @@ object Downloads {
     suspend fun delete(context: Context, videoId: String): Boolean = withContext(Dispatchers.IO) {
         val uriString = _saved.value[videoId] ?: return@withContext false
         val uri = uriString.toUri()
-        val deleted = DownloadStore.delete(context, uri) || !DownloadStore.exists(context, uri)
+        val deleted = DownloadStore.delete(context, uri) ||
+            DownloadStore.presence(context, uri) == DownloadReconciliation.Presence.GONE
         if (deleted) forgetUri(uriString)
         deleted
     }
@@ -511,7 +553,8 @@ object Downloads {
                 }
                 val uri = uriString.toUri()
                 val gone = DownloadStore.delete(context, uri) ||
-                    !DownloadStore.exists(context, uri)
+                    DownloadStore.presence(context, uri) ==
+                    DownloadReconciliation.Presence.GONE
                 when {
                     gone -> {
                         forgetUri(uriString)
@@ -904,7 +947,7 @@ object Downloads {
 
     /** Everything dedupe needs to know about one recorded file. */
     private class UriProbe(
-        val exists: Boolean,
+        val presence: DownloadReconciliation.Presence,
         val canonical: Boolean,
         /** Bare filename, lower-cased; "" when it cannot be known. */
         val fileName: String,
@@ -939,11 +982,11 @@ object Downloads {
                 runCatching { Uri.parse(uriStr) }.getOrNull()
             }
             probes[uriStr] = if (uri == null) {
-                UriProbe(exists = false, canonical = false, fileName = "")
+                UriProbe(presence = DownloadReconciliation.Presence.GONE, canonical = false, fileName = "")
             } else {
                 when (uri.scheme) {
                     "file" -> UriProbe(
-                        exists = DownloadStore.exists(context, uri),
+                        presence = DownloadStore.presence(context, uri),
                         canonical = DownloadReconciliation.classifyFilePath(
                             uri.path.orEmpty(),
                             context.filesDir.absolutePath,
@@ -955,14 +998,14 @@ object Downloads {
                         val (name, relativePath) =
                             DownloadStore.mediaStoreNameAndPath(context, uri)
                         UriProbe(
-                            exists = DownloadStore.exists(context, uri),
+                            presence = DownloadStore.presence(context, uri),
                             canonical = DownloadReconciliation
                                 .isCanonicalRelativePath(relativePath),
                             fileName = name?.trim()?.lowercase(Locale.ROOT).orEmpty(),
                         )
                     }
                     else -> UriProbe(
-                        exists = DownloadStore.exists(context, uri),
+                        presence = DownloadStore.presence(context, uri),
                         canonical = false,
                         fileName = "",
                     )
@@ -985,7 +1028,7 @@ object Downloads {
         fun score(meta: SavedSongMetadata): Int {
             var s = 0
             val probe = probes[meta.uri]
-            if (probe?.exists == true) s += 100
+            if (probe?.presence == DownloadReconciliation.Presence.EXISTS) s += 100
             // A canonical copy outranks a hidden copy of the same filename:
             // the hidden one is reconciliation's duplicate to delete.
             if (probe?.canonical == true) s += 60
@@ -1293,6 +1336,7 @@ object Downloads {
         val canonical = scanCanonicalFolder(context)
         val metaMap = _savedMetadata.value
         val savedMap = _saved.value
+        val registryWasEmpty = metaMap.isEmpty() && savedMap.isEmpty()
 
         // Group every id by the file it claims; aliases reconcile as one.
         val idsByUri = LinkedHashMap<String, MutableList<String>>()
@@ -1322,7 +1366,7 @@ object Downloads {
                 uri = uriString,
                 identityKey = identity,
                 location = location,
-                exists = DownloadStore.exists(context, uri),
+                presence = DownloadStore.presence(context, uri),
             )
         }
 
@@ -1391,6 +1435,10 @@ object Downloads {
                 saved = { it + adopted.mapValues { (_, meta) -> meta.uri } },
                 meta = { it + adopted },
             )
+            val recovered = DownloadReconciliation.recoveryAdoptedCount(
+                registryWasEmpty, adopted.size,
+            )
+            if (recovered > 0) recoveryAdoptedCount = recovered
         }
 
         sweepHiddenOrphans(context, canonical.map { it.displayName.lowercase(Locale.ROOT) }.toSet())
@@ -1440,9 +1488,19 @@ object Downloads {
         for ((uriString, metas) in metaMap.values.groupBy { it.uri }) {
             val meta = metas.first()
             val uri = uriString.toUri()
-            if (!DownloadStore.exists(context, uri)) {
-                forgetUri(uriString)
-                continue
+            when (DownloadStore.presence(context, uri)) {
+                DownloadReconciliation.Presence.GONE -> {
+                    forgetUri(uriString)
+                    continue
+                }
+                // Kept, not listed: the offline page's permission
+                // banner explains the zero instead of the record
+                // being destroyed before permission is granted.
+                // Classify is not consulted here either — an
+                // unreadable row classifies as OTHER_CONTENT, which
+                // used to hide it the same way.
+                DownloadReconciliation.Presence.UNREADABLE -> continue
+                DownloadReconciliation.Presence.EXISTS -> Unit
             }
             if (!DownloadStore.isCanonical(context, uri)) continue
             val identity = when (uri.scheme) {
@@ -1527,12 +1585,19 @@ object Downloads {
                 val uriString = saved[videoId] ?: metadata[videoId]?.uri ?: return@mapNotNull null
                 if (!seenUris.add(uriString)) return@mapNotNull null
                 val uri = uriString.toUri()
-                if (!DownloadStore.exists(context, uri)) {
-                    // Both a video id and its catalogue replacement can name
-                    // this file. Prune every alias now that the one disk check
-                    // has established that the shared file is gone.
-                    saved.filterValues { it == uriString }.keys.forEach(::forget)
-                    return@mapNotNull null
+                when (DownloadStore.presence(context, uri)) {
+                    DownloadReconciliation.Presence.GONE -> {
+                        // Both a video id and its catalogue replacement can
+                        // name this file. Prune every alias now that the
+                        // one disk check has established the file is gone.
+                        saved.filterValues { it == uriString }.keys.forEach(::forget)
+                        return@mapNotNull null
+                    }
+                    // Permission, not absence, is what is missing:
+                    // keep every alias, list nothing for now.
+                    DownloadReconciliation.Presence.UNREADABLE ->
+                        return@mapNotNull null
+                    DownloadReconciliation.Presence.EXISTS -> Unit
                 }
 
                 val meta = metadata[videoId] ?: metadataByUri[uriString] ?: return@mapNotNull null

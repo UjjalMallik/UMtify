@@ -127,6 +127,8 @@ import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.sources.DeviceCodecs
 import com.music.bitchord.data.sources.SourceLabels
 import com.music.bitchord.data.sources.SourceRegistry
+import com.music.bitchord.download.DownloadReconciliation
+import com.music.bitchord.download.DownloadStore
 import com.music.bitchord.download.Downloads
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
@@ -5563,9 +5565,19 @@ class PlaybackService : MediaLibraryService() {
         if (scheme != "file" && scheme != "content") return false
         val mediaId = item.mediaId
 
-        Downloads.forgetMissing(mediaId)
-        uri?.toString()?.let { Downloads.forgetUri(it) }
-        LocalMediaRepository.removeSongFromCache(this, mediaId, uri?.toString())
+        // A permission failure reaches here too (NO_PERMISSION /
+        // SecurityException): restream either way, but only forget
+        // the record and index row when the file is positively gone.
+        // Unreadable records are what the offline permission banner
+        // recovers once access is granted.
+        val positivelyGone = uri == null ||
+            DownloadStore.presence(this, uri) ==
+            DownloadReconciliation.Presence.GONE
+        if (positivelyGone) {
+            Downloads.forgetMissing(mediaId)
+            uri?.toString()?.let { Downloads.forgetUri(it) }
+            LocalMediaRepository.removeSongFromCache(this, mediaId, uri?.toString())
+        }
         val song = item.toSong()
         val restreamed = song.copy(localUri = null, localPath = null).toMediaItem()
         val needsResolution = restreamed.localConfiguration?.uri == uri ||

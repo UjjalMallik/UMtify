@@ -13,6 +13,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.isOfflineStarEligible
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.download.DownloadReconciliation
 import com.music.bitchord.download.DownloadStore
 import com.music.bitchord.download.Downloads
 import com.music.bitchord.download.MediaTagger
@@ -305,7 +306,17 @@ object ReplayPlaybackResolver {
                     if (fileExists(context, decision.song)) {
                         return enrich(context, song, decision.song, pools)
                     }
-                    decision.song.localUri?.let { Downloads.forgetUri(it) }
+                    // Only positive evidence of absence forgets the
+                    // record; an unreadable file (permission) keeps it.
+                    decision.song.localUri?.let { localUri ->
+                        val gone = when {
+                            localUri.startsWith("/") -> !File(localUri).exists()
+                            else -> DownloadStore.presence(
+                                context, Uri.parse(localUri),
+                            ) == DownloadReconciliation.Presence.GONE
+                        }
+                        if (gone) Downloads.forgetUri(localUri)
+                    }
                     pools.downloads = pools.downloads - decision.song
                     pools.local = pools.local - decision.song
                 }
@@ -390,11 +401,13 @@ object ReplayPlaybackResolver {
         listOfNotNull(song.localUri, song.videoId)
             .filter { ReplaySourceResolution.isDeviceFileId(it) }
             .forEach { candidate ->
-                val exists = when {
-                    candidate.startsWith("/") -> File(candidate).exists()
-                    else -> DownloadStore.exists(context, Uri.parse(candidate))
+                val gone = when {
+                    candidate.startsWith("/") -> !File(candidate).exists()
+                    else -> DownloadStore.presence(
+                        context, Uri.parse(candidate),
+                    ) == DownloadReconciliation.Presence.GONE
                 }
-                if (!exists) Downloads.forgetUri(candidate)
+                if (gone) Downloads.forgetUri(candidate)
             }
     }
 

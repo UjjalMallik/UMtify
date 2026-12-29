@@ -2837,6 +2837,7 @@ private fun BitChordApp(
             viewModel.reloadLocalDetail("local:all")
             viewModel.reloadLocalDetail("local:downloads")
             viewModel.loadLibrarySongs()
+            viewModel.onOfflineAudioPermissionGranted()
         } else {
             Toast.makeText(context, context.getString(R.string.storage_required_read), Toast.LENGTH_SHORT).show()
         }
@@ -4720,6 +4721,10 @@ private fun BitChordApp(
                                     segment = offlineSegment,
                                     onSegmentChange = viewModel::selectOfflineSegment,
                                     onSongMenu = offlineOnSongMenu,
+                                    onAudioPermissionGranted =
+                                        viewModel::onOfflineAudioPermissionGranted,
+                                    onDismissRecoveryNotice =
+                                        viewModel::dismissOfflineRecoveryNotice,
                                 )
                             } else {
                                 HomeScreen(

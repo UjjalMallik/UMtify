@@ -1664,4 +1664,15 @@
     <string name="extensions_diag_error">Fehler: %1$s</string>
     <string name="extensions_diag_line">Letzte Songtextprüfung %1$s: %2$s</string>
     <string name="most_played">Meistgespielt</string>
+    <string name="offline_permission_title">Allow access to your music</string>
+    <string name="offline_permission_body">UMtify needs the Music and audio permission to see downloads and local files already on this device. Nothing was deleted — your files are still in Music/UMtify.</string>
+    <string name="offline_permission_allow">Allow</string>
+    <string name="offline_recovered_title">%1$d downloads recovered</string>
+    <string name="offline_recovered_body">Files from a previous UMtify install were found in Music/UMtify and added back. The Standard and Vivo/iQOO OriginOS builds are separate apps, so switching builds starts with an empty library until files are recovered like this.</string>
+    <string name="offline_recovered_dismiss">Got it</string>
+    <string name="offline_local_setup_title">No local folders chosen yet</string>
+    <string name="offline_local_setup_body">Local Music only shows folders you choose. Pick a folder or turn on All audio folders in the Local Music Manager.</string>
+    <string name="offline_local_setup_open">Open Local Music Manager</string>
+    <string name="offline_saf_lost_title">A chosen folder needs access again</string>
+    <string name="offline_saf_lost_body">UMtify lost access to a folder you picked earlier. Re-pick it in the Local Music Manager to bring its songs back.</string>
 </resources>

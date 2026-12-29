@@ -3,6 +3,7 @@ package com.music.bitchord
 import com.music.bitchord.download.DownloadReconciliation
 import com.music.bitchord.download.DownloadReconciliation.CanonicalFile
 import com.music.bitchord.download.DownloadReconciliation.Location
+import com.music.bitchord.download.DownloadReconciliation.Presence
 import com.music.bitchord.download.DownloadReconciliation.RecordGroup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,12 +25,13 @@ class DownloadReconciliationTest {
         location: Location,
         exists: Boolean = true,
         uri: String = "file:///x/$name",
+        presence: Presence = if (exists) Presence.EXISTS else Presence.GONE,
     ) = RecordGroup(
         ids = ids,
         uri = uri,
         identityKey = DownloadReconciliation.identityKeyForName(name),
         location = location,
-        exists = exists,
+        presence = presence,
     )
 
     private fun canonical(name: String) = CanonicalFile(
@@ -182,5 +184,65 @@ class DownloadReconciliationTest {
             DownloadReconciliation.canonicalIdentity("Artist - Song.M4A"),
             DownloadReconciliation.identityKeyForPath("/storage/emulated/0/Music/UMtify/artist - song.m4a"),
         )
+    }
+
+    @Test
+    fun `unreadable records are kept, never pruned or migrated`() {
+        val plan = DownloadReconciliation.plan(
+            groups = listOf(
+                group(
+                    listOf("a"), "A.m4a", Location.CANONICAL,
+                    presence = Presence.UNREADABLE,
+                ),
+                group(
+                    listOf("b"), "B.m4a", Location.OTHER_CONTENT,
+                    presence = Presence.UNREADABLE,
+                ),
+                group(listOf("c"), "C.m4a", Location.CANONICAL, exists = false),
+            ),
+            canonicalFiles = listOf(canonical("A.m4a")),
+        )
+        // Only the positively-gone record prunes; unreadable ones are
+        // held for permission, claim their identity (no duplicate
+        // adoption of A), and do not count as playable yet.
+        assertEquals(listOf("c"), plan.pruneIds)
+        assertEquals(2, plan.unreadable.size)
+        assertTrue(plan.migrate.isEmpty())
+        assertTrue(plan.adopt.isEmpty())
+        assertEquals(0, plan.resultingCount)
+        assertFalse(DownloadReconciliation.shouldPrune(Presence.UNREADABLE))
+        assertFalse(DownloadReconciliation.shouldPrune(Presence.EXISTS))
+        assertTrue(DownloadReconciliation.shouldPrune(Presence.GONE))
+    }
+
+    @Test
+    fun `corrupt registry is backed up, empty or valid is not`() {
+        assertTrue(
+            DownloadReconciliation.shouldBackupCorruptRegistry(
+                "{broken", decodeSucceeded = false,
+            ),
+        )
+        assertFalse(
+            DownloadReconciliation.shouldBackupCorruptRegistry(
+                "{}", decodeSucceeded = false,
+            ),
+        )
+        assertFalse(
+            DownloadReconciliation.shouldBackupCorruptRegistry(
+                null, decodeSucceeded = false,
+            ),
+        )
+        assertFalse(
+            DownloadReconciliation.shouldBackupCorruptRegistry(
+                "{broken", decodeSucceeded = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `adoption into an empty registry is a recovery notice`() {
+        assertEquals(12, DownloadReconciliation.recoveryAdoptedCount(true, 12))
+        assertEquals(0, DownloadReconciliation.recoveryAdoptedCount(false, 12))
+        assertEquals(0, DownloadReconciliation.recoveryAdoptedCount(true, 0))
     }
 }

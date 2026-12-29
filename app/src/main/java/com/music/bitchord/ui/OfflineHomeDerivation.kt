@@ -136,3 +136,41 @@ object OfflineHomeDerivation {
             .substringAfterLast(':')
             .ifBlank { folderPathOf(key) }
 }
+
+/**
+ * Which recovery affordances the offline hub shows instead of a bare
+ * zero. Pure so the state machine is unit-testable: unpermitted,
+ * unconfigured and grant-lost are three different facts that all used
+ * to render as the same empty page.
+ */
+object OfflineRecoveryPolicy {
+
+    /**
+     * Permission banner: no audio permission and something it would
+     * reveal is currently invisible (downloads or local empty). With
+     * both already populated (own rows + SAF picks) there is nothing
+     * to ask for.
+     */
+    fun needsAudioPermission(
+        hasPermission: Boolean,
+        downloadsCount: Int,
+        localCount: Int,
+    ): Boolean = !hasPermission && (downloadsCount == 0 || localCount == 0)
+
+    /**
+     * Local setup CTA: local is empty because nothing was ever chosen
+     * (scan-all off, no custom folders, no selected songs) — a
+     * settings reset or flavor switch, explained instead of a zero.
+     * Permission is the banner's job, so this stays quiet without it.
+     */
+    fun needsLocalSetup(
+        hasPermission: Boolean,
+        scanAll: Boolean,
+        hasCustomOrSelected: Boolean,
+        localCount: Int,
+    ): Boolean =
+        hasPermission && !scanAll && !hasCustomOrSelected && localCount == 0
+
+    /** SAF re-pick hint: a picked folder exists but its grant is gone. */
+    fun needsSafRepick(missingGrantCount: Int): Boolean = missingGrantCount > 0
+}

@@ -449,6 +449,29 @@ object LocalMediaRepository {
         return !hasContentUri
     }
 
+    /**
+     * Whether a refresh result may replace the persisted index. A
+     * refresh that could not run its MediaStore leg (no permission)
+     * or whose scan failed proves nothing about the files it did not
+     * see; persisting its empty/shrunken result is how one
+     * permission-less refresh wiped the local index for good.
+     */
+    internal fun shouldPersistRefreshedIndex(
+        hasPermission: Boolean,
+        mediaStoreLegNeeded: Boolean,
+        scanSucceeded: Boolean,
+    ): Boolean = scanSucceeded && (hasPermission || !mediaStoreLegNeeded)
+
+    /**
+     * Picked SAF folders whose persisted read grant is gone (flavor
+     * switch, reinstall, provider reset). They scan as zero; the UI
+     * surfaces a re-pick hint instead of a silent empty library.
+     */
+    fun safFoldersMissingGrant(context: Context): List<String> =
+        getCustomFolderUris().filter { entry ->
+            entry.startsWith("content://") && !hasPersistedReadGrant(context, entry)
+        }
+
     /** `0/32` when some tracks are excluded, plain `32` otherwise. */
     internal fun formatFolderSongCount(included: Int, total: Int): String =
         if (total > included) "$included/$total" else "$included"
@@ -2140,7 +2163,12 @@ object LocalMediaRepository {
             )
             if (filtered != current) {
                 allLocalSongsFlow.value = filtered
-                saveCachedIndex(context, filtered)
+                // An empty gate result without permission may be a
+                // settings reset, not an empty device: never persist
+                // it over the cached index.
+                if (filtered.isNotEmpty() || hasStoragePermission(context)) {
+                    saveCachedIndex(context, filtered)
+                }
                 updateActiveFolders(context, filtered)
             }
             return@withContext filtered
@@ -2262,17 +2290,42 @@ object LocalMediaRepository {
                 detectedAudioFolders.value = emptyList()
                 discoveredLocalSongsFlow.value = emptyList()
                 allLocalSongsFlow.value = emptyList()
-                saveCachedIndex(context, emptyList())
+                // Without permission this empty may be a settings
+                // reset (flavor switch / clear data), not a choice:
+                // keep the persisted index so granting permission and
+                // re-enabling scan-all brings the library back.
+                if (shouldPersistRefreshedIndex(
+                        hasPermission = hasPerm,
+                        mediaStoreLegNeeded = true,
+                        scanSucceeded = true,
+                    )
+                ) {
+                    saveCachedIndex(context, emptyList())
+                }
                 lastRefreshFingerprint = fingerprintAtScanStart
                 return@withContext emptyList()
             }
             if (!hasPerm && customUris.isEmpty() && selectedIndividualSongs.isEmpty()) {
-                val extra = extraLocalMusic?.invoke(context, emptyList()) ?: emptyList()
+                // No permission proves nothing about the device: keep
+                // the cached index and flows exactly as they were.
+                // The old code published empty and persisted it, so
+                // Local stayed 0 even after permission was granted
+                // until a full rescan happened to run.
+                val preserved = mergeDiscoveredSongs(
+                    allLocalSongsFlow.value,
+                    discoveredLocalSongsFlow.value,
+                ).ifEmpty { gatedIncluded(loadCachedIndex(context)) }
+                val extra = extraLocalMusic?.invoke(context, preserved)
+                    ?: preserved
                 discoveredLocalSongsFlow.value = extra
-                allLocalSongsFlow.value = extra
-                saveCachedIndex(context, extra)
+                allLocalSongsFlow.value = gatedIncluded(extra)
+                // Only a genuinely successful extra scan (TV/USB) may
+                // write, and only the merged result, never empty.
+                if (extra.isNotEmpty() && extra !== preserved) {
+                    saveCachedIndex(context, gatedIncluded(extra))
+                }
                 lastRefreshFingerprint = fingerprintAtScanStart
-                return@withContext extra
+                return@withContext gatedIncluded(extra)
             }
 
             // Prune phantom custom entries: UMtify's own downloads folder
@@ -2328,6 +2381,7 @@ object LocalMediaRepository {
             // SAF tree.
             val plainPathFolders = customUris.filter { it.startsWith("/") }
             val safFolders = customUris.filter { it.startsWith("content://") }
+            val failedSafFolders = mutableListOf<String>()
 
             // 1. Scan custom SAF folders. An explicitly picked folder is
             // scanned even if its name is a non-music bucket elsewhere
@@ -2342,7 +2396,10 @@ object LocalMediaRepository {
                 if (isUmtifyPath(uriStr)) continue
                 val (safSongs, safScanOk) =
                     scanSafFolderFastResult(context, uriStr)
-                if (!safScanOk) scanComplete = false
+                if (!safScanOk) {
+                    scanComplete = false
+                    failedSafFolders += uriStr
+                }
                 for (safSong in safSongs) {
                     if (isUmtifyPath(safSong.localPath) ||
                         isUmtifyPath(safSong.localUri)
@@ -2548,10 +2605,31 @@ object LocalMediaRepository {
                 }
             }
 
+            // Rows a leg could not see are not rows that are gone:
+            // without permission the MediaStore leg never ran, and a
+            // SAF folder whose grant was lost scanned as zero. Merge
+            // the previous dataset's rows for exactly those legs back
+            // in, so publishing cannot wipe the index; the next
+            // permitted/successful scan replaces them for real.
+            val previousDiscovered = mergeDiscoveredSongs(
+                allLocalSongsFlow.value,
+                discoveredLocalSongsFlow.value,
+            )
+            var toPublish: List<Song> = collectedSongs
+            if (!hasPerm && scanAll) {
+                toPublish = mergeDiscoveredSongs(toPublish, previousDiscovered)
+            }
+            if (failedSafFolders.isNotEmpty()) {
+                val preservedSaf = previousDiscovered.filter { song ->
+                    failedSafFolders.any { folder -> songInFolder(song, folder) }
+                }
+                toPublish = mergeDiscoveredSongs(toPublish, preservedSaf)
+            }
+
             // One dataset: discovered (excluded included) published,
             // included derived with the freshest exclusions — a toggle
             // made mid-scan applies to this result, not the next one.
-            val includedSongs = publishDataset(context, collectedSongs)
+            val includedSongs = publishDataset(context, toPublish)
             lastRefreshFingerprint = fingerprintAtScanStart
 
             // Trigger background Pass 2 enrichment

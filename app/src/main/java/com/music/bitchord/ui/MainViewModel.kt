@@ -149,6 +149,14 @@ data class OfflineHome(
     val folders: List<OfflineFolder> = emptyList(),
     /** Starred Downloads/Local Music files, as their current on-device copies. */
     val starred: List<Song> = emptyList(),
+    /** No Music and audio permission, and it is hiding downloads/local. */
+    val needsAudioPermission: Boolean = false,
+    /** Downloads adopted into an empty registry (flavor switch/reinstall). */
+    val recoveredDownloads: Int = 0,
+    /** Local empty because no folder was ever chosen (scan-all off). */
+    val needsLocalSetup: Boolean = false,
+    /** A picked SAF folder lost its grant and needs re-picking. */
+    val needsSafRepick: Boolean = false,
 )
 
 /** Normalized shelf-title identity: one form everywhere (trim + lowercase). */
@@ -260,7 +268,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Every track this device can play without a network, read straight off disk. */
     private suspend fun readOfflineHome(): OfflineHome = withContext(Dispatchers.IO) {
         val context = getApplication<Application>()
-        val rawDownloads = runCatching { Downloads.getDownloadedSongs(context) }.getOrDefault(emptyList())
+        // Reconcile on Offline entry too (throttled inside): adoption
+        // of Music/UMtify files used to run only at startup and on
+        // Library/Downloads loads, so a user who went straight to
+        // Offline Mode after switching builds saw zero forever.
+        val rawDownloads = runCatching { Downloads.reconcileIfStale(context) }
+            .getOrDefault(emptyList())
             .filter { it.videoId.isNotBlank() && SongContentFilter.isAllowed(it) }
         val downloads = rawDownloads.distinctBy { song ->
             val tKey = (song.title.orEmpty().trim().lowercase() + "|" + song.artist.orEmpty().trim().lowercase()).takeIf { it != "|" }
@@ -270,9 +283,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val cached = runCatching { AudioCache.cachedSongs().map { it.song } }.getOrDefault(emptyList())
             .filter { it.videoId.isNotBlank() && SongContentFilter.isAllowed(it) }
-        // Unpermitted is not the same as empty, but offline the page has no
-        // way to ask for it politely; the folder still can when opened.
-        val local = if (LocalMediaRepository.hasStoragePermission(context) || LocalMediaRepository.hasCustomFolders()) {
+        // Unpermitted is not the same as empty: the snapshot says so
+        // (needsAudioPermission) and the page offers the request
+        // instead of a bare zero.
+        val hasPermission = LocalMediaRepository.hasStoragePermission(context)
+        val local = if (hasPermission || LocalMediaRepository.hasCustomFolders()) {
             runCatching { LocalMediaRepository.getLocalMusic(context) }.getOrDefault(emptyList())
                 .filter { it.videoId.isNotBlank() && SongContentFilter.isAllowed(it) }
         } else {
@@ -297,6 +312,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // Downloads + Local only, never the cache: a star names a
             // permanent file, and a cached copy must not resurrect it.
             starred = OfflineStarLogic.resolve(OfflineStarStore.records.value, downloads, local),
+            needsAudioPermission = OfflineRecoveryPolicy.needsAudioPermission(
+                hasPermission = hasPermission,
+                downloadsCount = downloads.size,
+                localCount = local.size,
+            ),
+            recoveredDownloads = Downloads.recoveryAdoptedCount,
+            needsLocalSetup = OfflineRecoveryPolicy.needsLocalSetup(
+                hasPermission = hasPermission,
+                scanAll = AppSettings.scanAllAudioFolders.value,
+                hasCustomOrSelected = LocalMediaRepository.hasCustomFolders(),
+                localCount = local.size,
+            ),
+            needsSafRepick = OfflineRecoveryPolicy.needsSafRepick(
+                runCatching {
+                    LocalMediaRepository.safFoldersMissingGrant(context).size
+                }.getOrDefault(0),
+            ),
         )
     }
 
@@ -347,6 +379,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         offlineHomeFingerprint = offlineInputsFingerprint()
         offlineHomeReadAtMs = System.currentTimeMillis()
         return snapshot
+    }
+
+    /**
+     * The offline page's permission banner was granted: reconcile
+     * (adopt Music/UMtify), rescan local, and republish — counts
+     * return in place, no restart or cache clear.
+     */
+    fun onOfflineAudioPermissionGranted() {
+        offlineHomeJob?.cancel()
+        offlineHomeJob = viewModelScope.launch {
+            val context = getApplication<Application>()
+            withContext(Dispatchers.IO) {
+                runCatching { Downloads.reconcileIfStale(context, force = true) }
+                runCatching { LocalMediaRepository.refreshLocalMusic(context) }
+            }
+            readOfflineHomeCached(force = true)
+        }
+    }
+
+    fun dismissOfflineRecoveryNotice() {
+        Downloads.dismissRecoveryNotice()
+        loadOfflineHome(force = true)
     }
 
     /**

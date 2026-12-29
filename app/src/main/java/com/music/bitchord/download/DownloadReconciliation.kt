@@ -18,6 +18,19 @@ import java.util.Locale
  */
 internal object DownloadReconciliation {
 
+    /**
+     * Whether the file a record points at can be opened right now.
+     *
+     * [UNREADABLE] is not [GONE]: a record restored from backup, or left
+     * by the other UMtify build (Standard and Vivo/iQOO OriginOS are
+     * separate apps), names a file this install may not open until the
+     * Music and audio permission is granted. Pruning on [UNREADABLE]
+     * destroyed the registry for exactly the users who then granted
+     * the permission and expected their downloads back, so only [GONE]
+     * — positive evidence the file is not there — may prune.
+     */
+    enum class Presence { EXISTS, GONE, UNREADABLE }
+
     /** Where the file a record points at actually lives. */
     enum class Location {
         /** Inside `Music/UMtify` — the one canonical folder. */
@@ -51,8 +64,10 @@ internal object DownloadReconciliation {
          *  and once as a MediaStore `content://` row is recognised as one. */
         val identityKey: String,
         val location: Location,
-        val exists: Boolean,
-    )
+        val presence: Presence,
+    ) {
+        val exists: Boolean get() = presence == Presence.EXISTS
+    }
 
     /** A playable audio file found in the canonical folder. */
     data class CanonicalFile(
@@ -73,6 +88,11 @@ internal object DownloadReconciliation {
         val duplicateHidden: List<RecordGroup>,
         /** Canonical files no surviving record names — adopt them. */
         val adopt: List<CanonicalFile>,
+        /** Records kept untouched because their file could not be read
+         *  (permission), not because it is gone. Never pruned, never
+         *  migrated, and their identity is claimed so adoption does not
+         *  duplicate them while they wait for permission. */
+        val unreadable: List<RecordGroup> = emptyList(),
     ) {
         /** How many playable files Downloads will list once the plan is
          *  applied, assuming every migration succeeds. */
@@ -84,6 +104,7 @@ internal object DownloadReconciliation {
         val keep = mutableListOf<RecordGroup>()
         val migrate = mutableListOf<RecordGroup>()
         val duplicateHidden = mutableListOf<RecordGroup>()
+        val unreadable = mutableListOf<RecordGroup>()
 
         val canonicalIdentities = canonicalFiles.map { it.identityKey }.toMutableSet()
         val claimedIdentities = mutableSetOf<String>()
@@ -92,8 +113,13 @@ internal object DownloadReconciliation {
         // copy of the same file can be mistaken for the original.
         val ordered = groups.sortedBy { if (it.location == Location.CANONICAL) 0 else 1 }
         for (group in ordered) {
-            if (!group.exists) {
+            if (group.presence == Presence.GONE) {
                 prune += group.ids
+                continue
+            }
+            if (group.presence == Presence.UNREADABLE) {
+                unreadable += group
+                claimedIdentities += group.identityKey
                 continue
             }
             when (group.location) {
@@ -130,6 +156,7 @@ internal object DownloadReconciliation {
             migrate = migrate,
             duplicateHidden = duplicateHidden,
             adopt = adopt,
+            unreadable = unreadable,
         )
     }
 
@@ -192,4 +219,24 @@ internal object DownloadReconciliation {
      * sits in `Music/UMtify` is a duplicate, not a migration candidate.
      */
     fun identityKeyForName(displayName: String): String = canonicalIdentity(displayName)
+
+    /** Only positive evidence of absence may prune a registry record. */
+    fun shouldPrune(presence: Presence): Boolean = presence == Presence.GONE
+
+    /**
+     * A registry value that failed to decode must be backed up before
+     * anything overwrites it: silently treating it as empty and then
+     * persisting that empty map turned one corrupt read into permanent
+     * loss of every download record.
+     */
+    fun shouldBackupCorruptRegistry(raw: String?, decodeSucceeded: Boolean): Boolean =
+        !decodeSucceeded && !raw.isNullOrBlank() && raw.trim() != "{}"
+
+    /**
+     * Adoption after an empty registry is a recovery (flavor switch,
+     * reinstall, clear data), worth one notice; adoption beside an
+     * existing registry is ordinary housekeeping.
+     */
+    fun recoveryAdoptedCount(registryWasEmpty: Boolean, adopted: Int): Int =
+        if (registryWasEmpty && adopted > 0) adopted else 0
 }
