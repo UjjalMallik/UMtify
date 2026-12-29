@@ -1914,17 +1914,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     videoIds = initialBatch,
                 ).fold(
                     onSuccess = { playlistId ->
+                        var addedCount = initialBatch.size
                         if (videoIds.size > 50) {
                             videoIds.drop(50).chunked(50).forEach { chunk ->
-                                YtMusicRepository.addToPlaylist(playlistId, chunk)
+                                if (YtMusicRepository.addToPlaylist(playlistId, chunk).isSuccess) {
+                                    addedCount += chunk.size
+                                }
                             }
+                        }
+                        if (addedCount < videoIds.size) {
+                            emitMessage(
+                                text(R.string.playlist_clone_partial, addedCount, videoIds.size),
+                            )
                         }
                         setPlaylistOwned("VL$playlistId", true)
                         libraryStale = true
                         val created = UserPlaylist(
                             playlistId = playlistId,
                             title = name,
-                            subtitle = "${videoIds.size} songs",
+                            subtitle = "$addedCount songs",
                             thumbnailUrl = null,
                         )
                         _playlists.value = listOf(created) +
@@ -1956,6 +1964,185 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 onResult?.invoke(local.browseId, local.title, true)
             }
         }
+    }
+
+    /**
+     * Clones another playlist (or a YouTube-generated one) into the
+     * listener's own: every track, following continuations, deduped.
+     * Signed in it becomes an account playlist; signed out, a local one.
+     * A generated source is snapshotted as it stands now, so the copy
+     * survives the source changing or disappearing.
+     */
+    fun clonePlaylist(
+        browseId: String,
+        title: String,
+        privacy: PlaylistPrivacy = PlaylistPrivacy.PRIVATE,
+        onResult: ((browseId: String?, title: String, savedLocally: Boolean) -> Unit)? = null,
+    ) {
+        val name = title.trim().ifBlank { text(R.string.new_playlist) }
+        emitMessage(text(R.string.playlist_clone_started, name))
+        viewModelScope.launch {
+            val fetched = YtMusicRepository.allSongs(browseId).getOrNull()
+                ?: (_detailStack.value.firstOrNull { it.browseId == browseId }
+                    ?.songs as? UiState.Success)?.data
+            val songs = com.music.bitchord.data.model.dedupeSongsForClone(fetched.orEmpty())
+            if (songs.isEmpty()) {
+                emitMessage(text(R.string.playlist_clone_failed))
+                onResult?.invoke(null, name, false)
+                return@launch
+            }
+            createPlaylistWithVideoIds(
+                title = name,
+                privacy = privacy,
+                videoIds = songs.map { it.videoId },
+                songs = songs,
+                onResult = { createdId, createdTitle, savedLocally ->
+                    emitMessage(
+                        text(
+                            if (savedLocally) {
+                                R.string.playlist_cloned_local
+                            } else {
+                                R.string.playlist_cloned_account
+                            },
+                            createdTitle,
+                            songs.size,
+                        ),
+                    )
+                    onResult?.invoke(createdId, createdTitle, savedLocally)
+                },
+            )
+        }
+    }
+
+    /**
+     * Saves a generated playlist as a local snapshot under a deterministic
+     * id, labelled with its source, plus a Playlists-shelf entry pointing
+     * at the snapshot. Returns false when nothing could be fetched.
+     */
+    fun saveGeneratedSnapshot(
+        browseId: String,
+        title: String,
+        subtitle: String,
+        thumbnailUrl: String?,
+    ) {
+        viewModelScope.launch {
+            val fetched = YtMusicRepository.allSongs(browseId).getOrNull()
+                ?: (_detailStack.value.firstOrNull { it.browseId == browseId }
+                    ?.songs as? UiState.Success)?.data
+            val songs = com.music.bitchord.data.model.dedupeSongsForClone(fetched.orEmpty())
+            if (songs.isEmpty()) {
+                emitMessage(text(R.string.playlist_clone_failed))
+                return@launch
+            }
+            val local = com.music.bitchord.data.spotify.LocalPlaylistStore.upsertPlaylist(
+                com.music.bitchord.data.model.snapshotLocalPlaylistId(browseId),
+                title,
+                songs,
+            )
+            val entry = com.music.bitchord.data.settings.SavedPlaylistEntry(
+                id = local.browseId,
+                title = title,
+                subtitle = subtitle.ifBlank { text(R.string.playlist_snapshot_source) },
+                thumbnailUrl = thumbnailUrl,
+                trackCount = songs.size,
+            )
+            AppSettings.savePlaylist(entry)
+            editPlaylistShelf { items ->
+                if (items.any { it.browseId == local.browseId }) items
+                else listOf(
+                    ShelfItem(
+                        title = title,
+                        subtitle = entry.subtitle,
+                        thumbnailUrl = thumbnailUrl,
+                        videoId = null,
+                        browseId = local.browseId,
+                    ),
+                ) + items
+            }
+            emitMessage(text(R.string.playlist_snapshot_saved, title, songs.size))
+        }
+    }
+
+    fun removeGeneratedSnapshot(browseId: String) {
+        val localId = com.music.bitchord.data.model.snapshotLocalPlaylistId(browseId)
+        com.music.bitchord.data.spotify.LocalPlaylistStore.deletePlaylist(localId)
+        AppSettings.unsavePlaylist("local:playlist:$localId")
+        editPlaylistShelf { items ->
+            items.filterNot { it.browseId == "local:playlist:$localId" }
+        }
+        emitMessage(text(R.string.playlist_snapshot_removed))
+    }
+
+    fun isGeneratedSnapshotSaved(browseId: String): Boolean =
+        com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(
+            com.music.bitchord.data.model.snapshotLocalPlaylistId(browseId),
+        ) != null
+
+    /**
+     * Adds many selected songs to the listener's account playlists:
+     * deduped against each target, chunked, partial failures counted
+     * rather than hidden.
+     */
+    fun addSongsToPlaylists(
+        playlists: List<UserPlaylist>,
+        songs: List<Song>,
+        onResult: (added: Int, alreadyThere: Int, failed: Int) -> Unit = { _, _, _ -> },
+    ) {
+        if (!requireSignIn() || playlists.isEmpty() || songs.isEmpty()) return
+        val wanted = com.music.bitchord.data.model.dedupeSongsForClone(songs)
+        viewModelScope.launch {
+            var added = 0
+            var alreadyThere = 0
+            var failed = 0
+            for (playlist in playlists) {
+                val known = (_detailStack.value.firstOrNull { it.browseId == playlist.browseId }
+                    ?.songs as? UiState.Success)?.data
+                    ?: YtMusicRepository.allSongs(playlist.browseId).getOrNull()
+                val present = known?.mapTo(HashSet()) { it.videoId }.orEmpty()
+                val fresh = wanted.filter { it.videoId !in present }
+                alreadyThere += wanted.size - fresh.size
+                for (chunk in fresh.chunked(50)) {
+                    val result = YtMusicRepository.addToPlaylist(
+                        playlist.playlistId,
+                        chunk.map { it.videoId },
+                    )
+                    if (result.isSuccess) {
+                        added += chunk.size
+                        libraryStale = true
+                        chunk.forEach { song ->
+                            appendToOpenPlaylist(
+                                playlist.browseId,
+                                song,
+                                result.getOrNull()?.get(song.videoId),
+                            )
+                        }
+                    } else {
+                        failed += chunk.size
+                    }
+                }
+            }
+            onResult(added, alreadyThere, failed)
+        }
+    }
+
+    /** Adds selected songs to a local playlist; returns via [onResult]. */
+    fun addSongsToLocalPlaylist(
+        localPlaylistId: String,
+        songs: List<Song>,
+        onResult: (added: Int, alreadyThere: Int) -> Unit = { _, _ -> },
+    ) {
+        val wanted = com.music.bitchord.data.model.dedupeSongsForClone(songs)
+        val added = com.music.bitchord.data.spotify.LocalPlaylistStore
+            .addSongs(localPlaylistId, wanted)
+        onResult(added, wanted.size - added)
+    }
+
+    /** Creates a local playlist from selected songs (signed-out path). */
+    fun createLocalPlaylist(title: String, songs: List<Song>) {
+        val name = title.trim().ifBlank { text(R.string.new_playlist) }
+        val wanted = com.music.bitchord.data.model.dedupeSongsForClone(songs)
+        com.music.bitchord.data.spotify.LocalPlaylistStore.savePlaylist(name, wanted)
+        emitMessage(text(R.string.playlist_cloned_local, name, wanted.size))
     }
 
     /**

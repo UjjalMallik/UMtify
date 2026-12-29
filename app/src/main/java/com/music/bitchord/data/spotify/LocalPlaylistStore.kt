@@ -178,6 +178,23 @@ object LocalPlaylistStore {
         }
     }
 
+    /** Adds [songs] not already present; returns how many were added. */
+    fun addSongs(id: String, songs: List<Song>): Int {
+        awaitLoaded()
+        val existing = getPlaylist(id) ?: return 0
+        val present = existing.songs.mapTo(HashSet()) { it.videoId }
+        val fresh = songs.filter { it.videoId.isNotBlank() && it.videoId !in present }
+            .distinctBy { it.videoId }
+        if (fresh.isEmpty()) return 0
+        val updatedPlaylist = existing.copy(songs = existing.songs + fresh)
+        val updated = _playlists.value.map {
+            if (it.id == existing.id) updatedPlaylist else it
+        }
+        _playlists.value = updated
+        persist(updated)
+        return fresh.size
+    }
+
     fun deletePlaylist(id: String) {
         awaitLoaded()
         val updated = _playlists.value.filterNot { it.id == id || it.browseId == id || it.id == id.removePrefix("local:playlist:") }

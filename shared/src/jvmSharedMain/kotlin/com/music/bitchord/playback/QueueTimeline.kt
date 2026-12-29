@@ -76,7 +76,8 @@ object QueueTimeline {
     /**
      * Constructs an interleaved queue for starting a Context (Album, Playlist, Artist):
      *
-     * Invariant: [Preceding Context] + [Selected Track] + [Preserved USER_QUEUE] + [Following Context Tracks].
+     * Invariant: [Preceding Context] + [Selected Track] + [Same-context USER_QUEUE] + [Following Context Tracks].
+     * A different context clears stale hand-queued rows: the queue is that context only.
      * Playback starts at [ContextQueueResult.startIndex] (= precedingContext.size). Preceding tracks
      * remain in history for backward navigation and loop around under repeat-all.
      */
@@ -110,8 +111,22 @@ object QueueTimeline {
         }
         if (validContextSongs.isEmpty()) return ContextQueueResult(emptyList(), 0)
 
-        val upcomingUserQueue = upcomingUserQueue(currentTimeline, currentIndex)
-        val contextEntries = validContextSongs.map { it.from(contextSource).asQueueEntry(QueueTier.CONTEXT) }
+        // Strict context: a new folder/playlist/album queue contains only
+        // that context. Hand-queued rows survive only when the listener is
+        // re-tapping inside the very same context they queued them in.
+        val currentSong = currentTimeline.getOrNull(currentIndex)
+        val sameContext = currentSong != null &&
+            currentSong.playbackSourceType == contextSource.type &&
+            ((contextSource.id != null && currentSong.playbackSourceId == contextSource.id) ||
+                (contextSource.id == null && currentSong.playbackSource == contextSource.title))
+        val upcomingUserQueue = if (sameContext) {
+            upcomingUserQueue(currentTimeline, currentIndex)
+        } else {
+            emptyList()
+        }
+        val contextEntries = validContextSongs.map {
+            it.from(contextSource).copy(strictQueueContext = true).asQueueEntry(QueueTier.CONTEXT)
+        }
 
         val mappedIndex = selectedTarget?.let { target ->
             // Identity first: an earlier duplicate row with the same
@@ -144,7 +159,7 @@ object QueueTimeline {
         tappedSong: Song,
         source: QueueSource,
     ): List<Song> =
-        listOf(tappedSong.from(source).asQueueEntry(QueueTier.CONTEXT)) +
+        listOf(tappedSong.from(source).copy(strictQueueContext = false).asQueueEntry(QueueTier.CONTEXT)) +
             upcomingUserQueue(currentTimeline, currentIndex)
 
     /**

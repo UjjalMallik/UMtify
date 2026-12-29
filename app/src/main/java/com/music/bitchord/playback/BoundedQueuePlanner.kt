@@ -95,14 +95,6 @@ object BoundedQueuePlanner {
         return desired.drop(materialized.size)
     }
 
-    fun autoplayEligible(
-        window: QueueWindow,
-        continuationState: ContinuationState,
-        repeatAll: Boolean,
-    ): Boolean = !repeatAll &&
-        window.upcoming(1, repeatAll = false).isEmpty() &&
-        continuationState.isTerminal()
-
     /** Repeat-all may cross a cycle boundary only after continuation is terminal. */
     fun canRepeat(continuationState: ContinuationState): Boolean = continuationState.isTerminal()
 

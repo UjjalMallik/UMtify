@@ -164,17 +164,6 @@ class BoundedQueuePlannerTest {
     }
 
     @Test
-    fun `autoplay waits for terminal continuation and repeat all off`() {
-        val window = QueueWindow(1).startAt(0)
-
-        assertFalse(BoundedQueuePlanner.autoplayEligible(window, ContinuationState.AVAILABLE, false))
-        assertFalse(BoundedQueuePlanner.autoplayEligible(window, ContinuationState.IN_FLIGHT, false))
-        assertTrue(BoundedQueuePlanner.autoplayEligible(window, ContinuationState.EXHAUSTED, false))
-        assertTrue(BoundedQueuePlanner.autoplayEligible(window, ContinuationState.BLOCKED, false))
-        assertFalse(BoundedQueuePlanner.autoplayEligible(window, ContinuationState.EXHAUSTED, true))
-    }
-
-    @Test
     fun `repeat gate is terminal continuation only`() {
         assertFalse(BoundedQueuePlanner.canRepeat(ContinuationState.AVAILABLE))
         assertFalse(BoundedQueuePlanner.canRepeat(ContinuationState.IN_FLIGHT))

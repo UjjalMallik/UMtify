@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -981,6 +982,7 @@ internal fun PlaylistSelectionBar(
     songs: List<Song>,
     onDownload: (List<Song>) -> Unit,
     modifier: Modifier = Modifier,
+    onAddToPlaylist: ((List<Song>) -> Unit)? = null,
 ) {
     val count = state.selectedIds.size
     val allSelected = songs.isNotEmpty() && songs.all { it.videoId in state.selectedIds }
@@ -1016,6 +1018,19 @@ internal fun PlaylistSelectionBar(
             color = Color.White,
             modifier = Modifier.weight(1f),
         )
+        if (onAddToPlaylist != null) {
+            SelectionAction(
+                icon = Icons.Rounded.PlaylistAdd,
+                label = stringResource(R.string.add_to_playlist_short),
+                color = MaterialTheme.colorScheme.primary,
+                enabled = count > 0,
+                onClick = {
+                    val chosen = songs.filter { it.videoId in state.selectedIds }
+                    state.clear()
+                    onAddToPlaylist(chosen)
+                },
+            )
+        }
         SelectionAction(
             icon = com.music.bitchord.ui.icons.BitChordIcons.Download,
             label = stringResource(R.string.download),

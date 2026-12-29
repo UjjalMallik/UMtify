@@ -63,6 +63,7 @@ import com.music.bitchord.ui.songArtistCredits
 import com.music.bitchord.ui.splitCreditNames
 import com.music.bitchord.data.model.isUnresolvedSpotify
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
@@ -351,6 +352,8 @@ fun DetailScreen(
     onToggleExternalLike: (() -> Unit)? = null,
     isExternalSaved: Boolean = false,
     onToggleExternalSave: (() -> Unit)? = null,
+    /** Clone this playlist into the listener's own. Null hides the pill. */
+    onClonePlaylist: (() -> Unit)? = null,
     /**
      * Subscribes to this artist's channel, or unsubscribes —
      * [DetailPage.subscription] says which way round. The artist page's answer
@@ -385,6 +388,7 @@ fun DetailScreen(
      */
     playlistSelection: LocalFolderState? = null,
     onDownloadSelected: ((List<Song>) -> Unit)? = null,
+    onAddSelectedToPlaylist: ((List<Song>) -> Unit)? = null,
 ) {
     val rawSongs = (page.songs as? UiState.Success)?.data.orEmpty()
     // A device folder keeps its own sort — the one its top bar menu sets — rather
@@ -695,8 +699,8 @@ fun DetailScreen(
                         sleeveSize = sleeveSize,
                         canvas = canvas,
                         songs = songs,
-                        onPlay = { onSongClick(songs, 0) },
-                        onShuffle = { onShuffle(songs) },
+                        onPlay = { onSongClick(queue, 0) },
+                        onShuffle = { onShuffle(queue) },
                         // A folder's credit says where its tracks live, not who made them.
                         onArtistClick = onArtistClick.takeIf { folder == null },
                         onToggleLibrary = onToggleLibrary,
@@ -705,6 +709,7 @@ fun DetailScreen(
                         onToggleExternalLike = onToggleExternalLike,
                         isExternalSaved = isExternalSaved,
                         onToggleExternalSave = onToggleExternalSave,
+                        onClonePlaylist = onClonePlaylist,
                     )
                 }
             }
@@ -728,8 +733,8 @@ fun DetailScreen(
             if (songs.isNotEmpty() && isArtist) {
                 item(key = "actions") {
                     ActionRow(
-                        onPlay = { onSongClick(songs, 0) },
-                        onShuffle = { onShuffle(songs) },
+                        onPlay = { onSongClick(queue, 0) },
+                        onShuffle = { onShuffle(queue) },
                         subscription = page.subscription?.takeIf { onToggleSubscription != null },
                         onToggleSubscription = onToggleSubscription,
                         bottomSpace = 22.dp,
@@ -1055,6 +1060,7 @@ fun DetailScreen(
                         state = playlistSelection,
                         songs = selectableSongs,
                         onDownload = onDownloadSelected,
+                        onAddToPlaylist = onAddSelectedToPlaylist,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .padding(top = topBarContentPadding(), start = PAGE_GUTTER, end = PAGE_GUTTER),
@@ -1100,6 +1106,7 @@ private fun ReleaseHeader(
     onToggleExternalLike: (() -> Unit)? = null,
     isExternalSaved: Boolean = false,
     onToggleExternalSave: (() -> Unit)? = null,
+    onClonePlaylist: (() -> Unit)? = null,
 ) {
     // Summing durations parses every row's duration string; remembered on
     // the list so a header recomposition does not re-parse a playlist.
@@ -1400,7 +1407,9 @@ private fun ReleaseHeader(
                     )
                 }
             }
-            if (onToggleExternalLike != null || onToggleExternalSave != null) {
+            if (onToggleExternalLike != null || onToggleExternalSave != null ||
+                onClonePlaylist != null
+            ) {
                 Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier
@@ -1426,6 +1435,16 @@ private fun ReleaseHeader(
                             label = if (isExternalSaved) "Saved" else "Save",
                             onClick = toggleSave,
                             filled = isExternalSaved,
+                            size = 42.dp,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    onClonePlaylist?.let { clone ->
+                        ActionPill(
+                            icon = Icons.Rounded.ContentCopy,
+                            label = stringResource(R.string.clone_playlist),
+                            onClick = clone,
+                            filled = false,
                             size = 42.dp,
                             modifier = Modifier.weight(1f),
                         )

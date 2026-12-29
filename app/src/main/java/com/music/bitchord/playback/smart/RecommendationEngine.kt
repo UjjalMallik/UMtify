@@ -396,6 +396,8 @@ object RecommendationEngine {
         Result.success(
             extra.map {
                 it.copy(
+                    queueTier = com.music.bitchord.data.model.QueueTier.AUTOPLAY,
+                    strictQueueContext = false,
                     radioName = seedSong.radioName,
                     playbackSource = seedSong.playbackSource,
                     playbackSourceType = seedSong.playbackSourceType,

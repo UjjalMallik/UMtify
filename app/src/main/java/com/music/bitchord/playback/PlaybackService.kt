@@ -3898,6 +3898,7 @@ class PlaybackService : MediaLibraryService() {
             .filterNot { it.isUnresolvedSpotify }
             .map { it.copy(
                 queueTier = QueueTier.CONTEXT,
+                strictQueueContext = true,
                 playbackSource = source.title,
                 playbackSourceType = source.type,
                 playbackSourceId = source.id,
@@ -3920,6 +3921,7 @@ class PlaybackService : MediaLibraryService() {
         val shuffle = request.shuffle
         val window = QueueWindow(registered.songs.size).startAt(selectedIndex, shuffle)
 
+        val previousBoundedSource = boundedContextSource
         boundedContinuationJob?.cancel()
         boundedContextWindow = window
         boundedContextToken = contextToken
@@ -3933,8 +3935,19 @@ class PlaybackService : MediaLibraryService() {
         } else {
             emptyList()
         }
-        val userQueue = upcoming.filter { it.queueTier == QueueTier.USER_QUEUE }.map(MediaItem::toSong)
-        val autoplay = upcoming.filter { it.queueTier == QueueTier.AUTOPLAY }.map(MediaItem::toSong)
+        // Strict context: hand-queued rows survive only inside the same
+        // playlist/album/folder they were queued in; a previous AutoPlay
+        // tail never follows into a bounded context.
+        val sameBoundedContext = previousBoundedSource != null &&
+            previousBoundedSource.type == source.type &&
+            ((source.id != null && previousBoundedSource.id == source.id) ||
+                (source.id == null && previousBoundedSource.title == source.title))
+        val userQueue = if (sameBoundedContext) {
+            upcoming.filter { it.queueTier == QueueTier.USER_QUEUE }.map(MediaItem::toSong)
+        } else {
+            emptyList()
+        }
+        val autoplay = emptyList<Song>()
         val repeatAll = exoPlayer.repeatMode == Player.REPEAT_MODE_ALL
         val plan = BoundedQueuePlanner.buildInitialPlan(
             contextSnapshot = registered,
@@ -4240,7 +4253,15 @@ class PlaybackService : MediaLibraryService() {
         ) {
             return
         }
-        if (boundedContextWindow != null && !boundedAutoplayEligible(exoPlayer)) {
+        // Strict contexts (local folder, Downloads, playlist, album) play
+        // only their own tracks: AutoPlay never tops them up. It remains
+        // for single-song and radio starts.
+        if (boundedContextWindow != null) return
+        if ((0 until exoPlayer.mediaItemCount).any {
+                val item = exoPlayer.getMediaItemAt(it)
+                item.queueTier == QueueTier.CONTEXT && item.toSong().strictQueueContext
+            }
+        ) {
             return
         }
         val current = exoPlayer.currentMediaItem?.toSong() ?: return
@@ -4300,7 +4321,13 @@ class PlaybackService : MediaLibraryService() {
                     !autoplayEnabled(latestParty) ||
                     latestPlayer.repeatMode == Player.REPEAT_MODE_ALL ||
                     latestPlayer.currentMediaItem?.mediaId != current.videoId ||
-                    (latestParty.inParty && autoplaySupplierId(latestParty) != latestParty.you?.memberId)
+                    (latestParty.inParty && autoplaySupplierId(latestParty) != latestParty.you?.memberId) ||
+                    boundedContextWindow != null ||
+                    hasUnplayedContextAhead(latestPlayer) ||
+                    (0 until latestPlayer.mediaItemCount).any {
+                        val item = latestPlayer.getMediaItemAt(it)
+                        item.queueTier == QueueTier.CONTEXT && item.toSong().strictQueueContext
+                    }
                 ) {
                     return@launch
                 }
@@ -4422,20 +4449,6 @@ class PlaybackService : MediaLibraryService() {
         return (start until exoPlayer.mediaItemCount).any {
             exoPlayer.getMediaItemAt(it).queueTier == QueueTier.CONTEXT
         }
-    }
-
-    private fun boundedAutoplayEligible(exoPlayer: ExoPlayer): Boolean {
-        val window = boundedContextWindow ?: return true
-        val snapshot = boundedContextRegistry.snapshot() ?: return false
-        if (snapshot.contextToken != boundedContextToken) return false
-        boundedContextAnchor(exoPlayer)?.let { anchor ->
-            if (window.currentCanonicalIndex != anchor) window.jumpTo(anchor)
-        }
-        return BoundedQueuePlanner.autoplayEligible(
-            window = window,
-            continuationState = snapshot.continuationState,
-            repeatAll = exoPlayer.repeatMode == Player.REPEAT_MODE_ALL,
-        )
     }
 
     /** @see autoplayEnabledFor — shared with the player, which draws the toggle. */

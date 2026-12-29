@@ -289,6 +289,7 @@ fun Song.toSongBundle(): Bundle = bundleOf(
     "playbackSourceId" to playbackSourceId,
     "isExplicit" to (isExplicit ?: false),
     "queueTier" to queueTier.name,
+    "strictQueueContext" to strictQueueContext,
     "queueEntryId" to queueEntryId,
     // `bundleOf` has no overload for a list of strings, so the two halves of
     // the credits go in afterwards.
@@ -330,6 +331,7 @@ fun songFromBundle(b: Bundle): Song {
         playbackSourceId = b.getString("playbackSourceId"),
         isExplicit = if (b.containsKey("isExplicit")) b.getBoolean("isExplicit") else null,
         queueTier = queueTier,
+        strictQueueContext = b.getBoolean("strictQueueContext"),
         queueEntryId = b.getString("queueEntryId"),
     )
 }
@@ -565,6 +567,7 @@ fun MediaItem.toSong() = Song(
     sourceQuality = mediaMetadata.extras?.getString(EXTRA_SOURCE_QUALITY),
     sourceHiRes = mediaMetadata.extras?.getBoolean(EXTRA_SOURCE_HI_RES) == true,
     queueTier = this.queueTier,
+    strictQueueContext = mediaMetadata.extras?.getBoolean(EXTRA_STRICT_CONTEXT) == true,
     queueEntryId = this.queueEntryId,
     radioName = mediaMetadata.extras?.getString(EXTRA_RADIO_NAME),
     playbackSource = mediaMetadata.extras?.getString(EXTRA_PLAYBACK_SOURCE),
@@ -626,6 +629,7 @@ val MediaItem.canonicalIndex: Int?
  * the player, and the UI only ever sees it back through a MediaController.
  */
 private const val EXTRA_FROM_AUTOPLAY = "bitchord.fromAutoplay"
+private const val EXTRA_STRICT_CONTEXT = "bitchord.strictQueueContext"
 
 /** @see Song.radioName */
 private const val EXTRA_RADIO_NAME = "bitchord.radioName"
@@ -849,7 +853,7 @@ fun Song.toMediaItem(): MediaItem {
             // back a null duration and later matching loses the `&d=` it
             // depends on.
             .apply {
-                if (queueTier != QueueTier.CONTEXT || queueEntryId != null || fromAutoplay ||
+                if (queueTier != QueueTier.CONTEXT || queueEntryId != null || fromAutoplay || strictQueueContext ||
                     offlineUri != null || durationText != null ||
                     artistId != null || albumId != null || setVideoId != null ||
                     isExplicit != null || isVideo || isVideoOrigin || radioName != null ||
@@ -861,6 +865,7 @@ fun Song.toMediaItem(): MediaItem {
                             EXTRA_QUEUE_TIER to queueTier.name,
                             EXTRA_QUEUE_ENTRY_ID to queueEntryId,
                             EXTRA_FROM_AUTOPLAY to fromAutoplay,
+                            EXTRA_STRICT_CONTEXT to strictQueueContext,
                             EXTRA_RADIO_NAME to radioName,
                             EXTRA_PLAYBACK_SOURCE to playbackSource,
                             EXTRA_PLAYBACK_SOURCE_TYPE to playbackSourceType?.name,

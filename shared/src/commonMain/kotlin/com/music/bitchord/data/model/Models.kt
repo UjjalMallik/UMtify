@@ -66,6 +66,8 @@ data class Song(
     val setVideoId: String? = null,
     /** Which queue tier this track belongs to in the playback timeline. */
     val queueTier: QueueTier = QueueTier.CONTEXT,
+    /** True when this row belongs to a bounded context (local folder, Downloads, playlist, album) whose queue must contain only that context: no AutoPlay top-up ever follows it. */
+    val strictQueueContext: Boolean = false,
     /**
      * Unique, strictly immutable queue-entry identity assigned when this track
      * enters the player's queue in QueueCoordinator. Preserved across all stream transformations
@@ -638,6 +640,25 @@ fun homeTapAction(item: ShelfItem, shelfTitle: String): HomeTapAction {
  */
 fun homeMixTail(seedVideoId: String, songs: List<Song>): List<Song> =
     songs.filter { it.videoId != seedVideoId }
+
+/**
+ * A YouTube-generated playlist (radio mix, Year Recap, auto playlist) that
+ * cannot be saved or cloned as itself on the account: its id is a recipe,
+ * not a list, so keeping it means snapshotting its current tracks.
+ */
+fun isGeneratedPlaylistId(browseId: String): Boolean {
+    val bare = browseId.trim().uppercase().removePrefix("VL")
+    return bare.startsWith("RD") || bare == "LM" ||
+        (bare.startsWith("SE") && bare.length <= 4)
+}
+
+/** Clone order preserved, exact repeats collapsed, unplayable rows dropped. */
+fun dedupeSongsForClone(songs: List<Song>): List<Song> =
+    songs.filter { it.videoId.isNotBlank() }.distinctBy { it.videoId }
+
+/** Deterministic local snapshot id for a generated playlist. */
+fun snapshotLocalPlaylistId(browseId: String): String =
+    "snapshot_" + browseId.trim().replace(Regex("[^A-Za-z0-9_-]"), "_")
 
 /** The signed-in Google account, as YouTube Music reports it. */
 data class Account(

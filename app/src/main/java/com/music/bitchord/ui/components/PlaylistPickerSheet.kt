@@ -99,6 +99,11 @@ fun PlaylistPickerSheet(
     modifier: Modifier = Modifier,
     song: Song? = null,
     startCreating: Boolean = false,
+    /** Local playlists, offered below the account ones (signed-out path). */
+    localPlaylists: List<com.music.bitchord.data.spotify.LocalPlaylist> = emptyList(),
+    onAddLocal: ((com.music.bitchord.data.spotify.LocalPlaylist) -> Unit)? = null,
+    /** Selected-song count when adding many at once; 0 for the single flow. */
+    songsCount: Int = 0,
 ) {
     var creating by remember { mutableStateOf(startCreating) }
     // By id rather than by value: the list is re-fetched under an open sheet,
@@ -122,8 +127,12 @@ fun PlaylistPickerSheet(
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
         }
         SheetHeading(
-            stringResource(if (song != null) R.string.add_to_playlist else R.string.your_playlists)
-                .uppercase(Locale.getDefault()),
+            if (songsCount > 0) {
+                stringResource(R.string.add_to_playlist) + " \u00b7 " +
+                    pluralStringResource(R.plurals.song_count_plural, songsCount, songsCount)
+            } else {
+                stringResource(if (song != null) R.string.add_to_playlist else R.string.your_playlists)
+            }.uppercase(Locale.getDefault()),
         )
 
         ActionRow(
@@ -147,7 +156,7 @@ fun PlaylistPickerSheet(
                 )
             }
 
-            playlists.isEmpty() -> Text(
+            playlists.isEmpty() && localPlaylists.isEmpty() -> Text(
                 text = stringResource(R.string.no_playlists_yet),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -173,6 +182,23 @@ fun PlaylistPickerSheet(
                                 selected = if (ticked) selected - playlist.playlistId else selected + playlist.playlistId
                             },
                         )
+                    }
+                    if (onAddLocal != null) {
+                        items(localPlaylists, key = { "local:" + it.id }) { local ->
+                            PlaylistRow(
+                                playlist = UserPlaylist(
+                                    playlistId = local.browseId,
+                                    title = local.title,
+                                    subtitle = stringResource(
+                                        R.string.local_playlist_songs,
+                                        local.songs.size,
+                                    ),
+                                    thumbnailUrl = local.songs.firstOrNull()?.thumbnailUrl,
+                                ),
+                                selected = false,
+                                onClick = { onAddLocal(local) },
+                            )
+                        }
                     }
                 }
                 AnimatedVisibility(

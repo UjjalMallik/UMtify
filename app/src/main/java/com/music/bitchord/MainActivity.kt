@@ -1059,6 +1059,12 @@ private fun BitChordApp(
     // is the next step, not a second sheet stacked on the first.
     val playlistTargetState = remember { mutableStateOf<Song?>(null) }
     var playlistTarget by playlistTargetState
+    /** Songs selected in a playlist, waiting for a destination playlist. */
+    val playlistSongsTargetState = remember { mutableStateOf<List<Song>?>(null) }
+    var playlistSongsTarget by playlistSongsTargetState
+    /** Playlist page being cloned, or null when the clone dialog is shut. */
+    val cloneTargetState = remember { mutableStateOf<DetailPage?>(null) }
+    var cloneTarget by cloneTargetState
     // The picker opened from the Library tab, where there is no track and
     // creating the playlist is the whole errand.
     val creatingPlaylistState = remember { mutableStateOf(false) }
@@ -2082,11 +2088,15 @@ private fun BitChordApp(
                     repeat(40) {
                         if (request != playRequestGeneration) return@launch
                         val c = controller
-                        if (c != null && c.currentMediaItem?.toSong()?.videoId == seed.videoId) {
+                        val currentSong = c?.currentMediaItem?.toSong()
+                        if (c != null && currentSong?.videoId == seed.videoId &&
+                            currentSong.playbackSourceType == PlaybackSourceType.HOME
+                        ) {
                             c.addMediaItems(
                                 c.mediaItemCount,
                                 tail.map {
                                     it.copy(
+                                        strictQueueContext = true,
                                         playbackSource = source.title,
                                         playbackSourceType = source.type,
                                         playbackSourceId = source.id,
@@ -2401,7 +2411,6 @@ private fun BitChordApp(
                         return@launch
                     }
                 }
-                val current = it.currentMediaItem?.toSong()
                 val timeline = player.queue.takeIf { q -> q.size == it.mediaItemCount }
                     ?: (0 until it.mediaItemCount).map { idx -> it.getMediaItemAt(idx).toSong() }
                 val at = QueueCoordinator.findUserQueueInsertionIndex(
@@ -2409,11 +2418,13 @@ private fun BitChordApp(
                     currentIndex = it.currentMediaItemIndex,
                     isNext = false,
                 )
+                // A hand-queued song keeps its own origin; copying the
+                // current context onto it mislabels an outside song as a
+                // member of this folder/playlist.
                 val queued = song.copy(
-                    radioName = current?.radioName,
-                    playbackSource = current?.playbackSource ?: queueLabel,
-                    playbackSourceType = current?.playbackSourceType ?: PlaybackSourceType.QUEUE,
-                    playbackSourceId = current?.playbackSourceId,
+                    strictQueueContext = false,
+                    playbackSource = song.playbackSource ?: queueLabel,
+                    playbackSourceType = song.playbackSourceType ?: PlaybackSourceType.QUEUE,
                 ).asQueueEntry(QueueTier.USER_QUEUE)
                 it.addMediaItem(at, queued.toMediaItem())
                 showQueueNotice(context.getString(R.string.song_added_to_queue))
@@ -2431,7 +2442,6 @@ private fun BitChordApp(
                         return@launch
                     }
                 }
-                val current = it.currentMediaItem?.toSong()
                 val timeline = player.queue.takeIf { q -> q.size == it.mediaItemCount }
                     ?: (0 until it.mediaItemCount).map { idx -> it.getMediaItemAt(idx).toSong() }
                 val at = QueueCoordinator.findUserQueueInsertionIndex(
@@ -2439,11 +2449,13 @@ private fun BitChordApp(
                     currentIndex = it.currentMediaItemIndex,
                     isNext = true,
                 )
+                // A hand-queued song keeps its own origin; copying the
+                // current context onto it mislabels an outside song as a
+                // member of this folder/playlist.
                 val queued = song.copy(
-                    radioName = current?.radioName,
-                    playbackSource = current?.playbackSource ?: queueLabel,
-                    playbackSourceType = current?.playbackSourceType ?: PlaybackSourceType.QUEUE,
-                    playbackSourceId = current?.playbackSourceId,
+                    strictQueueContext = false,
+                    playbackSource = song.playbackSource ?: queueLabel,
+                    playbackSourceType = song.playbackSourceType ?: PlaybackSourceType.QUEUE,
                 ).asQueueEntry(QueueTier.USER_QUEUE)
                 it.addMediaItem(at, queued.toMediaItem())
                 showQueueNotice(context.getString(R.string.song_will_play_next))
@@ -2548,16 +2560,14 @@ private fun BitChordApp(
                         currentIndex = c.currentMediaItemIndex,
                         isNext = next,
                     )
-                    val current = c.currentMediaItem?.toSong()
                     c.addMediaItems(
                         at,
                         toAdd.map {
                             it.copy(
-                                radioName = current?.radioName,
-                                playbackSource = current?.playbackSource ?: queueLabel,
-                                playbackSourceType = current?.playbackSourceType
+                                strictQueueContext = false,
+                                playbackSource = it.playbackSource ?: queueLabel,
+                                playbackSourceType = it.playbackSourceType
                                     ?: PlaybackSourceType.QUEUE,
-                                playbackSourceId = current?.playbackSourceId,
                             ).asQueueEntry(QueueTier.USER_QUEUE).toMediaItem()
                         },
                     )
@@ -3844,12 +3854,16 @@ private fun BitChordApp(
                     }
                     if (seedSong != null) {
                         pendingHomeTapTitle = null
+                        val generationBefore = playRequestGeneration
                         playFrom(
                             listOf(seedSong), 0,
                             QueueSource(item.title, PlaybackSourceType.HOME),
                         )
                         val request = playRequestGeneration
-                        scope.launch {
+                        // Same song already playing from another context:
+                        // playFrom early-returned, so this mix must not
+                        // append itself to that foreign queue.
+                        if (request != generationBefore) scope.launch {
                             val (resolvedTitle, songs) =
                                 viewModel.resolveSmartCollection(action.browseId)
                             if (request != playRequestGeneration) return@launch
@@ -3898,12 +3912,13 @@ private fun BitChordApp(
                         thumbnailUrl = item.thumbnailUrl,
                     )
                     pendingHomeTapTitle = null
+                    val generationBefore = playRequestGeneration
                     playFrom(
                         listOf(seedSong), 0,
                         QueueSource(item.title, PlaybackSourceType.HOME),
                     )
                     val request = playRequestGeneration
-                    scope.launch {
+                    if (request != generationBefore) scope.launch {
                         val mixSongs = withContext(Dispatchers.IO) {
                             YtMusicRepository.radio(
                                 action.seedVideoId,
@@ -4388,6 +4403,14 @@ private fun BitChordApp(
                             onSpotifyCanvasAuth = { showSpotifyCanvasAuth = true },
                             onAppLanguage = { showAppLanguage = true },
                             onEditSignatureApi = { editingSignatureApi = true },
+                            onToggleAutoplay = {
+                                val c = controller
+                                if (c != null) {
+                                    c.toggleAutoplay()
+                                } else {
+                                    AppSettings.setAutoplay(!AppSettings.autoplay.value)
+                                }
+                            },
                             contentPadding = listPadding,
                         )
                         }
@@ -4479,20 +4502,41 @@ private fun BitChordApp(
                                 if (reducePlayerMotion) showNowPlaying = true else playerSheetMotion.open()
                                 return
                             }
-                            val source = QueueSource(
-                                page.title,
-                                PlaybackSourceType.BROWSE,
-                                page.browseId,
-                            )
-                            val pageSongKeys =
-                                (page.songs as? UiState.Success)?.data.orEmpty().mapTo(HashSet()) { it.contextEntryKey() }
+                            val pageSongs =
+                                (page.songs as? UiState.Success)?.data.orEmpty()
+                            val pageSongKeys = pageSongs.map { it.contextEntryKey() }
+                            val inPage = selected?.contextEntryKey() in pageSongKeys
+                            // A suggested row is not a member of this playlist:
+                            // label it as suggested and claim no playlist id,
+                            // so the queue never pretends it came from inside.
+                            val source = if (inPage) {
+                                QueueSource(
+                                    page.title,
+                                    PlaybackSourceType.BROWSE,
+                                    page.browseId,
+                                )
+                            } else {
+                                QueueSource(
+                                    page.title + " \u00b7 " +
+                                        context.getString(R.string.suggested),
+                                    PlaybackSourceType.BROWSE,
+                                    null,
+                                )
+                            }
+                            // The displayed list is the context: a filtered,
+                            // searched, sorted or top-20 view queues exactly
+                            // what is on screen, never the whole page behind
+                            // it. Only an unfiltered full-page tap may use
+                            // the fresher snapshot and its continuation.
+                            val displayedIsFullPage =
+                                songs.map { it.contextEntryKey() } == pageSongKeys
                             val useBounded =
                                 (page.type == BrowseType.ALBUM ||
                                     page.type == BrowseType.PLAYLIST ||
                                     page.type == BrowseType.ARTIST) &&
-                                    selected?.contextEntryKey()?.let(pageSongKeys::contains) == true &&
+                                    inPage &&
                                     !CastController.state.value.casting
-                            val latestPage = if (useBounded) {
+                            val latestPage = if (useBounded && displayedIsFullPage) {
                                 viewModel.takePlaybackContext(page.browseId)
                             } else {
                                 null
@@ -4511,7 +4555,11 @@ private fun BitChordApp(
                                 queueIndex.coerceIn(queue.indices),
                                 source,
                                 boundedContext = useBounded,
-                                continuationToken = latestPage?.continuation ?: page.continuation,
+                                continuationToken = if (displayedIsFullPage) {
+                                    latestPage?.continuation ?: page.continuation
+                                } else {
+                                    null
+                                },
                             )
                         }
                         androidx.compose.runtime.key(page.browseId) {
@@ -4592,7 +4640,12 @@ private fun BitChordApp(
                             } else {
                                 null
                             },
-                            isExternalSaved = savedPlaylists.any { it.id == page.browseId },
+                            isExternalSaved = savedPlaylists.any { it.id == page.browseId } ||
+                                (com.music.bitchord.data.model.isGeneratedPlaylistId(page.browseId) &&
+                                    localPlaylists.any {
+                                        it.id == com.music.bitchord.data.model
+                                            .snapshotLocalPlaylistId(page.browseId)
+                                    }),
                             onToggleExternalSave = if (
                                 page.type == BrowseType.PLAYLIST &&
                                 !(signedIn && viewModel.playlistOwned.collectAsStateWithLifecycle().value[page.browseId] == true) &&
@@ -4601,14 +4654,43 @@ private fun BitChordApp(
                                 !page.browseId.startsWith("spotify:")
                             ) {
                                 {
-                                    viewModel.toggleSavePlaylist(
-                                        browseId = page.browseId,
-                                        title = page.title,
-                                        subtitle = page.subtitle.orEmpty(),
-                                        thumbnailUrl = page.thumbnailUrl,
-                                        trackCount = (page.songs as? UiState.Success)?.data?.size ?: 0,
-                                    )
+                                    // A generated playlist (Year Recap, mixes)
+                                    // is a recipe, not a list: saving it
+                                    // snapshots its current tracks locally
+                                    // so they survive the source changing.
+                                    if (com.music.bitchord.data.model
+                                            .isGeneratedPlaylistId(page.browseId)
+                                    ) {
+                                        if (viewModel.isGeneratedSnapshotSaved(page.browseId)) {
+                                            viewModel.removeGeneratedSnapshot(page.browseId)
+                                        } else {
+                                            viewModel.saveGeneratedSnapshot(
+                                                browseId = page.browseId,
+                                                title = page.title,
+                                                subtitle = page.subtitle.orEmpty(),
+                                                thumbnailUrl = page.thumbnailUrl,
+                                            )
+                                        }
+                                    } else {
+                                        viewModel.toggleSavePlaylist(
+                                            browseId = page.browseId,
+                                            title = page.title,
+                                            subtitle = page.subtitle.orEmpty(),
+                                            thumbnailUrl = page.thumbnailUrl,
+                                            trackCount = (page.songs as? UiState.Success)?.data?.size ?: 0,
+                                        )
+                                    }
                                 }
+                            } else {
+                                null
+                            },
+                            onClonePlaylist = if (
+                                page.type == BrowseType.PLAYLIST &&
+                                !isEntityFallbackPageId(page.browseId) &&
+                                !page.browseId.startsWith("local:") &&
+                                !page.browseId.startsWith("spotify:")
+                            ) {
+                                { cloneTarget = page }
                             } else {
                                 null
                             },
@@ -4642,6 +4724,9 @@ private fun BitChordApp(
                                 }
                             } else {
                                 null
+                            },
+                            onAddSelectedToPlaylist = { selected ->
+                                playlistSongsTarget = selected
                             },
                             onDownloadSelected = { selected ->
                                 val saved = Downloads.saved.value
@@ -6421,6 +6506,8 @@ private fun BitChordApp(
             folderMenuOpenState = folderMenuOpenState,
             formatPickerSongState = formatPickerSongState,
             playlistTargetState = playlistTargetState,
+            playlistSongsTargetState = playlistSongsTargetState,
+            cloneTargetState = cloneTargetState,
             reorderEntriesState = reorderEntriesState,
             reorderSavingState = reorderSavingState,
             reorderTargetState = reorderTargetState,
@@ -6510,6 +6597,8 @@ private fun BitChordRootSheets(
     folderMenuOpenState: MutableState<Boolean>,
     formatPickerSongState: MutableState<Pair<Song, Set<String>>?>,
     playlistTargetState: MutableState<Song?>,
+    playlistSongsTargetState: MutableState<List<Song>?>,
+    cloneTargetState: MutableState<DetailPage?>,
     reorderEntriesState: MutableState<UiState<List<Song>>>,
     reorderSavingState: MutableState<Boolean>,
     reorderTargetState: MutableState<UserPlaylist?>,
@@ -6581,6 +6670,8 @@ private fun BitChordRootSheets(
     var folderMenuOpen by folderMenuOpenState
     var formatPickerSong by formatPickerSongState
     var playlistTarget by playlistTargetState
+    var playlistSongsTarget by playlistSongsTargetState
+    var cloneTarget by cloneTargetState
     var reorderEntries by reorderEntriesState
     var reorderSaving by reorderSavingState
     var reorderTarget by reorderTargetState
@@ -6681,10 +6772,12 @@ private fun BitChordRootSheets(
         // One sheet for both, because they are one decision: the list of
         // playlists with a way to make another. `creatingPlaylist` opens it
         // straight onto the form, which is what the Library tile means.
-        if (playlistTarget != null || creatingPlaylist) {
+        if (playlistTarget != null || creatingPlaylist || playlistSongsTarget != null) {
             val target = playlistTarget
+            val multiTarget = playlistSongsTarget
             val dismiss = {
                 playlistTarget = null
+                playlistSongsTarget = null
                 creatingPlaylist = false
             }
             ModalBottomSheet(
@@ -6692,12 +6785,53 @@ private fun BitChordRootSheets(
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 containerColor = MaterialTheme.colorScheme.background,
             ) {
+                val localPlaylistsForPicker by com.music.bitchord.data.spotify
+                    .LocalPlaylistStore.playlists.collectAsStateWithLifecycle()
                 PlaylistPickerSheet(
                     playlists = playlists,
                     loading = playlistsLoading,
                     song = target,
-                    startCreating = target == null,
+                    startCreating = target == null && multiTarget == null,
+                    songsCount = multiTarget?.size ?: 0,
+                    localPlaylists = localPlaylistsForPicker,
+                    onAddLocal = { local ->
+                        val songsToAdd = multiTarget ?: listOfNotNull(target)
+                        viewModel.addSongsToLocalPlaylist(local.id, songsToAdd) { added, already ->
+                            showQueueNotice(
+                                when {
+                                    added > 0 -> context.getString(
+                                        R.string.songs_added_to_playlist_count, added, local.title,
+                                    )
+                                    already > 0 -> context.getString(
+                                        R.string.song_already_in_playlist,
+                                    )
+                                    else -> context.getString(R.string.failed)
+                                },
+                            )
+                        }
+                        dismiss()
+                    },
                     onAdd = { picked ->
+                        if (multiTarget != null) {
+                            viewModel.addSongsToPlaylists(picked, multiTarget) { added, already, failed ->
+                                showQueueNotice(
+                                    when {
+                                        added > 0 && failed == 0 -> context.getString(
+                                            R.string.songs_added_to_playlist_count,
+                                            added,
+                                            picked.firstOrNull()?.title.orEmpty(),
+                                        )
+                                        added > 0 -> context.getString(
+                                            R.string.songs_added_partial, added, failed,
+                                        )
+                                        already > 0 && failed == 0 -> context.getString(
+                                            R.string.song_already_in_playlist,
+                                        )
+                                        else -> context.getString(R.string.failed)
+                                    },
+                                )
+                            }
+                        }
                         target?.let { song ->
                             viewModel.addToPlaylists(picked, song) { added, alreadyThere, failed ->
                                 // One line for the whole batch, saying the
@@ -6720,11 +6854,72 @@ private fun BitChordRootSheets(
                         dismiss()
                     },
                     onCreate = { title, privacy ->
-                        viewModel.createPlaylist(title, privacy, target)
+                        when {
+                            multiTarget != null && signedIn ->
+                                viewModel.createPlaylistWithVideoIds(
+                                    title,
+                                    privacy,
+                                    multiTarget.map { it.videoId },
+                                    multiTarget,
+                                )
+                            multiTarget != null ->
+                                viewModel.createLocalPlaylist(title, multiTarget)
+                            signedIn -> viewModel.createPlaylist(title, privacy, target)
+                            target != null ->
+                                viewModel.createLocalPlaylist(title, listOf(target))
+                            else -> viewModel.createLocalPlaylist(title, emptyList())
+                        }
                         dismiss()
                     },
                 )
             }
+        }
+
+        cloneTarget?.let { clonePage ->
+            var cloneName by remember(clonePage.browseId) {
+                mutableStateOf(clonePage.title)
+            }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { cloneTarget = null },
+                title = { Text(stringResource(R.string.clone_playlist)) },
+                text = {
+                    Column {
+                        Text(
+                            stringResource(
+                                if (signedIn) {
+                                    R.string.clone_playlist_account_hint
+                                } else {
+                                    R.string.clone_playlist_local_hint
+                                },
+                            ),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        androidx.compose.material3.OutlinedTextField(
+                            value = cloneName,
+                            onValueChange = { cloneName = it },
+                            singleLine = true,
+                            label = { Text(stringResource(R.string.playlist_name)) },
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val name = cloneName
+                            cloneTarget = null
+                            viewModel.clonePlaylist(clonePage.browseId, name)
+                        },
+                        enabled = cloneName.isNotBlank(),
+                    ) {
+                        Text(stringResource(R.string.clone_playlist))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { cloneTarget = null }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+            )
         }
 
         if (showSpotifyImportDialog) {

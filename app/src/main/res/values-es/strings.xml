@@ -1647,4 +1647,21 @@
     <string name="offline_local_setup_open">Open Local Music Manager</string>
     <string name="offline_saf_lost_title">A chosen folder needs access again</string>
     <string name="offline_saf_lost_body">UMtify lost access to a folder you picked earlier. Re-pick it in the Local Music Manager to bring its songs back.</string>
+    <string name="autoplay">AutoPlay</string>
+    <string name="autoplay_subtitle">After a single song or radio, keep playing similar songs. Folders and playlists always play only their own tracks.</string>
+    <string name="clone_playlist">Clone</string>
+    <string name="clone_playlist_account_hint">Copy every track into a new playlist on your account.</string>
+    <string name="clone_playlist_local_hint">You are signed out, so the copy will be saved as a local playlist on this device.</string>
+    <string name="playlist_clone_started">Cloning %1$s…</string>
+    <string name="playlist_clone_failed">Could not clone this playlist</string>
+    <string name="playlist_cloned_local">Saved %1$s locally with %2$d songs</string>
+    <string name="playlist_cloned_account">Cloned %1$s to your account with %2$d songs</string>
+    <string name="playlist_clone_partial">Only %1$d of %2$d songs could be added</string>
+    <string name="playlist_snapshot_saved">Saved %1$s snapshot with %2$d songs</string>
+    <string name="playlist_snapshot_removed">Snapshot removed</string>
+    <string name="playlist_snapshot_source">Saved snapshot</string>
+    <string name="add_to_playlist_short">Add</string>
+    <string name="songs_added_to_playlist_count">Added %1$d songs to %2$s</string>
+    <string name="songs_added_partial">Added %1$d songs, %2$d failed</string>
+    <string name="local_playlist_songs">Local playlist · %1$d songs</string>
 </resources>

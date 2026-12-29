@@ -29,6 +29,8 @@ class QueueCoordinatorTest {
         tier: QueueTier = QueueTier.CONTEXT,
         entryId: String? = null,
         source: String? = null,
+        sourceType: PlaybackSourceType? = null,
+        sourceId: String? = null,
     ) = Song(
         videoId = id,
         title = "Title $id",
@@ -37,6 +39,8 @@ class QueueCoordinatorTest {
         queueTier = tier,
         queueEntryId = entryId,
         playbackSource = source,
+        playbackSourceType = sourceType,
+        playbackSourceId = sourceId,
     )
 
     private fun createFakePlayer(
@@ -94,7 +98,13 @@ class QueueCoordinatorTest {
         val userQ1 = testSong("u1", tier = QueueTier.USER_QUEUE, entryId = "entry-u1")
         val userQ2 = testSong("u2", tier = QueueTier.USER_QUEUE, entryId = "entry-u2")
         val currentTimeline = listOf(
-            testSong("now", tier = QueueTier.CONTEXT),
+            testSong(
+                "now",
+                tier = QueueTier.CONTEXT,
+                source = "Abbey Road",
+                sourceType = PlaybackSourceType.BROWSE,
+                sourceId = "album-id",
+            ),
             userQ1,
             userQ2,
             testSong("old-auto", tier = QueueTier.AUTOPLAY),
@@ -138,12 +148,48 @@ class QueueCoordinatorTest {
         assertEquals("album-3", result.timeline[4].videoId)
         assertEquals(QueueTier.CONTEXT, result.timeline[4].queueTier)
         assertEquals("Abbey Road", result.timeline[4].playbackSource)
+        assertTrue(
+            result.timeline.filter { it.queueTier == QueueTier.CONTEXT }
+                .all { it.strictQueueContext },
+        )
+    }
+
+    @Test
+    fun `buildContextQueue for a different context clears stale user queue and autoplay`() {
+        val currentTimeline = listOf(
+            testSong(
+                "now",
+                source = "Other Playlist",
+                sourceType = PlaybackSourceType.BROWSE,
+                sourceId = "other-id",
+            ),
+            testSong("u1", tier = QueueTier.USER_QUEUE, entryId = "entry-u1"),
+            testSong("old-auto", tier = QueueTier.AUTOPLAY),
+        )
+        val result = QueueCoordinator.buildContextQueue(
+            currentTimeline = currentTimeline,
+            currentIndex = 0,
+            newContextSongs = listOf(testSong("folder-1"), testSong("folder-2")),
+            selectedIndex = 0,
+            contextSource = QueueSource("Downloads", PlaybackSourceType.BROWSE, "downloads-id"),
+        )
+        assertEquals(listOf("folder-1", "folder-2"), result.timeline.map { it.videoId })
+        assertTrue(result.timeline.all { it.strictQueueContext })
+        assertTrue(result.timeline.none { it.queueTier != QueueTier.CONTEXT })
     }
 
     @Test
     fun `buildContextQueue starting from first track has startIndex 0 and empty preceding context`() {
         val userQ = testSong("u1", tier = QueueTier.USER_QUEUE, entryId = "entry-u1")
-        val currentTimeline = listOf(testSong("now"), userQ)
+        val currentTimeline = listOf(
+            testSong(
+                "now",
+                source = "Abbey Road",
+                sourceType = PlaybackSourceType.BROWSE,
+                sourceId = "album-id",
+            ),
+            userQ,
+        )
         val albumSongs = listOf(testSong("album-1"), testSong("album-2"), testSong("album-3"))
 
         val result = QueueCoordinator.buildContextQueue(
@@ -161,7 +207,15 @@ class QueueCoordinatorTest {
     @Test
     fun `buildContextQueue starting from last track has startIndex at last context item and empty following context`() {
         val userQ = testSong("u1", tier = QueueTier.USER_QUEUE, entryId = "entry-u1")
-        val currentTimeline = listOf(testSong("now"), userQ)
+        val currentTimeline = listOf(
+            testSong(
+                "now",
+                source = "Abbey Road",
+                sourceType = PlaybackSourceType.BROWSE,
+                sourceId = "album-id",
+            ),
+            userQ,
+        )
         val albumSongs = listOf(testSong("album-1"), testSong("album-2"), testSong("album-3"))
 
         val result = QueueCoordinator.buildContextQueue(
@@ -248,6 +302,7 @@ class QueueCoordinatorTest {
         assertEquals("search-song", result[0].videoId)
         assertEquals(QueueTier.CONTEXT, result[0].queueTier)
         assertEquals("Search", result[0].playbackSource)
+        assertTrue(!result[0].strictQueueContext)
 
         assertEquals("u1", result[1].videoId)
         assertEquals("entry-u1", result[1].queueEntryId)

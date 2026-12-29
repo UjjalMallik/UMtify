@@ -219,6 +219,7 @@ object LastPlayed {
         val source: String? = null,
         val sourceType: String? = null,
         val sourceId: String? = null,
+        val strict: Boolean = false,
     ) {
         fun toSong(): Song {
             val resolvedTier = when (tier) {
@@ -237,6 +238,7 @@ object LastPlayed {
                 isExplicit = explicit,
                 isVideo = video,
                 queueTier = resolvedTier,
+                strictQueueContext = strict,
                 queueEntryId = entryId,
                 radioName = radio,
                 playbackSource = source,
@@ -268,6 +270,7 @@ object LastPlayed {
                 source = song.playbackSource,
                 sourceType = song.playbackSourceType?.name,
                 sourceId = song.playbackSourceId,
+                strict = song.strictQueueContext,
             )
         }
     }
