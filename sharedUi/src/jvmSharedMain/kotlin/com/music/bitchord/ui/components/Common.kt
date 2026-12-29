@@ -816,6 +816,13 @@ private fun SongRowContent(
         // screen edge to the number and from the number to the title match,
         // whatever its digit count.
         Spacer(Modifier.width(if (trackNumber == null) 14.dp else PAGE_GUTTER))
+        // Computed once, in Row scope: the subtitle (inside the Column
+        // below) and the badge itself (after the Column) both read it.
+        // This used to be asked again for the badge, re-running the
+        // codec/format parsing per row per frame of a scroll.
+        val qualityBadge = remember(song, showQualityBadge) {
+            if (showQualityBadge) song.qualityBadge() else null
+        }
         Column(Modifier.weight(1f)) {
             ExplicitSongTitle(
                 song = display,
@@ -823,12 +830,6 @@ private fun SongRowContent(
                 color = titleColor,
             )
             Spacer(Modifier.height(2.dp))
-            // Computed once: this used to be asked again below for the badge
-            // itself, re-running the codec/format parsing per row per frame
-            // of a scroll.
-            val qualityBadge = remember(song, showQualityBadge) {
-                if (showQualityBadge) song.qualityBadge() else null
-            }
             val subtitle = remember(display.artist, song.downloadFormat, qualityBadge) {
                 listOfNotNull(
                     display.artist.takeIf { it.isNotBlank() },
