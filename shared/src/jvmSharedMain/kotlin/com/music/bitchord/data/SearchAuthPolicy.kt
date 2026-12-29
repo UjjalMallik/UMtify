@@ -97,6 +97,54 @@ object SearchAuthPolicy {
 }
 
 /**
+ * The shared retry budget of one user-initiated search.
+ *
+ * The layers that can repeat a search — refusal rotate in the client,
+ * empty-page rotate and authenticated fallback in the repository, session
+ * scope refresh around both — each used to spend their own retry, so one
+ * tap could multiply into eight POSTs at 30s apiece and the skeleton sat
+ * for minutes. They now draw from one purse: at most [maxPosts] search
+ * POSTs and at most one visitor rotation per user search, whichever layer
+ * asks first. Background shelf and catalogue searches pass no budget and
+ * keep their old behaviour; only a search the user is watching is capped.
+ */
+class SearchRetryBudget(private val maxPosts: Int = MAX_USER_SEARCH_POSTS) {
+    private var posts = 0
+    private var rotated = false
+
+    /** Spends one search POST; false when the purse is empty. */
+    @Synchronized
+    fun tryConsumePost(): Boolean {
+        if (posts >= maxPosts) return false
+        posts++
+        return true
+    }
+
+    /** Whether another POST could still be spent, without spending it. */
+    @Synchronized
+    fun hasPostLeft(): Boolean = posts < maxPosts
+
+    /** Spends the one visitor rotation; false when it is already spent. */
+    @Synchronized
+    fun tryRotate(): Boolean {
+        if (rotated) return false
+        rotated = true
+        return true
+    }
+
+    @Synchronized
+    fun postsUsed(): Int = posts
+
+    companion object {
+        /** Initial POST + one rotate retry + one fallback/refresh POST. */
+        const val MAX_USER_SEARCH_POSTS = 3
+
+        /** Overall ceiling for one user search, retry chain included. */
+        const val USER_SEARCH_DEADLINE_MS = 15_000L
+    }
+}
+
+/**
  * The auth mode of the last search the user actually ran, so a filter-tab
  * switch re-runs that search in the same mode instead of defaulting to
  * anonymous. Typing a new, unsubmitted query records anonymous again: it

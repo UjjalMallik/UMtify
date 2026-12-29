@@ -318,6 +318,7 @@
     <string name="history_sign_in_required">Zaloguj się, aby zobaczyć, czego słuchałeś</string>
     <string name="history_empty">Nie odtworzono jeszcze nic</string>
     <string name="no_results">Brak wyników</string>
+    <string name="search_timed_out">Wyszukiwanie trwało zbyt długo. Sprawdź połączenie i spróbuj ponownie.</string>
     <string name="downloaded_playlist_empty">Nic z tej playlisty nie pozostało na tym urządzeniu</string>
     <string name="no_local_audio_found">Nie znaleziono plików audio na tym urządzeniu</string>
     <string name="no_internet_connection">Brak połączenia internetowego</string>

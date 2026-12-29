@@ -24,6 +24,7 @@ import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.LikeState
 import com.music.bitchord.data.SearchAuthModeTracker
 import com.music.bitchord.data.SearchAuthPolicy
+import com.music.bitchord.data.SearchRetryBudget
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.SPOTIFY_MISSING_PREFIX
 import com.music.bitchord.data.model.SPOTIFY_PENDING_PREFIX
@@ -977,6 +978,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     private val newestRequestId = AtomicLong(0L)
+
+    // Handles for the work a new committed search must stop rather than
+    // share the connection with: the previous search's top-result
+    // prefetch, its in-flight continuation page, and the typeahead /
+    // suggestion pipelines (restarted on commit so an in-flight keystroke
+    // lookup is cancelled, not merely unpublished).
+    private var prefetchJob: Job? = null
+    private var continuationJob: Job? = null
+    private var suggestPipelineJob: Job? = null
+    private var typeaheadPipelineJob: Job? = null
 
     /**
      * Results of recent searches, so a query searched before is answered
@@ -2662,8 +2673,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         startSearchPipeline()
-        startSuggestPipeline()
-        startTypeaheadMediaPipeline()
+        suggestPipelineJob = startSuggestPipeline()
+        typeaheadPipelineJob = startTypeaheadMediaPipeline()
         startTasteRefreshPipeline()
         // Offline Mode is a switch that can be thrown with a query already on
         // screen, and a connection can drop under one too. Either way the page
@@ -4226,6 +4237,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * a blank placeholder.
      */
     fun searchFor(term: String) {
+        // The typeahead rows for the text just picked are real results;
+        // keep them up as the placeholder instead of blanking to a
+        // skeleton for the whole network latency.
+        val placeholder = _typeaheadResults.value
         _query.value = term
         searchSubmitted = true
         _suggestions.value = emptyList()
@@ -4238,7 +4253,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // pollute the user's YTMusic server-side search history — only an
         // explicit keyboard submission should do that.  Use the anonymous
         // endpoint so YouTube does not log this query against the account.
-        runSearch(anonymous = true)
+        runSearch(anonymous = true, placeholderRows = placeholder)
     }
 
     fun removeSearch(id: String) = SearchHistory.remove(id)
@@ -4300,6 +4315,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (_searchSource.value == SearchSource.LIBRARY) return
+        val placeholder = _typeaheadResults.value
         searchSubmitted = true
         _suggestions.value = emptyList()
         _typeaheadResults.value = emptyList()
@@ -4307,7 +4323,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runAddonSearch(q)
             return
         }
-        runSearch(anonymous = false)
+        runSearch(anonymous = false, placeholderRows = placeholder)
+    }
+
+    /**
+     * Re-runs the visible search after an error, in the auth mode it was
+     * run in, always reaching the network — a fresh cache page answering
+     * a retry would just re-show what the listener already rejected.
+     */
+    fun retrySearch() {
+        if (_query.value.isBlank() || AppSettings.isOffline) return
+        searchSubmitted = true
+        _suggestions.value = emptyList()
+        _typeaheadResults.value = emptyList()
+        runSearch(anonymous = searchAuthMode.forFilterChange(), forceNetwork = true)
     }
 
     /**
@@ -4463,6 +4492,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val requestId: Long,
         val anonymous: Boolean = true,
         val allowFreshCache: Boolean = false,
+        /** Retry after an error: no fresh-cache shortcut. */
+        val forceNetwork: Boolean = false,
+        /** Typeahead rows kept up while the committed page loads. */
+        val placeholderRows: List<SearchResult> = emptyList(),
     )
 
     private fun cacheKey(query: String, filter: SearchFilter, anonymous: Boolean) =
@@ -4490,7 +4523,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ?.rows
     }
 
-    private fun runSearch(anonymous: Boolean = true, allowFreshCache: Boolean = false) {
+    private fun runSearch(
+        anonymous: Boolean = true,
+        allowFreshCache: Boolean = false,
+        forceNetwork: Boolean = false,
+        placeholderRows: List<SearchResult> = emptyList(),
+    ) {
         val query = _query.value
         if (query.isBlank()) {
             // Nothing in flight can still be waiting to overwrite this: the
@@ -4506,6 +4544,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _searchScrollReset.value += 1
         searchSession = null
         _searchLoadingMore.value = false
+        // The previous search's leftovers stop here: its top-result
+        // prefetch and continuation page were sharing this connection
+        // with the search the listener is now waiting on, and an
+        // in-flight typeahead/suggestion lookup is for text already
+        // committed past. Restarting the two pipelines cancels their
+        // in-flight request; typing again re-emits into the new ones.
+        prefetchJob?.cancel()
+        continuationJob?.cancel()
+        suggestPipelineJob?.cancel()
+        typeaheadPipelineJob?.cancel()
+        suggestPipelineJob = startSuggestPipeline()
+        typeaheadPipelineJob = startTypeaheadMediaPipeline()
         if (AppSettings.isOffline) {
             // Offline answers carry no auth mode; recording one here would
             // let an offline submit downgrade the next online tab switch.
@@ -4516,7 +4566,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         searchAuthMode.record(anonymous)
         searchRequests.tryEmit(
-            SearchRequest(query, _filter.value, id, anonymous, allowFreshCache),
+            SearchRequest(
+                query = query,
+                filter = _filter.value,
+                requestId = id,
+                anonymous = anonymous,
+                allowFreshCache = allowFreshCache,
+                forceNetwork = forceNetwork,
+                // Typeahead rows are the unfiltered page; under a filter
+                // tab they would be the wrong shape to stand in.
+                placeholderRows = if (_filter.value == SearchFilter.ALL) {
+                    placeholderRows
+                } else {
+                    emptyList()
+                },
+            ),
         )
     }
 
@@ -4542,84 +4606,130 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun startSearchPipeline() = viewModelScope.launch {
         searchRequests
             .collectLatest { request ->
-                // Offline Mode answers from the device and opens no socket —
-                // see [publishOfflineSearch]. Checked here rather than only at
-                // the callers because this is the one place a search can reach
-                // the network: a keystroke, a filter tab, a suggestion or the
-                // switch flipping mid-flight all arrive as a request.
-                if (AppSettings.isOffline) {
-                    publishOfflineSearch(request.query, request.requestId)
-                    return@collectLatest
+                // Guard: one escaping exception must not kill the collector
+                // for the process lifetime, leaving every later search on
+                // the skeleton. Cancellation is collectLatest doing its
+                // job and passes through.
+                try {
+                    runSearchRequest(request)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w("BitChord", "search pipeline failure: ${failure.message}")
+                    if (request.requestId == newestRequestId.get()) {
+                        _results.value = UiState.Error(text(R.string.something_went_wrong))
+                    }
                 }
-                _offlineSearch.value = null
-                val key = cacheKey(request.query, request.filter, request.anonymous)
-                // Something to look at immediately: the exact answer if this
-                // query has been run before in this auth mode, otherwise the
-                // closest earlier one. Only fall back to a spinner with neither.
-                val exact = searchCache.get(key)
-                val cached = exact?.rows
-                    ?: prefixMatch(request.query, request.filter, request.anonymous)
-                _results.value = cached?.let { UiState.Success(it) } ?: UiState.Loading
-                // An explicit submit still has to reach the server even when
-                // an earlier lookup cached the same query: that call is what
-                // records it in the account's history. A filter-tab switch
-                // records nothing new, so a fresh page may answer it.
-                if (exact != null && (request.anonymous || request.allowFreshCache) &&
-                    SearchCachePolicy.isFresh(exact.storedAtMs, System.currentTimeMillis())
-                ) {
-                    searchSession = SearchSession(
-                        key = key,
-                        requestId = request.requestId,
-                        filter = request.filter,
-                        continuation = exact.continuation,
-                        anonymous = exact.anonymous,
-                        query = request.query,
-                    )
-                    return@collectLatest
-                }
-
-                // Search is YouTube's alone. A module is a *substitution*
-                // layer, not a catalogue to browse: it never has cover art,
-                // radio, related tracks or an album page, so its rows arrived
-                // in the results list looking like YouTube's and then behaved
-                // nothing like them. Every track found here takes the ordinary
-                // YouTube path and is handed to the module at playback time —
-                // see [SourceResolver.substituteForYouTube] — which upgrades
-                // the ones it holds without any of them having to be a
-                // separate row to pick between.
-                if (!AppSettings.enableYouTubeMusic.value) {
-                    _results.value = UiState.Error("YouTube Music is disabled in Sources.")
-                    return@collectLatest
-                }
-                // This pipeline only ever runs searches the user asked for
-                // (submit, suggestion/history pick, filter tab), so it is
-                // the one caller allowed the authenticated fallback when an
-                // anonymous search is refused.
-                val result = YtMusicRepository.searchPage(
-                    request.query,
-                    request.filter,
-                    request.anonymous,
-                    userInitiated = true,
-                )
-                // A search that has been superseded shouldn't land on screen,
-                // whether it succeeded or failed.
-                if (request.requestId != newestRequestId.get()) return@collectLatest
-                _results.value = result.fold(
-                    onSuccess = { page -> published(page, request) },
-                    onFailure = { failure ->
-                        Log.w(
-                            "BitChord",
-                            "search failed filter=${request.filter.name} " +
-                                "anonymous=${request.anonymous} status=" +
-                                SearchAuthPolicy.statusLabel(
-                                    failure.message,
-                                    refused = failure is InnertubeParser.SearchRefusedException,
-                                ) + ": ${failure.message}",
-                        )
-                        UiState.Error(failure.friendly(request.anonymous))
-                    },
-                )
             }
+    }
+
+    /** One committed search, inside [startSearchPipeline]'s guard. */
+    private suspend fun runSearchRequest(request: SearchRequest) {
+        // Offline Mode answers from the device and opens no socket —
+        // see [publishOfflineSearch]. Checked here rather than only at
+        // the callers because this is the one place a search can reach
+        // the network: a keystroke, a filter tab, a suggestion or the
+        // switch flipping mid-flight all arrive as a request.
+        if (AppSettings.isOffline) {
+            publishOfflineSearch(request.query, request.requestId)
+            return
+        }
+        _offlineSearch.value = null
+        val key = cacheKey(request.query, request.filter, request.anonymous)
+        // Something to look at immediately: the exact answer if this
+        // query has been run before in this auth mode, otherwise the
+        // closest earlier one. Only fall back to a spinner with neither.
+        val exact = searchCache.get(key)
+        val cached = exact?.rows
+            ?: prefixMatch(request.query, request.filter, request.anonymous)
+            // Typeahead rows for this very text stand in rather than a
+            // skeleton; the committed page replaces them when it lands.
+            ?: request.placeholderRows.takeIf { it.isNotEmpty() }
+        _results.value = cached?.let { UiState.Success(it) } ?: UiState.Loading
+        // An explicit submit still has to reach the server even when
+        // an earlier lookup cached the same query: that call is what
+        // records it in the account's history. A filter-tab switch
+        // records nothing new, so a fresh page may answer it.
+        if (exact != null && !request.forceNetwork &&
+            (request.anonymous || request.allowFreshCache) &&
+            SearchCachePolicy.isFresh(exact.storedAtMs, System.currentTimeMillis())
+        ) {
+            searchSession = SearchSession(
+                key = key,
+                requestId = request.requestId,
+                filter = request.filter,
+                continuation = exact.continuation,
+                anonymous = exact.anonymous,
+                query = request.query,
+            )
+            return
+        }
+
+        // Search is YouTube's alone. A module is a *substitution*
+        // layer, not a catalogue to browse: it never has cover art,
+        // radio, related tracks or an album page, so its rows arrived
+        // in the results list looking like YouTube's and then behaved
+        // nothing like them. Every track found here takes the ordinary
+        // YouTube path and is handed to the module at playback time —
+        // see [SourceResolver.substituteForYouTube] — which upgrades
+        // the ones it holds without any of them having to be a
+        // separate row to pick between.
+        if (!AppSettings.enableYouTubeMusic.value) {
+            _results.value = UiState.Error("YouTube Music is disabled in Sources.")
+            return
+        }
+        // This pipeline only ever runs searches the user asked for
+        // (submit, suggestion/history pick, filter tab), so it is
+        // the one caller allowed the authenticated fallback when an
+        // anonymous search is refused.
+        // Overall deadline for a search the listener is watching: the
+        // retry layers are budgeted to three POSTs, and this caps the
+        // whole chain — visitor mints and scope refresh included — so
+        // a stalled connection ends in an honest error with a retry
+        // instead of minutes of skeleton. Background shelf searches
+        // never come through here and keep their own timing.
+        val result = withTimeoutOrNull(SearchRetryBudget.USER_SEARCH_DEADLINE_MS) {
+            YtMusicRepository.searchPage(
+                request.query,
+                request.filter,
+                request.anonymous,
+                userInitiated = true,
+            )
+        }
+        // A search that has been superseded shouldn't land on screen,
+        // whether it succeeded or failed.
+        if (request.requestId != newestRequestId.get()) return
+        if (result == null) {
+            Log.w(
+                "BitChord",
+                "search deadline filter=${request.filter.name} " +
+                    "anonymous=${request.anonymous}",
+            )
+            // Rows already on screen (cache or typeahead) stay; only a
+            // search with nothing to show becomes the error.
+            if (cached == null) {
+                _results.value = UiState.Error(text(R.string.search_timed_out))
+            }
+            return
+        }
+        _results.value = result.fold(
+            onSuccess = { page -> published(page, request) },
+            onFailure = { failure ->
+                Log.w(
+                    "BitChord",
+                    "search failed filter=${request.filter.name} " +
+                        "anonymous=${request.anonymous} status=" +
+                        SearchAuthPolicy.statusLabel(
+                            failure.message,
+                            refused = failure is InnertubeParser.SearchRefusedException,
+                        ) + ": ${failure.message}",
+                )
+                // Same rule as the deadline: visible rows are worth more
+                // than an error replacing them.
+                cached?.let { UiState.Success(it) }
+                    ?: UiState.Error(failure.friendly(request.anonymous))
+            },
+        )
     }
 
     /**
@@ -4635,7 +4745,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val token = session.continuation ?: return
         if (_searchLoadingMore.value) return
         _searchLoadingMore.value = true
-        viewModelScope.launch {
+        continuationJob = viewModelScope.launch {
             val next = YtMusicRepository.searchContinuation(
                 token,
                 session.filter,
@@ -4893,7 +5003,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 is SearchResult.Browse -> null
             }
         } ?: return
-        viewModelScope.launch {
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch {
             runCatching {
                 val audio = song
                 // A source-backed row resolves through its own source already
@@ -4979,6 +5090,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
          * Enough to give variety without making the list unscrollable.
          */
         const val TYPEAHEAD_MAX_RESULTS = 15
+
 
         const val SEARCH_CACHE_ENTRIES = 100
 

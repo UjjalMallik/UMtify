@@ -5092,6 +5092,7 @@ private fun BitChordApp(
                             suggestions = searchSuggestions,
                             typeaheadResults = viewModel.typeaheadResults.collectAsStateWithLifecycle().value,
                             onSubmit = viewModel::submitSearch,
+                            onRetrySearch = viewModel::retrySearch,
                             // Suggestions land in search history via searchFor → recordSearch.
                             // History items (onHistoryClick) navigate/play without re-logging.
                             onSuggestionClick = viewModel::searchFor,

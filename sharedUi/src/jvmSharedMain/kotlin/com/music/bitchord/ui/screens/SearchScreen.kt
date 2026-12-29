@@ -131,6 +131,8 @@ fun SearchScreen(
     suggestions: List<String>,
     typeaheadResults: List<SearchResult>,
     onSubmit: () -> Unit,
+    /** Re-runs the visible search after an error; null hides the retry. */
+    onRetrySearch: (() -> Unit)? = null,
     onSuggestionClick: (String) -> Unit,
     onHistoryClick: (SearchHistoryEntity) -> Unit,
     onHistoryRemove: (String) -> Unit,
@@ -376,7 +378,13 @@ fun SearchScreen(
                     )
                 }
                 results is UiState.Loading -> songListSkeleton(circular = filter == SearchFilter.ARTISTS)
-                results is UiState.Error -> item { MessageState(results.message) }
+                results is UiState.Error -> item {
+                    MessageState(
+                        results.message,
+                        actionLabel = onRetrySearch?.let { stringResource(Res.string.retry) },
+                        onAction = onRetrySearch,
+                    )
+                }
                 results is UiState.Success -> {
                     val prepared = preparedResults
                     val tracks = prepared?.tracks.orEmpty()

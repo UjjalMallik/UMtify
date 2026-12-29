@@ -2,6 +2,7 @@ package com.music.bitchord
 
 import com.music.bitchord.data.SearchAuthModeTracker
 import com.music.bitchord.data.SearchAuthPolicy
+import com.music.bitchord.data.SearchRetryBudget
 import com.music.bitchord.data.model.SearchFilter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -229,5 +230,52 @@ class SearchAuthPolicyTest {
             policy.key("arijit singh", SearchFilter.ALBUMS, "en"),
             policy.key("arijit singh", SearchFilter.ALBUMS, "en", anonymous = true),
         )
+    }
+
+    // ---- Retry budget / deadline ------------------------------------------
+
+    @Test
+    fun `refusal rotate plus authenticated fallback is three posts at most`() {
+        val budget = SearchRetryBudget()
+        assertTrue(budget.tryConsumePost()) // anonymous first POST
+        assertTrue(budget.hasPostLeft() && budget.tryRotate())
+        assertTrue(budget.tryConsumePost()) // rotated retry
+        // Refused again: the authenticated fallback is the third POST.
+        assertTrue(budget.hasPostLeft())
+        assertTrue(budget.tryConsumePost())
+        // Nothing left for a scope-refresh repeat or another rotate.
+        assertFalse(budget.hasPostLeft())
+        assertFalse(budget.tryConsumePost())
+        assertFalse(budget.tryRotate())
+        assertEquals(3, budget.postsUsed())
+    }
+
+    @Test
+    fun `empty rotate and refusal rotate share the one rotation`() {
+        val budget = SearchRetryBudget()
+        assertTrue(budget.tryConsumePost()) // first POST, empty page
+        assertTrue(budget.hasPostLeft() && budget.tryRotate()) // empty rotate
+        assertTrue(budget.tryConsumePost()) // second POST, refused in-body
+        // The refusal layer may not rotate a second time in this search.
+        assertFalse(budget.tryRotate())
+        // But the authenticated fallback still has its one POST.
+        assertTrue(budget.hasPostLeft())
+    }
+
+    @Test
+    fun `scope refresh repeat is refused once the budget is spent`() {
+        val budget = SearchRetryBudget()
+        assertTrue(budget.tryConsumePost()) // authenticated POST
+        assertTrue(budget.tryRotate())
+        assertTrue(budget.tryConsumePost()) // refusal retry
+        assertTrue(budget.hasPostLeft()) // scope refresh may repeat once
+        assertTrue(budget.tryConsumePost())
+        assertFalse(budget.hasPostLeft())
+    }
+
+    @Test
+    fun `user search deadline is fifteen seconds`() {
+        assertEquals(15_000L, SearchRetryBudget.USER_SEARCH_DEADLINE_MS)
+        assertEquals(3, SearchRetryBudget.MAX_USER_SEARCH_POSTS)
     }
 }

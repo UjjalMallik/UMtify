@@ -3,6 +3,7 @@ package com.music.bitchord.data.innertube
 import com.music.bitchord.auth.normalizeDataSyncId
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.SearchAuthPolicy
+import com.music.bitchord.data.SearchRetryBudget
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
@@ -585,6 +586,9 @@ object Innertube {
         expectSuccess = true
     }
 
+    /** Per-POST ceiling for the search endpoint; see [postMusic]. */
+    private const val SEARCH_REQUEST_TIMEOUT_MS = 12_000L
+
     /**
      * Runs [block], giving transport failures another go before letting them
      * reach the caller.
@@ -723,8 +727,13 @@ object Innertube {
         put("params", Base64.getEncoder().encodeToString(bytes))
     }
 
-    suspend fun search(query: String, params: String? = null, anonymous: Boolean = true): JsonObject =
-        withSearchRefusalRetry(anonymous) {
+    suspend fun search(
+        query: String,
+        params: String? = null,
+        anonymous: Boolean = true,
+        budget: SearchRetryBudget? = null,
+    ): JsonObject =
+        withSearchRefusalRetry(anonymous, budget) {
             if (anonymous) {
                 postMusicAnonymous("search") {
                     put("query", query)
@@ -744,8 +753,12 @@ object Innertube {
      * paging an anonymous search quietly wrote it into the account history
      * (and paging could succeed where its own first page was refused).
      */
-    suspend fun searchContinuation(token: String, anonymous: Boolean = true): JsonObject =
-        withSearchRefusalRetry(anonymous) {
+    suspend fun searchContinuation(
+        token: String,
+        anonymous: Boolean = true,
+        budget: SearchRetryBudget? = null,
+    ): JsonObject =
+        withSearchRefusalRetry(anonymous, budget) {
             val query = mapOf("ctoken" to token, "continuation" to token, "type" to "next")
             if (anonymous) {
                 postMusicAnonymous("search", query = query) {
@@ -768,8 +781,24 @@ object Innertube {
      */
     private suspend fun withSearchRefusalRetry(
         anonymous: Boolean,
+        budget: SearchRetryBudget?,
         once: suspend () -> JsonObject,
     ): JsonObject {
+        // A budgeted (user-initiated) search spends from the shared purse
+        // before every POST, this layer's retry included, so the layers
+        // cannot multiply each other. Unbudgeted background searches are
+        // untouched.
+        suspend fun budgetedOnce(): JsonObject {
+            if (budget != null && !budget.tryConsumePost()) {
+                throw IllegalStateException("search retry budget exhausted")
+            }
+            return once()
+        }
+        // The one rotation is shared with the repository's empty-page
+        // rotate: whichever spends it first, the other does not rotate
+        // again in the same user search.
+        fun mayRotate(): Boolean =
+            (budget == null || (budget.hasPostLeft() && budget.tryRotate()))
         suspend fun rotate() {
             if (anonymous) {
                 ensureAnonymousVisitorData(refresh = true)
@@ -778,11 +807,15 @@ object Innertube {
             }
         }
         val first = try {
-            once()
+            budgetedOnce()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (!SearchAuthPolicy.shouldRotateVisitorOnHttpFailure(failure.message)) throw failure
+            if (!SearchAuthPolicy.shouldRotateVisitorOnHttpFailure(failure.message) ||
+                !mayRotate()
+            ) {
+                throw failure
+            }
             Log.w(
                 TAG,
                 "search anonymous=$anonymous status=" +
@@ -790,13 +823,15 @@ object Innertube {
                     "rotating visitor id and retrying once",
             )
             rotate()
-            return once()
+            return budgetedOnce()
         }
         if (InnertubeParser.searchRefusalMessage(first) == null) return first
         // Refused, not empty: the visitor id is the usual suspect and it
-        // can be burned while everything else is fine.
+        // can be burned while everything else is fine. A second refusal
+        // (or an exhausted budget) surfaces as the refusal it is.
+        if (!mayRotate()) return first
         rotate()
-        return once()
+        return budgetedOnce()
     }
 
     /**
@@ -1277,6 +1312,9 @@ object Innertube {
         val clientVersion = webRemixVersion
         val response = withRetry {
             client.post("$MUSIC_BASE/$endpoint") {
+                // Search answers in seconds or not at all; the 30s ceiling
+                // is for browse/player. A stalled search POST gets 12s.
+                if (endpoint == "search") timeout { requestTimeoutMillis = SEARCH_REQUEST_TIMEOUT_MS }
                 contentType(ContentType.Application.Json)
                 parameter("prettyPrint", "false")
                 parameter("hl", currentLanguage)
@@ -1351,6 +1389,7 @@ object Innertube {
         val anonVisitor = ensureAnonymousVisitorData()
         val response = withRetry {
             client.post("$MUSIC_BASE/$endpoint") {
+                if (endpoint == "search") timeout { requestTimeoutMillis = SEARCH_REQUEST_TIMEOUT_MS }
                 contentType(ContentType.Application.Json)
                 parameter("prettyPrint", "false")
                 header("X-Origin", MUSIC_ORIGIN)

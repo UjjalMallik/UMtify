@@ -319,9 +319,14 @@ object YtMusicRepository {
         anonymous: Boolean = true,
         userInitiated: Boolean = false,
     ): Result<SearchPage> {
+        // One purse for every retry layer of a user search (refusal
+        // rotate, empty rotate, authenticated fallback, scope refresh):
+        // at most three POSTs and one rotation, however they combine.
+        // Background searches pass no budget and are unchanged.
+        val budget = if (userInitiated) SearchRetryBudget() else null
         suspend fun fetch(modeAnonymous: Boolean): SearchPage {
             suspend fun once(): SearchPage = InnertubeParser.parseSearchPage(
-                Innertube.search(query, filter.params, modeAnonymous),
+                Innertube.search(query, filter.params, modeAnonymous, budget),
                 filter = filter,
             ).let { page ->
                 SearchPage(
@@ -335,12 +340,19 @@ object YtMusicRepository {
             // An empty page for a real query is how a burned visitor
             // id presents. Rotate it and ask exactly once more before
             // believing "no results" — the old behaviour stayed empty
-            // until the process restarted.
+            // until the process restarted. The rotation is the budget's
+            // one: if the refusal layer already spent it, empty is
+            // believed rather than rotating a second time.
+            if (budget != null && !(budget.hasPostLeft() && budget.tryRotate())) {
+                return first
+            }
             Innertube.rotateVisitorData(modeAnonymous)
             val second = once()
             return if (second.rows.isNotEmpty()) second else first
         }
-        val first = call("search:${filter.name}", anonymous = anonymous) { fetch(anonymous) }
+        val first = call("search:${filter.name}", anonymous = anonymous, budget = budget) {
+            fetch(anonymous)
+        }
         val failure = first.exceptionOrNull() ?: return first
         val kind = SearchAuthPolicy.failureKind(
             failure.message,
@@ -351,7 +363,7 @@ object YtMusicRepository {
                 userInitiated = userInitiated,
                 hasCookie = Innertube.cookie != null,
                 kind = kind,
-            )
+            ) || budget?.hasPostLeft() == false
         ) {
             return first
         }
@@ -361,7 +373,11 @@ object YtMusicRepository {
                 "status=${SearchAuthPolicy.statusLabel(failure.message, kind == SearchAuthPolicy.FailureKind.REFUSED)}; " +
                 "retrying authenticated once (user search)",
         )
-        return call("search:${filter.name}:authenticated-fallback", anonymous = false) {
+        return call(
+            "search:${filter.name}:authenticated-fallback",
+            anonymous = false,
+            budget = budget,
+        ) {
             fetch(modeAnonymous = false)
         }
     }
@@ -377,9 +393,10 @@ object YtMusicRepository {
         anonymous: Boolean = true,
         userInitiated: Boolean = false,
     ): Result<SearchPage> {
+        val budget = if (userInitiated) SearchRetryBudget() else null
         suspend fun fetch(modeAnonymous: Boolean): SearchPage =
             InnertubeParser.parseSearchPage(
-                Innertube.searchContinuation(token, modeAnonymous),
+                Innertube.searchContinuation(token, modeAnonymous, budget),
                 filter = filter,
             ).let { page ->
                 SearchPage(
@@ -388,7 +405,9 @@ object YtMusicRepository {
                     anonymous = modeAnonymous,
                 )
             }
-        val first = call("search:continuation", anonymous = anonymous) { fetch(anonymous) }
+        val first = call("search:continuation", anonymous = anonymous, budget = budget) {
+            fetch(anonymous)
+        }
         val failure = first.exceptionOrNull() ?: return first
         val kind = SearchAuthPolicy.failureKind(
             failure.message,
@@ -399,7 +418,7 @@ object YtMusicRepository {
                 userInitiated = userInitiated,
                 hasCookie = Innertube.cookie != null,
                 kind = kind,
-            )
+            ) || budget?.hasPostLeft() == false
         ) {
             return first
         }
@@ -409,7 +428,11 @@ object YtMusicRepository {
                 "status=${SearchAuthPolicy.statusLabel(failure.message, kind == SearchAuthPolicy.FailureKind.REFUSED)}; " +
                 "retrying authenticated once (user search)",
         )
-        return call("search:continuation:authenticated-fallback", anonymous = false) {
+        return call(
+            "search:continuation:authenticated-fallback",
+            anonymous = false,
+            budget = budget,
+        ) {
             fetch(modeAnonymous = false)
         }
     }
@@ -1361,6 +1384,7 @@ object YtMusicRepository {
     private suspend fun <T> call(
         label: String,
         anonymous: Boolean? = null,
+        budget: SearchRetryBudget? = null,
         block: suspend () -> T,
     ): Result<T> =
         withContext(Dispatchers.IO) {
@@ -1375,7 +1399,7 @@ object YtMusicRepository {
                         anonymous = anonymous,
                         rejected = rejected,
                         hasCookie = Innertube.cookie != null,
-                    )
+                    ) || budget?.hasPostLeft() == false
                 ) {
                     throw failure
                 }
