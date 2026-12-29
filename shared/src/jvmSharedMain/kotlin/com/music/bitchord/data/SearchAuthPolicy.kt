@@ -91,6 +91,25 @@ object SearchAuthPolicy {
         else -> ErrorKind.OTHER
     }
 
+    /**
+     * The lane a search actually runs in. Without a cookie there is no
+     * authenticated lane: a guest submit used to run the signed-in
+     * plumbing minus the cookie, which never minted a visitor id and
+     * adopted the first response's, poisoning later searches. Guests
+     * always search as guests, so search works with no Gmail added.
+     */
+    fun effectiveAnonymous(requestedAnonymous: Boolean, hasCookie: Boolean): Boolean =
+        requestedAnonymous || !hasCookie
+
+    /**
+     * Whether a response's visitor id may be stored. Never from a
+     * refusal — that id was just burned — and never on the anonymous
+     * lane at all, where the id's bound cookies are dropped by this
+     * stack and presenting it alone earns empty/bot answers.
+     */
+    fun shouldAdoptResponseVisitor(anonymous: Boolean, refused: Boolean): Boolean =
+        !anonymous && !refused
+
     /** Status label for failure logs: the HTTP status, or why there is none. */
     fun statusLabel(message: String?, refused: Boolean = false): String =
         httpStatus(message)?.toString() ?: if (refused) "refused" else "unknown"
@@ -136,8 +155,12 @@ class SearchRetryBudget(private val maxPosts: Int = MAX_USER_SEARCH_POSTS) {
     fun postsUsed(): Int = posts
 
     companion object {
-        /** Initial POST + one rotate retry + one fallback/refresh POST. */
-        const val MAX_USER_SEARCH_POSTS = 3
+        /**
+         * Initial POST + one rotate retry + one fallback/refresh POST
+         * + one ANDROID_MUSIC guest-alternate POST. The 15s deadline
+         * still caps the whole chain on screen.
+         */
+        const val MAX_USER_SEARCH_POSTS = 4
 
         /** Overall ceiling for one user search, retry chain included. */
         const val USER_SEARCH_DEADLINE_MS = 15_000L

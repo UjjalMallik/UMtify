@@ -106,7 +106,7 @@ object Innertube {
      * version moves every few days, and the one that matters is the one
      * [webRemixVersion] reports.
      */
-    private const val WEB_REMIX_VERSION = "1.20250101.01.00"
+    private const val WEB_REMIX_VERSION = "1.20260707.12.00"
     private const val WEB_REMIX_CLIENT_ID = "67"
 
     private const val TAG = "BitChord"
@@ -125,6 +125,8 @@ object Innertube {
                 visitorData = null
                 visitorDataIsSessionBound = false
                 anonymousVisitorData = null
+                guestClientVersion = null
+                guestVersionFetchedAtNanos = 0L
                 // The chosen channel belonged to the account that just left.
                 // A `dataSyncId` from one login sent under another's cookie is
                 // answered with 401 on every request, so it goes with it.
@@ -180,15 +182,93 @@ object Innertube {
     @Volatile
     private var anonymousVisitorData: String? = null
 
+    private val anonymousMintLock = Mutex()
+
+    /**
+     * Mints (or re-mints) the anonymous visitor id, serialized so a
+     * typeahead mint and a committed-search mint cannot interleave.
+     *
+     * The id is never adopted from a search response. Adoption kept
+     * half a session: the response's visitor id was stored while its
+     * Set-Cookie companions were dropped (no cookie jar anywhere in
+     * the stack), so the next search presented a server-issued id
+     * with none of its bound cookies — the exact mismatch that earns
+     * empty/bot answers. First search worked, every later one
+     * presented the poisoned id, and only a process restart cleared
+     * it. A committed user search therefore mints fresh (see
+     * [withSearchRefusalRetry]) and nothing a response carries can
+     * overwrite the mint.
+     */
     private suspend fun ensureAnonymousVisitorData(refresh: Boolean = false): String? {
         if (!refresh && anonymousVisitorData != null) return anonymousVisitorData
-        if (refresh) anonymousVisitorData = null
-        runCatching { fetchVisitorData() }
-            .onFailure { Log.w(TAG, "could not mint an anonymous visitor id: ${it.message}") }
-            .getOrNull()
-            ?.let { anonymousVisitorData = it }
-        return anonymousVisitorData
+        return anonymousMintLock.withLock {
+            if (!refresh && anonymousVisitorData != null) return@withLock anonymousVisitorData
+            if (refresh) anonymousVisitorData = null
+            runCatching { fetchVisitorData() }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    Log.w(TAG, "could not mint an anonymous visitor id: ${it.message}")
+                }
+                .getOrNull()
+                ?.let { anonymousVisitorData = it }
+            anonymousVisitorData
+        }
     }
+
+    /** Live WEB_REMIX version read from the anonymous shell, if fetched. */
+    @Volatile
+    private var guestClientVersion: String? = null
+
+    @Volatile
+    private var guestVersionFetchedAtNanos: Long = 0L
+
+    private val guestVersionLock = Mutex()
+
+    /**
+     * The WEB_REMIX version a guest claims. Signed-in requests read the
+     * live version from their shell; guests never fetched one and were
+     * pinned to the fallback constant, which ages into a fingerprint.
+     * The anonymous shell carries the same INNERTUBE_CLIENT_VERSION, so
+     * read it (version only — its visitor id is not adopted, for the
+     * half-session reason above), cache it for hours, and negative-cache
+     * failures so a shell that cannot be read is not retried per search.
+     */
+    private suspend fun ensureGuestClientVersion(): String {
+        val cached = guestClientVersion
+        val age = System.nanoTime() - guestVersionFetchedAtNanos
+        if (cached != null && age < GUEST_VERSION_TTL_NANOS) return cached
+        if (guestVersionFetchedAtNanos != 0L && age < GUEST_VERSION_FAILURE_TTL_NANOS) {
+            return cached ?: WEB_REMIX_VERSION
+        }
+        return guestVersionLock.withLock {
+            val again = guestClientVersion
+            val againAge = System.nanoTime() - guestVersionFetchedAtNanos
+            if (again != null && againAge < GUEST_VERSION_TTL_NANOS) return@withLock again
+            if (guestVersionFetchedAtNanos != 0L &&
+                againAge < GUEST_VERSION_FAILURE_TTL_NANOS
+            ) {
+                return@withLock again ?: WEB_REMIX_VERSION
+            }
+            val fetched = runCatching {
+                val html = client.get("$MUSIC_ORIGIN/") {
+                    timeout { requestTimeoutMillis = 6_000 }
+                    header("User-Agent", WEB_USER_AGENT)
+                    header("Accept-Language", acceptLanguageHeader)
+                }.bodyAsText()
+                CONFIG_CLIENT_VERSION.find(html)?.groupValues?.get(1)
+                    ?.takeIf { it.isNotBlank() }
+            }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                Log.w(TAG, "could not read guest client version: ${it.message}")
+            }.getOrNull()
+            guestVersionFetchedAtNanos = System.nanoTime()
+            if (fetched != null) guestClientVersion = fetched
+            guestClientVersion ?: WEB_REMIX_VERSION
+        }
+    }
+
+    private const val GUEST_VERSION_TTL_NANOS = 6L * 60 * 60 * 1_000_000_000L
+    private const val GUEST_VERSION_FAILURE_TTL_NANOS = 10L * 60 * 1_000_000_000L
 
     /** Discard the current visitor id and mint a fresh one. */
     suspend fun rotateVisitorData(anonymous: Boolean) {
@@ -201,8 +281,18 @@ object Innertube {
 
     suspend fun ensureVisitorData(refresh: Boolean = false): String? {
         if (!refresh && visitorData != null) return visitorData
+        // Clear before minting, like the anonymous twin: keeping the old
+        // id until a mint succeeds means a failed mint hands the very
+        // id that was just refused straight back to the retry.
+        if (refresh) {
+            visitorData = null
+            visitorDataIsSessionBound = false
+        }
         runCatching { fetchVisitorData() }
-            .onFailure { Log.w(TAG, "could not mint a visitor id: ${it.message}") }
+            .onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                Log.w(TAG, "could not mint a visitor id: ${it.message}")
+            }
             .getOrNull()
             ?.let {
                 if (refresh || !visitorDataIsSessionBound) {
@@ -221,6 +311,7 @@ object Innertube {
      */
     private suspend fun fetchVisitorData(): String? {
         val body = client.get("https://www.youtube.com/sw.js_data") {
+            timeout { requestTimeoutMillis = 6_000 }
             header("User-Agent", WEB_USER_AGENT)
         }.bodyAsText()
         val payload = Json.parseToJsonElement(body.substringAfter("\n", body.drop(5)))
@@ -502,6 +593,10 @@ object Innertube {
             scope = null
             scopeFailureCookie = null
             scopeFailureAtNanos = 0L
+            // The visitor id may be the burned half of the rejection;
+            // the shell re-read below installs the session-bound one.
+            visitorData = null
+            visitorDataIsSessionBound = false
         }
         // Forced: the rejection that brought us here outranks the
         // negative cache, which would otherwise answer "retry later"
@@ -733,7 +828,19 @@ object Innertube {
         anonymous: Boolean = true,
         budget: SearchRetryBudget? = null,
     ): JsonObject =
-        withSearchRefusalRetry(anonymous, budget) {
+        withSearchRefusalRetry(
+            anonymous = anonymous,
+            budget = budget,
+            // A committed guest search mints a fresh visitor id and, if
+            // WEB_REMIX still refuses after rotation, falls to the
+            // ANDROID_MUSIC guest lane — no account involved either way.
+            freshGuestMint = anonymous && budget != null,
+            alternate = if (anonymous) {
+                { postMusicGuestAlternate(query, params) }
+            } else {
+                null
+            },
+        ) {
             if (anonymous) {
                 postMusicAnonymous("search") {
                     put("query", query)
@@ -746,6 +853,23 @@ object Innertube {
                 }
             }
         }
+
+    /**
+     * The ANDROID_MUSIC guest lane for one search, spending from
+     * [budget] when given. Exposed for the repository's empty-page
+     * path: an empty WEB_REMIX page after rotation is believed only
+     * after this lane has also answered empty.
+     */
+    suspend fun searchGuestAlternate(
+        query: String,
+        params: String? = null,
+        budget: SearchRetryBudget? = null,
+    ): JsonObject {
+        if (budget != null && !budget.tryConsumePost()) {
+            throw IllegalStateException("search retry budget exhausted")
+        }
+        return postMusicGuestAlternate(query, params)
+    }
 
     /**
      * The next page of a filtered search result, in the same auth mode as
@@ -782,8 +906,14 @@ object Innertube {
     private suspend fun withSearchRefusalRetry(
         anonymous: Boolean,
         budget: SearchRetryBudget?,
+        freshGuestMint: Boolean = false,
+        alternate: (suspend () -> JsonObject)? = null,
         once: suspend () -> JsonObject,
     ): JsonObject {
+        // Every committed guest search starts from a fresh mint, so it
+        // is always a "first search" as far as the visitor id goes —
+        // nothing the previous search's response carried can poison it.
+        if (freshGuestMint) ensureAnonymousVisitorData(refresh = true)
         // A budgeted (user-initiated) search spends from the shared purse
         // before every POST, this layer's retry included, so the layers
         // cannot multiply each other. Unbudgeted background searches are
@@ -823,15 +953,56 @@ object Innertube {
                     "rotating visitor id and retrying once",
             )
             rotate()
-            return budgetedOnce()
+            return tryAlternateAfterRefusal(alternate, budget) { budgetedOnce() }
         }
         if (InnertubeParser.searchRefusalMessage(first) == null) return first
         // Refused, not empty: the visitor id is the usual suspect and it
         // can be burned while everything else is fine. A second refusal
         // (or an exhausted budget) surfaces as the refusal it is.
-        if (!mayRotate()) return first
+        if (!mayRotate()) {
+            // No rotation left, but the alternate guest lane is a
+            // different client identity and may still answer.
+            return tryAlternateAfterRefusal(alternate, budget) { first }
+        }
         rotate()
-        return budgetedOnce()
+        return tryAlternateAfterRefusal(alternate, budget) { budgetedOnce() }
+    }
+
+    /**
+     * Runs [attempt]; if it still answers with a refusal (in-body or
+     * HTTP 401/403) and an [alternate] guest lane exists with budget
+     * left, asks that lane once. Its answer — rows or refusal — is
+     * final. Without an alternate, [attempt]'s outcome stands.
+     */
+    private suspend fun tryAlternateAfterRefusal(
+        alternate: (suspend () -> JsonObject)?,
+        budget: SearchRetryBudget?,
+        attempt: suspend () -> JsonObject,
+    ): JsonObject {
+        val result = try {
+            attempt()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (alternate == null ||
+                !SearchAuthPolicy.shouldRotateVisitorOnHttpFailure(failure.message) ||
+                budget?.hasPostLeft() == false
+            ) {
+                throw failure
+            }
+            Log.w(TAG, "guest WEB_REMIX search refused; trying ANDROID_MUSIC lane")
+            if (budget != null && !budget.tryConsumePost()) throw failure
+            return alternate()
+        }
+        if (alternate == null ||
+            InnertubeParser.searchRefusalMessage(result) == null ||
+            budget?.hasPostLeft() == false
+        ) {
+            return result
+        }
+        Log.w(TAG, "guest WEB_REMIX search refused; trying ANDROID_MUSIC lane")
+        if (budget != null && !budget.tryConsumePost()) return result
+        return alternate()
     }
 
     /**
@@ -844,7 +1015,11 @@ object Innertube {
      * it affordable per keystroke where a search is not.
      */
     suspend fun searchSuggestions(input: String): JsonObject =
-        postMusic("music/get_search_suggestions") {
+        // Suggestions are anonymous for everyone, like media
+        // typeahead: typing must neither depend on an account nor
+        // exercise (and poison) the authenticated identity before
+        // the committed search runs.
+        postMusicAnonymous("music/get_search_suggestions") {
             put("input", input)
         }
 
@@ -860,8 +1035,14 @@ object Innertube {
      * land as anonymous lookups that don't touch the user's account history.
      */
     suspend fun searchTypeahead(query: String): JsonObject =
-        postMusicAnonymous("search") {
-            put("query", query)
+        withSearchRefusalRetry(
+            anonymous = true,
+            budget = null,
+            alternate = { postMusicGuestAlternate(query, null) },
+        ) {
+            postMusicAnonymous("search") {
+                put("query", query)
+            }
         }
 
     /** The stats endpoints a player response nominates for one playback. */
@@ -1318,6 +1499,11 @@ object Innertube {
                 contentType(ContentType.Application.Json)
                 parameter("prettyPrint", "false")
                 parameter("hl", currentLanguage)
+                // The shell and visitor mint claim this agent; the POSTs
+                // used to go out with the HTTP library's default, a
+                // fingerprint mismatch bot scoring notices first on
+                // bare guest requests.
+                header("User-Agent", WEB_USER_AGENT)
                 header("Accept-Language", acceptLanguageHeader)
                 query.forEach { (key, value) -> parameter(key, value) }
                 header("X-Origin", MUSIC_ORIGIN)
@@ -1365,9 +1551,18 @@ object Innertube {
             }.body<JsonObject>()
         }
 
-        if (visitorData == null) {
+        // Adopt only from an answer that was not a refusal: a refused
+        // response's visitor id is the one just burned, and storing it
+        // poisons every later request until restart.
+        if (visitorData == null &&
+            SearchAuthPolicy.shouldAdoptResponseVisitor(
+                anonymous = false,
+                refused = InnertubeParser.searchRefusalMessage(response) != null,
+            )
+        ) {
             visitorData = response["responseContext"]?.jsonObject
                 ?.get("visitorData")?.jsonPrimitive?.content
+                ?.takeIf { it.isNotBlank() }
         }
         return response
     }
@@ -1384,7 +1579,9 @@ object Innertube {
         query: Map<String, String> = emptyMap(),
         bodyExtras: JsonObjectBuilder.() -> Unit,
     ): JsonObject {
-        val clientVersion = webRemixVersion
+        // Live guest version from the anonymous shell, not the aging
+        // fallback constant and not the signed-in shell's version.
+        val clientVersion = ensureGuestClientVersion()
         // Anonymous-minted id only — never the session-bound one.
         val anonVisitor = ensureAnonymousVisitorData()
         val response = withRetry {
@@ -1392,6 +1589,7 @@ object Innertube {
                 if (endpoint == "search") timeout { requestTimeoutMillis = SEARCH_REQUEST_TIMEOUT_MS }
                 contentType(ContentType.Application.Json)
                 parameter("prettyPrint", "false")
+                header("User-Agent", WEB_USER_AGENT)
                 header("X-Origin", MUSIC_ORIGIN)
                 header("Origin", MUSIC_ORIGIN)
                 header("Referer", "$MUSIC_ORIGIN/")
@@ -1423,14 +1621,59 @@ object Innertube {
                 )
             }.body<JsonObject>()
         }
-        // Adopt the id the anonymous answer itself carries, so it stays
-        // fresh instead of aging in place for the process lifetime.
-        response["responseContext"]?.jsonObject
-            ?.get("visitorData")?.jsonPrimitive?.content
-            ?.takeIf { it.isNotBlank() }
-            ?.let { anonymousVisitorData = it }
+        // Deliberately no adoption of the response's visitor id: its
+        // bound Set-Cookie companions are dropped by this stack, and
+        // presenting the id without them is what turned a working
+        // first search into refused second searches. The mint above
+        // is the only source, refreshed per committed search.
         return response
     }
+
+    /**
+     * The guest fallback lane: ANDROID_MUSIC context (the identity
+     * [PlayerClient] already models) against the same search
+     * endpoint, no cookie and no visitor id. Native-client search is
+     * not subject to WEB_REMIX bot scoring, so when the web guest
+     * lane is refused this still answers — with or without a Gmail
+     * account ever having been added. Filter params are the same
+     * tokens; the parser reads the same renderer tree.
+     */
+    private suspend fun postMusicGuestAlternate(
+        query: String,
+        params: String?,
+    ): JsonObject = withRetry {
+        client.post("$MUSIC_BASE/search") {
+            timeout { requestTimeoutMillis = SEARCH_REQUEST_TIMEOUT_MS }
+            contentType(ContentType.Application.Json)
+            parameter("prettyPrint", "false")
+            parameter("hl", currentLanguage)
+            header("User-Agent", ANDROID_MUSIC_USER_AGENT)
+            header("Accept-Language", acceptLanguageHeader)
+            setBody(
+                buildJsonObject {
+                    putJsonObject("context") {
+                        putJsonObject("client") {
+                            put("clientName", "ANDROID_MUSIC")
+                            put("clientVersion", ANDROID_MUSIC_VERSION)
+                            put("hl", currentLanguage)
+                            put("gl", currentRegion)
+                            put("androidSdkVersion", 35)
+                        }
+                        putJsonObject("user") { put("lockedSafetyMode", false) }
+                        putJsonObject("request") { put("useSsl", true) }
+                    }
+                    put("query", query)
+                    params?.let { put("params", it) }
+                },
+            )
+        }.body<JsonObject>()
+    }
+
+    // Same identity PlayerClient models for ANDROID_MUSIC streams.
+    private const val ANDROID_MUSIC_VERSION = "8.39.42"
+    private const val ANDROID_MUSIC_USER_AGENT =
+        "com.google.android.apps.youtube.music/8.39.42 " +
+            "(Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002) gzip"
 
     /** First string value under [key] anywhere in [element], depth-first. */
     private fun findString(element: JsonElement, key: String): String? = when (element) {

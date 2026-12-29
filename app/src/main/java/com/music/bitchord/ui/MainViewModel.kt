@@ -4284,6 +4284,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         // Reset the submission gate so typeahead pipelines fire again.
         searchSubmitted = false
+        // Rows/suggestions from the previous query must not stand in
+        // for this one: submit captures typeahead rows as placeholder,
+        // and stale query-1 rows masked a failing second search as a
+        // silent success with no error or retry. Pipelines refill for
+        // the text now in the field.
+        _suggestions.value = emptyList()
+        _typeaheadResults.value = emptyList()
         if (AppSettings.isOffline) {
             _results.value = null
             _addonResults.value = null
@@ -4323,7 +4330,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runAddonSearch(q)
             return
         }
-        runSearch(anonymous = false, placeholderRows = placeholder)
+        // No account added: submit as a guest. The authenticated lane
+        // without a cookie never minted a visitor id and adopted the
+        // first response's, which poisoned every later search; the
+        // guest lane mints fresh per search and needs no Gmail.
+        runSearch(
+            anonymous = com.music.bitchord.data.innertube.Innertube.cookie == null,
+            placeholderRows = placeholder,
+        )
     }
 
     /**
@@ -4516,6 +4530,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .filter {
                 it.filter == filter && it.localeTag == localeTag &&
                     it.anonymous == anonymous &&
+                    SearchCachePolicy.isFresh(
+                        it.storedAtMs,
+                        System.currentTimeMillis(),
+                    ) &&
                     it.normalizedQuery.isNotEmpty() &&
                     normalized.startsWith(it.normalizedQuery)
             }
@@ -4683,7 +4701,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // the one caller allowed the authenticated fallback when an
         // anonymous search is refused.
         // Overall deadline for a search the listener is watching: the
-        // retry layers are budgeted to three POSTs, and this caps the
+        // retry layers are budgeted to four POSTs, and this caps the
         // whole chain — visitor mints and scope refresh included — so
         // a stalled connection ends in an honest error with a retry
         // instead of minutes of skeleton. Background shelf searches
@@ -4705,9 +4723,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 "search deadline filter=${request.filter.name} " +
                     "anonymous=${request.anonymous}",
             )
-            // Rows already on screen (cache or typeahead) stay; only a
-            // search with nothing to show becomes the error.
-            if (cached == null) {
+            // Only an exact cached page for this query may stand in
+            // for a failed search. Prefix/typeahead placeholder rows
+            // retained silently made a failing second search look
+            // like it did nothing — no error, no retry.
+            if (exact == null) {
                 _results.value = UiState.Error(text(R.string.search_timed_out))
             }
             return
@@ -4724,9 +4744,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             refused = failure is InnertubeParser.SearchRefusedException,
                         ) + ": ${failure.message}",
                 )
-                // Same rule as the deadline: visible rows are worth more
-                // than an error replacing them.
-                cached?.let { UiState.Success(it) }
+                // Same rule as the deadline: only exact cached rows
+                // for this query outrank the honest error.
+                exact?.rows?.let { UiState.Success(it) }
                     ?: UiState.Error(failure.friendly(request.anonymous))
             },
         )
@@ -4884,8 +4904,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@collectLatest
                 }
                 val result = YtMusicRepository.searchTypeahead(input).getOrNull()
-                // If the field moved on, drop the result silently.
-                if (_query.value != input) {
+                // If the field moved on or the search was committed
+                // meanwhile, drop the result silently — late rows must
+                // not reopen typeahead over committed results or be
+                // captured as the next search's placeholder.
+                if (_query.value != input || searchSubmitted) {
                     _typeaheadResults.value = emptyList()
                     return@collectLatest
                 }

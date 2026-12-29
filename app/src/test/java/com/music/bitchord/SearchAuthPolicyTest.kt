@@ -235,19 +235,22 @@ class SearchAuthPolicyTest {
     // ---- Retry budget / deadline ------------------------------------------
 
     @Test
-    fun `refusal rotate plus authenticated fallback is three posts at most`() {
+    fun `refusal rotate plus fallbacks is four posts at most`() {
         val budget = SearchRetryBudget()
         assertTrue(budget.tryConsumePost()) // anonymous first POST
         assertTrue(budget.hasPostLeft() && budget.tryRotate())
         assertTrue(budget.tryConsumePost()) // rotated retry
-        // Refused again: the authenticated fallback is the third POST.
+        // Refused again: the ANDROID_MUSIC guest lane is the third POST.
+        assertTrue(budget.hasPostLeft())
+        assertTrue(budget.tryConsumePost())
+        // And the authenticated fallback still has the fourth.
         assertTrue(budget.hasPostLeft())
         assertTrue(budget.tryConsumePost())
         // Nothing left for a scope-refresh repeat or another rotate.
         assertFalse(budget.hasPostLeft())
         assertFalse(budget.tryConsumePost())
         assertFalse(budget.tryRotate())
-        assertEquals(3, budget.postsUsed())
+        assertEquals(4, budget.postsUsed())
     }
 
     @Test
@@ -270,12 +273,66 @@ class SearchAuthPolicyTest {
         assertTrue(budget.tryConsumePost()) // refusal retry
         assertTrue(budget.hasPostLeft()) // scope refresh may repeat once
         assertTrue(budget.tryConsumePost())
+        // One POST remains for the guest alternate lane, then spent.
+        assertTrue(budget.hasPostLeft())
+        assertTrue(budget.tryConsumePost())
         assertFalse(budget.hasPostLeft())
     }
 
     @Test
     fun `user search deadline is fifteen seconds`() {
         assertEquals(15_000L, SearchRetryBudget.USER_SEARCH_DEADLINE_MS)
-        assertEquals(3, SearchRetryBudget.MAX_USER_SEARCH_POSTS)
+        assertEquals(4, SearchRetryBudget.MAX_USER_SEARCH_POSTS)
+    }
+
+    // ---- Guest lane: no Gmail required, no poisoned second search -----
+
+    @Test
+    fun `guest submit always takes the guest lane`() {
+        // No cookie: even an "authenticated" submit is a guest search.
+        assertTrue(SearchAuthPolicy.effectiveAnonymous(requestedAnonymous = false, hasCookie = false))
+        assertTrue(SearchAuthPolicy.effectiveAnonymous(requestedAnonymous = true, hasCookie = false))
+        // Signed in: the requested mode stands (submit records history,
+        // suggestion picks stay anonymous).
+        assertFalse(SearchAuthPolicy.effectiveAnonymous(requestedAnonymous = false, hasCookie = true))
+        assertTrue(SearchAuthPolicy.effectiveAnonymous(requestedAnonymous = true, hasCookie = true))
+    }
+
+    @Test
+    fun `response visitor id is never adopted on the guest lane or from a refusal`() {
+        // The poison: first search adopted the response id, its bound
+        // cookies were dropped, later searches presented it alone.
+        assertFalse(SearchAuthPolicy.shouldAdoptResponseVisitor(anonymous = true, refused = false))
+        assertFalse(SearchAuthPolicy.shouldAdoptResponseVisitor(anonymous = true, refused = true))
+        assertFalse(SearchAuthPolicy.shouldAdoptResponseVisitor(anonymous = false, refused = true))
+        assertTrue(SearchAuthPolicy.shouldAdoptResponseVisitor(anonymous = false, refused = false))
+    }
+
+    @Test
+    fun `three guest searches in a row each get a fresh budget`() {
+        // First, second and third search: the budget is per search, so
+        // a refused first search cannot starve the ones after it, and
+        // every filter tab gets the same full purse.
+        for (filter in SearchFilter.entries) {
+            repeat(3) {
+                val budget = SearchRetryBudget()
+                assertTrue("filter=$filter", budget.tryConsumePost()) // WEB_REMIX guest
+                assertTrue(budget.tryRotate())
+                assertTrue(budget.tryConsumePost()) // rotated retry
+                assertTrue(budget.tryConsumePost()) // ANDROID_MUSIC lane
+                assertTrue(budget.hasPostLeft())
+            }
+        }
+    }
+
+    @Test
+    fun `empty guest page still leaves a post for the alternate lane`() {
+        val budget = SearchRetryBudget()
+        assertTrue(budget.tryConsumePost()) // first page, empty
+        assertTrue(budget.hasPostLeft() && budget.tryRotate())
+        assertTrue(budget.tryConsumePost()) // rotated page, still empty
+        // The alternate guest lane decides before "no results" is believed.
+        assertTrue(budget.hasPostLeft())
+        assertTrue(budget.tryConsumePost())
     }
 }

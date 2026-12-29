@@ -321,9 +321,17 @@ object YtMusicRepository {
     ): Result<SearchPage> {
         // One purse for every retry layer of a user search (refusal
         // rotate, empty rotate, authenticated fallback, scope refresh):
-        // at most three POSTs and one rotation, however they combine.
+        // at most four POSTs and one rotation, however they combine.
         // Background searches pass no budget and are unchanged.
         val budget = if (userInitiated) SearchRetryBudget() else null
+        // No account added means there is no authenticated lane to
+        // submit through: a guest "authenticated" search used to run
+        // the signed-in plumbing minus the cookie, never minting a
+        // visitor id and adopting the first response's — which then
+        // poisoned every later search. Guests always take the guest
+        // lane, so search never depends on Gmail being added.
+        val effectiveAnonymous =
+            SearchAuthPolicy.effectiveAnonymous(anonymous, Innertube.cookie != null)
         suspend fun fetch(modeAnonymous: Boolean): SearchPage {
             suspend fun once(): SearchPage = InnertubeParser.parseSearchPage(
                 Innertube.search(query, filter.params, modeAnonymous, budget),
@@ -348,18 +356,74 @@ object YtMusicRepository {
             }
             Innertube.rotateVisitorData(modeAnonymous)
             val second = once()
-            return if (second.rows.isNotEmpty()) second else first
+            if (second.rows.isNotEmpty()) return second
+            // Still empty after rotation: believe it only after the
+            // ANDROID_MUSIC guest lane has also answered empty. That
+            // lane needs no account and is not WEB_REMIX-scored.
+            if (userInitiated && budget != null && budget.hasPostLeft()) {
+                val alternate = runCatching {
+                    InnertubeParser.parseSearchPage(
+                        Innertube.searchGuestAlternate(query, filter.params, budget),
+                        filter = filter,
+                    ).let { page ->
+                        SearchPage(
+                            page.rows.distinctBy { it.identityKey() },
+                            page.continuation,
+                            anonymous = true,
+                        )
+                    }
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                }.getOrNull()
+                if (alternate != null && alternate.rows.isNotEmpty()) return alternate
+            }
+            return first
         }
-        val first = call("search:${filter.name}", anonymous = anonymous, budget = budget) {
-            fetch(anonymous)
+        val first = call(
+            "search:${filter.name}",
+            anonymous = effectiveAnonymous,
+            budget = budget,
+        ) {
+            fetch(effectiveAnonymous)
         }
+        // An empty page that survived rotation and the guest lane is
+        // a real "no results"; a failure may still have a lane left.
         val failure = first.exceptionOrNull() ?: return first
         val kind = SearchAuthPolicy.failureKind(
             failure.message,
             refused = failure is InnertubeParser.SearchRefusedException,
         )
+        // Authenticated lane refused: the guest alternate lane is the
+        // last resort, so even a signed-in listener's search does not
+        // depend on the account session being accepted.
+        if (!effectiveAnonymous && userInitiated && kind != SearchAuthPolicy.FailureKind.OTHER &&
+            budget?.hasPostLeft() != false
+        ) {
+            Log.w(
+                TAG,
+                "search filter=${filter.name} authenticated refused; " +
+                    "trying guest alternate lane",
+            )
+            val alternate = call(
+                "search:${filter.name}:guest-alternate",
+                anonymous = true,
+                budget = budget,
+            ) {
+                InnertubeParser.parseSearchPage(
+                    Innertube.searchGuestAlternate(query, filter.params, budget),
+                    filter = filter,
+                ).let { page ->
+                    SearchPage(
+                        page.rows.distinctBy { it.identityKey() },
+                        page.continuation,
+                        anonymous = true,
+                    )
+                }
+            }
+            if (alternate.isSuccess) return alternate
+        }
         if (!SearchAuthPolicy.shouldRetryAuthenticated(
-                anonymous = anonymous,
+                anonymous = effectiveAnonymous,
                 userInitiated = userInitiated,
                 hasCookie = Innertube.cookie != null,
                 kind = kind,
@@ -539,11 +603,30 @@ object YtMusicRepository {
      */
     suspend fun searchTypeahead(input: String): Result<SearchPage> =
         call("typeahead:$input", anonymous = true) {
-            InnertubeParser.parseSearchPage(
+            val page = InnertubeParser.parseSearchPage(
                 Innertube.searchTypeahead(input),
                 includeVideos = false,
-            ).let { page ->
-                SearchPage(page.rows.distinctBy { it.identityKey() }, page.continuation)
+            ).let { parsed ->
+                SearchPage(parsed.rows.distinctBy { it.identityKey() }, parsed.continuation)
+            }
+            if (page.rows.isNotEmpty()) {
+                page
+            } else {
+                // An empty typeahead page is the burned-visitor shape;
+                // the guest alternate lane answers without an account.
+                runCatching {
+                    InnertubeParser.parseSearchPage(
+                        Innertube.searchGuestAlternate(input),
+                        includeVideos = false,
+                    ).let { parsed ->
+                        SearchPage(
+                            parsed.rows.distinctBy { it.identityKey() },
+                            parsed.continuation,
+                        )
+                    }
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                }.getOrDefault(page)
             }
         }
 
