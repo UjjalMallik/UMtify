@@ -1157,6 +1157,21 @@ private fun ManagedSourceRow(
     onToggleOverride: ((Boolean) -> Unit)? = null,
     onAfterToggle: ((SourceConfig, Boolean) -> Unit)? = null,
 ) {
+    // Explicit type: the else-branch lambda ends in a safe call, which
+    // would otherwise infer (Boolean) -> Unit? against SourceRow's
+    // ((Boolean) -> Unit)? parameter.
+    val toggleHandler: ((Boolean) -> Unit)? = when {
+        onToggleOverride != null -> onToggleOverride
+        config.kind == SourceKind.YOUTUBE && !allowYoutubeToggle -> null
+        else -> { enabled ->
+            if (config.kind == SourceKind.JIOSAAVN && enabled && !config.enabled) {
+                onConfirmJioSaavn()
+            } else {
+                SourceRegistry.setEnabled(config.id, enabled)
+                onAfterToggle?.invoke(config, enabled)
+            }
+        }
+    }
     SourceRow(
         position = position,
         config = config,
@@ -1170,18 +1185,7 @@ private fun ManagedSourceRow(
         onMetered = metered,
         ceiling = ceiling,
         onClick = if (config.kind.needsServer) ({ onEditSource(config) }) else null,
-        onToggle = when {
-            onToggleOverride != null -> onToggleOverride
-            config.kind == SourceKind.YOUTUBE && !allowYoutubeToggle -> null
-            else -> { enabled ->
-                if (config.kind == SourceKind.JIOSAAVN && enabled && !config.enabled) {
-                    onConfirmJioSaavn()
-                } else {
-                    SourceRegistry.setEnabled(config.id, enabled)
-                    onAfterToggle?.invoke(config, enabled)
-                }
-            }
-        },
+        onToggle = toggleHandler,
         handle = handle,
     )
 }
