@@ -381,12 +381,13 @@ fun DetailScreen(
      */
     folder: LocalFolder? = null,
     /**
-     * Playlist multi-selection for batch download, held by the caller per
-     * page like a folder's. Null on pages that don't offer it (albums,
-     * artists, device folders — those have their own selection). Holding a
-     * track selects it; the ⋮ keeps the actions sheet.
+     * Album/playlist track multi-selection, held by the caller per page like
+     * a folder's. Null on pages that don't offer it (artists, device folders
+     * — those have their own selection — and releases downloaded whole).
+     * Holding a track selects it, as does the header overflow's Select songs
+     * with nothing picked yet; the ⋮ keeps the actions sheet.
      */
-    playlistSelection: LocalFolderState? = null,
+    releaseSelection: LocalFolderState? = null,
     onDownloadSelected: ((List<Song>) -> Unit)? = null,
     onAddSelectedToPlaylist: ((List<Song>) -> Unit)? = null,
 ) {
@@ -544,7 +545,7 @@ fun DetailScreen(
         emptyList()
     }
     BackHandler(enabled = folderState?.selecting == true) { folderState?.clear() }
-    BackHandler(enabled = playlistSelection?.selecting == true) { playlistSelection?.clear() }
+    BackHandler(enabled = releaseSelection?.selecting == true) { releaseSelection?.clear() }
     // Rows a batch download can act on: matched catalogue tracks. Spotify
     // rows still being matched (or with no match) have no downloadable id
     // yet, and their id changes under the selection when the match lands.
@@ -919,22 +920,22 @@ fun DetailScreen(
                         val isCurrent = isCurrentRow(song)
                         SongRow(
                             song = if (numbered) song else displaySongs[position],
-                            selected = playlistSelection?.let {
+                            selected = releaseSelection?.let {
                                 song.videoId in it.selectedIds
                             } == true,
-                            selectionMode = playlistSelection?.selecting == true,
+                            selectionMode = releaseSelection?.selecting == true,
                             onClick = {
-                                if (playlistSelection?.selecting == true &&
+                                if (releaseSelection?.selecting == true &&
                                     !song.isUnresolvedSpotify
                                 ) {
-                                    playlistSelection.toggle(song)
+                                    releaseSelection.toggle(song)
                                 } else {
                                     onSongClick(queue, position)
                                 }
                             },
                             onLongPress = {
-                                if (playlistSelection != null && !song.isUnresolvedSpotify) {
-                                    playlistSelection.select(song)
+                                if (releaseSelection != null && !song.isUnresolvedSpotify) {
+                                    releaseSelection.select(song)
                                 } else {
                                     onSongLongPress(song)
                                 }
@@ -1053,11 +1054,11 @@ fun DetailScreen(
                             .padding(top = topBarContentPadding(), start = PAGE_GUTTER, end = PAGE_GUTTER),
                     )
                 }
-                if (playlistSelection != null && playlistSelection.selecting &&
+                if (releaseSelection != null && releaseSelection.selecting &&
                     onDownloadSelected != null
                 ) {
-                    PlaylistSelectionBar(
-                        state = playlistSelection,
+                    ReleaseSelectionBar(
+                        state = releaseSelection,
                         songs = selectableSongs,
                         onDownload = onDownloadSelected,
                         onAddToPlaylist = onAddSelectedToPlaylist,

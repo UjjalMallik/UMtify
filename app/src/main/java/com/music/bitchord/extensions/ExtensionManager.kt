@@ -93,6 +93,12 @@ data class PendingExtensionInstall(
  */
 object ExtensionManager {
     private const val TAG = "ExtensionManager"
+
+    /** Codecs lane diagnostics may honestly call lossy. */
+    private val KNOWN_LOSSY_CODECS = setOf(
+        "aac", "mp3", "opus", "vorbis", "eac3", "m4a", "mp4",
+        "mp4a", "ogg", "wma",
+    )
     private const val PREFS_NAME = "umtify_extensions"
     private const val PREFS_PLAIN = "umtify_extensions_plain"
     private const val KEY_INSTALLED = "installed_extensions"
@@ -1095,39 +1101,59 @@ object ExtensionManager {
         val overlay: OverlayStorage?,
     )
 
+    /** Ranked candidate outputs of a race plus its diagnostic. */
+    private class RaceOutcome(
+        val candidates: List<String>,
+        val diagnostic: String?,
+    )
+
     /**
      * Parallel provider race for one hook: every provider in the
      * extension's priority list is searched concurrently in its
-     * own child runtime, whichever returns lossless wins, lossy
-     * answers are held as fallback. Returns the winning hook
-     * output (or best fallback) plus a per-lane diagnostic naming
-     * each provider's fate. Null pair = race not applicable.
+     * own child runtime. A verified-lossless answer wins at
+     * once; an identity-less lossless answer is held ahead of
+     * lossy fallbacks so the caller's host probe judges it
+     * before any lossy answer is taken, and the remaining
+     * candidates stay ranked behind it in case the probe
+     * refuses it. Returns the ranked candidates plus a per-lane
+     * diagnostic naming each provider's fate. Null = race not
+     * applicable.
      */
     private fun raceProviderLanes(
         ext: InstalledExtension,
         hook: Hook,
         queryJson: String,
         budgetMs: Long,
-        isLossless: (String) -> Boolean,
-        hasAnswer: (String) -> Boolean,
+        classify: (String) -> LaneAnswerKind,
         rejectionReason: (String) -> String? = { null },
-    ): Pair<String?, String?>? {
+    ): RaceOutcome? {
         val lanes = providerLanes(ext) ?: return null
         if (RuntimeQuarantine.isQuarantined(
                 quarantine[ext.id], System.currentTimeMillis(),
             )
         ) {
-            return null to (runtimeUnavailableReason(ext.id)
-                ?: "extension runtime failed to start")
+            return RaceOutcome(
+                emptyList(),
+                runtimeUnavailableReason(ext.id)
+                    ?: "extension runtime failed to start",
+            )
         }
         val scriptFile = File(extensionDir(ext.id), ext.manifest.main)
         val script = runCatching { scriptFile.readText() }.getOrNull()
-            ?: return null to "extension script could not be read"
+            ?: return RaceOutcome(
+                emptyList(), "extension script could not be read",
+            )
         val realStorage = storages.computeIfAbsent(ext.id) {
             FileStorage(File(extensionDir(ext.id), "storage.json"))
         }
         val seed = realStorage.snapshot()
         val quota = SharedQuota(120)
+        // One invocation key for the whole race: lanes hitting
+        // one host for this track count once in the circuit
+        // breaker, and the next race (next track) mints a new
+        // key so failures accumulate across tracks. Fresh lane
+        // children used to each start at the same first key.
+        val raceInvocationKey = InvocationKeys.next(ext.id)
         val keys = ext.grantedKeys.intersect(
             setOf(
                 "download.source", "audio.source", "network",
@@ -1173,6 +1199,7 @@ object ExtensionManager {
                         requestFloorHosts = lane.requestFloorHosts,
                         quota = quota,
                         circuitBreaker = circuitBreaker,
+                        invocationKey = raceInvocationKey,
                         httpObserver = { event ->
                             synchronized(events) {
                                 if (events.size < 12) events += event
@@ -1228,9 +1255,15 @@ object ExtensionManager {
                 )?.get() ?: break
                 results += result
                 val out = result.out
-                if (out != null && hasAnswer(out) && isLossless(out)) {
-                    // First lossless wins; losers are cancelled in
-                    // the finally below, not awaited.
+                if (out != null &&
+                    classify(out) == LaneAnswerKind.VERIFIED_LOSSLESS
+                ) {
+                    // First verified lossless wins; losers are
+                    // cancelled in the finally below, not awaited.
+                    // An unverified lossless does not end the race:
+                    // a verified lane may still be running, and
+                    // the probe must judge the unverified file
+                    // before it can stand in for the track.
                     winner = result
                     break
                 }
@@ -1242,38 +1275,66 @@ object ExtensionManager {
             children.forEach { runCatching { it.close() } }
             pool.shutdownNow()
         }
-        // Best fallback: first lane in user priority order with an
-        // answer; lossless winner already chosen above.
-        val chosen = winner ?: lanes.firstNotNullOfOrNull { lane ->
-            results.firstOrNull {
-                it.lane.code == lane.code &&
-                    it.out != null && hasAnswer(it.out)
-            }
+        // Ranked candidates in lane-priority order per tier:
+        // unverified lossless ahead of lossy fallbacks, so the
+        // caller probes it first and only falls through to a
+        // lossy answer when the probe refuses it. A verified
+        // winner is the only candidate, as before.
+        val kindByLane = lanes.map { lane ->
+            results.firstOrNull { it.lane.code == lane.code }
+                ?.out?.let { classify(it) } ?: LaneAnswerKind.NONE
         }
-        mergeLaneStorage(realStorage, chosen, results)
+        val candidateResults = winner?.let { listOf(it) }
+            ?: LaneRaceRanking.candidateOrder(kindByLane)
+                .mapNotNull { index ->
+                    results.firstOrNull {
+                        it.lane.code == lanes[index].code &&
+                            it.out != null
+                    }
+                }
+        mergeLaneStorage(
+            realStorage, candidateResults.firstOrNull(), results,
+        )
         persistCircuitBreaker()
-        val diagnostic = lanes.joinToString("; ") { lane ->
+        val diagnostic = lanes.mapIndexed { index, lane ->
             val result = results.firstOrNull { it.lane.code == lane.code }
+            val kind = kindByLane[index]
             when {
-                result == null -> "${lane.code}: still checking"
-                result.out != null && hasAnswer(result.out) &&
-                    isLossless(result.out) ->
-                    "${lane.code}: lossless ${result.elapsedMs / 1000}s"
-                result.out != null && hasAnswer(result.out) ->
-                    "${lane.code}: lossy ${result.elapsedMs / 1000}s"
+                result == null -> if (winner != null) {
+                    "${lane.code}: not awaited (winner first)"
+                } else {
+                    "${lane.code}: still checking (budget ended)"
+                }
+                kind != LaneAnswerKind.NONE -> {
+                    val base = "${lane.code}: ${kind.label} " +
+                        LaneDiagnostics.elapsedText(result.elapsedMs)
+                    // A host cut beside a usable answer still
+                    // names the leg it took.
+                    if (result.failure == null) {
+                        base
+                    } else {
+                        base + " [" + LaneDiagnostics.fateText(
+                            null, result.failure, result.events,
+                        ) + "]"
+                    }
+                }
                 else -> {
-                    val fate = result.out?.let { rejectionReason(it) }
+                    val named = result.out?.let { rejectionReason(it) }
                         ?: result.out?.let {
                             (Outcome.parse(hook, it)
                                 as? Outcome.NotFound)?.detail
                         }
-                        ?: result.events.lastOrNull()?.describe()
-                        ?: result.failure ?: "none"
-                    "${lane.code}: none ${result.elapsedMs / 1000}s [$fate]"
+                    "${lane.code}: none " +
+                        LaneDiagnostics.elapsedText(result.elapsedMs) +
+                        " [" + LaneDiagnostics.fateText(
+                            named, result.failure, result.events,
+                        ) + "]"
                 }
             }
-        }
-        return chosen?.out to diagnostic
+        }.joinToString("; ")
+        return RaceOutcome(
+            candidateResults.mapNotNull { it.out }, diagnostic,
+        )
     }
 
     private fun mergeLaneStorage(
@@ -1347,27 +1408,40 @@ object ExtensionManager {
         // parallel lanes instead of one sequential walk.
         raceProviderLanes(
             ext, Hook.AUDIO_SOURCE, queryJson, perExtTimeout,
-            isLossless = { out ->
-                runCatching { AudioStream.parse(out) }.getOrNull()
-                    ?.takeIf {
-                        ExtensionIdentity.rejectionReason(
+            classify = { out ->
+                if (outcomeFailure(
+                        Outcome.parse(Hook.AUDIO_SOURCE, out),
+                    ) != null
+                ) {
+                    LaneAnswerKind.NONE
+                } else {
+                    val stream = runCatching { AudioStream.parse(out) }
+                        .getOrNull()
+                    val verdict = stream?.let {
+                        ExtensionIdentity.verdict(
                             ExtensionIdentity.claimOf(it), track,
-                        ) == null
+                        )
                     }
-                    ?.let { stream ->
+                    when {
+                        stream == null ||
+                            verdict == ExtensionIdentity.Verdict.REJECT ->
+                            LaneAnswerKind.NONE
                         stream.codec?.lowercase() in
                             setOf("flac", "alac", "wav", "lossless") ||
-                            (stream.bitDepth ?: 0) >= 16
-                    } ?: false
-            },
-            hasAnswer = { out ->
-                outcomeFailure(Outcome.parse(Hook.AUDIO_SOURCE, out)) == null &&
-                    runCatching { AudioStream.parse(out) }.getOrNull()
-                        ?.let {
-                            ExtensionIdentity.verdict(
-                                ExtensionIdentity.claimOf(it), track,
-                            ) != ExtensionIdentity.Verdict.REJECT
-                        } == true
+                            (stream?.bitDepth ?: 0) >= 16 ->
+                            if (verdict ==
+                                ExtensionIdentity.Verdict.ACCEPT
+                            ) {
+                                LaneAnswerKind.VERIFIED_LOSSLESS
+                            } else {
+                                LaneAnswerKind.UNVERIFIED_LOSSLESS
+                            }
+                        stream.codec?.lowercase() in
+                            KNOWN_LOSSY_CODECS ->
+                            LaneAnswerKind.LOSSY
+                        else -> LaneAnswerKind.UNKNOWN_CODEC
+                    }
+                }
             },
             rejectionReason = { out ->
                 runCatching { AudioStream.parse(out) }.getOrNull()
@@ -1377,15 +1451,28 @@ object ExtensionManager {
                         )
                     }
             },
-        )?.let { (out, diagnostic) ->
-            val parsed = out?.let {
-                runCatching { AudioStream.parse(it) }.getOrNull()
+        )?.let { outcome ->
+            // Ranked candidates: probe-verify an identity-less
+            // lossless first, fall through to the next candidate
+            // (lossy fallback included) only when the gate/probe
+            // refuses it. Playback identity stays strict either
+            // way — nothing unverified is returned.
+            var reason: String? = null
+            for (out in outcome.candidates) {
+                val parsed = runCatching { AudioStream.parse(out) }
+                    .getOrNull() ?: continue
+                val (stream, why) = verifiedAudio(parsed, track)
+                if (stream != null) {
+                    return@withContext stream.copy(
+                        providerId = ext.id,
+                    ) to listOfNotNull(outcome.diagnostic, reason)
+                        .joinToString("; ").ifBlank { null }
+                }
+                if (reason == null) reason = why
             }
-            val (stream, reason) = parsed?.let { verifiedAudio(it, track) }
-                ?: (null to null)
-            return@withContext stream?.copy(providerId = ext.id) to
-                listOfNotNull(diagnostic, reason).joinToString("; ")
-                    .ifBlank { null }
+            return@withContext null to
+                listOfNotNull(outcome.diagnostic, reason)
+                    .joinToString("; ").ifBlank { null }
         }
         var failure: String? = null
         var hostNote: String? = null
@@ -1428,8 +1515,14 @@ object ExtensionManager {
             }?.copy(providerId = ext.id)
         }
         // Host-cut legs ride beside a usable answer too, so a
-        // lossy-only diagnostic can name them.
-        if (failure == null) failure = hostNote?.let { "host cut: $it" }
+        // lossy-only diagnostic can name them, and beside a
+        // named none or failure too: a script spelling the cut
+        // as "proxy http 408" used to
+        // hide which host the host actually refused and why.
+        if (hostNote != null && failure?.contains("host cut") != true) {
+            failure = listOfNotNull(failure, "host cut: $hostNote")
+                .joinToString("; ")
+        }
         if (stream == null && failure == null &&
             System.currentTimeMillis() - startedMs >= perExtTimeout
         ) {
@@ -1469,26 +1562,33 @@ object ExtensionManager {
         val perExtTimeout = timeoutMs.coerceIn(500L, HookBudgets.DOWNLOAD)
         raceProviderLanes(
             ext, Hook.DOWNLOAD_SOURCE, queryJson, perExtTimeout,
-            isLossless = { out ->
-                runCatching { DownloadFile.parseList(out) }
-                    .getOrDefault(emptyList())
-                    .any {
-                        it.lossless && ExtensionIdentity.rejectionReason(
+            classify = { out ->
+                if (outcomeFailure(
+                        Outcome.parse(Hook.DOWNLOAD_SOURCE, out),
+                    ) != null
+                ) {
+                    LaneAnswerKind.NONE
+                } else {
+                    val files = runCatching {
+                        DownloadFile.parseList(out)
+                    }.getOrDefault(emptyList()).filter {
+                        ExtensionIdentity.verdict(
                             ExtensionIdentity.claimOf(it), track,
-                        ) == null
+                        ) != ExtensionIdentity.Verdict.REJECT
                     }
-            },
-            hasAnswer = { out ->
-                outcomeFailure(
-                    Outcome.parse(Hook.DOWNLOAD_SOURCE, out),
-                ) == null &&
-                    runCatching { DownloadFile.parseList(out) }
-                        .getOrDefault(emptyList())
-                        .any {
-                            ExtensionIdentity.verdict(
-                                ExtensionIdentity.claimOf(it), track,
-                            ) != ExtensionIdentity.Verdict.REJECT
-                        }
+                    when {
+                        files.isEmpty() -> LaneAnswerKind.NONE
+                        files.any {
+                            it.lossless &&
+                                ExtensionIdentity.verdict(
+                                    ExtensionIdentity.claimOf(it), track,
+                                ) == ExtensionIdentity.Verdict.ACCEPT
+                        } -> LaneAnswerKind.VERIFIED_LOSSLESS
+                        files.any { it.lossless } ->
+                            LaneAnswerKind.UNVERIFIED_LOSSLESS
+                        else -> LaneAnswerKind.LOSSY
+                    }
+                }
             },
             rejectionReason = { out ->
                 runCatching { DownloadFile.parseList(out) }
@@ -1499,14 +1599,26 @@ object ExtensionManager {
                         )
                     }
             },
-        )?.let { (out, diagnostic) ->
-            val parsed = out?.let {
-                runCatching { DownloadFile.parseList(it) }
-                    .getOrDefault(emptyList())
-            }.orEmpty()
-            val (files, reason) = verifiedFiles(parsed, track)
-            return@withContext files to
-                listOfNotNull(diagnostic, reason.takeIf { files.isEmpty() })
+        )?.let { outcome ->
+            // Same ranked walk as the audio hook: an
+            // identity-less lossless file is probe-verified
+            // before any lossy fallback is taken, and a refused
+            // probe falls through instead of discarding it.
+            var reason: String? = null
+            for (out in outcome.candidates) {
+                val parsed = runCatching {
+                    DownloadFile.parseList(out)
+                }.getOrDefault(emptyList())
+                val (files, why) = verifiedFiles(parsed, track)
+                if (files.isNotEmpty()) {
+                    return@withContext files to
+                        listOfNotNull(outcome.diagnostic, reason)
+                            .joinToString("; ").ifBlank { null }
+                }
+                if (reason == null) reason = why
+            }
+            return@withContext emptyList<DownloadFile>() to
+                listOfNotNull(outcome.diagnostic, reason)
                     .joinToString("; ").ifBlank { null }
         }
         var failure: String? = null
@@ -1545,7 +1657,13 @@ object ExtensionManager {
                 kept
             }?.takeIf { it.isNotEmpty() }
         }
-        if (failure == null) failure = hostNote?.let { "host cut: $it" }
+        // Host-cut legs ride beside a named none or failure too:
+        // a script spelling the cut as "proxy http 408" used to
+        // hide which host the host actually refused and why.
+        if (hostNote != null && failure?.contains("host cut") != true) {
+            failure = listOfNotNull(failure, "host cut: $hostNote")
+                .joinToString("; ")
+        }
         if (files.isNullOrEmpty() && failure == null &&
             System.currentTimeMillis() - startedMs >= perExtTimeout
         ) {

@@ -325,6 +325,7 @@
     <string name="no_local_audio_found">इस डिवाइस पर कोई ऑडियो फ़ाइल नहीं मिली</string>
     <string name="no_internet_connection">इंटरनेट कनेक्शन नहीं है</string>
     <string name="youtube_request_rejected">YouTube Music ने अनुरोध अस्वीकार कर दिया। फिर से साइन इन करने की कोशिश करें।</string>
+    <string name="youtube_request_refused">YouTube Music ने अनुरोध अस्वीकार कर दिया। कुछ देर बाद फिर से कोशिश करें।</string>
     <string name="something_went_wrong">कुछ गड़बड़ हो गई</string>
     <string name="unknown_artist">अज्ञात कलाकार</string>
     <plurals name="downloads_failed_count">
@@ -879,6 +880,7 @@
     <string name="scrobble_primary_artist_only_subtitle">कई कलाकार होने पर पहले कलाकार का उपयोग करें</string>
 
     <string name="select_all">सभी चुनें</string>
+    <string name="select_songs">गाने चुनें</string>
 
     <string name="selected_account">चयनित खाता</string>
 

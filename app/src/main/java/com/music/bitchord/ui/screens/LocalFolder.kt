@@ -142,8 +142,25 @@ class LocalFolder(
 enum class LocalFolderTab { SONGS, ARTISTS, ALBUMS }
 
 /**
+ * Whether a release page offers track multi-selection: albums and playlists,
+ * but not a device folder (which has its own selection) and not a release
+ * downloaded whole (its tracks are already on the device). One gate for the
+ * page itself and for the header overflow's Select songs row, so the row can
+ * never promise a selection the page would not draw. Pure, so the matrix is
+ * unit-tested rather than re-derived at each call site.
+ */
+fun releaseSelectionAllowed(
+    type: BrowseType,
+    isFolder: Boolean,
+    isDownloadedRecord: Boolean,
+): Boolean =
+    (type == BrowseType.PLAYLIST || type == BrowseType.ALBUM) &&
+        !isFolder && !isDownloadedRecord
+
+/**
  * A folder's own state while its page is on the stack: the tab showing, and
- * the Downloads multi-selection.
+ * the multi-selection — a folder's Downloads selection, or an album or
+ * playlist page's track selection, which reuses this state.
  *
  * Albums are selected by key as well as by their tracks: different albums can
  * share tracks, so inferring an album's selection from track ids made one held
@@ -157,7 +174,25 @@ class LocalFolderState {
         private set
     var selectedGroups by mutableStateOf<Set<String>>(emptySet())
         private set
-    val selecting: Boolean get() = selectedIds.isNotEmpty()
+
+    /**
+     * Selection entered explicitly — the header overflow's Select songs —
+     * before anything is picked. Without it [selecting] was only "something
+     * is selected", so a zero-selected mode (bar up, rows tappable to pick,
+     * Back/Cancel to leave) could not exist: unticking the last track would
+     * have ended a mode the user had only just asked for. Long-press entry
+     * does not set it, so that path still ends when the last track is
+     * unticked, exactly as before.
+     */
+    var selectionMode by mutableStateOf(false)
+        private set
+
+    val selecting: Boolean get() = selectionMode || selectedIds.isNotEmpty()
+
+    /** Enter selection with nothing picked yet; picks already made are kept. */
+    fun enterSelection() {
+        selectionMode = true
+    }
 
     fun select(song: Song) {
         selectedIds = selectedIds + song.videoId
@@ -188,6 +223,7 @@ class LocalFolderState {
     fun clear() {
         selectedIds = emptySet()
         selectedGroups = emptySet()
+        selectionMode = false
     }
 
     // Builder prep cache for localFolderItems, keyed by list identity:
@@ -971,12 +1007,13 @@ internal fun LocalFolderSelectionBar(
 }
 
 /**
- * The playlist selection's actions, floated under the top bar like the
- * folder bar: Select all, the count, Download (opens the batch quality
- * sheet), Cancel.
+ * The album/playlist selection's actions, floated under the top bar like the
+ * folder bar: Select all, the count, Add, Download (opens the batch quality
+ * sheet), Cancel. At zero picked — just entered from Select songs — Add and
+ * Download are disabled and the bar is Select all, "0 Selected" and Cancel.
  */
 @Composable
-internal fun PlaylistSelectionBar(
+internal fun ReleaseSelectionBar(
     state: LocalFolderState,
     /** Every selectable track on the page, for Select all and resolution. */
     songs: List<Song>,

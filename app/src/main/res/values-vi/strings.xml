@@ -95,6 +95,7 @@
     <string name="now_playing">Đang phát</string>
     <string name="selected">Đã chọn</string>
     <string name="select_all">Chọn tất cả</string>
+    <string name="select_songs">Chọn bài hát</string>
     <string name="password">Mật khẩu</string>
     <string name="username">Tên người dùng</string>
     <string name="login_failed">Đăng nhập thất bại</string>
@@ -359,6 +360,7 @@
     <string name="no_local_audio_found">Không tìm thấy tệp âm thanh nào trên thiết bị</string>
     <string name="no_internet_connection">Không có kết nối internet</string>
     <string name="youtube_request_rejected">YouTube Music đã từ chối yêu cầu. Hãy thử đăng nhập lại.</string>
+    <string name="youtube_request_refused">YouTube Music đã từ chối yêu cầu. Hãy thử lại sau giây lát.</string>
     <string name="something_went_wrong">Đã xảy ra lỗi</string>
     <string name="unknown_artist">Nghệ sĩ không xác định</string>
     <plurals name="downloads_failed_count">

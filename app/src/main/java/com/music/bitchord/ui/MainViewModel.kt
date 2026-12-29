@@ -22,6 +22,8 @@ import com.music.bitchord.data.LanguageTrackFilter
 import com.music.bitchord.data.LocalGroup
 import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.LikeState
+import com.music.bitchord.data.SearchAuthModeTracker
+import com.music.bitchord.data.SearchAuthPolicy
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.SPOTIFY_MISSING_PREFIX
 import com.music.bitchord.data.model.SPOTIFY_PENDING_PREFIX
@@ -34,7 +36,9 @@ import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsRepository
 import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.innertube.Innertube
+import com.music.bitchord.data.innertube.InnertubeParser
 import com.music.bitchord.data.innertube.PlaybackTracker
 import com.music.bitchord.playback.smart.RecommendationEngine
 import com.music.bitchord.data.innertube.StreamResolver
@@ -163,11 +167,12 @@ data class OfflineHome(
 internal fun homeTitleKey(title: String): String = title.trim().lowercase(Locale.ROOT)
 
 /**
- * Search-cache identity and freshness. The key carries locale and a
- * normalized query, and entries expire: before this, one partial page
- * (LTE flap, duration-filtered) was served for that query for the whole
- * process lifetime on every anonymous path, and a language switch kept
- * serving the old language's rows.
+ * Search-cache identity and freshness. The key carries locale, auth mode
+ * and a normalized query, and entries expire: before this, one partial
+ * page (LTE flap, duration-filtered) was served for that query for the
+ * whole process lifetime on every anonymous path, a language switch kept
+ * serving the old language's rows, and an anonymous page could answer an
+ * authenticated search (or the reverse) as if the modes were one.
  */
 internal object SearchCachePolicy {
     const val TTL_MS = 10 * 60_000L
@@ -175,8 +180,13 @@ internal object SearchCachePolicy {
     fun normalize(query: String): String =
         query.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
 
-    fun key(query: String, filter: SearchFilter, localeTag: String): String =
-        "$localeTag:${filter.name}:${normalize(query)}"
+    fun key(
+        query: String,
+        filter: SearchFilter,
+        localeTag: String,
+        anonymous: Boolean = true,
+    ): String =
+        "$localeTag:${if (anonymous) "anon" else "auth"}:${filter.name}:${normalize(query)}"
 
     fun isFresh(storedAtMs: Long, nowMs: Long): Boolean =
         nowMs - storedAtMs in 0 until TTL_MS
@@ -969,6 +979,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val normalizedQuery: String = "",
         val filter: SearchFilter = SearchFilter.ALL,
         val localeTag: String = "",
+        val anonymous: Boolean = true,
     )
 
     private data class SearchSession(
@@ -976,10 +987,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val requestId: Long,
         val filter: SearchFilter,
         val continuation: String?,
+        val anonymous: Boolean = true,
+        val query: String = "",
     )
 
     private val searchCache = LruCache<String, SearchCacheEntry>(SEARCH_CACHE_ENTRIES)
     private var searchSession: SearchSession? = null
+
+    /**
+     * Auth mode of the last search the user ran. A filter tab re-runs that
+     * search in this mode; defaulting the tab to anonymous downgraded an
+     * authenticated submit and anonymous Albums/Playlists came back 401.
+     */
+    private val searchAuthMode = SearchAuthModeTracker()
+
+    /**
+     * Cached pages belong to the identity (and auth mode) that fetched
+     * them, so sign-out and every account/channel switch drop them rather
+     * than serving one listener's answers to the next.
+     */
+    private fun clearSearchCache() {
+        searchCache.evictAll()
+        searchSession = null
+    }
 
     /** Synced lyrics for whatever is playing; null while unknown or absent. */
     private val _lyrics = MutableStateFlow<List<LyricLine>?>(null)
@@ -2667,8 +2697,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     when {
+                        // Re-running the visible search after an offline
+                        // flip keeps its auth mode, like a filter tab;
+                        // hardcoding anonymous here downgraded it again.
                         (hadOfflineResults || searchSubmitted) && _query.value.isNotBlank() ->
-                            runSearch(anonymous = true)
+                            runSearch(
+                                anonymous = searchAuthMode.forFilterChange(),
+                                allowFreshCache = true,
+                            )
                         _query.value.isNotBlank() -> suggestRequests.tryEmit(_query.value)
                     }
                 }
@@ -4192,6 +4228,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun clearSearchHistory() = SearchHistory.clear()
 
     fun onQueryChange(newValue: String) {
+        // A new, unsubmitted query has not been submitted, so a filter tab
+        // must not carry it into the account history in the previous
+        // search's authenticated mode. Submitting records authenticated
+        // again; picking a suggestion records anonymous.
+        if (newValue != _query.value) searchAuthMode.record(anonymous = true)
         _query.value = newValue
         if (newValue.isBlank()) {
             searchSubmitted = false
@@ -4385,7 +4426,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_filter.value == value) return
         _filter.value = value
         searchSubmitted = true
-        runSearch()
+        // Same search, different tab: keep the auth mode it was run in.
+        // A fresh cached page may answer a tab switch; only an explicit
+        // submit has to reach the server to record history.
+        runSearch(anonymous = searchAuthMode.forFilterChange(), allowFreshCache = true)
     }
 
     /**
@@ -4400,21 +4444,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val filter: SearchFilter,
         val requestId: Long,
         val anonymous: Boolean = true,
+        val allowFreshCache: Boolean = false,
     )
 
-    private fun cacheKey(query: String, filter: SearchFilter) =
-        SearchCachePolicy.key(query, filter, Locale.getDefault().toLanguageTag())
+    private fun cacheKey(query: String, filter: SearchFilter, anonymous: Boolean) =
+        SearchCachePolicy.key(query, filter, Locale.getDefault().toLanguageTag(), anonymous)
 
     /**
      * The results of the longest earlier query this one starts with — near
      * enough to leave up while the narrower search runs.
      */
-    private fun prefixMatch(query: String, filter: SearchFilter): List<SearchResult>? {
+    private fun prefixMatch(
+        query: String,
+        filter: SearchFilter,
+        anonymous: Boolean,
+    ): List<SearchResult>? {
         val normalized = SearchCachePolicy.normalize(query)
         val localeTag = Locale.getDefault().toLanguageTag()
         return searchCache.snapshot().values
             .filter {
                 it.filter == filter && it.localeTag == localeTag &&
+                    it.anonymous == anonymous &&
                     it.normalizedQuery.isNotEmpty() &&
                     normalized.startsWith(it.normalizedQuery)
             }
@@ -4422,7 +4472,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ?.rows
     }
 
-    private fun runSearch(anonymous: Boolean = true) {
+    private fun runSearch(anonymous: Boolean = true, allowFreshCache: Boolean = false) {
         val query = _query.value
         if (query.isBlank()) {
             // Nothing in flight can still be waiting to overwrite this: the
@@ -4439,12 +4489,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchSession = null
         _searchLoadingMore.value = false
         if (AppSettings.isOffline) {
+            // Offline answers carry no auth mode; recording one here would
+            // let an offline submit downgrade the next online tab switch.
             _results.value = null
             _addonResults.value = null
             publishOfflineSearch(query, id)
             return
         }
-        searchRequests.tryEmit(SearchRequest(query, _filter.value, id, anonymous))
+        searchAuthMode.record(anonymous)
+        searchRequests.tryEmit(
+            SearchRequest(query, _filter.value, id, anonymous, allowFreshCache),
+        )
     }
 
     /**
@@ -4479,20 +4534,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@collectLatest
                 }
                 _offlineSearch.value = null
-                val key = cacheKey(request.query, request.filter)
+                val key = cacheKey(request.query, request.filter, request.anonymous)
                 // Something to look at immediately: the exact answer if this
-                // query has been run before, otherwise the closest earlier
-                // one. Only fall back to a spinner with neither.
+                // query has been run before in this auth mode, otherwise the
+                // closest earlier one. Only fall back to a spinner with neither.
                 val exact = searchCache.get(key)
-                val cached = exact?.rows ?: prefixMatch(request.query, request.filter)
+                val cached = exact?.rows
+                    ?: prefixMatch(request.query, request.filter, request.anonymous)
                 _results.value = cached?.let { UiState.Success(it) } ?: UiState.Loading
                 // An explicit submit still has to reach the server even when
-                // an anonymous lookup cached the same query: that call is what
-                // records it in the account's history.
-                if (exact != null && request.anonymous &&
+                // an earlier lookup cached the same query: that call is what
+                // records it in the account's history. A filter-tab switch
+                // records nothing new, so a fresh page may answer it.
+                if (exact != null && (request.anonymous || request.allowFreshCache) &&
                     SearchCachePolicy.isFresh(exact.storedAtMs, System.currentTimeMillis())
                 ) {
-                    searchSession = SearchSession(key, request.requestId, request.filter, exact.continuation)
+                    searchSession = SearchSession(
+                        key = key,
+                        requestId = request.requestId,
+                        filter = request.filter,
+                        continuation = exact.continuation,
+                        anonymous = exact.anonymous,
+                        query = request.query,
+                    )
                     return@collectLatest
                 }
 
@@ -4509,13 +4573,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _results.value = UiState.Error("YouTube Music is disabled in Sources.")
                     return@collectLatest
                 }
-                val result = YtMusicRepository.searchPage(request.query, request.filter, request.anonymous)
+                // This pipeline only ever runs searches the user asked for
+                // (submit, suggestion/history pick, filter tab), so it is
+                // the one caller allowed the authenticated fallback when an
+                // anonymous search is refused.
+                val result = YtMusicRepository.searchPage(
+                    request.query,
+                    request.filter,
+                    request.anonymous,
+                    userInitiated = true,
+                )
                 // A search that has been superseded shouldn't land on screen,
                 // whether it succeeded or failed.
                 if (request.requestId != newestRequestId.get()) return@collectLatest
                 _results.value = result.fold(
-                    onSuccess = { page -> published(page, key, request) },
-                    onFailure = { failure -> UiState.Error(failure.friendly()) },
+                    onSuccess = { page -> published(page, request) },
+                    onFailure = { failure ->
+                        Log.w(
+                            "BitChord",
+                            "search failed filter=${request.filter.name} " +
+                                "anonymous=${request.anonymous} status=" +
+                                SearchAuthPolicy.statusLabel(
+                                    failure.message,
+                                    refused = failure is InnertubeParser.SearchRefusedException,
+                                ) + ": ${failure.message}",
+                        )
+                        UiState.Error(failure.friendly(request.anonymous))
+                    },
                 )
             }
     }
@@ -4534,15 +4618,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_searchLoadingMore.value) return
         _searchLoadingMore.value = true
         viewModelScope.launch {
-            val next = YtMusicRepository.searchContinuation(token, session.filter)
+            val next = YtMusicRepository.searchContinuation(
+                token,
+                session.filter,
+                anonymous = session.anonymous,
+                userInitiated = true,
+            )
             val stillCurrent = searchSession == session && session.requestId == newestRequestId.get()
             if (stillCurrent) {
                 next.onSuccess { page ->
                     val current = (_results.value as? UiState.Success)?.data.orEmpty()
                     val merged = (current + page.rows.filterValidDurationResults()).distinctBy(::searchResultKey)
                     val previous = searchCache.get(session.key)
+                    // The fallback may have answered authenticated; cache
+                    // and page on in the mode that actually answered.
+                    val key = if (session.query.isNotEmpty()) {
+                        cacheKey(session.query, session.filter, page.anonymous)
+                    } else {
+                        session.key
+                    }
                     searchCache.put(
-                        session.key,
+                        key,
                         SearchCacheEntry(
                             rows = merged,
                             continuation = page.continuation,
@@ -4551,10 +4647,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             normalizedQuery = previous?.normalizedQuery.orEmpty(),
                             filter = session.filter,
                             localeTag = previous?.localeTag.orEmpty(),
+                            anonymous = page.anonymous,
                         ),
                     )
-                    searchSession = session.copy(continuation = page.continuation)
+                    searchAuthMode.record(page.anonymous)
+                    searchSession = session.copy(
+                        key = key,
+                        continuation = page.continuation,
+                        anonymous = page.anonymous,
+                    )
                     _results.value = UiState.Success(merged)
+                }
+                next.onFailure { failure ->
+                    Log.w(
+                        "BitChord",
+                        "search continuation failed filter=${session.filter.name} " +
+                            "anonymous=${session.anonymous} status=" +
+                            SearchAuthPolicy.statusLabel(
+                                failure.message,
+                                refused = failure is InnertubeParser.SearchRefusedException,
+                            ) + ": ${failure.message}",
+                    )
                 }
                 _searchLoadingMore.value = false
             }
@@ -4658,11 +4771,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Caches and publishes the initial result page without waiting for later pages. */
     private fun published(
         page: YtMusicRepository.SearchPage,
-        key: String,
         request: SearchRequest,
     ): UiState<List<SearchResult>> {
         val rows = page.rows.filterValidDurationResults()
         if (rows.isEmpty()) return UiState.Error(text(R.string.no_results))
+        // Cache, page and switch tabs in the mode that actually answered:
+        // after an authenticated fallback that is not the mode asked for,
+        // and re-asking anonymously on the next tab would just be refused
+        // and fall back again.
+        val key = cacheKey(request.query, request.filter, page.anonymous)
         searchCache.put(
             key,
             SearchCacheEntry(
@@ -4671,9 +4788,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 normalizedQuery = SearchCachePolicy.normalize(request.query),
                 filter = request.filter,
                 localeTag = Locale.getDefault().toLanguageTag(),
+                anonymous = page.anonymous,
             ),
         )
-        searchSession = SearchSession(key, request.requestId, _filter.value, page.continuation)
+        searchAuthMode.record(page.anonymous)
+        searchSession = SearchSession(
+            key = key,
+            requestId = request.requestId,
+            filter = request.filter,
+            continuation = page.continuation,
+            anonymous = page.anonymous,
+            query = request.query,
+        )
         prefetchTopResult(rows)
         return UiState.Success(rows)
     }
@@ -6082,7 +6208,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // Every resolver verdict and personalised page belongs to the
             // identity that was active before validation succeeded.
             StreamResolver.onSessionChanged()
-            if (wasSignedIn) clearListenerState()
+            if (wasSignedIn) clearListenerState() else clearSearchCache()
             reloadForAccount()
             loadChannels(force = true)
             onComplete(true)
@@ -6195,6 +6321,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearListenerState(restoreCached: Boolean = false) {
+        clearSearchCache()
         _account.value = null
         likedSyncJob?.cancel()
         LikeState.clear()
@@ -6250,6 +6377,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         authStore.signOut()
+        clearSearchCache()
         Innertube.cookie = null
         // The mirror image: verdicts reached with a session in hand say nothing
         // about what an anonymous walk will be told, and the clients stood down
@@ -6283,12 +6411,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         loadHome()
     }
 
-    private fun Throwable.friendly(): String = when {
-        message?.contains("resolve host", true) == true ||
-            message?.contains("Unable to resolve", true) == true -> text(R.string.no_internet_connection)
-        message?.contains("401") == true || message?.contains("403") == true ->
-            text(R.string.youtube_request_rejected)
-        else -> message ?: text(R.string.something_went_wrong)
+    /**
+     * [anonymous] is the mode the failing request ran in; non-search
+     * callers ran authenticated and keep that default. "Sign in again" is
+     * only shown for an authenticated 401 with a cookie in play — an
+     * anonymous Albums tab refused with 401 used to tell a signed-in
+     * listener their sign-in was broken.
+     */
+    private fun Throwable.friendly(anonymous: Boolean = false): String {
+        if (message?.contains("resolve host", true) == true ||
+            message?.contains("Unable to resolve", true) == true
+        ) {
+            return text(R.string.no_internet_connection)
+        }
+        val kind = SearchAuthPolicy.failureKind(
+            message,
+            refused = this is InnertubeParser.SearchRefusedException,
+        )
+        return when (
+            SearchAuthPolicy.errorKind(
+                anonymous = anonymous,
+                hasCookie = Innertube.cookie != null,
+                kind = kind,
+            )
+        ) {
+            SearchAuthPolicy.ErrorKind.SIGN_IN_AGAIN ->
+                text(R.string.youtube_request_rejected)
+            SearchAuthPolicy.ErrorKind.GENERIC_REFUSAL ->
+                text(R.string.youtube_request_refused)
+            SearchAuthPolicy.ErrorKind.OTHER ->
+                message ?: text(R.string.something_went_wrong)
+        }
     }
 
     private fun text(id: Int): String = getApplication<Application>().getString(id)

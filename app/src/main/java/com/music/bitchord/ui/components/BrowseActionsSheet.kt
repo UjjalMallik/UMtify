@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material3.HorizontalDivider
@@ -144,6 +145,12 @@ fun BrowseActionsSheet(
     /** Null where the sheet was opened from the page it would navigate to. */
     onOpen: (() -> Unit)? = null,
     onDownloadAll: (() -> Unit)? = null,
+    /**
+     * Enters track selection on the page this sheet was opened from, with
+     * nothing picked yet. Null from a card — there is no track list behind
+     * it to pick from — and on pages that offer no selection.
+     */
+    onSelectSongs: (() -> Unit)? = null,
     /**
      * Shares the release's own YouTube Music link — the album/playlist
      * counterpart to a track's own Share row in [SongActionsSheet]. Null for
@@ -271,6 +278,13 @@ fun BrowseActionsSheet(
                         else -> null
                     },
                     onClick = download,
+                )
+            }
+            onSelectSongs?.let {
+                ActionRow(
+                    Icons.Rounded.CheckCircle,
+                    stringResource(R.string.select_songs),
+                    onClick = it,
                 )
             }
             onOpen?.let {

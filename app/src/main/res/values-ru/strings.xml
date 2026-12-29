@@ -335,6 +335,7 @@
     <string name="no_local_audio_found">На этом устройстве не найдено аудиофайлов</string>
     <string name="no_internet_connection">Нет подключения к интернету</string>
     <string name="youtube_request_rejected">YouTube Music отклонил запрос. Попробуйте войти снова.</string>
+    <string name="youtube_request_refused">YouTube Music отклонил запрос. Попробуйте ещё раз чуть позже.</string>
     <string name="something_went_wrong">Что-то пошло не так</string>
     <string name="unknown_artist">Неизвестный исполнитель</string>
     <plurals name="downloads_failed_count">
@@ -905,6 +906,7 @@
     <string name="scrobble_primary_artist_only_subtitle">Использовать первого исполнителя при наличии нескольких</string>
 
     <string name="select_all">Выбрать все</string>
+    <string name="select_songs">Выбрать треки</string>
 
     <string name="selected_account">Выбранный аккаунт</string>
 

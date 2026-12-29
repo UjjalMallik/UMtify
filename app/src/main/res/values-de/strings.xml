@@ -325,6 +325,7 @@
     <string name="no_local_audio_found">Keine Audiodateien auf diesem Gerät gefunden</string>
     <string name="no_internet_connection">Keine Internetverbindung</string>
     <string name="youtube_request_rejected">YouTube Music hat die Anfrage abgelehnt. Versuche, dich erneut anzumelden.</string>
+    <string name="youtube_request_refused">YouTube Music hat die Anfrage abgelehnt. Versuche es in einem Moment erneut.</string>
     <string name="something_went_wrong">Etwas ist schiefgelaufen</string>
     <string name="unknown_artist">Unbekannter Künstler</string>
     <plurals name="downloads_failed_count">
@@ -878,6 +879,7 @@
     <string name="scrobble_primary_artist_only_subtitle">Nur den ersten Künstler erfassen, wenn mehrere angegeben sind</string>
 
     <string name="select_all">Alle auswählen</string>
+    <string name="select_songs">Titel auswählen</string>
 
     <string name="selected_account">Ausgewähltes Konto</string>
 

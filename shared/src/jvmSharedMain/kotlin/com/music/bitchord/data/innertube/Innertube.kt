@@ -2,6 +2,7 @@ package com.music.bitchord.data.innertube
 
 import com.music.bitchord.auth.normalizeDataSyncId
 import com.music.bitchord.data.DebugLog as Log
+import com.music.bitchord.data.SearchAuthPolicy
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
@@ -722,38 +723,80 @@ object Innertube {
         put("params", Base64.getEncoder().encodeToString(bytes))
     }
 
-    suspend fun search(query: String, params: String? = null, anonymous: Boolean = true): JsonObject {
-        suspend fun once(): JsonObject = if (anonymous) {
-            postMusicAnonymous("search") {
-                put("query", query)
-                params?.let { put("params", it) }
-            }
-        } else {
-            postMusic("search") {
-                put("query", query)
-                params?.let { put("params", it) }
+    suspend fun search(query: String, params: String? = null, anonymous: Boolean = true): JsonObject =
+        withSearchRefusalRetry(anonymous) {
+            if (anonymous) {
+                postMusicAnonymous("search") {
+                    put("query", query)
+                    params?.let { put("params", it) }
+                }
+            } else {
+                postMusic("search") {
+                    put("query", query)
+                    params?.let { put("params", it) }
+                }
             }
         }
-        val first = once()
+
+    /**
+     * The next page of a filtered search result, in the same auth mode as
+     * the page that issued [token]. It used to always go authenticated, so
+     * paging an anonymous search quietly wrote it into the account history
+     * (and paging could succeed where its own first page was refused).
+     */
+    suspend fun searchContinuation(token: String, anonymous: Boolean = true): JsonObject =
+        withSearchRefusalRetry(anonymous) {
+            val query = mapOf("ctoken" to token, "continuation" to token, "type" to "next")
+            if (anonymous) {
+                postMusicAnonymous("search", query = query) {
+                    put("continuation", token)
+                }
+            } else {
+                postMusic(endpoint = "search", query = query) {
+                    put("continuation", token)
+                }
+            }
+        }
+
+    /**
+     * One search attempt, plus exactly one retry under a rotated visitor
+     * id when the answer is a refusal — in-body, or as an HTTP 401/403.
+     * The HTTP form used to throw straight past the rotation: only the
+     * in-body refusal was retried, so a burned visitor id that presented
+     * as a status code failed every Albums/Playlists tab until restart.
+     * A second refusal surfaces as-is instead of a fake "No results".
+     */
+    private suspend fun withSearchRefusalRetry(
+        anonymous: Boolean,
+        once: suspend () -> JsonObject,
+    ): JsonObject {
+        suspend fun rotate() {
+            if (anonymous) {
+                ensureAnonymousVisitorData(refresh = true)
+            } else {
+                ensureVisitorData(refresh = true)
+            }
+        }
+        val first = try {
+            once()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (!SearchAuthPolicy.shouldRotateVisitorOnHttpFailure(failure.message)) throw failure
+            Log.w(
+                TAG,
+                "search anonymous=$anonymous status=" +
+                    "${SearchAuthPolicy.statusLabel(failure.message)}; " +
+                    "rotating visitor id and retrying once",
+            )
+            rotate()
+            return once()
+        }
         if (InnertubeParser.searchRefusalMessage(first) == null) return first
         // Refused, not empty: the visitor id is the usual suspect and it
-        // can be burned while everything else is fine. Rotate it and ask
-        // exactly once more; a second refusal surfaces as a typed
-        // failure from the parser instead of a fake "No results".
-        if (anonymous) {
-            ensureAnonymousVisitorData(refresh = true)
-        } else {
-            ensureVisitorData(refresh = true)
-        }
+        // can be burned while everything else is fine.
+        rotate()
         return once()
-    }
-
-    /** The next page of a filtered search result. */
-    suspend fun searchContinuation(token: String): JsonObject = postMusic(
-        endpoint = "search",
-        query = mapOf("ctoken" to token, "continuation" to token, "type" to "next"),
-    ) {
-        put("continuation", token)
     }
 
     /**
@@ -1300,6 +1343,7 @@ object Innertube {
      */
     private suspend fun postMusicAnonymous(
         endpoint: String,
+        query: Map<String, String> = emptyMap(),
         bodyExtras: JsonObjectBuilder.() -> Unit,
     ): JsonObject {
         val clientVersion = webRemixVersion
@@ -1316,6 +1360,7 @@ object Innertube {
                 header("X-YouTube-Client-Version", clientVersion)
                 header("Accept-Language", acceptLanguageHeader)
                 parameter("hl", currentLanguage)
+                query.forEach { (key, value) -> parameter(key, value) }
                 anonVisitor?.let { header("X-Goog-Visitor-Id", it) }
                 // No Cookie / Authorization headers — anonymous request.
                 setBody(

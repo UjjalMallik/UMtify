@@ -1336,6 +1336,11 @@ object SourceResolver {
     internal const val AUDIO_HOOK_SKIPPED_TIMEOUT =
         "audio hook not asked (download hook timed out)"
 
+    /** Diagnostic when the audio hook is not re-asked after a host refusal. */
+    internal const val AUDIO_HOOK_SKIPPED_HOST_REFUSAL =
+        "audio hook not asked (download hook host-refused; " +
+            "duplicate walk skipped)"
+
     /**
      * Whether a hook failure reason is a timeout: the runtime's
      * "took longer than N ms" or the manager's synthetic
@@ -1345,6 +1350,25 @@ object SourceResolver {
     internal fun isHookTimeoutError(error: String?): Boolean =
         error != null &&
             ("timeout after" in error || "took longer than" in error)
+
+    /**
+     * Whether a download-hook failure is a host refusal (the
+     * synthetic 408 family): the script spells it as its proxy
+     * answering 408, or the manager's host-cut note names the
+     * deadline/quota/circuit refusal. Re-asking the audio hook
+     * then re-runs the identical provider walk against the same
+     * refused host in the short tail — the Qobuz proxy walk
+     * burned its 3s tail that way on every track. A real proxy
+     * error (503), a clean none, or a gate rejection is not a
+     * host refusal and still asks the audio hook.
+     */
+    internal fun isHostRefusalError(error: String?): Boolean {
+        if (error == null) return false
+        val text = error.lowercase(java.util.Locale.ROOT)
+        return "http 408" in text || "host cut:" in text ||
+            "host-deadline" in text || "host-quota" in text ||
+            "host-circuit-open" in text || "host-timeout" in text
+    }
 
     /**
      * Runs an extension's hooks download-first, emitting each
@@ -1593,17 +1617,18 @@ object SourceResolver {
                         // returned. Sequential with sub-budgets (see
                         // LosslessPolicy.hookBudgets) bounds both.
                         val startedMs = System.currentTimeMillis()
-                        // Set when the download hook times out with
-                        // nothing: the audio hook re-runs the same
-                        // provider walk on the same JS thread, so
-                        // asking it in the remaining tail is
-                        // guaranteed waste (the picker's 2995ms
-                        // second timeout). The source was asked and
-                        // timed out; this skips only the duplicate
+                        // Set when the download hook times out or
+                        // is host-refused with nothing: the audio
+                        // hook re-runs the same provider walk on
+                        // the same JS thread, so asking it in the
+                        // remaining tail is guaranteed waste (the
+                        // picker's 2995ms second timeout, the Qobuz
+                        // proxy's duplicate 408 walk). The source
+                        // was asked; this skips only the duplicate
                         // walk, never a source. A download success,
                         // a clean none, or any other error still
                         // asks the audio hook exactly as before.
-                        var downloadTimedOut = false
+                        var downloadSkipReason: String? = null
                         // Provider-race extension with a download
                         // hook: the race already searched every
                         // provider in parallel, so the download
@@ -1640,12 +1665,21 @@ object SourceResolver {
                                     if (hookError != null) {
                                         // A host-cut note rides beside a
                                         // usable (lossy-only) answer too;
-                                        // only an empty timeout skips the
-                                        // audio hook.
+                                        // only an empty timeout or host
+                                        // refusal skips the audio hook —
+                                        // both mean the duplicate walk
+                                        // would re-hit the same cut host
+                                        // in the short tail.
                                         if (files.isEmpty() &&
                                             isHookTimeoutError(hookError)
                                         ) {
-                                            downloadTimedOut = true
+                                            downloadSkipReason =
+                                                AUDIO_HOOK_SKIPPED_TIMEOUT
+                                        } else if (files.isEmpty() &&
+                                            isHostRefusalError(hookError)
+                                        ) {
+                                            downloadSkipReason =
+                                                AUDIO_HOOK_SKIPPED_HOST_REFUSAL
                                         }
                                         TrackLog.w(
                                             TAG,
@@ -1668,11 +1702,11 @@ object SourceResolver {
                                             "all providers)",
                                     )
                                     emptyList()
-                                } else if (downloadTimedOut) {
+                                } else if (downloadSkipReason != null) {
                                     onJobError?.invoke(
                                         "ext:${ext.id}",
                                         ext.manifest.name,
-                                        AUDIO_HOOK_SKIPPED_TIMEOUT,
+                                        downloadSkipReason!!,
                                     )
                                     emptyList()
                                 } else {

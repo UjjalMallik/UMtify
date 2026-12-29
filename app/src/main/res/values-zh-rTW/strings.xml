@@ -320,6 +320,7 @@
     <string name="no_local_audio_found">此裝置上未找到音訊檔案</string>
     <string name="no_internet_connection">無網路連線</string>
     <string name="youtube_request_rejected">YouTube Music 拒絕了此請求，請嘗試重新登入。</string>
+    <string name="youtube_request_refused">YouTube Music 拒絕了此請求，請稍後再試。</string>
     <string name="something_went_wrong">出了點問題</string>
     <string name="unknown_artist">未知藝人</string>
     <plurals name="downloads_failed_count">
@@ -856,6 +857,7 @@
     <string name="scrobble_primary_artist_only_subtitle">當曲目包含多位藝人時，僅使用第一位</string>
 
     <string name="select_all">全選</string>
+    <string name="select_songs">選擇歌曲</string>
 
     <string name="selected_account">已選賬號</string>
 

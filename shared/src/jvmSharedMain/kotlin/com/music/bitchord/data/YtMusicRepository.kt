@@ -288,46 +288,129 @@ object YtMusicRepository {
                 .firstOrNull()
         }
 
-    /** One page of a search response, with the token for its next page if present. */
+    /**
+     * One page of a search response, with the token for its next page if
+     * present. [anonymous] is the mode the page was actually fetched in,
+     * which differs from the mode asked for when the authenticated
+     * fallback below answered — the UI caches, pages and re-runs filter
+     * tabs in that mode, not the one that was refused.
+     */
     data class SearchPage(
         val rows: List<SearchResult>,
         val continuation: String?,
+        val anonymous: Boolean = true,
     )
 
     /**
      * Fetches only the first search page. Publishing it immediately keeps the
      * search responsive; the UI asks [searchContinuation] for later pages as
      * the listener reaches the end of the list.
+     *
+     * [userInitiated] gates the one authenticated fallback: a search the
+     * user asked for, run anonymously (a suggestion or history pick), that
+     * YouTube refuses — anonymous Albums/Playlists tabs answer 401/403 for
+     * some sessions — is retried exactly once under the session cookie
+     * when there is one. Background shelves and catalogue lookups leave it
+     * false, so a query the user never typed never reaches their history.
      */
-    suspend fun searchPage(query: String, filter: SearchFilter, anonymous: Boolean = true): Result<SearchPage> =
-        call("search:${filter.name}") {
-            suspend fun fetch(): SearchPage = InnertubeParser.parseSearchPage(
-                Innertube.search(query, filter.params, anonymous),
+    suspend fun searchPage(
+        query: String,
+        filter: SearchFilter,
+        anonymous: Boolean = true,
+        userInitiated: Boolean = false,
+    ): Result<SearchPage> {
+        suspend fun fetch(modeAnonymous: Boolean): SearchPage {
+            suspend fun once(): SearchPage = InnertubeParser.parseSearchPage(
+                Innertube.search(query, filter.params, modeAnonymous),
                 filter = filter,
             ).let { page ->
-                SearchPage(page.rows.distinctBy { it.identityKey() }, page.continuation)
+                SearchPage(
+                    page.rows.distinctBy { it.identityKey() },
+                    page.continuation,
+                    anonymous = modeAnonymous,
+                )
             }
-            val first = fetch()
-            if (first.rows.isNotEmpty()) {
-                first
-            } else {
-                // An empty page for a real query is how a burned visitor
-                // id presents. Rotate it and ask exactly once more before
-                // believing "no results" — the old behaviour stayed empty
-                // until the process restarted.
-                Innertube.rotateVisitorData(anonymous)
-                val second = fetch()
-                if (second.rows.isNotEmpty()) second else first
-            }
+            val first = once()
+            if (first.rows.isNotEmpty()) return first
+            // An empty page for a real query is how a burned visitor
+            // id presents. Rotate it and ask exactly once more before
+            // believing "no results" — the old behaviour stayed empty
+            // until the process restarted.
+            Innertube.rotateVisitorData(modeAnonymous)
+            val second = once()
+            return if (second.rows.isNotEmpty()) second else first
         }
+        val first = call("search:${filter.name}", anonymous = anonymous) { fetch(anonymous) }
+        val failure = first.exceptionOrNull() ?: return first
+        val kind = SearchAuthPolicy.failureKind(
+            failure.message,
+            refused = failure is InnertubeParser.SearchRefusedException,
+        )
+        if (!SearchAuthPolicy.shouldRetryAuthenticated(
+                anonymous = anonymous,
+                userInitiated = userInitiated,
+                hasCookie = Innertube.cookie != null,
+                kind = kind,
+            )
+        ) {
+            return first
+        }
+        Log.w(
+            TAG,
+            "search filter=${filter.name} anonymous=true " +
+                "status=${SearchAuthPolicy.statusLabel(failure.message, kind == SearchAuthPolicy.FailureKind.REFUSED)}; " +
+                "retrying authenticated once (user search)",
+        )
+        return call("search:${filter.name}:authenticated-fallback", anonymous = false) {
+            fetch(modeAnonymous = false)
+        }
+    }
 
-    /** Fetches the next page of a search only when the result list needs it. */
-    suspend fun searchContinuation(token: String, filter: SearchFilter): Result<SearchPage> = call("search:continuation") {
-        InnertubeParser.parseSearchPage(
-            Innertube.searchContinuation(token),
-            filter = filter,
-        ).let { page ->
-            SearchPage(page.rows.distinctBy { it.identityKey() }, page.continuation)
+    /**
+     * Fetches the next page of a search only when the result list needs it,
+     * in the auth mode of the page that issued [token], with the same
+     * user-search-only authenticated fallback as [searchPage].
+     */
+    suspend fun searchContinuation(
+        token: String,
+        filter: SearchFilter,
+        anonymous: Boolean = true,
+        userInitiated: Boolean = false,
+    ): Result<SearchPage> {
+        suspend fun fetch(modeAnonymous: Boolean): SearchPage =
+            InnertubeParser.parseSearchPage(
+                Innertube.searchContinuation(token, modeAnonymous),
+                filter = filter,
+            ).let { page ->
+                SearchPage(
+                    page.rows.distinctBy { it.identityKey() },
+                    page.continuation,
+                    anonymous = modeAnonymous,
+                )
+            }
+        val first = call("search:continuation", anonymous = anonymous) { fetch(anonymous) }
+        val failure = first.exceptionOrNull() ?: return first
+        val kind = SearchAuthPolicy.failureKind(
+            failure.message,
+            refused = failure is InnertubeParser.SearchRefusedException,
+        )
+        if (!SearchAuthPolicy.shouldRetryAuthenticated(
+                anonymous = anonymous,
+                userInitiated = userInitiated,
+                hasCookie = Innertube.cookie != null,
+                kind = kind,
+            )
+        ) {
+            return first
+        }
+        Log.w(
+            TAG,
+            "search continuation filter=${filter.name} anonymous=true " +
+                "status=${SearchAuthPolicy.statusLabel(failure.message, kind == SearchAuthPolicy.FailureKind.REFUSED)}; " +
+                "retrying authenticated once (user search)",
+        )
+        return call("search:continuation:authenticated-fallback", anonymous = false) {
+            fetch(modeAnonymous = false)
         }
     }
 
@@ -432,7 +515,7 @@ object YtMusicRepository {
      * [searchPage] path and are recorded properly.
      */
     suspend fun searchTypeahead(input: String): Result<SearchPage> =
-        call("typeahead:$input") {
+        call("typeahead:$input", anonymous = true) {
             InnertubeParser.parseSearchPage(
                 Innertube.searchTypeahead(input),
                 includeVideos = false,
@@ -1268,15 +1351,34 @@ object YtMusicRepository {
         }
     }
 
-    private suspend fun <T> call(label: String, block: suspend () -> T): Result<T> =
+    /**
+     * [anonymous] is the auth mode of a search call, or null for every
+     * other call. It only gates the scope-refresh retry below: refreshing
+     * the session scope cannot help a request that never carried the
+     * session, and repeating the identical anonymous search just earned
+     * the identical refusal a second time.
+     */
+    private suspend fun <T> call(
+        label: String,
+        anonymous: Boolean? = null,
+        block: suspend () -> T,
+    ): Result<T> =
         withContext(Dispatchers.IO) {
             runCatching { block() }.recoverCatching { failure ->
                 // Context cookies can rotate while a process is alive. Refresh
                 // once and retry; never loop or silently sign the listener out.
-                val rejected = failure.message?.contains("401") == true ||
-                    failure.message?.contains("403") == true ||
-                    failure.message?.contains("rejected", true) == true
-                if (!rejected || Innertube.cookie == null) throw failure
+                val rejected = SearchAuthPolicy.isRejected(
+                    failure.message,
+                    refused = failure is InnertubeParser.SearchRefusedException,
+                )
+                if (!SearchAuthPolicy.shouldRefreshScope(
+                        anonymous = anonymous,
+                        rejected = rejected,
+                        hasCookie = Innertube.cookie != null,
+                    )
+                ) {
+                    throw failure
+                }
                 Log.w(TAG, "$label rejected; refreshing active session context once")
                 Innertube.refreshSessionScope()
                 block()

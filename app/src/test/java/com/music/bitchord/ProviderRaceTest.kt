@@ -4,6 +4,11 @@ import com.music.bitchord.extensions.ActionRequest
 import com.music.bitchord.extensions.ExtensionManager
 import com.music.bitchord.extensions.HostCircuitBreaker
 import com.music.bitchord.extensions.HookSoftDeadline
+import com.music.bitchord.extensions.InvocationKeys
+import com.music.bitchord.extensions.LaneAnswerKind
+import com.music.bitchord.extensions.LaneDiagnostics
+import com.music.bitchord.extensions.LaneHttpEvent
+import com.music.bitchord.extensions.LaneRaceRanking
 import com.music.bitchord.extensions.LaneStorageMerge
 import com.music.bitchord.extensions.Manifest
 import com.music.bitchord.extensions.ProviderLanes
@@ -44,26 +49,83 @@ class ProviderRaceTest {
                         "jiosaavn,qqmusic,amazon,youtube",
                 ),
             ),
-            Setting(key = "netease_enabled", type = "toggle", label = "NetEase"),
-            Setting(key = "tidal_enabled", type = "toggle", label = "Tidal"),
+            Setting(
+                key = "netease_enabled", type = "toggle",
+                label = "NetEase", default = JsonPrimitive(true),
+            ),
+            Setting(
+                key = "tidal_enabled", type = "toggle",
+                label = "Tidal", default = JsonPrimitive(true),
+            ),
             Setting(key = "monochrome_enabled", type = "toggle", label = "Mono"),
+            Setting(
+                key = "qobuz_backup_enabled", type = "toggle",
+                label = "Qobuz backup", default = JsonPrimitive(false),
+            ),
             Setting(key = "jiosaavn_enabled", type = "toggle", label = "Jio"),
+            Setting(
+                key = "amazon_enabled", type = "toggle",
+                label = "Amazon", default = JsonPrimitive(true),
+            ),
+            Setting(
+                key = "youtube_enabled", type = "toggle",
+                label = "YouTube", default = JsonPrimitive(true),
+            ),
         ),
     )
 
     @Test
-    fun `every provider in the list gets a lane`() {
+    fun `every enabled provider gets its own lane`() {
         val lanes = ProviderLanes.lanes(
             losslessManifest(), null,
         ) { null } ?: throw AssertionError("lanes expected")
+        // qobuz_backup is disabled by manifest default and gets
+        // no lane; amazon and youtube are separate lanes, never
+        // one grouped sequential walk.
+        assertEquals(
+            listOf(
+                "netease", "tidal", "qobuz", "deezer",
+                "jiosaavn", "qqmusic", "amazon", "youtube",
+            ),
+            lanes.map { it.code },
+        )
+    }
+
+    @Test
+    fun `manifest default false is honoured and stored value wins`() {
+        // Absent stored value: the default-false provider is out,
+        // and every other lane suppresses its toggle explicitly.
+        val byDefault = ProviderLanes.lanes(
+            losslessManifest(), null,
+        ) { null } ?: throw AssertionError("lanes expected")
+        assertFalse(byDefault.any { it.code == "qobuz_backup" })
+        assertEquals(
+            "false",
+            byDefault.first { it.code == "tidal" }
+                .overrides["qobuz_backup_enabled"],
+        )
+        // Stored true re-enables it: all nine providers race,
+        // each in its own lane (no grouped tail).
+        val storedOn = ProviderLanes.lanes(
+            losslessManifest(), null,
+        ) { key -> if (key == "qobuz_backup_enabled") "true" else null }
+            ?: throw AssertionError("lanes expected")
+        assertEquals(9, storedOn.size)
         assertEquals(
             listOf(
                 "netease", "tidal", "qobuz", "deezer",
                 "qobuz_backup", "jiosaavn", "qqmusic",
-                "amazon+youtube",
+                "amazon", "youtube",
             ),
-            lanes.map { it.code },
+            storedOn.map { it.code },
         )
+        // Stored false beats a default-true toggle.
+        val storedOff = ProviderLanes.lanes(
+            losslessManifest(), null,
+        ) { key -> if (key == "amazon_enabled") "false" else null }
+            ?: throw AssertionError("lanes expected")
+        assertFalse(storedOff.any { it.code == "amazon" })
+        assertTrue(storedOff.any { it.code == "youtube" })
     }
 
     @Test
@@ -347,6 +409,132 @@ class ProviderRaceTest {
         ) ?: throw AssertionError("merged expected")
         assertTrue(merged.contains("\"mono\":300"))
         assertTrue(merged.contains("\"netease\":50"))
+    }
+
+    @Test
+    fun `cooldown merge parses object entries and never wipes`() {
+        // The shape the script actually stores: {until, reason}
+        // objects. Latest expiry wins, reason preserved, legacy
+        // numeric entries still merge beside them.
+        val merged = LaneStorageMerge.mergeCooldowns(
+            listOf(
+                """{"mono":{"until":100,"reason":"http-401"},""" +
+                    """"netease":50}""",
+                """{"mono":{"until":300,"reason":"http-403"}}""",
+                """{"qq":{"until":"200","reason":"timeout"}}""",
+            ),
+        ) ?: throw AssertionError("merged expected")
+        assertTrue(merged.contains("\"until\":300"))
+        assertTrue(merged.contains("http-403"))
+        assertFalse(merged.contains("http-401"))
+        assertTrue(merged.contains("\"netease\":50"))
+        assertTrue(merged.contains("\"qq\""))
+        // An empty or unreadable map never overwrites the stored
+        // one: null means leave it untouched, not write {}.
+        assertNull(LaneStorageMerge.mergeCooldowns(listOf("{}")))
+        assertNull(
+            LaneStorageMerge.mergeCooldowns(listOf("not json", null)),
+        )
+        val kept = LaneStorageMerge.mergeCooldowns(
+            listOf(
+                """{"mono":{"until":300,"reason":"http-403"}}""",
+                "{}",
+            ),
+        ) ?: throw AssertionError("merged expected")
+        assertTrue(kept.contains("http-403"))
+    }
+
+    @Test
+    fun `invocation keys are unique per race and shared within it`() {
+        val first = InvocationKeys.next("audio.lossless.flac")
+        val second = InvocationKeys.next("audio.lossless.flac")
+        assertFalse(first == second)
+        // Three races against a session-gated host: two lanes of
+        // each race hit it (same key, counts once per race), and
+        // the third race benches it. With the old per-runtime
+        // counter every race presented the same first key and
+        // the failures never accumulated.
+        val breaker = HostCircuitBreaker { 0L }
+        repeat(3) {
+            val raceKey = InvocationKeys.next("audio.lossless.flac")
+            repeat(2) {
+                breaker.record(
+                    "audio.lossless.flac", "tracks.monochrome.st",
+                    401, null, invocationKey = raceKey,
+                )
+            }
+        }
+        assertEquals(
+            "circuit-open 300s last http-401",
+            breaker.check("audio.lossless.flac", "tracks.monochrome.st"),
+        )
+    }
+
+    @Test
+    fun `unverified lossless outranks lossy fallback`() {
+        // qqmusic's identity-less FLAC behind an earlier lossy
+        // lane: probe candidate first, lossy kept as fallback,
+        // no-answer lanes excluded, priority inside each tier.
+        assertEquals(
+            listOf(2, 0, 3),
+            LaneRaceRanking.candidateOrder(
+                listOf(
+                    LaneAnswerKind.LOSSY,
+                    LaneAnswerKind.NONE,
+                    LaneAnswerKind.UNVERIFIED_LOSSLESS,
+                    LaneAnswerKind.UNKNOWN_CODEC,
+                ),
+            ),
+        )
+        assertEquals(
+            listOf(1, 0),
+            LaneRaceRanking.candidateOrder(
+                listOf(
+                    LaneAnswerKind.UNVERIFIED_LOSSLESS,
+                    LaneAnswerKind.VERIFIED_LOSSLESS,
+                ),
+            ),
+        )
+        assertEquals(
+            "lossless-unverified (host probe)",
+            LaneAnswerKind.UNVERIFIED_LOSSLESS.label,
+        )
+    }
+
+    @Test
+    fun `lane diagnostics name no-request last events and tenths`() {
+        assertEquals("<0.1s", LaneDiagnostics.elapsedText(40L))
+        assertEquals("0.4s", LaneDiagnostics.elapsedText(400L))
+        assertEquals("5.2s", LaneDiagnostics.elapsedText(5_210L))
+        // Not-configured lane: no request, said out loud instead
+        // of a bare [none] at 0s.
+        val noRequest = LaneDiagnostics.fateText(null, null, emptyList())
+        assertTrue(noRequest.contains("no request"))
+        assertTrue(noRequest.contains("not configured"))
+        // Last three events, host refusal included; the first
+        // event and the restated host-cut note drop out.
+        val fate = LaneDiagnostics.fateText(
+            namedReason = null,
+            failure = "host cut: api.example host-deadline",
+            events = listOf(
+                LaneHttpEvent("old.example", 200, null),
+                LaneHttpEvent("api.example", 401, null),
+                LaneHttpEvent("api.example", 521, null),
+                LaneHttpEvent("api.example", 408, "host-deadline"),
+            ),
+        )
+        assertFalse(fate.contains("old.example"))
+        assertTrue(fate.contains("api.example 401"))
+        assertTrue(fate.contains("api.example 521"))
+        assertTrue(fate.contains("api.example host-deadline"))
+        assertFalse(fate.contains("host cut:"))
+        // A named reason rides beside the events.
+        val named = LaneDiagnostics.fateText(
+            "rejected wrong track: title differs", null,
+            listOf(LaneHttpEvent("api.example", 200, null)),
+        )
+        assertTrue(named.contains("rejected wrong track"))
+        assertTrue(named.contains("api.example 200"))
     }
 
     @Test

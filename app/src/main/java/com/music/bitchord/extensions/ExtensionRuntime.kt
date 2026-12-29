@@ -54,6 +54,12 @@ data class LanePolicy(
     val quota: SharedQuota? = null,
     val circuitBreaker: HostCircuitBreaker? = null,
     val httpObserver: ((LaneHttpEvent) -> Unit)? = null,
+    /**
+     * Invocation key shared by every lane of one race, so the
+     * circuit breaker counts one track once across lanes. Null
+     * mints a fresh process-unique key per hook call.
+     */
+    val invocationKey: String? = null,
 )
 
 class ExtensionRuntime(
@@ -106,11 +112,13 @@ class ExtensionRuntime(
      * the circuit breaker's per-track counting: every request
      * one invocation (one track query) makes to the same host
      * counts once there, however many search/url/probe calls it
-     * takes. Race-lane children are fresh runtimes whose first
-     * invocation is the same track, so lanes hitting one host
-     * for one track also dedupe to a single count.
+     * takes. Race lanes share the race's key (see
+     * [LanePolicy.invocationKey]); every other call mints a
+     * process-unique key via [InvocationKeys]. A per-runtime
+     * counter here handed every fresh lane child the same first
+     * key, so the breaker deduped every race as one track and
+     * failures never accumulated into a bench.
      */
-    private val invocationSeq = AtomicLong(0)
     @Volatile private var activeInvocationKey: String? = null
     @Volatile private var loading = false
 
@@ -297,7 +305,8 @@ class ExtensionRuntime(
             }
             activeHook = hook
             activeBudgetMs = timeoutMs
-            activeInvocationKey = "$id#${invocationSeq.incrementAndGet()}"
+            activeInvocationKey = lane.invocationKey
+                ?: InvocationKeys.next(id)
             deadline = (if (queueCountsTowardTimeout) submittedAt else System.nanoTime()) +
                 TimeUnit.MILLISECONDS.toNanos(timeoutMs)
             try {
@@ -642,8 +651,12 @@ class ExtensionRuntime(
         val cap = HookSoftDeadline.requestCapMs(
             r.timeout, rawRemainingMs(), activeBudgetMs,
             floorMs = laneFloorMs(r.url),
+            downloadHook = activeHook == Hook.DOWNLOAD_SOURCE,
         ) ?: run {
             noteHostDeath(r.url, "host-deadline")
+            lane.httpObserver?.invoke(
+                LaneHttpEvent(hostNameOf(r.url), 408, "host-deadline"),
+            )
             return ExtJson.encodeToString(
                 HttpResponse.serializer(),
                 HookSoftDeadline.refusalResponse("deadline"),
@@ -651,6 +664,9 @@ class ExtensionRuntime(
         }
         if (!allowRequest()) {
             noteHostDeath(r.url, "host-quota")
+            lane.httpObserver?.invoke(
+                LaneHttpEvent(hostNameOf(r.url), 408, "host-quota"),
+            )
             return ExtJson.encodeToString(
                 HttpResponse.serializer(),
                 HookSoftDeadline.refusalResponse("quota"),
@@ -703,17 +719,31 @@ class ExtensionRuntime(
         class BatchJob(
             val immediate: JsonElement?,
             val future: java.util.concurrent.Future<HttpResponse>?,
+            val url: String? = null,
         )
         fun errorItem(message: String): BatchJob = BatchJob(
             JsonObject(mapOf("error" to JsonPrimitive(message))), null,
         )
-        fun refusalItem(reason: String): BatchJob = BatchJob(
-            ExtJson.encodeToJsonElement(
-                HttpResponse.serializer(),
-                HookSoftDeadline.refusalResponse(reason),
-            ),
-            null,
-        )
+        fun refusalItem(reason: String, url: String? = null): BatchJob {
+            // Host refusals are diagnostic events too: without
+            // this a deadline/quota cut left the lane's last
+            // event as an earlier real answer and the refusal
+            // reason never reached the picker.
+            if (url != null) {
+                noteHostDeath(url, "host-$reason")
+                lane.httpObserver?.invoke(
+                    LaneHttpEvent(hostNameOf(url), 408, "host-$reason"),
+                )
+            }
+            return BatchJob(
+                ExtJson.encodeToJsonElement(
+                    HttpResponse.serializer(),
+                    HookSoftDeadline.refusalResponse(reason),
+                ),
+                null,
+                url,
+            )
+        }
         val jobs = items.map { e ->
             val r = runCatching { ExtJson.decodeFromJsonElement(HttpRequest.serializer(), e) }.getOrNull()
                 ?: return@map errorItem("http: unreadable request")
@@ -722,14 +752,18 @@ class ExtensionRuntime(
                 val cap = HookSoftDeadline.requestCapMs(
                     r.timeout, rawRemainingMs(), activeBudgetMs,
                     floorMs = laneFloorMs(r.url),
-                ) ?: return@map refusalItem("deadline")
-                if (!allowRequest()) return@map refusalItem("quota")
+                    downloadHook = activeHook == Hook.DOWNLOAD_SOURCE,
+                ) ?: return@map refusalItem("deadline", r.url)
+                if (!allowRequest()) {
+                    return@map refusalItem("quota", r.url)
+                }
                 val sent = r.copy(timeout = cap)
                 BatchJob(
                     null,
                     parallel().submit<HttpResponse> {
                         gatedHttp(sent, scriptAskMs = r.timeout)
                     },
+                    r.url,
                 )
             } else {
                 if (!allowRequest()) {
@@ -772,7 +806,7 @@ class ExtensionRuntime(
                     )
                 } catch (e: TimeoutException) {
                     if (soft) {
-                        refusalItem("deadline").immediate!!
+                        refusalItem("deadline", job.url).immediate!!
                     } else {
                         throw TimeLimit()
                     }
@@ -783,7 +817,7 @@ class ExtensionRuntime(
                         cause is InterruptedException -> throw cause
                         soft &&
                             HookSoftDeadline.isHostTimeout(cause) ->
-                            refusalItem("deadline").immediate!!
+                            refusalItem("deadline", job.url).immediate!!
                         else -> errorItem(
                             cause.message ?: cause.javaClass.simpleName,
                         ).immediate!!
@@ -1082,15 +1116,35 @@ internal object HookSoftDeadline {
      * usable time before the reserve boundary cannot produce a
      * useful answer, only burn the unwind.
      */
-    /** Per-request ceiling, scaled with the hook budget. */
-    fun perRequestCapMs(budgetMs: Long): Long =
+    /**
+     * Per-request ceiling, scaled with the hook budget. The
+     * download hook gets two thirds of its budget (floored at
+     * 4s, capped at 12s): it is the lossless hunt, and a
+     * single-provider script pacing itself at 12-28s per request
+     * (the Qobuz proxy) was host-cut at the old budget/3 cap
+     * (~4s in the picker's 12s download split) and answered
+     * `proxy http 408` for a healthy-but-slow proxy. Legs asking
+     * little (the Lossless FLAC providers ask 2.2-3.4s, floored
+     * to 3.5s) are still bounded by their own ask, so a dead leg
+     * fails exactly as fast as before; usable time and the
+     * unwind reserve still bound every request. The audio hook
+     * keeps budget/3 — it is the short duplicate tail.
+     */
+    fun perRequestCapMs(
+        budgetMs: Long,
+        downloadHook: Boolean = false,
+    ): Long = if (downloadHook) {
+        (budgetMs * 2 / 3).coerceIn(4_000L, 12_000L)
+    } else {
         (budgetMs / 3).coerceIn(PER_REQUEST_CAP_MS.toLong(), 4_500L)
+    }
 
     fun requestCapMs(
         requestedMs: Int,
         remainingMs: Long,
         budgetMs: Long,
         floorMs: Int = 0,
+        downloadHook: Boolean = false,
     ): Int? {
         val usableMs = remainingMs - reserveMs(budgetMs)
         if (usableMs < MIN_USEFUL_MS) return null
@@ -1110,7 +1164,10 @@ internal object HookSoftDeadline {
         val floored = maxOf(legFloored, floorMs)
         return minOf(
             floored.toLong(),
-            maxOf(perRequestCapMs(budgetMs), floorMs.toLong()),
+            maxOf(
+                perRequestCapMs(budgetMs, downloadHook),
+                floorMs.toLong(),
+            ),
             usableMs,
         ).toInt()
     }

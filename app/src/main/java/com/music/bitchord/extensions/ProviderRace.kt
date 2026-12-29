@@ -1,6 +1,10 @@
 package com.music.bitchord.extensions
 
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Host-side parallel provider race (2026-12-26, user decision).
@@ -38,8 +42,15 @@ internal data class ProviderLane(
 )
 
 internal object ProviderLanes {
-    /** Lane ceiling; providers past it share one grouped tail lane. */
-    const val MAX_LANES = 8
+    /**
+     * Lane ceiling; providers past it share one grouped tail lane.
+     * Nine, not eight: the shipped priority list has nine
+     * providers, and grouping the tail (amazon+youtube) made one
+     * lane walk two providers sequentially inside one budget —
+     * the grouped lane host-timed-out while each provider alone
+     * would have had its own lane and budget.
+     */
+    const val MAX_LANES = 9
 
     private val CODE = Regex("[a-z0-9][a-z0-9_-]{0,39}")
 
@@ -78,7 +89,8 @@ internal object ProviderLanes {
      *
      * The user's own list is raced exactly as kept: providers they
      * removed stay removed, a provider whose `<code>_enabled`
-     * toggle is explicitly stored false gets no lane, and future
+     * toggle is effectively false — stored false, or absent with
+     * a manifest default of false — gets no lane, and future
      * providers added to the list automatically get lanes.
      */
     fun lanes(
@@ -87,17 +99,24 @@ internal object ProviderLanes {
         storedSetting: (String) -> String?,
     ): List<ProviderLane>? {
         val priority = prioritySetting(manifest) ?: return null
-        val codes = parseCodes(storedPriorityJson)
+        val allCodes = parseCodes(storedPriorityJson)
             .ifEmpty { parseCodes(priority.default?.toString()) }
-            .filter { code ->
-                val toggle = manifest.settings.firstOrNull {
-                    it.key == "${code}_enabled"
-                } ?: return@filter true
-                // Explicit stored false (JSON text) removes the lane;
-                // absent keeps the manifest default in force.
-                val stored = storedSetting(toggle.key)?.trim()
-                stored == null || stored != "false"
+        val codes = allCodes.filter { code ->
+            val toggle = manifest.settings.firstOrNull {
+                it.key == "${code}_enabled"
+            } ?: return@filter true
+            // The effective toggle value decides: an explicit
+            // stored value wins, otherwise the manifest default
+            // is in force. Ignoring a default-false toggle raced
+            // qobuz_backup (disabled by default in the manifest)
+            // on every track until the user stored a value.
+            val stored = storedSetting(toggle.key)
+            if (stored != null) {
+                !toggleOff(stored)
+            } else {
+                !toggleOff(toggle.default?.toString())
             }
+        }
         if (codes.size < 2) return null
         val groups: List<List<String>> = if (codes.size <= MAX_LANES) {
             codes.map { listOf(it) }
@@ -113,7 +132,11 @@ internal object ProviderLanes {
             // auto-inserting a favourite leg cannot re-walk it in
             // every lane. Sub-toggles not matching a code (e.g.
             // monochrome_enabled inside the tidal leg) stay alone.
-            codes.filter { it !in group }.forEach { other ->
+            // Suppress over every listed code, including ones
+            // filtered out above (disabled by default or by the
+            // user): a lane must never re-walk a provider that
+            // has no lane of its own in this race.
+            allCodes.filter { it !in group }.forEach { other ->
                 val toggleKey = "${other}_enabled"
                 if (manifest.settings.any { it.key == toggleKey }) {
                     overrides[toggleKey] = "false"
@@ -121,6 +144,116 @@ internal object ProviderLanes {
             }
             ProviderLane(code = group.joinToString("+"), overrides = overrides)
         }
+    }
+
+    /** Toggle JSON text (or a quoted spelling) stating off. */
+    private fun toggleOff(raw: String?): Boolean =
+        raw?.trim()?.trim('"')?.lowercase(Locale.ROOT) == "false"
+}
+
+/**
+ * Unique hook-invocation keys for the circuit breaker's
+ * per-track counting. The sequence is process-wide, never
+ * per-runtime: race-lane children are fresh runtimes, so a
+ * per-runtime counter handed every race the same first key
+ * (`<id>#1`) and the breaker deduped every later race's
+ * failures as the same track — failures never accumulated and
+ * a dead host was never benched. One race mints one key and
+ * shares it across its lanes (same track, count once); the
+ * next race mints a new one (next track, count again).
+ */
+internal object InvocationKeys {
+    private val sequence = AtomicLong(0)
+
+    fun next(extensionId: String): String =
+        "$extensionId#${sequence.incrementAndGet()}"
+}
+
+/**
+ * What one lane's answer is, for race ranking and diagnostics.
+ * [UNVERIFIED_LOSSLESS] is a lossless answer whose identity the
+ * gate could neither accept nor reject (identity-less or exact
+ * title-only): it must outrank a lossy fallback so the host
+ * duration probe gets to judge it, instead of being labelled
+ * lossy and shadowed by an earlier lossy lane. It never wins
+ * outright — only a probe pass (or a verified lane) plays it.
+ */
+internal enum class LaneAnswerKind(val rank: Int, val label: String) {
+    NONE(0, "none"),
+    LOSSY(1, "lossy"),
+    UNKNOWN_CODEC(1, "unknown-codec"),
+    UNVERIFIED_LOSSLESS(2, "lossless-unverified (host probe)"),
+    VERIFIED_LOSSLESS(3, "lossless"),
+}
+
+/** Candidate order for a finished race, pure for testing. */
+internal object LaneRaceRanking {
+    /**
+     * Indices into [kindsInPriorityOrder] (one per lane, in user
+     * priority order) in the order candidates should be tried:
+     * verified lossless, then unverified lossless (probe first),
+     * then lossy/unknown fallbacks, priority order inside each
+     * tier. Lanes with no answer are excluded. Trying the next
+     * candidate when a probe fails keeps the lossy fallback
+     * instead of losing it to a rejected identity-less file.
+     */
+    fun candidateOrder(
+        kindsInPriorityOrder: List<LaneAnswerKind>,
+    ): List<Int> = kindsInPriorityOrder.indices
+        .filter { kindsInPriorityOrder[it].rank > 0 }
+        .sortedWith(
+            compareByDescending<Int> { kindsInPriorityOrder[it].rank }
+                .thenBy { it },
+        )
+}
+
+/** Per-lane diagnostic wording, pure for testing. */
+internal object LaneDiagnostics {
+    /** Elapsed at tenth-of-a-second precision, never a bare 0s. */
+    fun elapsedText(elapsedMs: Long): String =
+        if (elapsedMs < 100L) {
+            "<0.1s"
+        } else {
+            String.format(
+                Locale.ROOT, "%.1fs",
+                elapsedMs.coerceAtLeast(0L) / 1_000.0,
+            )
+        }
+
+    /**
+     * Why a lane produced no (usable) answer: the script's named
+     * reason, the last three HTTP events (host refusals included,
+     * so a circuit-open/deadline/quota cut names itself), and the
+     * lane failure when it adds anything. A lane that made no
+     * request at all says so — that is the not-configured /
+     * cooled-down / no-match-before-network shape, which used to
+     * render as an unexplained `[none]` at 0s.
+     */
+    fun fateText(
+        namedReason: String?,
+        failure: String?,
+        events: List<LaneHttpEvent>,
+    ): String {
+        val parts = mutableListOf<String>()
+        namedReason?.takeIf { it.isNotBlank() }?.let { parts += it }
+        if (events.isNotEmpty()) {
+            parts += events.takeLast(3)
+                .joinToString(" > ") { it.describe() }
+        }
+        failure?.takeIf { it.isNotBlank() }?.let { text ->
+            // "host cut: <host> <reason>" restates the refusal
+            // event already shown; keep only new information.
+            val core = text.removePrefix("host cut: ")
+            if (parts.none { core in it || it in text }) {
+                parts += text
+            }
+        }
+        if (events.isEmpty()) {
+            parts += "no request (script returned empty: " +
+                "not configured, cooled down, or no match " +
+                "before network)"
+        }
+        return parts.joinToString("; ")
     }
 }
 
@@ -469,29 +602,45 @@ internal class OverlayStorage(
 internal object LaneStorageMerge {
     const val COOLDOWNS_KEY = "health.cooldowns"
 
-    /** Cooldown map expiry values are epoch-ms numbers in JSON. */
+    /**
+     * Cooldown entries as scripts actually store them: an object
+     * per key (`{"until":<epoch-ms>,"reason":"..."}` — the
+     * Lossless FLAC shape) or, legacy, a bare epoch-ms number.
+     * The winning (latest-expiry) entry is preserved verbatim,
+     * reason included. Parsing only numbers merged every real
+     * cooldown map to `{}` and wrote that back, wiping the
+     * script's cooldowns after every race. No valid entry in
+     * any text returns null — the caller leaves the stored map
+     * untouched instead of overwriting it with an empty one.
+     */
     fun mergeCooldowns(texts: List<String?>): String? {
-        val merged = mutableMapOf<String, Long>()
-        var sawAny = false
+        val merged = mutableMapOf<String, Pair<Long, JsonElement>>()
         texts.forEach { text ->
             if (text.isNullOrBlank()) return@forEach
             val obj = runCatching {
-                ExtJson.parseToJsonElement(text)
-                    as? kotlinx.serialization.json.JsonObject
+                ExtJson.parseToJsonElement(text) as? JsonObject
             }.getOrNull() ?: return@forEach
-            sawAny = true
             obj.forEach { (key, value) ->
-                val expiry = (value as? JsonPrimitive)
-                    ?.content?.toLongOrNull() ?: return@forEach
+                val expiry = expiryOf(value) ?: return@forEach
                 val current = merged[key]
-                if (current == null || expiry > current) {
-                    merged[key] = expiry
+                if (current == null || expiry > current.first) {
+                    merged[key] = expiry to value
                 }
             }
         }
-        if (!sawAny) return null
-        return merged.entries.joinToString(
-            prefix = "{", postfix = "}",
-        ) { (key, expiry) -> "\"$key\":$expiry" }
+        if (merged.isEmpty()) return null
+        return JsonObject(
+            merged.mapValues { it.value.second },
+        ).toString()
+    }
+
+    private fun expiryOf(value: JsonElement): Long? {
+        val raw = when (value) {
+            is JsonPrimitive -> value.content
+            is JsonObject ->
+                (value["until"] as? JsonPrimitive)?.content
+            else -> null
+        } ?: return null
+        return raw.toLongOrNull() ?: raw.toDoubleOrNull()?.toLong()
     }
 }

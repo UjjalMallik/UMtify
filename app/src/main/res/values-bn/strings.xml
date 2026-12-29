@@ -132,6 +132,7 @@
     <string name="now_playing">এখন বাজছে</string>
     <string name="selected">নির্বাচিত</string>
     <string name="select_all">সব বেছে নিন</string>
+    <string name="select_songs">গান বেছে নিন</string>
     <string name="password">পাসওয়ার্ড</string>
     <string name="username">ব্যবহারকারীর নাম</string>
     <string name="login_failed">লগইন ব্যর্থ হয়েছে</string>
@@ -546,6 +547,7 @@
     <string name="no_local_audio_found">এই ডিভাইসে কোনো অডিও ফাইল পাওয়া যায়নি</string>
     <string name="no_internet_connection">ইন্টারনেট সংযোগ নেই</string>
     <string name="youtube_request_rejected">ইউটিউব মিউজিক অনুরোধ প্রত্যাখ্যান করেছে. আবার সাইন ইন করার চেষ্টা করুন.</string>
+    <string name="youtube_request_refused">ইউটিউব মিউজিক অনুরোধ প্রত্যাখ্যান করেছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।</string>
     <string name="something_went_wrong">কিছু ভুল হয়েছে</string>
     <string name="unknown_artist">অচেনা শিল্পী</string>
     <plurals name="downloads_failed_count">

@@ -117,6 +117,7 @@
     <string name="now_playing">In riproduzione</string>
     <string name="selected">Selezionato</string>
     <string name="select_all">Seleziona tutto</string>
+    <string name="select_songs">Seleziona brani</string>
     <string name="password">Password</string>
     <string name="username">Nome utente</string>
     <string name="login_failed">Accesso non riuscito</string>
@@ -370,6 +371,7 @@
     <string name="no_local_audio_found">Nessun file audio trovato su questo dispositivo</string>
     <string name="no_internet_connection">Nessuna connessione a internet</string>
     <string name="youtube_request_rejected">YouTube Music ha rifiutato la richiesta. Prova ad accedere di nuovo.</string>
+    <string name="youtube_request_refused">YouTube Music ha rifiutato la richiesta. Riprova tra un momento.</string>
     <string name="something_went_wrong">Qualcosa è andato storto</string>
     <string name="unknown_artist">Artista sconosciuto</string>
     <plurals name="downloads_failed_count">

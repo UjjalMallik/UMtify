@@ -320,6 +320,7 @@
     <string name="no_local_audio_found">Tidak ada file audio yang ditemukan di perangkat ini</string>
     <string name="no_internet_connection">Tidak ada koneksi internet</string>
     <string name="youtube_request_rejected">YouTube Music menolak permintaan ini. Coba masuk lagi.</string>
+    <string name="youtube_request_refused">YouTube Music menolak permintaan ini. Coba lagi sebentar lagi.</string>
     <string name="something_went_wrong">Terjadi kesalahan</string>
     <string name="unknown_artist">Artis tidak dikenal</string>
     <plurals name="downloads_failed_count">
@@ -856,6 +857,7 @@
     <string name="scrobble_primary_artist_only_subtitle">Gunakan artis pertama jika ada beberapa artis yang dikreditkan</string>
 
     <string name="select_all">Pilih semua</string>
+    <string name="select_songs">Pilih lagu</string>
 
     <string name="selected_account">Akun terpilih</string>
 

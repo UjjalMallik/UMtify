@@ -325,6 +325,7 @@
     <string name="no_local_audio_found">לא נמצאו קבצי שמע במכשיר זה</string>
     <string name="no_internet_connection">אין חיבור אינטרנט</string>
     <string name="youtube_request_rejected">YouTube Music דחתה את הבקשה. נסה להתחבר שוב.</string>
+    <string name="youtube_request_refused">YouTube Music דחתה את הבקשה. נסה שוב בעוד רגע.</string>
     <string name="something_went_wrong">משהו השתבש</string>
     <string name="unknown_artist">אמן לא ידוע</string>
     <string name="your_playlists">רשימות ההשמעה שלך</string>
@@ -881,6 +882,7 @@
     <string name="scrobble_primary_artist_only_subtitle">השתמש באמן הראשון כאשר רשומים מספר אמנים</string>
 
     <string name="select_all">בחר הכל</string>
+    <string name="select_songs">בחר שירים</string>
 
     <string name="selected_account">חשבון נבחר</string>
 

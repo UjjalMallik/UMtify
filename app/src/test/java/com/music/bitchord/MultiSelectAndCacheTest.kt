@@ -7,6 +7,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.playback.DynamicLruCacheEvictor
 import com.music.bitchord.ui.screens.LocalFolderState
+import com.music.bitchord.ui.screens.releaseSelectionAllowed
 import com.music.bitchord.data.LocalGroup
 import com.music.bitchord.data.model.BrowseType
 import org.junit.Assert.assertEquals
@@ -89,6 +90,65 @@ class MultiSelectAndCacheTest {
         state.clear()
         assertFalse(state.selecting)
         assertTrue(state.selectedGroups.isEmpty())
+    }
+
+    @Test
+    fun `explicit selection mode survives zero picked until cleared`() {
+        // Select songs from the header overflow: the bar is up with nothing
+        // picked, unticking the only pick stays in the mode, and only
+        // clear() (Cancel / Back / an action completing) leaves it.
+        val state = LocalFolderState()
+        state.enterSelection()
+        assertTrue(state.selecting)
+        assertTrue(state.selectionMode)
+        assertTrue(state.selectedIds.isEmpty())
+        state.toggle(song("a"))
+        assertEquals(setOf("a"), state.selectedIds)
+        state.toggle(song("a"))
+        assertTrue(state.selectedIds.isEmpty())
+        assertTrue(state.selecting)
+        state.clear()
+        assertFalse(state.selecting)
+        assertFalse(state.selectionMode)
+    }
+
+    @Test
+    fun `entering selection keeps picks and clear resets the mode`() {
+        val state = LocalFolderState()
+        state.select(song("a"))
+        state.enterSelection()
+        assertEquals(setOf("a"), state.selectedIds)
+        state.selectAll(listOf(song("a"), song("b")))
+        state.clear()
+        assertTrue(state.selectedIds.isEmpty())
+        assertFalse(state.selecting)
+        assertFalse(state.selectionMode)
+    }
+
+    @Test
+    fun `long-press entry still ends when the last track is unticked`() {
+        val state = LocalFolderState()
+        state.select(song("a"))
+        assertFalse(state.selectionMode)
+        state.toggle(song("a"))
+        assertFalse(state.selecting)
+    }
+
+    @Test
+    fun `release selection gate matrix`() {
+        for (type in BrowseType.entries) {
+            for (isFolder in listOf(false, true)) {
+                for (isDownloadedRecord in listOf(false, true)) {
+                    val expected = (type == BrowseType.ALBUM ||
+                        type == BrowseType.PLAYLIST) && !isFolder && !isDownloadedRecord
+                    assertEquals(
+                        "$type folder=$isFolder downloaded=$isDownloadedRecord",
+                        expected,
+                        releaseSelectionAllowed(type, isFolder, isDownloadedRecord),
+                    )
+                }
+            }
+        }
     }
 
     // ── Cache limit clamp ───────────────────────────────────────────────

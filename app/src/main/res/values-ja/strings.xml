@@ -320,6 +320,7 @@
     <string name="no_local_audio_found">このデバイスにオーディオファイルが見つかりません</string>
     <string name="no_internet_connection">インターネット接続がありません</string>
     <string name="youtube_request_rejected">YouTube Musicがリクエストを拒否しました。もう一度ログインしてみてください。</string>
+    <string name="youtube_request_refused">YouTube Musicがリクエストを拒否しました。少し待ってからもう一度お試しください。</string>
     <string name="something_went_wrong">問題が発生しました</string>
     <string name="unknown_artist">不明なアーティスト</string>
     <plurals name="downloads_failed_count">
@@ -940,6 +941,7 @@
     <string name="scrobble_primary_artist_only_subtitle">曲に複数のアーティストがクレジットされている場合は最初のアーティストを使用します</string>
 
     <string name="select_all">すべて選択</string>
+    <string name="select_songs">曲を選択</string>
 
     <string name="sort_date_added_oldest">追加日（古い順）</string>
 

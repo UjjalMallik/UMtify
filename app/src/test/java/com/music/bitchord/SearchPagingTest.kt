@@ -796,7 +796,7 @@ class SearchPagingTest {
     }
 
     @Test
-    fun `search cache key carries locale and normalized query and entries expire`() {
+    fun `search cache key carries locale auth mode and normalized query and entries expire`() {
         val policy = com.music.bitchord.ui.SearchCachePolicy
         assertEquals(
             policy.key("  Arijit   Singh ", SearchFilter.SONGS, "en"),
@@ -805,6 +805,12 @@ class SearchPagingTest {
         assertTrue(
             policy.key("arijit singh", SearchFilter.SONGS, "en") !=
                 policy.key("arijit singh", SearchFilter.SONGS, "bn"),
+        )
+        // An anonymous page must not answer an authenticated search, or
+        // the reverse: the modes are different cache identities.
+        assertTrue(
+            policy.key("arijit singh", SearchFilter.SONGS, "en", anonymous = true) !=
+                policy.key("arijit singh", SearchFilter.SONGS, "en", anonymous = false),
         )
         assertTrue(policy.isFresh(1_000L, 1_000L + policy.TTL_MS - 1))
         assertFalse(policy.isFresh(1_000L, 1_000L + policy.TTL_MS))

@@ -338,6 +338,7 @@
     <string name="no_local_audio_found">No se encontraron archivos de audio en este dispositivo</string>
     <string name="no_internet_connection">Sin conexión a Internet</string>
     <string name="youtube_request_rejected">YouTube Music rechazó la solicitud. Intenta iniciar sesión de nuevo.</string>
+    <string name="youtube_request_refused">YouTube Music rechazó la solicitud. Inténtalo de nuevo en un momento.</string>
     <string name="something_went_wrong">Algo salió mal</string>
     <string name="unknown_artist">Artista desconocido</string>
     <plurals name="downloads_failed_count">
@@ -948,6 +949,7 @@
     <string name="converting_to_audio">Convirtiendo a audio…</string>
 
     <string name="select_all">Seleccionar todo</string>
+    <string name="select_songs">Seleccionar canciones</string>
 
     <string name="subscribe">Suscribirse</string>
 

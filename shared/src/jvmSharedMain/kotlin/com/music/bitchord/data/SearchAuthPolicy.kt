@@ -1,0 +1,116 @@
+package com.music.bitchord.data
+
+/**
+ * Pure decisions for search authentication, refusals and retries.
+ *
+ * Search has two modes. An explicit keyboard submission is authenticated so
+ * YouTube Music records it in the account history; picking a suggestion or
+ * history row is anonymous so it does not. The bug this policy exists to
+ * prevent: a filter-tab switch silently downgraded an authenticated search
+ * to anonymous, anonymous Albums/Playlists were refused with HTTP 401/403,
+ * and the error told a signed-in listener to sign in again.
+ *
+ * Everything here is a function of its inputs so the refusal matrix can be
+ * unit-tested without a network, a cookie or Android.
+ */
+object SearchAuthPolicy {
+
+    /** How a search failure presented. [REFUSED] is the in-body refusal. */
+    enum class FailureKind { UNAUTHORIZED, FORBIDDEN, REFUSED, OTHER }
+
+    /** Which user-facing error a failure honestly maps to. */
+    enum class ErrorKind { SIGN_IN_AGAIN, GENERIC_REFUSAL, OTHER }
+
+    private val HTTP_REFUSAL_STATUS = Regex("""\b(401|403)\b""")
+
+    /** The HTTP refusal status named in [message], or null. */
+    fun httpStatus(message: String?): Int? =
+        message?.let { HTTP_REFUSAL_STATUS.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+
+    fun failureKind(message: String?, refused: Boolean = false): FailureKind = when {
+        refused -> FailureKind.REFUSED
+        httpStatus(message) == 401 -> FailureKind.UNAUTHORIZED
+        httpStatus(message) == 403 -> FailureKind.FORBIDDEN
+        else -> FailureKind.OTHER
+    }
+
+    /** Whether [message] reads as the server rejecting the request. */
+    fun isRejected(message: String?, refused: Boolean = false): Boolean =
+        refused || httpStatus(message) != null ||
+            message?.contains("rejected", ignoreCase = true) == true
+
+    /**
+     * The one authenticated retry: a search the user themselves asked for,
+     * run anonymously, refused, with a session cookie available to retry
+     * under. Background shelves and other catalogue lookups pass
+     * [userInitiated] false and never upgrade themselves to authenticated —
+     * that would write queries the user never typed into their history.
+     */
+    fun shouldRetryAuthenticated(
+        anonymous: Boolean,
+        userInitiated: Boolean,
+        hasCookie: Boolean,
+        kind: FailureKind,
+    ): Boolean =
+        anonymous && userInitiated && hasCookie && kind != FailureKind.OTHER
+
+    /**
+     * An HTTP refusal is how a burned visitor id presents when it does not
+     * come back as an in-body refusal, so it earns the same single
+     * rotate-and-retry. Anything else is not the visitor id's fault.
+     */
+    fun shouldRotateVisitorOnHttpFailure(message: String?): Boolean =
+        httpStatus(message) != null
+
+    /**
+     * Refreshing the session scope only helps a request that carried the
+     * session. For an anonymous search it changed nothing and the identical
+     * anonymous request was repeated to the identical refusal.
+     * [anonymous] null is a non-search call, which keeps the old behaviour.
+     */
+    fun shouldRefreshScope(
+        anonymous: Boolean?,
+        rejected: Boolean,
+        hasCookie: Boolean,
+    ): Boolean = rejected && hasCookie && anonymous != true
+
+    /**
+     * "Sign in again" is only honest for an authenticated 401 with a cookie
+     * actually in play. An anonymous refusal, a 403, or an in-body refusal
+     * says nothing about the listener's sign-in, so it gets the generic
+     * refusal wording instead.
+     */
+    fun errorKind(
+        anonymous: Boolean,
+        hasCookie: Boolean,
+        kind: FailureKind,
+    ): ErrorKind = when {
+        kind == FailureKind.UNAUTHORIZED && !anonymous && hasCookie ->
+            ErrorKind.SIGN_IN_AGAIN
+        kind != FailureKind.OTHER -> ErrorKind.GENERIC_REFUSAL
+        else -> ErrorKind.OTHER
+    }
+
+    /** Status label for failure logs: the HTTP status, or why there is none. */
+    fun statusLabel(message: String?, refused: Boolean = false): String =
+        httpStatus(message)?.toString() ?: if (refused) "refused" else "unknown"
+}
+
+/**
+ * The auth mode of the last search the user actually ran, so a filter-tab
+ * switch re-runs that search in the same mode instead of defaulting to
+ * anonymous. Typing a new, unsubmitted query records anonymous again: it
+ * has not been submitted, so it must not reach the account history through
+ * a tab switch either.
+ */
+class SearchAuthModeTracker(initialAnonymous: Boolean = true) {
+    var anonymous: Boolean = initialAnonymous
+        private set
+
+    fun record(anonymous: Boolean) {
+        this.anonymous = anonymous
+    }
+
+    /** The mode a filter-tab switch re-runs the current search in. */
+    fun forFilterChange(): Boolean = anonymous
+}

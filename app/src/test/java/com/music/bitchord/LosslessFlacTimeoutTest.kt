@@ -92,6 +92,74 @@ class LosslessFlacTimeoutTest {
     }
 
     @Test
+    fun `download hook per-request cap gives the proxy its time`() {
+        // Qobuz proxy asks 12s (search) / 28s (file-url) inside
+        // the picker's 12s download split: the old budget/3 cap
+        // host-cut it at 4s and the script answered proxy 408.
+        // The download cap is now two thirds of the budget.
+        assertEquals(
+            8_000,
+            HookSoftDeadline.requestCapMs(
+                requestedMs = 12_000,
+                remainingMs = 12_000L,
+                budgetMs = 12_000L,
+                downloadHook = true,
+            ),
+        )
+        assertEquals(
+            8_000,
+            HookSoftDeadline.requestCapMs(
+                requestedMs = 28_000,
+                remainingMs = 12_000L,
+                budgetMs = 12_000L,
+                downloadHook = true,
+            ),
+        )
+        // The audio hook keeps the old cap.
+        assertEquals(
+            4_000,
+            HookSoftDeadline.requestCapMs(
+                requestedMs = 14_000,
+                remainingMs = 12_000L,
+                budgetMs = 12_000L,
+            ),
+        )
+        // Small direct-download budget: 4s floor, usable-bound.
+        assertEquals(
+            4_000,
+            HookSoftDeadline.requestCapMs(
+                requestedMs = 28_000,
+                remainingMs = 5_500L,
+                budgetMs = 5_500L,
+                downloadHook = true,
+            ),
+        )
+        // Lossless FLAC legs ask 3.4s: their own ask (floored to
+        // 3.5s) still binds on the download hook, dead legs fail
+        // exactly as fast as before, and the GDStudio lane floor
+        // still rises above the cap.
+        assertEquals(
+            3_500,
+            HookSoftDeadline.requestCapMs(
+                requestedMs = 3_400,
+                remainingMs = 17_000L,
+                budgetMs = 17_000L,
+                downloadHook = true,
+            ),
+        )
+        assertEquals(
+            15_500,
+            HookSoftDeadline.requestCapMs(
+                requestedMs = 3_400,
+                remainingMs = 17_000L,
+                budgetMs = 17_000L,
+                floorMs = 16_000,
+                downloadHook = true,
+            ),
+        )
+    }
+
+    @Test
     fun `requests end inside the reserve and late ones refuse fast`() {
         // 4s left of 12s: usable is 4s minus the 1.5s reserve.
         assertEquals(
@@ -209,6 +277,45 @@ class LosslessFlacTimeoutTest {
         assertEquals(
             "audio hook not asked (download hook timed out)",
             SourceResolver.AUDIO_HOOK_SKIPPED_TIMEOUT,
+        )
+    }
+
+    @Test
+    fun `host refusal skips the duplicate audio walk`() {
+        // The Qobuz shape: script spells the host cut as its
+        // proxy answering 408, manager note names the host.
+        assertTrue(
+            SourceResolver.isHostRefusalError(
+                "none (proxy http 408 file-url); " +
+                    "host cut: qbz-api.fly.dev host-timeout",
+            ),
+        )
+        assertTrue(
+            SourceResolver.isHostRefusalError(
+                "host cut: tracks.monochrome.st " +
+                    "host-circuit-open 90s last http-401",
+            ),
+        )
+        assertTrue(
+            SourceResolver.isHostRefusalError(
+                "host cut: api.example host-deadline",
+            ),
+        )
+        // Real answers and errors still ask the audio hook.
+        assertFalse(
+            SourceResolver.isHostRefusalError("none (proxy http 503)"),
+        )
+        assertFalse(
+            SourceResolver.isHostRefusalError(
+                "none (no catalogue hit)",
+            ),
+        )
+        assertFalse(SourceResolver.isHostRefusalError("boom"))
+        assertFalse(SourceResolver.isHostRefusalError(null))
+        assertEquals(
+            "audio hook not asked (download hook host-refused; " +
+                "duplicate walk skipped)",
+            SourceResolver.AUDIO_HOOK_SKIPPED_HOST_REFUSAL,
         )
     }
 

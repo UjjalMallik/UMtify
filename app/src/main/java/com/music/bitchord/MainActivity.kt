@@ -337,6 +337,7 @@ import com.music.bitchord.ui.screens.sortedForDetail
 import com.music.bitchord.ui.screens.ExploreScreen
 import com.music.bitchord.ui.screens.LocalFolder
 import com.music.bitchord.ui.screens.LocalFolderState
+import com.music.bitchord.ui.screens.releaseSelectionAllowed
 import com.music.bitchord.ui.screens.LocalMusicRefreshButton
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.HorizontalDivider
@@ -1059,7 +1060,7 @@ private fun BitChordApp(
     // is the next step, not a second sheet stacked on the first.
     val playlistTargetState = remember { mutableStateOf<Song?>(null) }
     var playlistTarget by playlistTargetState
-    /** Songs selected in a playlist, waiting for a destination playlist. */
+    /** Songs selected on an album/playlist page, waiting for a destination playlist. */
     val playlistSongsTargetState = remember { mutableStateOf<List<Song>?>(null) }
     var playlistSongsTarget by playlistSongsTargetState
     /** Playlist page being cloned, or null when the clone dialog is shut. */
@@ -1697,12 +1698,36 @@ private fun BitChordApp(
     } ?: remember { LazyListState() }
     // A device folder's tab and selection, kept the same way and for the same
     // reason: an album opened from the folder replaces its page until Back.
+    // An album/playlist page's track selection lives in the same map under a
+    // prefixed key, so it cannot collide with a folder state for the page.
     val localFolderStates = remember { mutableMapOf<String, LocalFolderState>() }
+    // The one gate and the one state lookup for release track selection,
+    // shared by the page (which draws the bar and the row ticks) and by the
+    // root sheets (whose header overflow offers Select songs): albums and
+    // playlists — YouTube, Spotify-synced and local/custom alike — but not
+    // a device folder, which has its own selection, and not a release
+    // downloaded whole, whose tracks are already in Music/UMtify. Explicitly
+    // typed: a remembered/inferred lambda ending in a safe-call or a value
+    // has bitten this file's CI before.
+    val releaseSelectionFor: (DetailPage, Boolean) -> LocalFolderState? = { page, isFolder ->
+        if (releaseSelectionAllowed(
+                type = page.type,
+                isFolder = isFolder,
+                isDownloadedRecord = Downloads.recordIdOf(page.browseId) != null,
+            )
+        ) {
+            localFolderStates.getOrPut(RELEASE_SELECTION_PREFIX + page.browseId) {
+                LocalFolderState()
+            }
+        } else {
+            null
+        }
+    }
     val formatPickerSongState = remember { mutableStateOf<Pair<Song, Set<String>>?>(null) }
     var formatPickerSong by formatPickerSongState
-    /** A playlist batch awaiting its quality choice: tracks to fetch, how
-     *  many selected were already on the device, and the playlist they were
-     *  picked from (for grouping in Downloads). */
+    /** A selected-tracks batch awaiting its quality choice: tracks to fetch,
+     *  how many selected were already on the device, and the album/playlist
+     *  they were picked from (for grouping in Downloads). */
     val batchPickerState = remember {
         mutableStateOf<Triple<List<Song>, Int, DownloadTarget?>?>(null)
     }
@@ -1720,7 +1745,13 @@ private fun BitChordApp(
     LaunchedEffect(detailStack.map { it.browseId }) {
         val open = detailStack.mapTo(HashSet()) { it.browseId }
         detailListStates.keys.retainAll(open)
-        localFolderStates.keys.retainAll(open)
+        // Selection states are keyed by the prefixed page id, folder states
+        // by the bare one: retaining only bare ids pruned a page's selection
+        // on the next stack change, while its page was still open under the
+        // one just pushed.
+        localFolderStates.keys.retainAll { key ->
+            key in open || key.removePrefix(RELEASE_SELECTION_PREFIX) in open
+        }
     }
     val detailTitleDrop = with(LocalDensity.current) { DETAIL_TITLE_DROP.toPx() }
     val detailScrolled by remember(detailListState, detailTitleDrop) {
@@ -4711,26 +4742,20 @@ private fun BitChordApp(
                             },
                             songSort = songSort,
                             folder = folder,
-                            // Playlist multi-select batch download: YouTube,
-                            // Spotify-synced and local/custom playlists.
-                            // Downloaded-playlist pages are excluded — their
-                            // tracks are already in Music/UMtify.
-                            playlistSelection = if (
-                                page.type == BrowseType.PLAYLIST && folder == null &&
-                                Downloads.recordIdOf(page.browseId) == null
-                            ) {
-                                localFolderStates.getOrPut("playlist:" + page.browseId) {
-                                    LocalFolderState()
-                                }
-                            } else {
-                                null
-                            },
+                            // Album/playlist track multi-select: entered by
+                            // holding a track, or from the header overflow's
+                            // Select songs. See releaseSelectionFor for the gate.
+                            releaseSelection = releaseSelectionFor(page, folder != null),
                             onAddSelectedToPlaylist = { selected ->
-                                playlistSongsTarget = selected
+                                // Album rows carry no album name of their own;
+                                // stamp the page title on as they leave, as
+                                // withAlbum does for the track menu.
+                                playlistSongsTarget = selected.map(withAlbum)
                             },
                             onDownloadSelected = { selected ->
+                                val stamped = selected.map(withAlbum)
                                 val saved = Downloads.saved.value
-                                val toFetch = selected
+                                val toFetch = stamped
                                     .distinctBy { it.videoId }
                                     .filter { it.videoId !in saved && it.localUri.isNullOrBlank() }
                                 if (toFetch.isEmpty()) {
@@ -4742,15 +4767,17 @@ private fun BitChordApp(
                                 } else {
                                     batchPicker = Triple(
                                         toFetch,
-                                        selected.distinctBy { it.videoId }.size - toFetch.size,
+                                        stamped.distinctBy { it.videoId }.size - toFetch.size,
                                         DownloadTarget(
                                             id = page.browseId,
                                             title = page.title,
                                             subtitle = page.subtitle.orEmpty(),
                                             thumbnailUrl = page.thumbnailUrl,
-                                            playlist = true,
-                                            // A selection picked out of a playlist
-                                            // is not the playlist: tracks save
+                                            // Billed as what it was picked from:
+                                            // an album selection is not a playlist.
+                                            playlist = page.type == BrowseType.PLAYLIST,
+                                            // A selection picked out of a release
+                                            // is not the release: tracks save
                                             // flatly into Music/UMtify with no
                                             // playlist/album entry created.
                                             recordCollection = false,
@@ -6551,6 +6578,7 @@ private fun BitChordApp(
             player = player,
             playlists = playlists,
             playlistsLoading = playlistsLoading,
+            releaseSelectionFor = releaseSelectionFor,
             savedPlaylists = savedPlaylists,
             scope = scope,
             showQueueNotice = showQueueNotice,
@@ -6642,6 +6670,7 @@ private fun BitChordRootSheets(
     player: PlayerState,
     playlists: List<UserPlaylist>,
     playlistsLoading: Boolean,
+    releaseSelectionFor: (DetailPage, Boolean) -> LocalFolderState?,
     savedPlaylists: List<com.music.bitchord.data.settings.SavedPlaylistEntry>,
     scope: kotlinx.coroutines.CoroutineScope,
     showQueueNotice: (String) -> Unit,
@@ -7108,6 +7137,27 @@ private fun BitChordRootSheets(
                 }.takeIf {
                     remote || synthetic ||
                         (target.browseId == null && target.type != BrowseType.OTHER)
+                },
+                // Select songs is the header overflow's alone: only there is
+                // the track list it picks from on screen behind the sheet,
+                // and only when the target is the page actually showing —
+                // a card, or a stale target for a page already left, gets no
+                // row. The gate/state lookup is the page's own helper, so a
+                // downloaded-whole release or a folder offers nothing here
+                // either. Closing first, then entering: the bar and the row
+                // ticks are the feedback, at zero picked.
+                onSelectSongs = if (!target.fromCard && detail != null &&
+                    target.browseId == detail.browseId
+                ) {
+                    releaseSelectionFor(detail, detail.browseId.isDeviceFolder())
+                        ?.let { selection ->
+                            {
+                                browseActions = null
+                                selection.enterSelection()
+                            }
+                        }
+                } else {
+                    null
                 },
                 // The same link a share off YouTube Music's own overflow
                 // gives — built from the browse id rather than fetched,
@@ -7963,6 +8013,9 @@ private fun SongSort.localizedLabel(): String = when (this) {
     SongSort.DATE_ADDED_ASC -> stringResource(R.string.sort_date_added_oldest)
     SongSort.DATE_ADDED_DESC -> stringResource(R.string.sort_date_added)
 }
+
+/** Map key prefix for an album/playlist page's track-selection state. */
+private const val RELEASE_SELECTION_PREFIX = "selection:"
 
 /**
  * Whether this page id is one of the device folders — `local:downloads`,

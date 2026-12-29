@@ -1,0 +1,233 @@
+package com.music.bitchord
+
+import com.music.bitchord.data.SearchAuthModeTracker
+import com.music.bitchord.data.SearchAuthPolicy
+import com.music.bitchord.data.model.SearchFilter
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The filter-tab auth downgrade: an authenticated submit followed by an
+ * Albums/Playlists tab used to re-run anonymously, get refused with HTTP
+ * 401/403, waste a scope-refresh retry on the identical anonymous request,
+ * and then tell a signed-in listener to sign in again.
+ */
+class SearchAuthPolicyTest {
+
+    // ---- Auth preservation across filter tabs ----------------------------
+
+    @Test
+    fun `filter tab preserves the mode the search was run in`() {
+        val mode = SearchAuthModeTracker()
+        // Nothing run yet: anonymous, so an unsubmitted query stays out of
+        // the account history.
+        assertTrue(mode.forFilterChange())
+
+        // Explicit submit is authenticated; the Albums tab must stay so.
+        mode.record(anonymous = false)
+        assertFalse(mode.forFilterChange())
+        assertFalse(mode.forFilterChange())
+
+        // Picking a suggestion/history row is anonymous; tabs stay so.
+        mode.record(anonymous = true)
+        assertTrue(mode.forFilterChange())
+
+        // Typing a new query records anonymous again (onQueryChange), so a
+        // tab switch cannot carry an unsubmitted query into history.
+        mode.record(anonymous = false)
+        mode.record(anonymous = true)
+        assertTrue(mode.forFilterChange())
+    }
+
+    @Test
+    fun `authenticated fallback upgrades the preserved mode`() {
+        val mode = SearchAuthModeTracker()
+        mode.record(anonymous = true)
+        // The anonymous page was refused and the fallback answered
+        // authenticated; published() records the answering mode so the
+        // next tab does not repeat the refusal.
+        mode.record(anonymous = false)
+        assertFalse(mode.forFilterChange())
+    }
+
+    // ---- Refusal classification ------------------------------------------
+
+    @Test
+    fun `http refusal status is read from ktor style messages`() {
+        assertEquals(
+            401,
+            SearchAuthPolicy.httpStatus(
+                "Client request(POST https://music.youtube.com/youtubei/v1/search) " +
+                    "invalid: 401 Unauthorized. Text: \"\"",
+            ),
+        )
+        assertEquals(403, SearchAuthPolicy.httpStatus("403 Forbidden"))
+        assertNull(SearchAuthPolicy.httpStatus("Unable to resolve host"))
+        assertNull(SearchAuthPolicy.httpStatus(null))
+        // No false positives from longer numbers containing the digits.
+        assertNull(SearchAuthPolicy.httpStatus("error 14013"))
+        assertNull(SearchAuthPolicy.httpStatus("took 4030 ms"))
+    }
+
+    @Test
+    fun `failure kind matrix`() {
+        assertEquals(
+            SearchAuthPolicy.FailureKind.UNAUTHORIZED,
+            SearchAuthPolicy.failureKind("401 Unauthorized"),
+        )
+        assertEquals(
+            SearchAuthPolicy.FailureKind.FORBIDDEN,
+            SearchAuthPolicy.failureKind("403 Forbidden"),
+        )
+        assertEquals(
+            SearchAuthPolicy.FailureKind.REFUSED,
+            SearchAuthPolicy.failureKind("Search blocked by a bot check", refused = true),
+        )
+        assertEquals(
+            SearchAuthPolicy.FailureKind.OTHER,
+            SearchAuthPolicy.failureKind("Socket timeout"),
+        )
+        assertEquals("401", SearchAuthPolicy.statusLabel("401 Unauthorized"))
+        assertEquals("refused", SearchAuthPolicy.statusLabel("blocked", refused = true))
+        assertEquals("unknown", SearchAuthPolicy.statusLabel("Socket timeout"))
+    }
+
+    // ---- Authenticated fallback gate --------------------------------------
+
+    @Test
+    fun `only a refused anonymous user search with a cookie retries authenticated`() {
+        for (kind in SearchAuthPolicy.FailureKind.entries) {
+            val refused = kind != SearchAuthPolicy.FailureKind.OTHER
+            assertEquals(
+                "kind=$kind",
+                refused,
+                SearchAuthPolicy.shouldRetryAuthenticated(
+                    anonymous = true,
+                    userInitiated = true,
+                    hasCookie = true,
+                    kind = kind,
+                ),
+            )
+            // Background shelves never upgrade themselves to authenticated.
+            assertFalse(
+                SearchAuthPolicy.shouldRetryAuthenticated(
+                    anonymous = true,
+                    userInitiated = false,
+                    hasCookie = true,
+                    kind = kind,
+                ),
+            )
+            // Already authenticated: nothing to fall back to.
+            assertFalse(
+                SearchAuthPolicy.shouldRetryAuthenticated(
+                    anonymous = false,
+                    userInitiated = true,
+                    hasCookie = true,
+                    kind = kind,
+                ),
+            )
+            // No session to retry under.
+            assertFalse(
+                SearchAuthPolicy.shouldRetryAuthenticated(
+                    anonymous = true,
+                    userInitiated = true,
+                    hasCookie = false,
+                    kind = kind,
+                ),
+            )
+        }
+    }
+
+    // ---- Visitor rotation and scope refresh -------------------------------
+
+    @Test
+    fun `http refusal earns one visitor rotation and other failures do not`() {
+        assertTrue(SearchAuthPolicy.shouldRotateVisitorOnHttpFailure("401 Unauthorized"))
+        assertTrue(SearchAuthPolicy.shouldRotateVisitorOnHttpFailure("403 Forbidden"))
+        assertFalse(SearchAuthPolicy.shouldRotateVisitorOnHttpFailure("500 Internal Server Error"))
+        assertFalse(SearchAuthPolicy.shouldRotateVisitorOnHttpFailure("Socket timeout"))
+        assertFalse(SearchAuthPolicy.shouldRotateVisitorOnHttpFailure(null))
+    }
+
+    @Test
+    fun `scope refresh retry is never futile anonymous repetition`() {
+        // Anonymous search: refreshing the session scope changes nothing.
+        assertFalse(
+            SearchAuthPolicy.shouldRefreshScope(anonymous = true, rejected = true, hasCookie = true),
+        )
+        // Authenticated search and non-search calls keep the refresh.
+        assertTrue(
+            SearchAuthPolicy.shouldRefreshScope(anonymous = false, rejected = true, hasCookie = true),
+        )
+        assertTrue(
+            SearchAuthPolicy.shouldRefreshScope(anonymous = null, rejected = true, hasCookie = true),
+        )
+        // Nothing to refresh without a cookie, nothing to retry if not rejected.
+        assertFalse(
+            SearchAuthPolicy.shouldRefreshScope(anonymous = false, rejected = true, hasCookie = false),
+        )
+        assertFalse(
+            SearchAuthPolicy.shouldRefreshScope(anonymous = false, rejected = false, hasCookie = true),
+        )
+        assertTrue(SearchAuthPolicy.isRejected("401 Unauthorized"))
+        assertTrue(SearchAuthPolicy.isRejected("Request rejected"))
+        assertTrue(SearchAuthPolicy.isRejected("blocked", refused = true))
+        assertFalse(SearchAuthPolicy.isRejected("Socket timeout"))
+    }
+
+    // ---- Honest error mapping ---------------------------------------------
+
+    @Test
+    fun `sign in again only for an authenticated 401 with a cookie`() {
+        val unauthorized = SearchAuthPolicy.FailureKind.UNAUTHORIZED
+        val forbidden = SearchAuthPolicy.FailureKind.FORBIDDEN
+        val refused = SearchAuthPolicy.FailureKind.REFUSED
+        val other = SearchAuthPolicy.FailureKind.OTHER
+        val signIn = SearchAuthPolicy.ErrorKind.SIGN_IN_AGAIN
+        val generic = SearchAuthPolicy.ErrorKind.GENERIC_REFUSAL
+
+        assertEquals(signIn, SearchAuthPolicy.errorKind(anonymous = false, hasCookie = true, kind = unauthorized))
+        // The reported bug: anonymous tab, signed in, told to sign in again.
+        assertEquals(generic, SearchAuthPolicy.errorKind(anonymous = true, hasCookie = true, kind = unauthorized))
+        assertEquals(generic, SearchAuthPolicy.errorKind(anonymous = true, hasCookie = false, kind = unauthorized))
+        // Authenticated but no cookie in play: there is no sign-in to redo.
+        assertEquals(generic, SearchAuthPolicy.errorKind(anonymous = false, hasCookie = false, kind = unauthorized))
+        // 403 and in-body refusals say nothing about the sign-in.
+        assertEquals(generic, SearchAuthPolicy.errorKind(anonymous = false, hasCookie = true, kind = forbidden))
+        assertEquals(generic, SearchAuthPolicy.errorKind(anonymous = true, hasCookie = true, kind = forbidden))
+        assertEquals(generic, SearchAuthPolicy.errorKind(anonymous = false, hasCookie = true, kind = refused))
+        assertEquals(generic, SearchAuthPolicy.errorKind(anonymous = true, hasCookie = true, kind = refused))
+        assertEquals(
+            SearchAuthPolicy.ErrorKind.OTHER,
+            SearchAuthPolicy.errorKind(anonymous = false, hasCookie = true, kind = other),
+        )
+        assertEquals(
+            SearchAuthPolicy.ErrorKind.OTHER,
+            SearchAuthPolicy.errorKind(anonymous = true, hasCookie = true, kind = other),
+        )
+    }
+
+    // ---- Cache key auth mode ----------------------------------------------
+
+    @Test
+    fun `search cache key separates auth modes`() {
+        val policy = com.music.bitchord.ui.SearchCachePolicy
+        assertTrue(
+            policy.key("arijit singh", SearchFilter.ALBUMS, "en", anonymous = true) !=
+                policy.key("arijit singh", SearchFilter.ALBUMS, "en", anonymous = false),
+        )
+        // Normalization still applies within a mode.
+        assertEquals(
+            policy.key("  Arijit   Singh ", SearchFilter.ALBUMS, "en", anonymous = false),
+            policy.key("arijit singh", SearchFilter.ALBUMS, "en", anonymous = false),
+        )
+        // The default stays the anonymous key existing callers meant.
+        assertEquals(
+            policy.key("arijit singh", SearchFilter.ALBUMS, "en"),
+            policy.key("arijit singh", SearchFilter.ALBUMS, "en", anonymous = true),
+        )
+    }
+}

@@ -322,6 +322,7 @@
     <string name="no_local_audio_found">Nie znaleziono plików audio na tym urządzeniu</string>
     <string name="no_internet_connection">Brak połączenia internetowego</string>
     <string name="youtube_request_rejected">YouTube Music odrzucił żądanie. Spróbuj zalogować się ponownie.</string>
+    <string name="youtube_request_refused">YouTube Music odrzucił żądanie. Spróbuj ponownie za chwilę.</string>
     <string name="something_went_wrong">Coś poszło nie tak</string>
     <string name="unknown_artist">Nieznany artysta</string>
     <string name="your_playlists">Twoje playlisty</string>
@@ -914,6 +915,7 @@
     <string name="scrobble_primary_artist_only_subtitle">Użyj pierwszego wykonawcy, gdy wymieniono kilku</string>
 
     <string name="select_all">Zaznacz wszystko</string>
+    <string name="select_songs">Zaznacz utwory</string>
 
     <string name="selected_account">Wybrane konto</string>
 

@@ -132,6 +132,7 @@
     <string name="now_playing">Now playing</string>
     <string name="selected">Selected</string>
     <string name="select_all">Select all</string>
+    <string name="select_songs">Select songs</string>
     <string name="password">Password</string>
     <string name="username">Username</string>
     <string name="login_failed">Login failed</string>
@@ -631,6 +632,7 @@
     <string name="no_local_audio_found">No audio files found on this device</string>
     <string name="no_internet_connection">No internet connection</string>
     <string name="youtube_request_rejected">YouTube Music rejected the request. Try signing in again.</string>
+    <string name="youtube_request_refused">YouTube Music refused the request. Try again in a moment.</string>
     <string name="something_went_wrong">Something went wrong</string>
     <string name="unknown_artist">Unknown artist</string>
     <plurals name="downloads_failed_count">

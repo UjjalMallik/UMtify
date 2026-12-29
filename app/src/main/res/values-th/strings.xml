@@ -93,6 +93,7 @@
     <string name="now_playing">กำลังเล่น</string>
     <string name="selected">เลือกแล้ว</string>
     <string name="select_all">เลือกทั้งหมด</string>
+    <string name="select_songs">เลือกเพลง</string>
     <string name="password">รหัสผ่าน</string>
     <string name="username">ชื่อผู้ใช้</string>
     <string name="login_failed">เข้าสู่ระบบไม่สำเร็จ</string>
@@ -346,6 +347,7 @@
     <string name="no_local_audio_found">ไม่พบไฟล์เสียงในอุปกรณ์นี้</string>
     <string name="no_internet_connection">ไม่มีการเชื่อมต่ออินเทอร์เน็ต</string>
     <string name="youtube_request_rejected">YouTube Music ปฏิเสธคำขอ ลองลงชื่อเข้าใช้อีกครั้ง</string>
+    <string name="youtube_request_refused">YouTube Music ปฏิเสธคำขอ ลองอีกครั้งในอีกสักครู่</string>
     <string name="something_went_wrong">เกิดข้อผิดพลาดบางอย่าง</string>
     <string name="unknown_artist">ศิลปินที่ไม่ทราบชื่อ</string>
     <plurals name="downloads_failed_count">

@@ -326,6 +326,7 @@
     <string name="no_local_audio_found">Nenhum arquivo de áudio encontrado neste dispositivo</string>
     <string name="no_internet_connection">Sem conexão com a internet</string>
     <string name="youtube_request_rejected">O YouTube Music rejeitou a solicitação. Tente fazer login novamente.</string>
+    <string name="youtube_request_refused">O YouTube Music recusou a solicitação. Tente novamente em instantes.</string>
     <string name="something_went_wrong">Algo deu errado</string>
     <string name="unknown_artist">Artista desconhecido</string>
     <string name="your_playlists">Suas playlists</string>
@@ -881,6 +882,7 @@
     <string name="scrobble_primary_artist_only_subtitle">Usar o primeiro artista quando houver múltiplos creditados</string>
 
     <string name="select_all">Selecionar tudo</string>
+    <string name="select_songs">Selecionar músicas</string>
 
     <string name="selected_account">Conta selecionada</string>
 

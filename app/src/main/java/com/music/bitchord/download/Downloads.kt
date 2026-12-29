@@ -3127,7 +3127,7 @@ data class DownloadTarget(
     val playlist: Boolean = false,
     /**
      * Whether this ask should be recorded as a downloaded collection.
-     * False for a batch selection picked out of a playlist: those tracks
+     * False for a batch selection picked out of an album/playlist: those tracks
      * save flatly into `Music/UMtify` with no playlist/album entry, while
      * the target still carries the cover used to stamp rows that lack one.
      */

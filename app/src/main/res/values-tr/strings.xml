@@ -99,6 +99,7 @@
     <string name="now_playing">Şu an çalıyor</string>
     <string name="selected">Seçildi</string>
     <string name="select_all">Tümünü seç</string>
+    <string name="select_songs">Şarkıları seç</string>
     <string name="password">Parola</string>
     <string name="username">Kullanıcı adı</string>
     <string name="login_failed">Giriş başarısız oldu</string>
@@ -352,6 +353,7 @@
     <string name="no_local_audio_found">Bu cihazda ses dosyası bulunamadı</string>
     <string name="no_internet_connection">İnternet bağlantısı yok</string>
     <string name="youtube_request_rejected">YouTube Music isteği reddetti. Tekrar giriş yapmayı deneyin.</string>
+    <string name="youtube_request_refused">YouTube Music isteği reddetti. Birazdan tekrar deneyin.</string>
     <string name="something_went_wrong">Bir şeyler ters gitti</string>
     <string name="unknown_artist">Bilinmeyen sanatçı</string>
     <plurals name="downloads_failed_count">
