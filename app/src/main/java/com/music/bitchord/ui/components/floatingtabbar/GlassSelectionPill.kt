@@ -5,13 +5,13 @@
  * LiquidGlassLensMotion (pub.dev/packages/liquid_glass_easy, 4.3.4).
  * Copyright (c) 2025 Ahmed Gamil, MIT License.
  *
- * The rendering is UMtify's own, on the vendored backdrop library: the lens
- * refracts the tab bar's exported glass and its recorded tab row rather than a
- * screen capture.
+ * The rendering is UMtify's own: a luminous gradient pill that samples no
+ * backdrop at all. It used to refract the tab bar's exported glass and its
+ * recorded tab row; both recordings were paid for every frame and never read,
+ * so they are deleted and the pill is pure fill, border and shadow.
  */
 package com.music.bitchord.ui.components.floatingtabbar
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -37,23 +37,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.GraphicsLayerScope
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import com.music.bitchord.ui.components.LocalAppBackdrop
 import com.music.bitchord.ui.components.LocalDynamicTheme
-import com.music.bitchord.ui.components.backdrop.Backdrop
-import com.music.bitchord.ui.components.backdrop.backdrops.LayerBackdrop
-import com.music.bitchord.ui.components.backdrop.drawBackdrop
-import com.music.bitchord.ui.components.backdrop.effects.lens
-import com.music.bitchord.ui.components.backdrop.highlight.Highlight
-import com.music.bitchord.ui.components.backdrop.shadow.Shadow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -162,6 +150,15 @@ internal class GlassPillMotion(
 
     private var running = false
 
+    /**
+     * Hard cap on a tap/release settle, in the frame clock's seconds: NaN when
+     * no settle is capped, -1 until the first tick arms it. The springs below
+     * are tuned to land inside ~250ms on their own; the cap is what keeps a
+     * long retargeted travel or a dropped-frame hitch from trailing past it.
+     * A held drag is never capped — the finger decides when it ends.
+     */
+    private var settleDeadline = Double.NaN
+
     /** A tab was chosen: travel there, lifted. Re-choosing the current tab is a no-op. */
     fun animateTo(next: Int) {
         if (next == index) return
@@ -177,6 +174,7 @@ internal class GlassPillMotion(
         travelTarget = next.toDouble()
         travelSign = signOfTravel(travelTarget - travelFrom)
         isFlat = false
+        settleDeadline = -1.0
         start()
     }
 
@@ -198,6 +196,7 @@ internal class GlassPillMotion(
         squashModel.stop()
         travelSign = 0.0
         travelSignEased = 0.0
+        settleDeadline = Double.NaN
         publish()
         isFlat = true
     }
@@ -213,6 +212,7 @@ internal class GlassPillMotion(
         dragTarget = travelPos
         travelVel = 0.0
         isFlat = false
+        settleDeadline = Double.NaN
         start()
     }
 
@@ -240,6 +240,7 @@ internal class GlassPillMotion(
         travelFrom = from
         travelTarget = next.toDouble()
         travelSign = signOfTravel(travelTarget - travelFrom)
+        settleDeadline = -1.0
         start()
     }
 
@@ -263,13 +264,32 @@ internal class GlassPillMotion(
 
     /** One frame of everything. False once all of it has settled. */
     private fun tick(dt: Double, now: Double): Boolean {
+        // "Reduce animation" switched on mid-flight lands the pill at once
+        // rather than letting the current travel finish; under a finger it
+        // only drops the lift, since the finger still owns the position.
+        if (reduceMotion) {
+            if (!dragging) {
+                snapTo(index)
+                return false
+            }
+            lifted = false
+        }
+        if (settleDeadline == -1.0) {
+            settleDeadline = now + SETTLE_CAP_SECONDS
+        } else if (!dragging && !settleDeadline.isNaN() && now >= settleDeadline) {
+            // Past the cap: land where the springs were headed. By now they
+            // are within a frame or two of it, so this is a nudge, not a jump.
+            snapTo(index)
+            return false
+        }
+
         // 1) Travel.
         var travelSettled = true
         if (travelActive) {
             val r = springStep(travelPos, travelVel, travelTarget, dt, TRAVEL_STIFFNESS, TRAVEL_DAMPING)
             travelPos = r.first
             travelVel = r.second
-            travelSettled = abs(travelPos - travelTarget) < 0.003 && abs(travelVel) < 0.05
+            travelSettled = abs(travelPos - travelTarget) < 0.01 && abs(travelVel) < 0.15
             if (travelSettled) {
                 travelPos = travelTarget
                 travelVel = 0.0
@@ -327,10 +347,10 @@ internal class GlassPillMotion(
         val handoverTarget = if (lifted) 0.0 else 1.0
         val tau = if (handoverTarget > handover) HANDOVER_TAU else GLASS_RETURN_TAU
         handover += (handoverTarget - handover) * (1 - exp(-dt / tau))
-        if (abs(handoverTarget - handover) < 0.002) handover = handoverTarget
+        if (abs(handoverTarget - handover) < 0.02) handover = handoverTarget
 
         val settled = !travelActive && !dragging && liftSettled &&
-            abs(squash) < 0.0005 && handover >= 1.0
+            abs(squash) < 0.002 && handover >= 1.0
         if (settled) {
             squashModel.stop()
             squash = 0.0
@@ -367,23 +387,33 @@ internal class GlassPillMotion(
     }
 
     private companion object {
-        const val TRAVEL_STIFFNESS = 380.0
-        const val TRAVEL_DAMPING = 28.07
+        // Tuned so the whole settle — travel, lift, squash, hand-off — lands
+        // inside ~250ms. The ported constants (travel 380, lift 250, hand-off
+        // tau 0.09) trailed for two to three times that: the pill was still
+        // deflating and shedding glass long after the tab had switched, and
+        // every one of those frames kept the bar recomposing. Damping ratios
+        // are kept near the originals, so the overshoot reads the same, only
+        // sooner; SETTLE_CAP_SECONDS caps the tail regardless.
+        const val SETTLE_CAP_SECONDS = 0.25
 
-        /** Damping ratio 0.6 across, 0.7 down, so width overshoots a shade further. */
-        const val LIFT_STIFFNESS = 250.0
-        const val LIFT_DAMPING_X = 19.0
-        const val LIFT_DAMPING_Y = 22.1
+        /** Damping ratio ~0.85. */
+        const val TRAVEL_STIFFNESS = 1200.0
+        const val TRAVEL_DAMPING = 58.9
 
-        /** Critically damped and four times as stiff: the glass is on long before the size settles. */
-        const val MATERIAL_STIFFNESS = 1000.0
-        const val MATERIAL_DAMPING = 63.3
+        /** Damping ratio 0.7 across, 0.8 down, so width overshoots a shade further. */
+        const val LIFT_STIFFNESS = 1400.0
+        const val LIFT_DAMPING_X = 52.4
+        const val LIFT_DAMPING_Y = 59.9
 
-        const val HANDOVER_START = 0.92
-        const val HANDOVER_TAU = 0.09
-        const val GLASS_RETURN_TAU = 0.05
+        /** Critically damped and far stiffer: the glass is on long before the size settles. */
+        const val MATERIAL_STIFFNESS = 2500.0
+        const val MATERIAL_DAMPING = 100.0
+
+        const val HANDOVER_START = 0.85
+        const val HANDOVER_TAU = 0.025
+        const val GLASS_RETURN_TAU = 0.03
         const val FOLLOW_TAU = 0.05
-        const val SIGN_TAU = 0.25
+        const val SIGN_TAU = 0.12
 
         /** Semi-implicit Euler in 1/240 s substeps, so a long frame cannot blow it up. */
         fun springStep(
@@ -407,7 +437,11 @@ internal class GlassPillMotion(
             return px to pv
         }
 
-        /** A spring step snapped to its target once it has nothing left to say. */
+        /**
+         * A spring step snapped to its target once it has nothing left to say:
+         * 2% of the lift is a fraction of a dp, and waiting for the last of it
+         * was most of the old settle time.
+         */
         fun stepLift(
             x: Double,
             vel: Double,
@@ -417,7 +451,7 @@ internal class GlassPillMotion(
             damping: Double,
         ): Pair<Double, Double> {
             val r = springStep(x, vel, target, dt, stiffness, damping)
-            return if (abs(r.first - target) < 0.0008 && abs(r.second) < 0.01) target to 0.0 else r
+            return if (abs(r.first - target) < 0.02 && abs(r.second) < 0.3) target to 0.0 else r
         }
     }
 }
@@ -480,12 +514,12 @@ private class PillSquashModel {
     }
 
     private companion object {
-        const val SAMPLE_WINDOW = 0.3
+        const val SAMPLE_WINDOW = 0.18
         const val SENSITIVITY = 0.00007
 
         /** ±12 %: the pill travels inside the bar, and more would climb out of it. */
         const val MAX_DEFORMATION = 0.12
-        const val RESPONSE_TIME = 0.18
+        const val RESPONSE_TIME = 0.10
     }
 }
 
@@ -589,15 +623,13 @@ internal fun FlatSelectionPill(
 }
 
 /**
- * The lifted pill: a luminous liquid crystal lens over the tab bar that refracts
- * the bar's own glass with glowing highlights and rim borders during flight.
+ * The lifted pill: a luminous liquid crystal pill over the tab bar, with
+ * glowing highlights and rim borders during flight. It samples no backdrop —
+ * position and size arrive through [modifier]'s placement — so travel costs
+ * no lens pass on any frame, the first included.
  */
 @Composable
 internal fun GlassSelectionPill(
-    motion: GlassPillMotion,
-    fillColor: Color,
-    barGlass: LayerBackdrop,
-    tabRow: LayerBackdrop,
     modifier: Modifier,
 ) {
     val pillShape = remember { RoundedCornerShape(percent = 50) }
@@ -670,51 +702,5 @@ internal fun GlassSelectionPill(
                 .clip(RoundedCornerShape(percent = 50))
                 .background(primary.copy(alpha = 0.95f)),
         )
-    }
-}
-
-/** The rim and its shadow are gone by the time the hand-off is 55% through. */
-private fun rimOf(presence: Float): Float = ((presence - 0.45f) / 0.55f).coerceIn(0f, 1f)
-
-private val LENS_HEIGHT = 12.dp
-private val LENS_AMOUNT = 14.dp
-
-private val PILL_SHADOW = Shadow(
-    radius = 12.dp,
-    offset = DpOffset(0.dp, 2.dp),
-    color = Color.Black.copy(alpha = 0.3f),
-)
-
-/**
- * What the pill refracts, bottom to top: the page, the bar's glass, the
- * selection fill, and the tab row. The fill sits under the tabs here for the
- * same reason the flat pill does — over them it would grey the glyphs.
- */
-private class SelectionPillBackdrop(
-    private val page: Backdrop,
-    private val bar: Backdrop,
-    private val tabs: Backdrop,
-    private val fill: () -> Color,
-) : Backdrop {
-
-    override val isCoordinatesDependent: Boolean = true
-
-    override fun DrawScope.drawBackdrop(
-        density: Density,
-        coordinates: LayoutCoordinates?,
-        layerBlock: (GraphicsLayerScope.() -> Unit)?,
-    ) {
-        with(page) { drawBackdrop(density, coordinates, layerBlock) }
-        with(bar) { drawBackdrop(density, coordinates, layerBlock) }
-        val color = fill()
-        if (color.alpha > 0f) {
-            // Past every edge: the recorded area includes the lens's padding.
-            drawRect(
-                color = color,
-                topLeft = Offset(-size.width, -size.height),
-                size = Size(size.width * 3, size.height * 3),
-            )
-        }
-        with(tabs) { drawBackdrop(density, coordinates, layerBlock) }
     }
 }

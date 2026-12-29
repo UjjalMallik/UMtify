@@ -225,6 +225,22 @@ fun SearchScreen(
             if (!loadingMore && total > 0 && lastVisible >= total - 4) onLoadMore()
         }
     }
+    // Builder prep cached on result-list identity: the LazyColumn DSL
+    // below re-runs on every recomposition (playback state included),
+    // and filtering, sectioning, occurrence keys and the playing-row
+    // matcher are all O(n) over the result set. Identity, not
+    // remember(results): equality would walk every row on every
+    // recomposition to decide nothing changed.
+    val prep = remember { SearchPrepCache() }
+    val preparedResults = prep.results(results, filter, currentSong)
+    val preparedLibrary = prep.library(
+        if (searchingAddons) addonResults else libraryResults,
+        searchingAddons,
+        selectedProviderFilter,
+        currentSong,
+    )
+    val preparedOffline = prep.offline(offlineResults, currentSong)
+    val preparedTypeahead = prep.typeahead(typeaheadResults, currentSong)
     Column(modifier = modifier.fillMaxSize()) {
         // Search field and filter tabs stay fixed at the top, outside the
         // scrolling list, so they're always reachable rather than scrolling
@@ -306,13 +322,12 @@ fun SearchScreen(
                     )
                     if (showTypeahead) {
                         searchTypeaheadDropdown(
-                            typeaheadResults = typeaheadResults,
+                            prepared = preparedTypeahead,
                             onSongClick = { song -> onTopResultPlay(song) },
                             onSongLongPress = onTypeaheadLongPress,
                             onBrowseClick = { item ->
                                 onBrowseClick(item)
                             },
-                            currentSong = currentSong,
                             isPlaying = isPlaying,
                         )
                     }
@@ -321,8 +336,8 @@ fun SearchScreen(
                     if (offlineResults != null) {
                         offlineSearchResults(
                             state = offlineResults,
+                            prepared = preparedOffline,
                             hint = offlineHint,
-                            currentSong = currentSong,
                             isPlaying = isPlaying,
                             onSongClick = onOfflineSongClick,
                             onSongLongPress = onSongLongPress,
@@ -342,7 +357,7 @@ fun SearchScreen(
                     onAddonHistoryClear = onAddonHistoryClear,
                     selectedFilter = selectedProviderFilter,
                     onSelectFilter = { selectedProviderFilter = it },
-                    currentSong = currentSong,
+                    prepared = preparedLibrary,
                     isPlaying = isPlaying,
                     onSongClick = onLibrarySongClick,
                     onSongLongPress = onSongLongPress,
@@ -363,22 +378,10 @@ fun SearchScreen(
                 results is UiState.Loading -> songListSkeleton(circular = filter == SearchFilter.ARTISTS)
                 results is UiState.Error -> item { MessageState(results.message) }
                 results is UiState.Success -> {
-                    val validRows = results.data.filter { row ->
-                        when (row) {
-                            is SearchResult.TopTrack -> SongContentFilter.isAllowed(row.song)
-                            is SearchResult.Track -> SongContentFilter.isAllowed(row.song)
-                            is SearchResult.Browse -> SongContentFilter.isAllowed(row.item)
-                        }
-                    }
-                    val tracks = validRows
-                        .mapNotNull { row -> when (row) {
-                            is SearchResult.TopTrack -> row.song
-                            is SearchResult.Track -> row.song
-                            is SearchResult.Browse -> null
-                            else -> null
-                        } }
-                    val isCurrentRow = playingRowMatcher(tracks, currentSong)
-                    val topResult = validRows.filterIsInstance<SearchResult.TopTrack>().firstOrNull()
+                    val prepared = preparedResults
+                    val tracks = prepared?.tracks.orEmpty()
+                    val isCurrentRow = prepared?.isCurrentRow ?: { false }
+                    val topResult = prepared?.topResult
                     if (filter == SearchFilter.ALL && topResult != null) {
                         item(key = "search:top-result:${topResult.song.videoId}") {
                             TopResultCard(
@@ -389,7 +392,7 @@ fun SearchScreen(
                             )
                         }
                     }
-                    searchSections(validRows, filter).forEach { section ->
+                    prepared?.sections.orEmpty().forEach { section ->
                         section.title?.let { title ->
                             item(key = "search-section:$title") {
                                 Text(
@@ -405,16 +408,9 @@ fun SearchScreen(
                                 )
                             }
                         }
-                        val sectionKeys = stableOccurrenceKeys(section.rows) { row ->
-                            when (row) {
-                                is SearchResult.TopTrack -> "top_${row.song.videoId}"
-                                is SearchResult.Track -> "track_${row.song.videoId}"
-                                is SearchResult.Browse -> "browse_${row.item.browseId}"
-                            }
-                        }
                         itemsIndexed(
                             items = section.rows,
-                            key = { index, _ -> sectionKeys[index] },
+                            key = { index, _ -> section.keys[index] },
                             contentType = { _, row ->
                                 when (row) {
                                     is SearchResult.TopTrack -> "top_track"
@@ -428,7 +424,7 @@ fun SearchScreen(
                                 is SearchResult.Track -> SongRow(
                                     song = row.song,
                                     onClick = {
-                                        onSongClick(tracks, tracks.indexOf(row.song).coerceAtLeast(0))
+                                        onSongClick(tracks, prepared?.trackIndex?.get(row.song) ?: 0)
                                     },
                                     onLongPress = { onSongLongPress(row.song) },
                                     onSwipeToQueue = { onSongSwipe(row.song) },
@@ -465,17 +461,34 @@ fun SearchScreen(
     }
 }
 
-private data class SearchSection(val title: String?, val rows: List<SearchResult>)
+private class SearchSection(
+    val title: String?,
+    val rows: List<SearchResult>,
+    val keys: List<String>,
+)
 
 /** The unfiltered page is useful only when its mixed result types are readable at a glance. */
+private fun searchSection(title: String?, rows: List<SearchResult>): SearchSection =
+    SearchSection(
+        title,
+        rows,
+        stableOccurrenceKeys(rows) { row ->
+            when (row) {
+                is SearchResult.TopTrack -> "top_${row.song.videoId}"
+                is SearchResult.Track -> "track_${row.song.videoId}"
+                is SearchResult.Browse -> "browse_${row.item.browseId}"
+            }
+        },
+    )
+
 private fun searchSections(rows: List<SearchResult>, filter: SearchFilter): List<SearchSection> {
-    if (filter != SearchFilter.ALL) return listOf(SearchSection(null, rows))
+    if (filter != SearchFilter.ALL) return listOf(searchSection(null, rows))
     return listOf(
-        SearchSection("Songs", rows.filterIsInstance<SearchResult.Track>()),
-        SearchSection("Artists", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ARTIST }),
-        SearchSection("Albums", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ALBUM }),
-        SearchSection("Playlists", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.PLAYLIST }),
-        SearchSection("More", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.OTHER }),
+        searchSection("Songs", rows.filterIsInstance<SearchResult.Track>()),
+        searchSection("Artists", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ARTIST }),
+        searchSection("Albums", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ALBUM }),
+        searchSection("Playlists", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.PLAYLIST }),
+        searchSection("More", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.OTHER }),
     ).filter { it.rows.isNotEmpty() }
 }
 
@@ -494,7 +507,7 @@ private fun LazyListScope.librarySearchResults(
     onAddonHistoryClear: () -> Unit,
     selectedFilter: String? = null,
     onSelectFilter: (String?) -> Unit = {},
-    currentSong: Song?,
+    prepared: PreparedTrackList?,
     isPlaying: Boolean,
     onSongClick: (List<Song>, Int) -> Unit,
     onSongLongPress: (Song) -> Unit,
@@ -519,23 +532,7 @@ private fun LazyListScope.librarySearchResults(
         UiState.Loading -> songListSkeleton(keyPrefix = "skeleton:search:library")
         is UiState.Error -> item(key = "library:error") { MessageState(results.message) }
         is UiState.Success -> {
-            val rawTracks = results.data.filter { SongContentFilter.isAllowed(it) }
-            val tracks = if (addons && selectedFilter != null) {
-                rawTracks.filter { song ->
-                    when (selectedFilter) {
-                        "JioSaavn" -> song.playbackSource.equals("JioSaavn", ignoreCase = true) || song.sourceQuality == "HIGH"
-                        "SoundCloud" -> song.playbackSource.equals("SoundCloud", ignoreCase = true)
-                        "Jamendo" -> song.playbackSource.equals("Jamendo", ignoreCase = true)
-                        "Archive.org" -> song.playbackSource.equals("Archive.org", ignoreCase = true)
-                        "Add-ons" -> !song.playbackSource.equals("JioSaavn", ignoreCase = true) &&
-                            !song.playbackSource.equals("SoundCloud", ignoreCase = true) &&
-                            !song.playbackSource.equals("Jamendo", ignoreCase = true) &&
-                            !song.playbackSource.equals("Archive.org", ignoreCase = true)
-                        else -> true
-                    }
-                }
-            } else rawTracks
-
+            val tracks = prepared?.tracks.orEmpty()
             if (tracks.isEmpty()) {
                 item(key = "library:no-match") {
                     MessageState(
@@ -549,10 +546,8 @@ private fun LazyListScope.librarySearchResults(
                     )
                 }
             } else {
-                val isCurrentRow = playingRowMatcher(tracks, currentSong)
-                val trackKeys = stableOccurrenceKeys(tracks) {
-                    "${if (addons) "addon" else "library"}_${it.videoId}"
-                }
+                val isCurrentRow = prepared?.isCurrentRow ?: { false }
+                val trackKeys = prepared?.keys.orEmpty()
                 itemsIndexed(
                     items = tracks,
                     key = { index, _ -> trackKeys[index] },
@@ -709,8 +704,8 @@ private fun LosslessProviderChip(
  */
 private fun LazyListScope.offlineSearchResults(
     state: UiState<List<OfflineSearchGroup>>,
+    prepared: List<PreparedOfflineGroup>,
     hint: String,
-    currentSong: Song?,
     isPlaying: Boolean,
     onSongClick: (List<Song>, Int) -> Unit,
     onSongLongPress: (Song) -> Unit,
@@ -735,10 +730,10 @@ private fun LazyListScope.offlineSearchResults(
                     )
                 }
             }
-            state.data.forEach { group ->
-                val tracks = group.songs.filter { SongContentFilter.isAllowed(it) }
+            prepared.forEach { group ->
+                val tracks = group.tracks
                 if (tracks.isEmpty()) return@forEach
-                val isCurrentRow = playingRowMatcher(tracks, currentSong)
+                val isCurrentRow = group.isCurrentRow
                 item(key = "offline-group:${group.label}") {
                     Text(
                         text = group.label,
@@ -752,12 +747,9 @@ private fun LazyListScope.offlineSearchResults(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                val trackKeys = stableOccurrenceKeys(tracks) {
-                    "offline_${group.label}_${it.videoId}"
-                }
                 itemsIndexed(
                     items = tracks,
-                    key = { index, _ -> trackKeys[index] },
+                    key = { index, _ -> group.keys[index] },
                     contentType = { _, _ -> "track" },
                 ) { index, song ->
                     SongRow(
@@ -967,25 +959,15 @@ private fun SuggestionRow(
  * tap and open the song menu on long-press.
  */
 private fun LazyListScope.searchTypeaheadDropdown(
-    typeaheadResults: List<SearchResult>,
+    prepared: PreparedTypeahead,
     onSongClick: (Song) -> Unit,
     onSongLongPress: ((Song) -> Unit)?,
     onBrowseClick: (BrowseItem) -> Unit,
-    currentSong: Song?,
     isPlaying: Boolean,
 ) {
-    val validTypeahead = typeaheadResults.filter { result ->
-        when (result) {
-            is SearchResult.Track -> SongContentFilter.isAllowed(result.song)
-            is SearchResult.TopTrack -> SongContentFilter.isAllowed(result.song)
-            is SearchResult.Browse -> SongContentFilter.isAllowed(result.item)
-        }
-    }
+    val validTypeahead = prepared.rows
     if (validTypeahead.isEmpty()) return
-    val isCurrentRow = playingRowMatcher(
-        validTypeahead.mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song },
-        currentSong,
-    )
+    val isCurrentRow = prepared.isCurrentRow
     item(key = "typeahead:divider") {
         HorizontalDivider(
             modifier = Modifier.padding(start = PAGE_GUTTER, end = PAGE_GUTTER),
@@ -993,16 +975,9 @@ private fun LazyListScope.searchTypeaheadDropdown(
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
         )
     }
-    val typeaheadKeys = stableOccurrenceKeys(validTypeahead) { result ->
-        when (result) {
-            is SearchResult.Track -> "ta:track:${result.song.videoId}"
-            is SearchResult.Browse -> "ta:browse:${result.item.browseId}"
-            is SearchResult.TopTrack -> "ta:top:${result.song.videoId}"
-        }
-    }
     itemsIndexed(
         items = validTypeahead,
-        key = { index, _ -> typeaheadKeys[index] },
+        key = { index, _ -> prepared.keys[index] },
         contentType = { _, result ->
             when (result) {
                 is SearchResult.Track -> "typeahead_track"
@@ -1394,3 +1369,220 @@ private fun SearchFilterTabs(filter: SearchFilter, onFilterChange: (SearchFilter
 
 /** Rounded, but well short of a capsule — the corner reads as a cut, not a curve. */
 private val FILTER_PILL_SHAPE = RoundedCornerShape(12.dp)
+
+/** One prepared result set for the main search list; see [SearchPrepCache]. */
+private class PreparedSearchResults(
+    val tracks: List<Song>,
+    val topResult: SearchResult.TopTrack?,
+    val sections: List<SearchSection>,
+    /** First index of each track in [tracks], for row taps. */
+    val trackIndex: Map<Song, Int>,
+    val isCurrentRow: (Song) -> Boolean,
+)
+
+private class PreparedTrackList(
+    val tracks: List<Song>,
+    val keys: List<String>,
+    val isCurrentRow: (Song) -> Boolean,
+)
+
+private class PreparedOfflineGroup(
+    val label: String,
+    val tracks: List<Song>,
+    val keys: List<String>,
+    val isCurrentRow: (Song) -> Boolean,
+)
+
+private class PreparedTypeahead(
+    val rows: List<SearchResult>,
+    val keys: List<String>,
+    val isCurrentRow: (Song) -> Boolean,
+)
+
+/**
+ * Identity-keyed builder prep for [SearchScreen]: each prepared set is
+ * rebuilt only when its input list instance (or filter/current song)
+ * changes, never per recomposition. Main thread only.
+ */
+private class SearchPrepCache {
+    private var resultsRows: List<SearchResult>? = null
+    private var resultsFilter: SearchFilter? = null
+    private var resultsCurrent: Song? = null
+    private var preparedResults: PreparedSearchResults? = null
+
+    fun results(
+        results: UiState<List<SearchResult>>?,
+        filter: SearchFilter,
+        currentSong: Song?,
+    ): PreparedSearchResults? {
+        val rows = (results as? UiState.Success)?.data
+        if (rows == null) {
+            resultsRows = null
+            preparedResults = null
+            return null
+        }
+        if (resultsRows === rows && resultsFilter == filter && resultsCurrent == currentSong) {
+            return preparedResults
+        }
+        val validRows = rows.filter { row ->
+            when (row) {
+                is SearchResult.TopTrack -> SongContentFilter.isAllowed(row.song)
+                is SearchResult.Track -> SongContentFilter.isAllowed(row.song)
+                is SearchResult.Browse -> SongContentFilter.isAllowed(row.item)
+            }
+        }
+        val tracks = validRows.mapNotNull { row ->
+            when (row) {
+                is SearchResult.TopTrack -> row.song
+                is SearchResult.Track -> row.song
+                is SearchResult.Browse -> null
+            }
+        }
+        val trackIndex = HashMap<Song, Int>(tracks.size)
+        tracks.forEachIndexed { index, song ->
+            if (!trackIndex.containsKey(song)) trackIndex[song] = index
+        }
+        val prepared = PreparedSearchResults(
+            tracks = tracks,
+            topResult = validRows.filterIsInstance<SearchResult.TopTrack>().firstOrNull(),
+            sections = searchSections(validRows, filter),
+            trackIndex = trackIndex,
+            isCurrentRow = playingRowMatcher(tracks, currentSong),
+        )
+        resultsRows = rows
+        resultsFilter = filter
+        resultsCurrent = currentSong
+        preparedResults = prepared
+        return prepared
+    }
+
+    private var libraryRows: List<Song>? = null
+    private var libraryAddons: Boolean? = null
+    private var libraryFilter: String? = null
+    private var libraryCurrent: Song? = null
+    private var preparedLibrary: PreparedTrackList? = null
+
+    fun library(
+        results: UiState<List<Song>>?,
+        addons: Boolean,
+        selectedFilter: String?,
+        currentSong: Song?,
+    ): PreparedTrackList? {
+        val rows = (results as? UiState.Success)?.data
+        if (rows == null) {
+            libraryRows = null
+            preparedLibrary = null
+            return null
+        }
+        if (libraryRows === rows && libraryAddons == addons &&
+            libraryFilter == selectedFilter && libraryCurrent == currentSong
+        ) {
+            return preparedLibrary
+        }
+        val rawTracks = rows.filter { SongContentFilter.isAllowed(it) }
+        val tracks = if (addons && selectedFilter != null) {
+            rawTracks.filter { song ->
+                when (selectedFilter) {
+                    "JioSaavn" -> song.playbackSource.equals("JioSaavn", ignoreCase = true) || song.sourceQuality == "HIGH"
+                    "SoundCloud" -> song.playbackSource.equals("SoundCloud", ignoreCase = true)
+                    "Jamendo" -> song.playbackSource.equals("Jamendo", ignoreCase = true)
+                    "Archive.org" -> song.playbackSource.equals("Archive.org", ignoreCase = true)
+                    "Add-ons" -> !song.playbackSource.equals("JioSaavn", ignoreCase = true) &&
+                        !song.playbackSource.equals("SoundCloud", ignoreCase = true) &&
+                        !song.playbackSource.equals("Jamendo", ignoreCase = true) &&
+                        !song.playbackSource.equals("Archive.org", ignoreCase = true)
+                    else -> true
+                }
+            }
+        } else {
+            rawTracks
+        }
+        val prepared = PreparedTrackList(
+            tracks = tracks,
+            keys = stableOccurrenceKeys(tracks) {
+                "${if (addons) "addon" else "library"}_${it.videoId}"
+            },
+            isCurrentRow = playingRowMatcher(tracks, currentSong),
+        )
+        libraryRows = rows
+        libraryAddons = addons
+        libraryFilter = selectedFilter
+        libraryCurrent = currentSong
+        preparedLibrary = prepared
+        return prepared
+    }
+
+    private var offlineGroups: List<OfflineSearchGroup>? = null
+    private var offlineCurrent: Song? = null
+    private var preparedOffline: List<PreparedOfflineGroup> = emptyList()
+
+    fun offline(
+        state: UiState<List<OfflineSearchGroup>>?,
+        currentSong: Song?,
+    ): List<PreparedOfflineGroup> {
+        val groups = (state as? UiState.Success)?.data
+        if (groups == null) {
+            offlineGroups = null
+            preparedOffline = emptyList()
+            return preparedOffline
+        }
+        if (offlineGroups === groups && offlineCurrent == currentSong) {
+            return preparedOffline
+        }
+        val prepared = groups.map { group ->
+            val tracks = group.songs.filter { SongContentFilter.isAllowed(it) }
+            PreparedOfflineGroup(
+                label = group.label,
+                tracks = tracks,
+                keys = stableOccurrenceKeys(tracks) {
+                    "offline_${group.label}_${it.videoId}"
+                },
+                isCurrentRow = playingRowMatcher(tracks, currentSong),
+            )
+        }
+        offlineGroups = groups
+        offlineCurrent = currentSong
+        preparedOffline = prepared
+        return prepared
+    }
+
+    private var typeaheadRows: List<SearchResult>? = null
+    private var typeaheadCurrent: Song? = null
+    private var preparedTypeahead: PreparedTypeahead? = null
+
+    fun typeahead(
+        typeaheadResults: List<SearchResult>,
+        currentSong: Song?,
+    ): PreparedTypeahead {
+        if (typeaheadRows === typeaheadResults && typeaheadCurrent == currentSong) {
+            preparedTypeahead?.let { return it }
+        }
+        val valid = typeaheadResults.filter { result ->
+            when (result) {
+                is SearchResult.Track -> SongContentFilter.isAllowed(result.song)
+                is SearchResult.TopTrack -> SongContentFilter.isAllowed(result.song)
+                is SearchResult.Browse -> SongContentFilter.isAllowed(result.item)
+            }
+        }
+        val prepared = PreparedTypeahead(
+            rows = valid,
+            keys = stableOccurrenceKeys(valid) { result ->
+                when (result) {
+                    is SearchResult.Track -> "ta:track:${result.song.videoId}"
+                    is SearchResult.Browse -> "ta:browse:${result.item.browseId}"
+                    is SearchResult.TopTrack -> "ta:top:${result.song.videoId}"
+                }
+            },
+            isCurrentRow = playingRowMatcher(
+                valid.mapNotNull {
+                    (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song
+                },
+                currentSong,
+            ),
+        )
+        typeaheadRows = typeaheadResults
+        typeaheadCurrent = currentSong
+        preparedTypeahead = prepared
+        return prepared
+    }
+}

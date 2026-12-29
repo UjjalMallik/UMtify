@@ -49,7 +49,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.State
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +74,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -179,25 +185,100 @@ fun ExploreScreen(
                     items
                 } else {
                     val orderMap = customOrder.withIndex().associate { it.value to it.index }
-                    items.sortedBy { orderMap[it.title] ?: (10000 + items.indexOf(it)) }
+                    // The fallback position rides along with the item: asking
+                    // indexOf inside the sort key made ordering O(n^2 log n).
+                    items.withIndex()
+                        .sortedBy { (index, item) -> orderMap[item.title] ?: (10000 + index) }
+                        .map { it.value }
                 }
             }
 
             val isBn = remember { java.util.Locale.getDefault().language == "bn" }
-            var liveItems by remember(allItems) { mutableStateOf(allItems) }
-            var draggedItemTitle by remember { mutableStateOf<String?>(null) }
-            var dragTotalOffset by remember { mutableStateOf(Offset.Zero) }
-            var dragInitialIndex by remember { mutableIntStateOf(-1) }
-            var dragTargetIndex by remember { mutableIntStateOf(-1) }
-            var cellWidthPx by remember { mutableFloatStateOf(0f) }
-            var cellHeightPx by remember { mutableFloatStateOf(0f) }
+            // Holders rather than delegated vars, so the drag callbacks below
+            // can be remembered once and stay identical for every card: a
+            // fresh lambda per card per recomposition defeated skipping for
+            // the whole grid. Identity is browseId+params (the distinctBy
+            // key above), not the title — two categories can share a title,
+            // and both used to light up as the dragged card.
+            val liveItemsState = remember(allItems) { mutableStateOf(allItems) }
+            val liveItems by liveItemsState
+            val draggedKeyState = remember { mutableStateOf<String?>(null) }
+            val draggedKey by draggedKeyState
+            val dragTotalOffsetState = remember { mutableStateOf(Offset.Zero) }
+            val dragInitialIndexState = remember { mutableIntStateOf(-1) }
+            val dragTargetIndexState = remember { mutableIntStateOf(-1) }
+            val cellWidthPxState = remember { mutableFloatStateOf(0f) }
+            val cellHeightPxState = remember { mutableFloatStateOf(0f) }
             val density = LocalDensity.current
             val spacingPx = with(density) { MOOD_SPACING.toPx() }
+            val columnsState = rememberUpdatedState(columns)
+            val spacingPxState = rememberUpdatedState(spacingPx)
+            val onCategoryClickState = rememberUpdatedState(onCategoryClick)
+            val onReorderState = rememberUpdatedState(onReorder)
+
+            val rows = remember(liveItems, columns) { liveItems.chunked(columns) }
+            val indexByKey = remember(liveItems) {
+                liveItems.withIndex().associate { (index, item) -> item.exploreKey() to index }
+            }
+
+            val onDragStart = remember {
+                { itemKey: String, index: Int ->
+                    if (index >= 0) {
+                        draggedKeyState.value = itemKey
+                        dragInitialIndexState.intValue = index
+                        dragTargetIndexState.intValue = index
+                        dragTotalOffsetState.value = Offset.Zero
+                    }
+                }
+            }
+            val onDrag = remember {
+                { delta: Offset ->
+                    dragTotalOffsetState.value += delta
+                    val initial = dragInitialIndexState.intValue
+                    val cellWidthPx = cellWidthPxState.floatValue
+                    val cellHeightPx = cellHeightPxState.floatValue
+                    if (initial >= 0 && cellWidthPx > 0f && cellHeightPx > 0f) {
+                        val cols = columnsState.value
+                        val stepX = cellWidthPx + spacingPxState.value
+                        val stepY = cellHeightPx + spacingPxState.value
+                        val colShift = Math.round(dragTotalOffsetState.value.x / stepX)
+                        val rowShift = Math.round(dragTotalOffsetState.value.y / stepY)
+                        val initCol = initial % cols
+                        val initRow = initial / cols
+                        val targetCol = (initCol + colShift).coerceIn(0, cols - 1)
+                        val targetRow = (initRow + rowShift).coerceAtLeast(0)
+                        dragTargetIndexState.intValue =
+                            (targetRow * cols + targetCol).coerceIn(0, liveItemsState.value.lastIndex)
+                    }
+                }
+            }
+            val endDrag = remember {
+                { commit: Boolean ->
+                    val initial = dragInitialIndexState.intValue
+                    val target = dragTargetIndexState.intValue
+                    if (commit && initial >= 0 && target >= 0 && initial != target) {
+                        liveItemsState.value = liveItemsState.value.toMutableList().apply {
+                            add(target, removeAt(initial))
+                        }
+                        onReorderState.value?.invoke(liveItemsState.value.map { it.title })
+                    }
+                    draggedKeyState.value = null
+                    dragInitialIndexState.intValue = -1
+                    dragTargetIndexState.intValue = -1
+                    dragTotalOffsetState.value = Offset.Zero
+                }
+            }
+            val onCellSize = remember {
+                { width: Float, height: Float ->
+                    if (cellWidthPxState.floatValue != width) cellWidthPxState.floatValue = width
+                    if (cellHeightPxState.floatValue != height) cellHeightPxState.floatValue = height
+                }
+            }
 
             LazyColumn(
                 state = listState,
                 contentPadding = contentPadding,
-                userScrollEnabled = (draggedItemTitle == null),
+                userScrollEnabled = (draggedKey == null),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 if (showTitle) {
@@ -325,8 +406,11 @@ fun ExploreScreen(
                         MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
                     }
                     is UiState.Success -> {
-                        val rows = liveItems.chunked(columns)
-                        itemsIndexed(rows, key = { rowIndex, _ -> "explore_row_$rowIndex" }) { rowIndex, row ->
+                        itemsIndexed(
+                            rows,
+                            key = { rowIndex, _ -> "explore_row_$rowIndex" },
+                            contentType = { _, _ -> "explore_row" },
+                        ) { _, row ->
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(MOOD_SPACING),
                                 modifier = Modifier
@@ -334,88 +418,28 @@ fun ExploreScreen(
                                     .padding(bottom = MOOD_SPACING),
                             ) {
                                 row.forEach { item ->
-                                    val isDragging = item.title == draggedItemTitle
-                                    val itemIndex = liveItems.indexOfFirst { it.title == item.title }
-
-                                    val targetOffset = when {
-                                        isDragging -> dragTotalOffset
-                                        draggedItemTitle != null && dragInitialIndex >= 0 && dragTargetIndex >= 0 -> {
-                                            val virtualIndex = when {
-                                                dragTargetIndex > dragInitialIndex && itemIndex in (dragInitialIndex + 1)..dragTargetIndex -> itemIndex - 1
-                                                dragTargetIndex < dragInitialIndex && itemIndex in dragTargetIndex until dragInitialIndex -> itemIndex + 1
-                                                else -> itemIndex
-                                            }
-                                            if (virtualIndex != itemIndex && cellWidthPx > 0f && cellHeightPx > 0f) {
-                                                val stepX = cellWidthPx + spacingPx
-                                                val stepY = cellHeightPx + spacingPx
-                                                val dCol = (virtualIndex % columns) - (itemIndex % columns)
-                                                val dRow = (virtualIndex / columns) - (itemIndex / columns)
-                                                Offset(dCol * stepX, dRow * stepY)
-                                            } else {
-                                                Offset.Zero
-                                            }
-                                        }
-                                        else -> Offset.Zero
+                                    val itemKey = item.exploreKey()
+                                    key(itemKey) {
+                                        ExploreMoodCell(
+                                            item = item,
+                                            itemKey = itemKey,
+                                            itemIndex = indexByKey[itemKey] ?: -1,
+                                            columns = columns,
+                                            spacingPx = spacingPx,
+                                            draggedKeyState = draggedKeyState,
+                                            dragTotalOffsetState = dragTotalOffsetState,
+                                            dragInitialIndexState = dragInitialIndexState,
+                                            dragTargetIndexState = dragTargetIndexState,
+                                            cellWidthPxState = cellWidthPxState,
+                                            cellHeightPxState = cellHeightPxState,
+                                            onCategoryClickState = onCategoryClickState,
+                                            onDragStart = onDragStart,
+                                            onDrag = onDrag,
+                                            onDragEnd = endDrag,
+                                            onCellSize = onCellSize,
+                                            modifier = Modifier.weight(1f),
+                                        )
                                     }
-
-                                    val animatedOffset by animateOffsetAsState(
-                                        targetValue = if (isDragging) dragTotalOffset else targetOffset,
-                                        animationSpec = spring(),
-                                        label = "cardOffset",
-                                    )
-
-                                    MoodGenreCard(
-                                        item = item,
-                                        onClick = { onCategoryClick(item) },
-                                        isDragging = isDragging,
-                                        dragOffset = animatedOffset,
-                                        onDragStart = {
-                                            val idx = liveItems.indexOfFirst { it.title == item.title }
-                                            if (idx >= 0) {
-                                                draggedItemTitle = item.title
-                                                dragInitialIndex = idx
-                                                dragTargetIndex = idx
-                                                dragTotalOffset = Offset.Zero
-                                            }
-                                        },
-                                        onDrag = { delta ->
-                                            dragTotalOffset += delta
-                                            if (dragInitialIndex >= 0 && cellWidthPx > 0f && cellHeightPx > 0f) {
-                                                val stepX = cellWidthPx + spacingPx
-                                                val stepY = cellHeightPx + spacingPx
-                                                val colShift = Math.round(dragTotalOffset.x / stepX)
-                                                val rowShift = Math.round(dragTotalOffset.y / stepY)
-                                                val initCol = dragInitialIndex % columns
-                                                val initRow = dragInitialIndex / columns
-                                                val targetCol = (initCol + colShift).coerceIn(0, columns - 1)
-                                                val targetRow = (initRow + rowShift).coerceAtLeast(0)
-                                                dragTargetIndex = (targetRow * columns + targetCol).coerceIn(0, liveItems.lastIndex)
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            if (dragInitialIndex >= 0 && dragTargetIndex >= 0 && dragInitialIndex != dragTargetIndex) {
-                                                liveItems = liveItems.toMutableList().apply {
-                                                    add(dragTargetIndex, removeAt(dragInitialIndex))
-                                                }
-                                                onReorder?.invoke(liveItems.map { it.title })
-                                            }
-                                            draggedItemTitle = null
-                                            dragInitialIndex = -1
-                                            dragTargetIndex = -1
-                                            dragTotalOffset = Offset.Zero
-                                        },
-                                        onDragCancel = {
-                                            draggedItemTitle = null
-                                            dragInitialIndex = -1
-                                            dragTargetIndex = -1
-                                            dragTotalOffset = Offset.Zero
-                                        },
-                                        onSize = { width, height ->
-                                            cellWidthPx = width
-                                            cellHeightPx = height
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
                                 }
                                 repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                             }
@@ -425,6 +449,102 @@ fun ExploreScreen(
             }
         }
     }
+}
+
+/** A category's identity: the browse request it represents, not its title. */
+private fun MoodGenre.exploreKey(): String = browseId + "\u0000" + params.orEmpty()
+
+/**
+ * One Explore card with its drag offset. The offset animation exists only
+ * while a drag is actually running: every card used to carry an
+ * [animateOffsetAsState] at rest, and a grid of idle animations is pure
+ * per-card overhead. At rest the offset is simply zero; when a drag ends
+ * the reorder and the offset reset land in the same frame, so cards settle
+ * into their final slots directly instead of springing back over them.
+ */
+@Composable
+private fun ExploreMoodCell(
+    item: MoodGenre,
+    itemKey: String,
+    itemIndex: Int,
+    columns: Int,
+    spacingPx: Float,
+    draggedKeyState: State<String?>,
+    dragTotalOffsetState: State<Offset>,
+    dragInitialIndexState: State<Int>,
+    dragTargetIndexState: State<Int>,
+    cellWidthPxState: State<Float>,
+    cellHeightPxState: State<Float>,
+    onCategoryClickState: State<(MoodGenre) -> Unit>,
+    onDragStart: (String, Int) -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: (Boolean) -> Unit,
+    onCellSize: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // Drag state is read here, in the cell, not in the list builder above:
+    // a drag tick then invalidates the visible cells that must move, not
+    // the whole grid composition. At rest only the dragged key is read.
+    val draggedKey = draggedKeyState.value
+    val isDragging = itemKey == draggedKey
+    val latestItem = rememberUpdatedState(item)
+    val onClick = remember(itemKey) {
+        { onCategoryClickState.value(latestItem.value) }
+    }
+    val startDrag = remember(itemKey, itemIndex, onDragStart) { { onDragStart(itemKey, itemIndex) } }
+    val finishDrag = remember(onDragEnd) { { onDragEnd(true) } }
+    val cancelDrag = remember(onDragEnd) { { onDragEnd(false) } }
+
+    val dragOffset = if (draggedKey == null) {
+        Offset.Zero
+    } else {
+        val dragTotalOffset = dragTotalOffsetState.value
+        val dragInitialIndex = dragInitialIndexState.value
+        val dragTargetIndex = dragTargetIndexState.value
+        val cellWidthPx = cellWidthPxState.value
+        val cellHeightPx = cellHeightPxState.value
+        val targetOffset = when {
+            isDragging -> dragTotalOffset
+            dragInitialIndex >= 0 && dragTargetIndex >= 0 && itemIndex >= 0 -> {
+                val virtualIndex = when {
+                    dragTargetIndex > dragInitialIndex &&
+                        itemIndex in (dragInitialIndex + 1)..dragTargetIndex -> itemIndex - 1
+                    dragTargetIndex < dragInitialIndex &&
+                        itemIndex in dragTargetIndex until dragInitialIndex -> itemIndex + 1
+                    else -> itemIndex
+                }
+                if (virtualIndex != itemIndex && cellWidthPx > 0f && cellHeightPx > 0f) {
+                    val stepX = cellWidthPx + spacingPx
+                    val stepY = cellHeightPx + spacingPx
+                    val dCol = (virtualIndex % columns) - (itemIndex % columns)
+                    val dRow = (virtualIndex / columns) - (itemIndex / columns)
+                    Offset(dCol * stepX, dRow * stepY)
+                } else {
+                    Offset.Zero
+                }
+            }
+            else -> Offset.Zero
+        }
+        val animatedOffset by animateOffsetAsState(
+            targetValue = targetOffset,
+            animationSpec = spring(),
+            label = "cardOffset",
+        )
+        animatedOffset
+    }
+
+    MoodGenreCard(
+        item = item,
+        onClick = onClick,
+        isDragging = isDragging,
+        dragOffset = dragOffset,
+        onDragStart = startDrag,
+        onDrag = onDrag,
+        onDragEnd = finishDrag,
+        onDragCancel = cancelDrag,
+        onSize = onCellSize,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -464,7 +584,7 @@ private fun MoodGenreCard(
     onDragCancel: () -> Unit = {},
     onSize: (Float, Float) -> Unit = { _, _ -> },
 ) {
-    val cardShape = RoundedCornerShape(22.dp)
+    val cardShape = MOOD_CARD_SHAPE
     val scale = if (isDragging) 1.08f else 1.0f
     val haptic = LocalHapticFeedback.current
 
@@ -482,13 +602,7 @@ private fun MoodGenreCard(
                 if (isDragging) {
                     Modifier.border(
                         width = 2.dp,
-                        brush = Brush.horizontalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.95f),
-                                Color(0xFF64B5F6),
-                                Color.White.copy(alpha = 0.95f),
-                            ),
-                        ),
+                        brush = DRAG_BORDER_BRUSH,
                         shape = cardShape,
                     )
                 } else {
@@ -496,7 +610,7 @@ private fun MoodGenreCard(
                 },
             )
             .onSizeChanged { onSize(it.width.toFloat(), it.height.toFloat()) }
-            .pointerInput(item.title) {
+            .pointerInput(item.exploreKey()) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -513,13 +627,15 @@ private fun MoodGenreCard(
     ) {
         MoodGenreSleeve(
             item = item,
-            onDragHandleStart = {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onDragStart()
+            onDragHandleStart = remember(onDragStart) {
+                {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onDragStart()
+                }
             },
-            onDragHandleMove = { delta -> onDrag(delta) },
-            onDragHandleEnd = { onDragEnd() },
-            onDragHandleCancel = { onDragCancel() },
+            onDragHandleMove = onDrag,
+            onDragHandleEnd = onDragEnd,
+            onDragHandleCancel = onDragCancel,
             modifier = Modifier
                 .aspectRatio(MOOD_CARD_ASPECT)
                 .liquidGlassCard(shape = cardShape)
@@ -551,19 +667,28 @@ fun MoodGenreSleeve(
     val subtitle = remember(item.title, isBn) { categorySubtitle(item.title, isBn) }
     val displayTitle = remember(item.title, isBn) { localizeMoodTitle(item.title, isBn) }
 
-    Box(
-        modifier = modifier
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        tone.stripe.copy(alpha = 0.72f),
-                        tone.placeholder.copy(alpha = 0.40f),
-                        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
-                    ),
-                    start = Offset(0f, 0f),
-                    end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY),
-                ),
+    val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
+    val sleeveBrush = remember(tone, surfaceContainer) {
+        Brush.linearGradient(
+            colors = listOf(
+                tone.stripe.copy(alpha = 0.72f),
+                tone.placeholder.copy(alpha = 0.40f),
+                surfaceContainer.copy(alpha = 0.94f),
             ),
+            start = Offset(0f, 0f),
+            end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY),
+        )
+    }
+    val tileBrush = remember(tone) {
+        Brush.linearGradient(
+            listOf(
+                tone.stripe.copy(alpha = 0.85f),
+                Color.Black.copy(alpha = 0.75f),
+            ),
+        )
+    }
+    Box(
+        modifier = modifier.background(sleeveBrush),
     ) {
         // 1. Crystal highlight line across top edge
         Box(
@@ -571,13 +696,7 @@ fun MoodGenreSleeve(
                 .fillMaxWidth()
                 .height(1.dp)
                 .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.55f),
-                            Color.White.copy(alpha = 0.18f),
-                            Color.Transparent,
-                        ),
-                    ),
+                    SLEEVE_HIGHLIGHT_BRUSH,
                 ),
         )
 
@@ -610,14 +729,7 @@ fun MoodGenreSleeve(
                 .size(66.dp)
                 .shadow(elevation = 12.dp, shape = RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            tone.stripe.copy(alpha = 0.85f),
-                            Color.Black.copy(alpha = 0.75f),
-                        ),
-                    ),
-                )
+                .background(tileBrush)
                 .border(
                     width = 1.dp,
                     color = Color.White.copy(alpha = 0.35f),
@@ -626,8 +738,18 @@ fun MoodGenreSleeve(
             contentAlignment = Alignment.Center,
         ) {
             if (!item.thumbnailUrl.isNullOrBlank()) {
+                val context = LocalPlatformContext.current
+                val density = LocalDensity.current
+                val request = remember(item.thumbnailUrl, density) {
+                    val px = with(density) { 66.dp.roundToPx() }.coerceAtLeast(96)
+                    ImageRequest.Builder(context)
+                        .data(item.thumbnailUrl)
+                        .size(px, px)
+                        .crossfade(false)
+                        .build()
+                }
                 AsyncImage(
-                    model = item.thumbnailUrl,
+                    model = request,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -651,7 +773,7 @@ fun MoodGenreSleeve(
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.32f))
                 .border(0.8.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                .pointerInput(item.title) {
+                .pointerInput(item.exploreKey()) {
                     detectDragGestures(
                         onDragStart = { onDragHandleStart() },
                         onDrag = { change, dragAmount ->
@@ -726,12 +848,7 @@ fun MoodGenreSleeve(
                     .background(Color.White.copy(alpha = 0.20f))
                     .border(
                         width = 0.8.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.65f),
-                                Color.White.copy(alpha = 0.20f),
-                            ),
-                        ),
+                        brush = PLAY_ORB_BORDER_BRUSH,
                         shape = CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
@@ -836,6 +953,29 @@ private fun fallbackMoodColor(title: String): Color = when ((title.hashCode() an
     else -> Color(0xFF86B890)
 }
 
+private val DRAG_BORDER_BRUSH = Brush.horizontalGradient(
+    listOf(
+        Color.White.copy(alpha = 0.95f),
+        Color(0xFF64B5F6),
+        Color.White.copy(alpha = 0.95f),
+    ),
+)
+
+private val SLEEVE_HIGHLIGHT_BRUSH = Brush.horizontalGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.55f),
+        Color.White.copy(alpha = 0.18f),
+        Color.Transparent,
+    ),
+)
+
+private val PLAY_ORB_BORDER_BRUSH = Brush.verticalGradient(
+    listOf(
+        Color.White.copy(alpha = 0.65f),
+        Color.White.copy(alpha = 0.20f),
+    ),
+)
+
 /** Gap between mood cards, in both directions. */
 private val MOOD_SPACING = 12.dp
 
@@ -858,6 +998,7 @@ private fun moodColumns(available: Dp): Int {
 
 @Composable
 private fun ExploreSkeletonRows(columns: Int) {
+    com.music.bitchord.ui.components.ProvideShimmerSweep {
     Column(Modifier.padding(horizontal = PAGE_GUTTER)) {
         repeat(6) {
             Row(
@@ -869,6 +1010,7 @@ private fun ExploreSkeletonRows(columns: Int) {
                 }
             }
         }
+    }
     }
 }
 
@@ -966,7 +1108,7 @@ fun MoodGenrePlaylistsScreen(
             is UiState.Error -> item {
                 MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
             }
-            is UiState.Success -> items(state.data, key = { it.title }) { shelf ->
+            is UiState.Success -> items(state.data, key = { it.title }, contentType = { "mood_shelf" }) { shelf ->
                 Shelf(shelf = shelf, onItemClick = onItemClick)
             }
         }

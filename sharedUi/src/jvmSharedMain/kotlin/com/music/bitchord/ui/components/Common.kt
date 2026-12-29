@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -617,6 +618,40 @@ private fun QueueSwipeLabel(playNext: Boolean) {
 
 private val SONG_ROW_ART_SHAPE = RoundedCornerShape(8.dp)
 
+/**
+ * A row colour that only animates for a row that is, or has been, the active
+ * one. Every row used to carry two [animateColorAsState]s whether or not it
+ * could ever light up; a screenful of idle animation states is exactly the
+ * per-row overhead a long list cannot afford. A row that has never been
+ * active draws [inactiveColor] directly.
+ *
+ * The fade is preserved both ways: [shownActive] lags [active] by an effect,
+ * so the frame a row lights up still targets the colour it is leaving and
+ * the animation runs from there, while a row composed already active starts
+ * lit, as it did before.
+ */
+@Composable
+private fun rememberRowColor(
+    active: Boolean,
+    activeColor: Color,
+    inactiveColor: Color,
+    label: String,
+): Color {
+    var everActive by remember { mutableStateOf(active) }
+    // Created unconditionally, seeded with the first composition's [active]:
+    // a row composed already active starts lit, and a row that lights up
+    // later still has shownActive=false on that frame to fade from.
+    var shownActive by remember { mutableStateOf(active) }
+    SideEffect { if (active) everActive = true }
+    if (!active && !everActive) return inactiveColor
+    LaunchedEffect(active) { shownActive = active }
+    val color by animateColorAsState(
+        targetValue = if (shownActive) activeColor else inactiveColor,
+        label = label,
+    )
+    return color
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SongRowContent(
@@ -637,12 +672,16 @@ private fun SongRowContent(
     showSourceQuality: Boolean = false,
     showQualityBadge: Boolean = false,
 ) {
-    val titleColor by animateColorAsState(
-        targetValue = if (isCurrent) activeTint else MaterialTheme.colorScheme.onBackground,
+    val titleColor = rememberRowColor(
+        active = isCurrent,
+        activeColor = activeTint,
+        inactiveColor = MaterialTheme.colorScheme.onBackground,
         label = "song row title",
     )
-    val activeBackground by animateColorAsState(
-        targetValue = if (isCurrent || selected) activeTint.copy(alpha = 0.14f) else Color.Transparent,
+    val activeBackground = rememberRowColor(
+        active = isCurrent || selected,
+        activeColor = activeTint.copy(alpha = 0.14f),
+        inactiveColor = Color.Transparent,
         label = "song row background",
     )
     // The row's words, with the listener's rename applied. Everything the row
@@ -784,14 +823,23 @@ private fun SongRowContent(
                 color = titleColor,
             )
             Spacer(Modifier.height(2.dp))
-            val qualityBadge = if (showQualityBadge) song.qualityBadge() else null
-            val subtitle = listOfNotNull(
-                display.artist.takeIf { it.isNotBlank() },
-                // The quality badge says it now; the subtitle repeating
-                // "FLAC 24-bit" beside it would say it twice.
-                song.downloadFormat.takeIf { qualityBadge == null },
-            ).joinToString(" · ")
-            val quality = if (showSourceQuality) song.sourceQualityBadge() else null
+            // Computed once: this used to be asked again below for the badge
+            // itself, re-running the codec/format parsing per row per frame
+            // of a scroll.
+            val qualityBadge = remember(song, showQualityBadge) {
+                if (showQualityBadge) song.qualityBadge() else null
+            }
+            val subtitle = remember(display.artist, song.downloadFormat, qualityBadge) {
+                listOfNotNull(
+                    display.artist.takeIf { it.isNotBlank() },
+                    // The quality badge says it now; the subtitle repeating
+                    // "FLAC 24-bit" beside it would say it twice.
+                    song.downloadFormat.takeIf { qualityBadge == null },
+                ).joinToString(" · ")
+            }
+            val quality = remember(song, showSourceQuality) {
+                if (showSourceQuality) song.sourceQualityBadge() else null
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (quality != null) {
                     SourceQualityBadge(
@@ -810,7 +858,7 @@ private fun SongRowContent(
             }
         }
         if (showQualityBadge) {
-            song.qualityBadge()?.let { badge ->
+            qualityBadge?.let { badge ->
                 Spacer(Modifier.width(8.dp))
                 AudioQualityBadge(badge, size = 40.dp)
             }
@@ -916,8 +964,8 @@ fun SearchPlayingBars(modifier: Modifier = Modifier) {
         .collectAsStateWithLifecycle()
     val foreground = com.music.bitchord.ui.rememberIsForeground()
     val animating = foreground && !reduceAnimation
+    val transition = rememberInfiniteTransition(label = "search playing bars")
     val heights = listOf(0.38f, 0.78f, 0.52f).mapIndexed { index, minimum ->
-        val transition = rememberInfiniteTransition(label = "search playing bar $index")
         val height = if (!animating) minimum else transition.animateFloat(
             initialValue = minimum,
             targetValue = 1f - (index * 0.12f),

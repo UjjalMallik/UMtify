@@ -1,6 +1,5 @@
 package com.music.bitchord.ui.components
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -31,7 +31,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
-import kotlin.math.absoluteValue
 
 private const val WORDMARK_ASPECT = 800f / 275f
 
@@ -78,6 +77,25 @@ private val JEWEL_PALETTES = listOf(
     ),
 )
 
+// The medallion's glass fill and rim never vary by palette or size, so
+// they are built once instead of per tile per recomposition.
+private val MEDALLION_FILL = Brush.linearGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.16f),
+        Color.White.copy(alpha = 0.05f),
+    ),
+)
+private val MEDALLION_RIM = Brush.linearGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.28f),
+        Color.White.copy(alpha = 0.06f),
+    ),
+)
+private val PLACEHOLDER_BORDER_COLORS = listOf(
+    Color.White.copy(alpha = 0.22f),
+    Color.White.copy(alpha = 0.05f),
+)
+
 /**
  * Modern branded default artwork placeholder:
  * Clean ambient dark-glass with dual-point radial ambient glow, 1.dp frosted glass inner border,
@@ -92,7 +110,7 @@ fun DefaultArtworkPlaceholder(
         if (title.isBlank()) {
             JEWEL_PALETTES[0]
         } else {
-            val hash = title.hashCode().absoluteValue
+            val hash = title.hashCode() and Int.MAX_VALUE
             JEWEL_PALETTES[hash % JEWEL_PALETTES.size]
         }
     }
@@ -104,74 +122,64 @@ fun DefaultArtworkPlaceholder(
         val isLarge = maxWidth >= 120.dp
         val minDimDp = minOf(maxWidth, maxHeight)
 
-        // 1. Clean Ambient Dark-Glass Background (No wavy lines)
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            if (w <= 0f || h <= 0f) return@Canvas
-            val minDim = minOf(w, h)
-
-            // Deep linear gradient base
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        palette.baseDark,
-                        Color(0xFF050608),
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(w, h),
-                ),
-                size = size,
-            )
-
-            // Subtle dual-point radial ambient glow
-            val orb1Radius = minDim * 0.75f
-            val orb1Center = Offset(w * 0.28f, h * 0.25f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        palette.glow1.copy(alpha = 0.38f),
-                        palette.glow1.copy(alpha = 0.14f),
-                        Color.Transparent,
-                    ),
-                    center = orb1Center,
-                    radius = orb1Radius,
-                ),
-                radius = orb1Radius,
-                center = orb1Center,
-            )
-
-            val orb2Radius = minDim * 0.65f
-            val orb2Center = Offset(w * 0.75f, h * 0.72f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        palette.glow2.copy(alpha = 0.32f),
-                        palette.glow2.copy(alpha = 0.10f),
-                        Color.Transparent,
-                    ),
-                    center = orb2Center,
-                    radius = orb2Radius,
-                ),
-                radius = orb2Radius,
-                center = orb2Center,
-            )
-
-            // Delicate 1.dp frosted glass inner border
-            val borderStroke = maxOf(1f, 1.dp.toPx())
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.22f),
-                        Color.White.copy(alpha = 0.05f),
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(w, h),
-                ),
-                size = size,
-                style = Stroke(width = borderStroke),
-            )
-        }
+        // 1. Clean Ambient Dark-Glass Background (No wavy lines).
+        // drawWithCache: the four gradient brushes are built when the size
+        // or palette changes and reused across draws — a Canvas rebuilt
+        // all four on every draw pass of every placeholder tile in a list.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val minDim = minOf(w, h)
+                    val baseBrush = Brush.linearGradient(
+                        colors = listOf(palette.baseDark, Color(0xFF050608)),
+                        start = Offset.Zero,
+                        end = Offset(w, h),
+                    )
+                    val orb1Radius = minDim * 0.75f
+                    val orb1Center = Offset(w * 0.28f, h * 0.25f)
+                    val orb1Brush = Brush.radialGradient(
+                        colors = listOf(
+                            palette.glow1.copy(alpha = 0.38f),
+                            palette.glow1.copy(alpha = 0.14f),
+                            Color.Transparent,
+                        ),
+                        center = orb1Center,
+                        radius = orb1Radius,
+                    )
+                    val orb2Radius = minDim * 0.65f
+                    val orb2Center = Offset(w * 0.75f, h * 0.72f)
+                    val orb2Brush = Brush.radialGradient(
+                        colors = listOf(
+                            palette.glow2.copy(alpha = 0.32f),
+                            palette.glow2.copy(alpha = 0.10f),
+                            Color.Transparent,
+                        ),
+                        center = orb2Center,
+                        radius = orb2Radius,
+                    )
+                    val borderBrush = Brush.linearGradient(
+                        colors = PLACEHOLDER_BORDER_COLORS,
+                        start = Offset.Zero,
+                        end = Offset(w, h),
+                    )
+                    val borderStroke = maxOf(1f, 1.dp.toPx())
+                    onDrawBehind {
+                        if (w <= 0f || h <= 0f) return@onDrawBehind
+                        drawRect(brush = baseBrush, size = size)
+                        drawCircle(brush = orb1Brush, radius = orb1Radius, center = orb1Center)
+                        drawCircle(brush = orb2Brush, radius = orb2Radius, center = orb2Center)
+                        // Delicate 1.dp frosted glass inner border
+                        drawRect(
+                            brush = borderBrush,
+                            size = size,
+                            style = Stroke(width = borderStroke),
+                        )
+                    }
+                },
+        )
 
         // 2 & 3: Center Medallion + Optional UMtify Brand Logo
         if (isLarge) {
@@ -183,38 +191,7 @@ fun DefaultArtworkPlaceholder(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                // Sleek Liquid Glass Medallion
-                Box(
-                    modifier = Modifier
-                        .size(medallionSize)
-                        .clip(CircleShape)
-                        .background(
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.16f),
-                                    Color.White.copy(alpha = 0.05f),
-                                ),
-                            ),
-                        )
-                        .border(
-                            width = 1.dp,
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.28f),
-                                    Color.White.copy(alpha = 0.06f),
-                                ),
-                            ),
-                            shape = CircleShape,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.95f),
-                        modifier = Modifier.size(medallionSize * 0.52f),
-                    )
-                }
+                PlaceholderMedallion(medallionSize, iconFraction = 0.52f)
 
                 Spacer(Modifier.height(spacing))
 
@@ -232,38 +209,28 @@ fun DefaultArtworkPlaceholder(
         } else {
             // Small list thumbnail: clean ambient background + centered modern music emblem
             val medallionSize = (minDimDp * 0.46f).coerceAtLeast(18.dp)
-            Box(
-                modifier = Modifier
-                    .size(medallionSize)
-                    .clip(CircleShape)
-                    .background(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.16f),
-                                Color.White.copy(alpha = 0.05f),
-                            ),
-                        ),
-                    )
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.28f),
-                                Color.White.copy(alpha = 0.06f),
-                            ),
-                        ),
-                        shape = CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.95f),
-                    modifier = Modifier.size(medallionSize * 0.54f),
-                )
-            }
+            PlaceholderMedallion(medallionSize, iconFraction = 0.54f)
         }
+    }
+}
+
+/** The frosted-glass disc and music emblem at the placeholder's centre. */
+@Composable
+private fun PlaceholderMedallion(size: androidx.compose.ui.unit.Dp, iconFraction: Float) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(brush = MEDALLION_FILL)
+            .border(width = 1.dp, brush = MEDALLION_RIM, shape = CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.MusicNote,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.95f),
+            modifier = Modifier.size(size * iconFraction),
+        )
     }
 }
 

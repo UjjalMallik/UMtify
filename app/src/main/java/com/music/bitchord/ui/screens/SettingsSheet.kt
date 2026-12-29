@@ -1,9 +1,6 @@
 package com.music.bitchord.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.material3.Surface
 import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Code
@@ -150,10 +147,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import com.music.bitchord.ui.theme.PremiumDynamicThemeVariants
 import com.music.bitchord.ui.theme.swatchCheckmarkColor
@@ -180,6 +174,7 @@ import coil3.compose.AsyncImage
 import com.music.bitchord.ui.components.LocalDynamicTheme
 import com.music.bitchord.ui.components.LocalLiquidGlassEnabled
 import com.music.bitchord.ui.components.isGlassSupported
+import com.music.bitchord.ui.components.liquidGlassCard
 import com.music.bitchord.ui.components.languageDisplayNameRes
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.SearchField
@@ -611,6 +606,7 @@ fun SettingsScreen(
             expanded = audioOpen,
             onToggle = { audioOpen = !audioOpen },
             forceExpanded = searchQuery.isNotBlank(),
+            reduceAnimation = reduceAnimation,
         ) {
             val sourceTitle = stringResource(R.string.source)
             val sourceSubtitle = stringResource(R.string.sources_subtitle)
@@ -757,6 +753,7 @@ fun SettingsScreen(
             expanded = downloadsOpen,
             onToggle = { downloadsOpen = !downloadsOpen },
             forceExpanded = searchQuery.isNotBlank(),
+            reduceAnimation = reduceAnimation,
         ) {
             val downloadQualityTitle = stringResource(R.string.download_quality)
             row(downloadQualityTitle, "offline", "lossless") {
@@ -815,6 +812,7 @@ fun SettingsScreen(
             expanded = playbackOpen,
             onToggle = { playbackOpen = !playbackOpen },
             forceExpanded = searchQuery.isNotBlank(),
+            reduceAnimation = reduceAnimation,
         ) {
             val preferMusicOnlyTitle = stringResource(R.string.prefer_music_only)
             row(preferMusicOnlyTitle, "video", "audio", "music video") {
@@ -1143,6 +1141,7 @@ fun SettingsScreen(
             expanded = appearanceOpen,
             onToggle = { appearanceOpen = !appearanceOpen },
             forceExpanded = searchQuery.isNotBlank(),
+            reduceAnimation = reduceAnimation,
         ) {
             val themeTitle = stringResource(R.string.theme)
             val amoledBlack by AppSettings.amoledBlack.collectAsStateWithLifecycle()
@@ -1433,6 +1432,7 @@ fun SettingsScreen(
             expanded = playerOpen,
             onToggle = { playerOpen = !playerOpen },
             forceExpanded = searchQuery.isNotBlank(),
+            reduceAnimation = reduceAnimation,
         ) {
             row("Player Interface", "interface", "theme", "player") {
                 SettingsRow(
@@ -1955,6 +1955,7 @@ fun SettingsScreen(
             expanded = storageOpen,
             onToggle = { storageOpen = !storageOpen },
             forceExpanded = searchQuery.isNotBlank(),
+            reduceAnimation = reduceAnimation,
         ) {
             val localMusicFolderTitle = stringResource(R.string.local_music_folder)
             val allLocalSongs by LocalMediaRepository.allLocalSongsFlow.collectAsStateWithLifecycle()
@@ -2208,6 +2209,7 @@ fun SettingsScreen(
             expanded = dataOpen,
             onToggle = { dataOpen = !dataOpen },
             forceExpanded = searchQuery.isNotBlank(),
+            reduceAnimation = reduceAnimation,
         ) {
             val replayTitle = stringResource(R.string.replay)
             row(replayTitle, "stats", "history", "wrapped") {
@@ -2248,6 +2250,7 @@ fun SettingsScreen(
             expanded = miscOpen,
             onToggle = { miscOpen = !miscOpen },
             forceExpanded = searchQuery.isNotBlank(),
+            reduceAnimation = reduceAnimation,
         ) {
             val playNextOnSwipeTitle = stringResource(R.string.play_next_on_swipe)
             row(playNextOnSwipeTitle, "swipe", "queue") {
@@ -3624,96 +3627,6 @@ internal fun SeekbarStyleSelectorDialog(
 
 internal val GroupShape = RoundedCornerShape(24.dp)
 
-@Composable
-internal fun Modifier.liquidGlassCard(
-    shape: Shape = GroupShape,
-    isLight: Boolean = MaterialTheme.colorScheme.background.luminance() > 0.5f,
-): Modifier {
-    val primary = MaterialTheme.colorScheme.primary
-    val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
-    val surfaceNormal = MaterialTheme.colorScheme.surfaceContainer
-    // Liquid Glass ON: translucent frosted gradient the ambient backdrop
-    // shows through, with a bright specular edge. OFF: soft tinted slate,
-    // near-opaque and flat. Cards previously ignored the toggle entirely.
-    val glassOn = LocalLiquidGlassEnabled.current
-    // Dynamic colour grading: the accent stop drops from a 22% pastel wash
-    // (the milky green/purple slab) to a 12% chromatic tint over smoked
-    // glass, and the border's accent stop likewise. Fixed Dark/AMOLED keep
-    // their exact previous alphas.
-    val dynamic = LocalDynamicTheme.current
-    val accentStopAlpha = when {
-        dynamic && glassOn -> 0.12f
-        dynamic -> 0.07f
-        glassOn -> 0.22f
-        else -> 0.10f
-    }
-    val accentBorderAlpha = when {
-        dynamic && glassOn -> 0.18f
-        dynamic -> 0.09f
-        glassOn -> 0.32f
-        else -> 0.12f
-    }
-
-    val darkSurface = Brush.linearGradient(
-        colors = listOf(
-            surfaceHigh.copy(alpha = if (glassOn) 0.55f else 0.88f),
-            primary.copy(alpha = accentStopAlpha),
-            surfaceNormal.copy(alpha = if (glassOn) 0.38f else 0.82f),
-        ),
-        start = Offset.Zero,
-        end = Offset.Infinite,
-    )
-    val lightSurface = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.92f),
-            primary.copy(alpha = 0.10f),
-            Color.White.copy(alpha = 0.78f),
-        ),
-        start = Offset.Zero,
-        end = Offset.Infinite,
-    )
-
-    val darkBorder = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = if (glassOn) 0.38f else 0.14f),
-            primary.copy(alpha = accentBorderAlpha),
-            Color.White.copy(alpha = if (glassOn) 0.10f else 0.06f),
-        ),
-        start = Offset.Zero,
-        end = Offset.Infinite,
-    )
-    val lightBorder = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.60f),
-            primary.copy(alpha = 0.30f),
-            Color.Black.copy(alpha = 0.12f),
-        ),
-        start = Offset.Zero,
-        end = Offset.Infinite,
-    )
-
-    return this
-        .clip(shape)
-        .background(if (isLight) lightSurface else darkSurface)
-        .drawWithContent {
-            drawContent()
-            if (!isLight) {
-                val sheenHeight = size.height * 0.35f
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (glassOn) 0.18f else 0.05f),
-                            Color.Transparent,
-                        ),
-                        startY = 0f,
-                        endY = sheenHeight,
-                    ),
-                    size = Size(size.width, sheenHeight),
-                )
-            }
-        }
-        .border(1.dp, if (isLight) lightBorder else darkBorder, shape)
-}
 internal val GROUP_INSET = 16.dp
 internal val ROW_INSET = 16.dp
 internal val ICON_SIZE = 21.dp
@@ -3741,6 +3654,14 @@ private class SettingsSearch(query: String) {
 
     var anyMatch = false
         private set
+
+    /** No query typed: every row matches, so collapsed cards need no rows. */
+    val isBlank: Boolean get() = needle.isEmpty()
+
+    /** A collapsed card under a blank query holds matching rows by definition. */
+    fun markMatch() {
+        anyMatch = true
+    }
 
     fun matches(vararg keywords: String?): Boolean {
         val hit = needle.isEmpty() ||
@@ -3833,14 +3754,30 @@ private fun SettingsCategoryCard(
     onToggle: () -> Unit,
     /** Open this one whatever the user left it at, because a search is on. */
     forceExpanded: Boolean,
+    reduceAnimation: Boolean,
     content: @Composable SettingsGroupScope.() -> Unit,
 ) {
-    val scope = SettingsGroupScope(search, title)
-    scope.content()
-    if (scope.entries.isEmpty()) return
-
-    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val open = expanded || forceExpanded
+    // Deferred until first expand: executing the content lambda registers
+    // every row and, worse, runs the category's collects, produceState
+    // reads and LaunchedEffects (the storage card's cache polling and
+    // MediaStore folder read among them) for cards nobody has opened.
+    // A blank query matches every row, so a never-opened collapsed card
+    // is known non-empty without registering anything; a typed query
+    // force-expands, which composes the content and filters as before.
+    // Once opened the content stays composed so the closing animation
+    // and any row state survive a collapse.
+    var everOpened by remember { mutableStateOf(false) }
+    LaunchedEffect(open) {
+        if (open) everOpened = true
+    }
+    val scope = SettingsGroupScope(search, title)
+    if (open || everOpened) {
+        scope.content()
+        if (scope.entries.isEmpty()) return
+    } else if (search.isBlank) {
+        search.markMatch()
+    }
     val chevronRotation by animateFloatAsState(
         targetValue = if (open) 180f else 0f,
         animationSpec = tween(220),

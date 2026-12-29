@@ -10,6 +10,7 @@ import com.music.bitchord.data.artwork.OnlineArtworkStore
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.isOfflineStarEligible
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.download.DownloadStore
@@ -59,36 +60,53 @@ object ReplayPlaybackResolver {
      * are the invalidation signal) and it is younger than the TTL.
      * Winners are still existence-verified per tap, so a file deleted
      * behind the snapshot's back is dropped and re-decided, never played.
+     *
+     * The fingerprints are the flow values themselves, compared by
+     * identity. Both sources publish a brand-new collection on every
+     * change — Downloads records by `map + entry` / `map - ids`, the local
+     * index by filter/enrich/gate into a fresh list — and neither mutates
+     * a published instance in place, so identity is an exact revision
+     * check: any change invalidates, and an equal-content republication
+     * merely regathers, which is the safe direction. The hashCode
+     * fingerprint this replaces walked every download record and every
+     * local song (data-class hash over all fields) on every tap, and
+     * could in principle collide into a false-fresh snapshot; identity is
+     * O(1) and cannot.
      */
     private class PoolSnapshot(
         val pools: Pools,
-        val downloadsFingerprint: Int,
-        val localFingerprint: Int,
+        val downloadsFingerprint: Map<String, String>,
+        val localFingerprint: List<Song>,
         val offline: Boolean,
         val gatheredAtMs: Long,
+        /** Downloads + local, offline-star eligible: [fastStart]'s input, built once. */
+        val permanentEligible: List<Song>,
     )
 
     @Volatile
     private var poolSnapshot: PoolSnapshot? = null
 
-    private fun freshSnapshot(): Pools? {
+    private fun freshSnapshot(): PoolSnapshot? {
         val snapshot = poolSnapshot ?: return null
         val fresh = snapshot.offline == AppSettings.isOffline &&
-            snapshot.downloadsFingerprint == Downloads.saved.value.hashCode() &&
-            snapshot.localFingerprint ==
-                LocalMediaRepository.allLocalSongsFlow.value.hashCode() &&
+            snapshot.downloadsFingerprint === Downloads.saved.value &&
+            snapshot.localFingerprint ===
+                LocalMediaRepository.allLocalSongsFlow.value &&
             System.currentTimeMillis() - snapshot.gatheredAtMs < POOL_SNAPSHOT_TTL_MS
-        if (!fresh) return null
-        // Copy: resolveOne mutates its pools when a winner turns out dead.
-        return Pools(
-            snapshot.pools.downloads.toList(),
-            snapshot.pools.local.toList(),
-            snapshot.pools.cached.toList(),
-        )
+        return snapshot.takeIf { fresh }
     }
 
+    /**
+     * A [Pools] over the snapshot's lists, shared rather than copied:
+     * resolveOne drops a dead winner by reassigning its Pools vars to a
+     * filtered list, never by mutating the list itself, so the snapshot's
+     * lists survive a resolution untouched.
+     */
+    private fun PoolSnapshot.pools(): Pools =
+        Pools(pools.downloads, pools.local, pools.cached)
+
     private suspend fun gatherPools(context: Context): Pools {
-        freshSnapshot()?.let { return it }
+        freshSnapshot()?.let { return it.pools() }
         val offline = AppSettings.isOffline
         val pools = coroutineScope {
             val downloadsDeferred = async(Dispatchers.IO) {
@@ -119,11 +137,13 @@ object ReplayPlaybackResolver {
             Pools(downloadsDeferred.await(), localDeferred.await(), cached)
         }
         poolSnapshot = PoolSnapshot(
-            pools = Pools(pools.downloads.toList(), pools.local.toList(), pools.cached.toList()),
-            downloadsFingerprint = Downloads.saved.value.hashCode(),
-            localFingerprint = LocalMediaRepository.allLocalSongsFlow.value.hashCode(),
+            pools = Pools(pools.downloads, pools.local, pools.cached),
+            downloadsFingerprint = Downloads.saved.value,
+            localFingerprint = LocalMediaRepository.allLocalSongsFlow.value,
             offline = offline,
             gatheredAtMs = System.currentTimeMillis(),
+            permanentEligible = (pools.downloads + pools.local)
+                .filter { it.isOfflineStarEligible() },
         )
         return pools
     }
@@ -149,7 +169,11 @@ object ReplayPlaybackResolver {
         return ReplaySourceResolution.fastStream(
             song = song,
             isOffline = AppSettings.isOffline,
-            permanentSnapshot = snapshot?.let { it.downloads + it.local },
+            // Precomputed at gather time: concatenating and filtering the
+            // whole device library here allocated two library-sized lists
+            // on every tap. fastStream's own eligibility filter over this
+            // list is idempotent.
+            permanentSnapshot = snapshot?.permanentEligible,
         )
     }
 

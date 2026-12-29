@@ -123,9 +123,12 @@ import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.compose.AsyncImagePainter
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import coil3.request.transformations
 import androidx.compose.runtime.mutableIntStateOf
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -188,6 +191,22 @@ import com.music.bitchord.ui.theme.rememberArtworkPalette
 import kotlin.math.roundToInt
 import java.util.Locale
 
+
+/**
+ * A remember key that compares by identity: remembering on a list directly
+ * compares the whole list (and every Song in it) by equals on every
+ * recomposition, which for a playlist-sized queue during a palette fade
+ * is exactly the walk these remembers exist to avoid. The lists keyed
+ * this way are replaced wholesale when their contents change, never
+ * mutated in place, so identity is an exact change check.
+ */
+private class IdentityKey(private val ref: Any?) {
+    override fun equals(other: Any?): Boolean =
+        other is IdentityKey && ref === other.ref
+
+    override fun hashCode(): Int = System.identityHashCode(ref)
+}
+
 private const val MAX_ARTIST_SONGS = 20
 private const val SONGS_PER_COLUMN = 4
 private const val ARTIST_ROW_MAX_ITEMS = 5
@@ -202,6 +221,8 @@ private const val SLEEVE_FRACTION = 0.76f
 private const val SLEEVE_MAX_HEIGHT = 0.5f
 
 private val SLEEVE_SHAPE = RoundedCornerShape(12.dp)
+private val COMPACT_ROW_ART_SHAPE = RoundedCornerShape(7.dp)
+private val SUGGESTED_ROW_ART_SHAPE = RoundedCornerShape(8.dp)
 private val SLEEVE_SHADOW = 18.dp
 
 /** Shuffle and Add to Library either side of the release page's Play pill. */
@@ -387,7 +408,12 @@ fun DetailScreen(
     val isArtist = page.type == BrowseType.ARTIST
     // Whether the top release card's album is already saved isn't on the shelf
     // item; it is read off the album once, as soon as the card is known.
-    val topReleaseId = if (isArtist) page.sections.topRelease()?.browseId else null
+    // Scans every shelf item with a regex per subtitle; asked twice (here
+    // and in the list builder) it ran on every recomposition of the page.
+    val topRelease = remember(IdentityKey(page.sections), isArtist) {
+        if (isArtist) page.sections.topRelease() else null
+    }
+    val topReleaseId = topRelease?.browseId
     LaunchedEffect(topReleaseId) { topReleaseId?.let { onLoadReleaseLibrary?.invoke(it) } }
     // Apple Music's hero photo and title logo for this artist, found by name.
     // Null until (and unless) it arrives; the YouTube header stands in meanwhile.
@@ -398,17 +424,45 @@ fun DetailScreen(
     // artist-signature API. Drawn only when Apple has no title logo.
     val signatureEnabled by AppSettings.signatureApiEnabled.collectAsStateWithLifecycle()
     val signatureBaseUrl by AppSettings.signatureApiUrl.collectAsStateWithLifecycle()
-    val signatureUpdates by ArtistSignatureRepository.updates.collectAsStateWithLifecycle()
     var signature by remember(page.browseId) { mutableStateOf<ArtistSignature?>(null) }
+    // The repository ticks on every artist's lookup settling; collecting
+    // that counter here recomposed the whole page (and relaunched the
+    // retry loop below) whenever any signature landed anywhere. Mapped to
+    // this artist's cached signature, only this page's own landing crosses.
+    val signatureBase = ArtistSignatureRepository.effectiveBaseUrl(signatureEnabled, signatureBaseUrl)
+    val cachedSignature by remember(page.title, signatureBase) {
+        ArtistSignatureRepository.updates
+            .map { ArtistSignatureRepository.cached(page.title, signatureBase) }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = ArtistSignatureRepository.cached(page.title, signatureBase),
+    )
+    val effectiveSignature = signature ?: cachedSignature
     // Opened from a track, the title is the whole credit ("A, B & C") until the
     // page loads and swaps in the one artist's name. Searching a credit finds
     // nobody, so a title that reads as several artists waits for that swap; any
     // other name starts the moment the page opens.
     val nameSettled = !page.title.looksLikeCredit() || page.songs !is UiState.Loading
-    val avatarRevision by com.music.bitchord.data.ArtistAvatarCache.revision.collectAsStateWithLifecycle()
-    val cachedArtistPortrait = remember(page.browseId, page.title, avatarRevision, nameSettled) {
-        if (isArtist && nameSettled) com.music.bitchord.data.ArtistAvatarCache.get(page.title) else null
-    }
+    // Same mapping as the signature above: the avatar cache's global
+    // revision recomposed this page for every artist resolved anywhere;
+    // only this artist's portrait is collected now.
+    val cachedArtistPortrait by remember(page.title, isArtist, nameSettled) {
+        com.music.bitchord.data.ArtistAvatarCache.revision
+            .map {
+                if (isArtist && nameSettled) {
+                    com.music.bitchord.data.ArtistAvatarCache.get(page.title)
+                } else {
+                    null
+                }
+            }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = if (isArtist && nameSettled) {
+            com.music.bitchord.data.ArtistAvatarCache.get(page.title)
+        } else {
+            null
+        },
+    )
     LaunchedEffect(page.browseId, page.title, nameSettled) {
         if (isArtist && nameSettled) {
             appleArt = AppleArtistArtRepository.artFor(page.title) ?: appleArt
@@ -417,9 +471,9 @@ fun DetailScreen(
             }
         }
     }
-    LaunchedEffect(page.browseId, page.title, nameSettled, signatureEnabled, signatureBaseUrl, signatureUpdates) {
+    LaunchedEffect(page.browseId, page.title, nameSettled, signatureBase) {
         if (!isArtist || !nameSettled) return@LaunchedEffect
-        val base = ArtistSignatureRepository.effectiveBaseUrl(signatureEnabled, signatureBaseUrl)
+        val base = signatureBase
         if (base == null) {
             signature = null
             return@LaunchedEffect
@@ -543,6 +597,42 @@ fun DetailScreen(
         }
     }
 
+    // List-builder preparation, remembered here in composition rather than
+    // recomputed inside the LazyColumn builder on every recomposition:
+    // occurrence keys walk their lists, and the playing-row matcher scans
+    // for the current track. The builder below only reads these.
+    val suggestedKeys = remember(IdentityKey(suggested)) {
+        stableOccurrenceKeys(suggested) { "suggested-${it.videoId}" }
+    }
+    val sectionKeys = remember(IdentityKey(page.sections)) {
+        stableOccurrenceKeys(page.sections) { "section-${it.title}" }
+    }
+    val isSuggestedCurrent = remember(IdentityKey(suggested), currentSong) {
+        playingRowMatcher(suggested, currentSong)
+    }
+    val isCurrentRow = remember(IdentityKey(queue), currentSong) {
+        playingRowMatcher(queue, currentSong)
+    }
+    // Rows whose own thumbnail is blank borrow the page's sleeve; copying
+    // the Song for that inside the row item made a fresh instance (and a
+    // fresh edited-song lookup) on every recomposition of every such row.
+    val displaySongs = remember(IdentityKey(matches), page.thumbnailUrl) {
+        matches.map { entry ->
+            val song = entry.value
+            if (song.thumbnailUrl == null && page.thumbnailUrl != null) {
+                song.copy(thumbnailUrl = page.thumbnailUrl)
+            } else {
+                song
+            }
+        }
+    }
+    val topSongs = remember(IdentityKey(rawSongs), isArtist) {
+        if (isArtist) rawSongs.take(MAX_ARTIST_SONGS) else emptyList()
+    }
+    val isTopCurrentRow = remember(topSongs, currentSong) {
+        playingRowMatcher(topSongs, currentSong)
+    }
+
     AnimatedContent(
         targetState = activeShelf,
         transitionSpec = {
@@ -597,7 +687,7 @@ fun DetailScreen(
                 ) {
             item(key = "header") {
                 if (isArtist) {
-                    ArtistHeader(page = page, palette = palette, artHeight = artHeight, appleArt = appleArt, signature = signature)
+                    ArtistHeader(page = page, palette = palette, artHeight = artHeight, appleArt = appleArt, signature = effectiveSignature)
                 } else {
                     ReleaseHeader(
                         page = page,
@@ -649,7 +739,6 @@ fun DetailScreen(
             }
 
             // The first release on the shelves below, pulled out as a card of its own.
-            val topRelease = if (isArtist) page.sections.topRelease() else null
             if (topRelease != null) {
                 item(key = "top-release") {
                     TopReleaseCard(
@@ -676,7 +765,7 @@ fun DetailScreen(
             val hasStats = isArtist &&
                 (page.subscriberCountText != null || page.monthlyListenerCount != null)
             // The header holds Apple's logo here, so the ink goes at the foot of the page instead.
-            val aboutSignature = if (isArtist && appleArt?.logoUrl != null) signature else null
+            val aboutSignature = if (isArtist && appleArt?.logoUrl != null) effectiveSignature else null
             val showAbout = (!description.isNullOrBlank() &&
                 (page.type == BrowseType.ALBUM || isArtist)) || hasStats || aboutSignature != null
             fun LazyListScope.aboutItem() {
@@ -757,8 +846,8 @@ fun DetailScreen(
                     // An artist's full song list would bury the album shelves, so
                     // it pages sideways four at a time and stops at twenty.
                     item {
-                        val top = state.data.take(MAX_ARTIST_SONGS)
-                        val isCurrentRow = playingRowMatcher(top, currentSong)
+                        val top = topSongs
+                        val isCurrentRow = isTopCurrentRow
                         SectionHeading(
                             title = stringResource(R.string.top_songs),
                             palette = palette,
@@ -783,13 +872,18 @@ fun DetailScreen(
                                     items = topColumns,
                                     key = { index, _ -> topColumnKeys[index] },
                                     contentType = { _, _ -> "artist_top_column" },
-                                ) { _, column ->
+                                ) { columnIndex, column ->
                                     Column(Modifier.width(columnWidth)) {
-                                        column.forEach { song ->
+                                        column.forEachIndexed { rowIndex, song ->
                                             CompactSongRow(
                                                 song = song,
                                                 palette = palette,
-                                                onClick = { onSongClick(top, top.indexOf(song)) },
+                                                onClick = {
+                                                    onSongClick(
+                                                        top,
+                                                        columnIndex * SONGS_PER_COLUMN + rowIndex,
+                                                    )
+                                                },
                                                 onLongPress = { onSongLongPress(song) },
                                                 downloadedTint = downloadedTint,
                                                 isCurrent = isCurrentRow(song),
@@ -806,7 +900,6 @@ fun DetailScreen(
                     // already the largest thing on the page — Apple Music
                     // numbers those rows instead, and so does this.
                     val numbered = page.type == BrowseType.ALBUM
-                    val isCurrentRow = playingRowMatcher(matches.map { it.value }, currentSong)
                     if (matches.isEmpty() && state.data.isNotEmpty()) {
                         item(key = "no-matches") {
                             MessageState(stringResource(R.string.nothing_matches, query))
@@ -820,11 +913,7 @@ fun DetailScreen(
                         val song = entry.value
                         val isCurrent = isCurrentRow(song)
                         SongRow(
-                            song = if (numbered) {
-                                song
-                            } else {
-                                song.copy(thumbnailUrl = song.thumbnailUrl ?: page.thumbnailUrl)
-                            },
+                            song = if (numbered) song else displaySongs[position],
                             selected = playlistSelection?.let {
                                 song.videoId in it.selectedIds
                             } == true,
@@ -877,8 +966,6 @@ fun DetailScreen(
                 item(key = "suggested-heading", contentType = "section_heading") {
                     SectionHeading(stringResource(R.string.suggested), palette)
                 }
-                val isSuggestedCurrent = playingRowMatcher(suggested, currentSong)
-                val suggestedKeys = stableOccurrenceKeys(suggested) { "suggested-${it.videoId}" }
                 itemsIndexed(
                     suggested,
                     key = { index, _ -> suggestedKeys[index] },
@@ -905,7 +992,6 @@ fun DetailScreen(
             }
 
             // Albums / Singles & EPs carousels (artist pages).
-            val sectionKeys = stableOccurrenceKeys(page.sections) { "section-${it.title}" }
             itemsIndexed(
                 items = page.sections,
                 key = { index, _ -> sectionKeys[index] },
@@ -1015,7 +1101,10 @@ private fun ReleaseHeader(
     isExternalSaved: Boolean = false,
     onToggleExternalSave: (() -> Unit)? = null,
 ) {
-    val (credit, meta) = page.headerLines(songs.size, songs.playtime())
+    // Summing durations parses every row's duration string; remembered on
+    // the list so a header recomposition does not re-parse a playlist.
+    val playtimeMinutes = remember(IdentityKey(songs)) { songs.sumOf { it.durationMillis() } / 60_000 }
+    val (credit, meta) = page.headerLines(songs.size, playtimeText(playtimeMinutes))
     // Every row on a release carries the same credit — see [pageCredit] — so
     // the first one speaks for the whole page, the same source the rows'
     // own long-press "Open artist" already reads from.
@@ -1024,13 +1113,15 @@ private fun ReleaseHeader(
     // by name when none did — an album grouped from local tags has no
     // channel behind its credit, but the name still resolves on its own
     // page. Albums only: a playlist's credit is its owner, not an artist.
-    val headerArtist: Pair<String?, String>? = if (page.type != BrowseType.ALBUM) {
-        null
-    } else {
-        artist?.let { songArtistCredits(it).firstOrNull() }
-            ?.let { it.browseId to it.name }
-            ?: credit.takeIf { it.isNotBlank() }
-                ?.let { null to (splitCreditNames(it).firstOrNull() ?: it) }
+    val headerArtist: Pair<String?, String>? = remember(page.type, artist, credit) {
+        if (page.type != BrowseType.ALBUM) {
+            null
+        } else {
+            artist?.let { songArtistCredits(it).firstOrNull() }
+                ?.let { it.browseId to it.name }
+                ?: credit.takeIf { it.isNotBlank() }
+                    ?.let { null to (splitCreditNames(it).firstOrNull() ?: it) }
+        }
     }
     val creditModifier = Modifier.let { m ->
         val target = headerArtist
@@ -1347,7 +1438,9 @@ private fun ReleaseHeader(
 
 @Composable
 private fun MiniMosaicTile(song: Song, modifier: Modifier = Modifier) {
-    val art = song.artworkAt(ROW_ART_PX)
+    // A mosaic quadrant of a 60dp orb: cap the decode to the tile instead
+    // of the 544px row rendition four times over.
+    val art = song.artworkAt(com.music.bitchord.ui.components.MOSAIC_ART_MAX_PX)
     Box(
         modifier = modifier
             .fillMaxHeight()
@@ -1355,8 +1448,19 @@ private fun MiniMosaicTile(song: Song, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         if (!art.isNullOrBlank()) {
+            val context = LocalPlatformContext.current
+            val density = LocalDensity.current
+            val request = remember(art, density) {
+                val px = with(density) { 30.dp.roundToPx() }
+                    .coerceIn(96, com.music.bitchord.ui.components.MOSAIC_ART_MAX_PX)
+                ImageRequest.Builder(context)
+                    .data(art)
+                    .size(px, px)
+                    .crossfade(false)
+                    .build()
+            }
             AsyncImage(
-                model = art,
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -2265,13 +2369,24 @@ private fun CompactSongRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(48.dp)) {
+            val context = LocalPlatformContext.current
+            val density = LocalDensity.current
+            val art = song.artworkAt(ROW_ART_PX)
+            val request = remember(art, density) {
+                val px = with(density) { 48.dp.roundToPx() }.coerceAtLeast(96)
+                ImageRequest.Builder(context)
+                    .data(art)
+                    .size(px, px)
+                    .crossfade(false)
+                    .build()
+            }
             AsyncImage(
-                model = song.artworkAt(ROW_ART_PX),
+                model = request,
                 contentDescription = null,
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .thumbnailBorder(RoundedCornerShape(7.dp))
+                    .clip(COMPACT_ROW_ART_SHAPE)
+                    .thumbnailBorder(COMPACT_ROW_ART_SHAPE)
                     .background(palette.elevated),
             )
             if (isCurrent && isPlaying) SearchPlayingBars(Modifier.align(Alignment.Center))
@@ -2324,13 +2439,24 @@ private fun SuggestedSongRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(52.dp)) {
+            val context = LocalPlatformContext.current
+            val density = LocalDensity.current
+            val art = song.artworkAt(ROW_ART_PX)
+            val request = remember(art, density) {
+                val px = with(density) { 52.dp.roundToPx() }.coerceAtLeast(96)
+                ImageRequest.Builder(context)
+                    .data(art)
+                    .size(px, px)
+                    .crossfade(false)
+                    .build()
+            }
             AsyncImage(
-                model = song.artworkAt(ROW_ART_PX),
+                model = request,
                 contentDescription = null,
                 modifier = Modifier
                     .size(52.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .thumbnailBorder(RoundedCornerShape(8.dp))
+                    .clip(SUGGESTED_ROW_ART_SHAPE)
+                    .thumbnailBorder(SUGGESTED_ROW_ART_SHAPE)
                     .background(palette.elevated),
             )
             if (isCurrent && isPlaying) SearchPlayingBars(Modifier.align(Alignment.Center))
@@ -2660,8 +2786,7 @@ private fun BrowseType.localizedLabel(): String? = when (this) {
  * in counts up with it, so the figure is never ahead of the list it sits over.
  */
 @Composable
-private fun List<Song>.playtime(): String? {
-    val minutes = sumOf { it.durationMillis() } / 60_000
+private fun playtimeText(minutes: Long): String? {
     return when {
         minutes <= 0 -> null
         minutes < 60 -> stringResource(R.string.minutes_short, minutes.toInt())

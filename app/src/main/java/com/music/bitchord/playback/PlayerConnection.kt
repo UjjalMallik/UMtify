@@ -8,7 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.Stable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,7 +44,18 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-/** Snapshot of playback state, driven by the MediaController. */
+/**
+ * Snapshot of playback state, driven by the MediaController.
+ *
+ * [Immutable]: every field is a val, the queue list is replaced wholesale
+ * on a timeline change and never mutated in place, and [Song]s are values.
+ * Without it the `List<Song>` queue made every composable taking a
+ * PlayerState unstable, so the root's playback state recomposed its whole
+ * subtree on any emission. A queue wrapper type would say the same thing
+ * more loudly but would break every `player.queue` caller; the annotation
+ * is the contract those callers already rely on.
+ */
+@Immutable
 data class PlayerState(
     val song: Song? = null,
     val isPlaying: Boolean = false,
@@ -406,22 +417,45 @@ fun rememberPlayerState(controller: MediaController?): PlayerState {
             } else {
                 rawNextSong
             }
-            val nextState = state.copy(
-                song = stabilizedNextSong,
-                isPlaying = currentIsPlaying,
-                durationMs = currentDur.coerceAtLeast(0L),
-                error = error,
-                isLoading = player.playbackState == Player.STATE_BUFFERING,
-                repeatMode = player.repeatMode,
-                queue = queueSnapshot,
-                queueIndex = player.currentMediaItemIndex,
-                hasPrevious = player.hasPreviousMediaItem(),
-                hasNext = player.hasNextMediaItem(),
-                isQualityUpgraded = item?.mediaMetadata?.extras
-                    ?.getBoolean(EXTRA_QUALITY_UPGRADED) == true,
-            )
-            if (nextState != state) {
-                state = nextState
+            // Reuse the previous Song instance when nothing about it
+            // changed, so identity below can answer "did anything move"
+            // without a data-class equals over the whole queue — that walk
+            // ran on every player event, buffering ticks included, and a
+            // thousand-track queue paid it a thousand songs at a time.
+            val song = if (stabilizedNextSong == prevSong) prevSong else stabilizedNextSong
+            val durationMs = currentDur.coerceAtLeast(0L)
+            val isLoading = player.playbackState == Player.STATE_BUFFERING
+            val repeatMode = player.repeatMode
+            val queueIndex = player.currentMediaItemIndex
+            val hasPrevious = player.hasPreviousMediaItem()
+            val hasNext = player.hasNextMediaItem()
+            val isQualityUpgraded = item?.mediaMetadata?.extras
+                ?.getBoolean(EXTRA_QUALITY_UPGRADED) == true
+            val changed = song !== prevSong ||
+                currentIsPlaying != state.isPlaying ||
+                durationMs != state.durationMs ||
+                error != state.error ||
+                isLoading != state.isLoading ||
+                repeatMode != state.repeatMode ||
+                queueSnapshot !== state.queue ||
+                queueIndex != state.queueIndex ||
+                hasPrevious != state.hasPrevious ||
+                hasNext != state.hasNext ||
+                isQualityUpgraded != state.isQualityUpgraded
+            if (changed) {
+                state = state.copy(
+                    song = song,
+                    isPlaying = currentIsPlaying,
+                    durationMs = durationMs,
+                    error = error,
+                    isLoading = isLoading,
+                    repeatMode = repeatMode,
+                    queue = queueSnapshot,
+                    queueIndex = queueIndex,
+                    hasPrevious = hasPrevious,
+                    hasNext = hasNext,
+                    isQualityUpgraded = isQualityUpgraded,
+                )
             }
         }
 
@@ -434,7 +468,15 @@ fun rememberPlayerState(controller: MediaController?): PlayerState {
                     timeline.windowCount != queueSnapshot.size
                 ) {
                     queueChanged = true
-                } else if (timeline.windowCount > 0 && queueSnapshot.isNotEmpty()) {
+                } else if (reason != Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE &&
+                    timeline.windowCount > 0 && queueSnapshot.isNotEmpty()
+                ) {
+                    // A source update is a window filling in its duration;
+                    // the running order cannot change under it, so walking
+                    // every window to re-verify that — on every track load,
+                    // over the whole queue — was pure main-thread cost. The
+                    // walk stays for any other reason, where a same-size
+                    // replacement could in principle hide.
                     val window = Timeline.Window()
                     for (i in 0 until timeline.windowCount) {
                         timeline.getWindow(i, window)

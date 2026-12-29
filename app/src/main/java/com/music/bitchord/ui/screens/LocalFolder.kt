@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -94,6 +95,7 @@ import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.ui.theme.ArtworkPalette
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 /**
@@ -186,6 +188,24 @@ class LocalFolderState {
         selectedIds = emptySet()
         selectedGroups = emptySet()
     }
+
+    // Builder prep cache for localFolderItems, keyed by list identity:
+    // the LazyListScope DSL re-runs on every recomposition of the page
+    // (playback state included) and cannot remember, so the O(n)
+    // occurrence keys, playing-row matcher and grid chunking live here
+    // and are recomputed only when a new list instance arrives. Lists
+    // are replaced, never mutated, by the page above. Main thread only.
+    internal var prepSongs: List<Song>? = null
+    internal var prepSongKeys: List<String> = emptyList()
+    internal var prepGroups: List<LocalGroup>? = null
+    internal var prepGroupKeys: List<String> = emptyList()
+    internal var prepMatcherSongs: List<Song>? = null
+    internal var prepMatcherCurrent: Song? = null
+    internal var prepMatcher: (Song) -> Boolean = { false }
+    internal var prepGridItems: List<*>? = null
+    internal var prepGridColumns: Int = 0
+    internal var prepGridRows: List<List<*>> = emptyList()
+    internal var prepGridRowKeys: List<String> = emptyList()
 }
 
 /**
@@ -202,11 +222,33 @@ fun rememberLocalFolderGroups(
     tab: LocalFolderTab,
     songs: List<Song>,
     query: String,
-): List<LocalGroup> = remember(browseId, tab, songs, folder.collections, query) {
+): List<LocalGroup> {
+    // Grouping walks every track; off the main thread so opening the
+    // folder (or switching to Artists/Albums) does not pay it inside
+    // the page transition. The previous groups stay while the next
+    // set is built.
+    val groups by produceState<List<LocalGroup>>(
+        initialValue = emptyList(),
+        browseId, tab, songs, folder.collections, query,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            localFolderGroups(browseId, folder, tab, songs, query)
+        }
+    }
+    return groups
+}
+
+private fun localFolderGroups(
+    browseId: String,
+    folder: LocalFolder,
+    tab: LocalFolderTab,
+    songs: List<Song>,
+    query: String,
+): List<LocalGroup> {
     fun LocalGroup.matches() = query.isBlank() ||
         title.contains(query, ignoreCase = true) ||
         subtitle.contains(query, ignoreCase = true)
-    when (tab) {
+    return when (tab) {
         LocalFolderTab.SONGS -> emptyList()
         LocalFolderTab.ARTISTS -> LocalGroups.artistsOf(browseId, songs).filter { it.matches() }
         LocalFolderTab.ALBUMS -> LocalGroups.albumsOf(browseId, songs, folder.collections).filter { it.matches() }
@@ -283,17 +325,43 @@ internal fun LazyListScope.localFolderItems(
         if (folder.selectable && group.type != BrowseType.OTHER) state.select(group) else folder.onGroupLongPress(group)
     }
 
-    val isCurrentRow = playingRowMatcher(songs, currentSong)
+    // Cached on list identity in the folder state (see LocalFolderState):
+    // only the showing tab's prep is built, and only for a new list.
+    val isCurrentRow: (Song) -> Boolean = if (state.tab == LocalFolderTab.SONGS) {
+        if (state.prepMatcherSongs !== songs || state.prepMatcherCurrent != currentSong) {
+            state.prepMatcherSongs = songs
+            state.prepMatcherCurrent = currentSong
+            state.prepMatcher = playingRowMatcher(songs, currentSong)
+        }
+        state.prepMatcher
+    } else {
+        { false }
+    }
     // File identity first: two different files can share a videoId, and
     // the same file must keep its row across a re-sort.
-    val stableSongKeys = stableOccurrenceKeys(songs) {
-        it.localUri ?: it.localPath ?: it.videoId
+    val stableSongKeys: List<String> = if (state.tab == LocalFolderTab.SONGS) {
+        if (state.prepSongs !== songs) {
+            state.prepSongs = songs
+            state.prepSongKeys = stableOccurrenceKeys(songs) {
+                it.localUri ?: it.localPath ?: it.videoId
+            }
+        }
+        state.prepSongKeys
+    } else {
+        emptyList()
     }
-    val stableGroupKeys = stableOccurrenceKeys(groups) { it.browseId }
+    val stableGroupKeys: List<String> = if (state.tab != LocalFolderTab.SONGS) {
+        if (state.prepGroups !== groups) {
+            state.prepGroups = groups
+            state.prepGroupKeys = stableOccurrenceKeys(groups) { it.browseId }
+        }
+        state.prepGroupKeys
+    } else {
+        emptyList()
+    }
     when (state.tab) {
         LocalFolderTab.SONGS -> if (grid) {
-            gridRows(songs.indices.toList(), columns, key = { stableSongKeys[it] }) { index ->
-                val song = songs[index]
+            gridRows(state, songs, columns, key = { it.localUri ?: it.localPath ?: it.videoId }) { index, song ->
                 SongGridCard(
                     song = song,
                     selected = song.videoId in state.selectedIds,
@@ -333,7 +401,7 @@ internal fun LazyListScope.localFolderItems(
         }
 
         LocalFolderTab.ARTISTS -> if (grid) {
-            gridRows(groups, columns, key = { it.browseId }) { group ->
+            gridRows(state, groups, columns, key = { it.browseId }) { _, group ->
                 ArtistGridCard(group, palette, onClick = { groupClick(group) }, onLongPress = { groupHold(group) })
             }
         } else {
@@ -348,7 +416,7 @@ internal fun LazyListScope.localFolderItems(
         }
 
         LocalFolderTab.ALBUMS -> if (grid) {
-            gridRows(groups, columns, key = { it.browseId }) { group ->
+            gridRows(state, groups, columns, key = { it.browseId }) { _, group ->
                 AlbumGridCard(
                     group = group,
                     palette = palette,
@@ -382,15 +450,28 @@ internal fun LazyListScope.localFolderItems(
  * stretching them across the gap.
  */
 private fun <T> LazyListScope.gridRows(
+    state: LocalFolderState,
     items: List<T>,
     columns: Int,
     key: (T) -> Any,
-    card: @Composable (T) -> Unit,
+    card: @Composable (index: Int, item: T) -> Unit,
 ) {
-    val rows = items.chunked(columns.coerceAtLeast(1))
-    val rowKeys = stableOccurrenceKeys(rows) { row ->
-        "grid-" + row.joinToString("|") { key(it).toString() }
+    // Chunking and row keys cached on the list instance (see
+    // LocalFolderState); the key lambda is only re-run for a new list.
+    @Suppress("UNCHECKED_CAST")
+    val rows: List<List<T>> = if (state.prepGridItems === items && state.prepGridColumns == columns) {
+        state.prepGridRows as List<List<T>>
+    } else {
+        val chunked = items.chunked(columns.coerceAtLeast(1))
+        state.prepGridItems = items
+        state.prepGridColumns = columns
+        state.prepGridRows = chunked
+        state.prepGridRowKeys = stableOccurrenceKeys(chunked) { row ->
+            "grid-" + row.joinToString("|") { key(it).toString() }
+        }
+        chunked
     }
+    val rowKeys = state.prepGridRowKeys
     items(rows.size, key = { rowKeys[it] }, contentType = { "grid_row" }) { row ->
         Row(
             modifier = Modifier
@@ -399,7 +480,9 @@ private fun <T> LazyListScope.gridRows(
                 .padding(bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(LIBRARY_GRID_SPACING),
         ) {
-            rows[row].forEach { entry -> Box(Modifier.weight(1f)) { card(entry) } }
+            rows[row].forEachIndexed { offset, entry ->
+                Box(Modifier.weight(1f)) { card(row * columns.coerceAtLeast(1) + offset, entry) }
+            }
             repeat(columns - rows[row].size) { Spacer(Modifier.weight(1f)) }
         }
     }

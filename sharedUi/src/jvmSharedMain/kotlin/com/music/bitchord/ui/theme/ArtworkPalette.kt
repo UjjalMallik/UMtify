@@ -1,13 +1,15 @@
 package com.music.bitchord.ui.theme
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -15,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.ImageBitmap
 import coil3.compose.LocalPlatformContext
@@ -128,6 +131,69 @@ data class PlayerTones(
 }
 
 /**
+ * One animated value behind a [State]: a single fraction [Animatable]
+ * lerping [from] to [to], instead of one `animateColorAsState` per colour
+ * read in the caller's scope. Seven palette animations used to recompose
+ * whichever page asked for the palette on every frame of the fade; now the
+ * fraction is read inside a derived state, so only a leaf that actually
+ * reads [state] recomposes, and a caller that hands the state down (see
+ * [rememberArtworkPaletteState]) does not recompose at all while colours
+ * crossfade. With animation off the value is simply [to]: no Animatable
+ * is ever driven.
+ */
+private class AnimatedValueState<T>(
+    initial: T,
+    private val lerp: (T, T, Float) -> T,
+) {
+    private var from by mutableStateOf(initial)
+    private var to by mutableStateOf(initial)
+    private val fraction = Animatable(1f)
+
+    val state: State<T> = derivedStateOf {
+        val f = fraction.value
+        if (f >= 1f) to else lerp(from, to, f)
+    }
+
+    suspend fun animateTo(target: T, animate: Boolean, durationMs: Int) {
+        if (!animate) {
+            from = target
+            to = target
+            fraction.snapTo(1f)
+            return
+        }
+        if (target == to && fraction.value >= 1f) return
+        // Start from what is on screen right now, mid-fade included.
+        from = state.value
+        to = target
+        fraction.snapTo(0f)
+        fraction.animateTo(1f, tween(durationMs))
+    }
+}
+
+private fun lerpPalette(from: ArtworkPalette, to: ArtworkPalette, f: Float): ArtworkPalette =
+    ArtworkPalette(
+        background = lerp(from.background, to.background, f),
+        wash = lerp(from.wash, to.wash, f),
+        elevated = lerp(from.elevated, to.elevated, f),
+        accent = lerp(from.accent, to.accent, f),
+        onBackground = lerp(from.onBackground, to.onBackground, f),
+        onBackgroundVariant = lerp(from.onBackgroundVariant, to.onBackgroundVariant, f),
+        divider = lerp(from.divider, to.divider, f),
+    )
+
+private fun lerpTones(from: PlayerTones, to: PlayerTones, f: Float): PlayerTones =
+    PlayerTones(
+        primaryContainer = lerp(from.primaryContainer, to.primaryContainer, f),
+        onPrimaryContainer = lerp(from.onPrimaryContainer, to.onPrimaryContainer, f),
+        secondaryContainer = lerp(from.secondaryContainer, to.secondaryContainer, f),
+        onSecondaryContainer = lerp(from.onSecondaryContainer, to.onSecondaryContainer, f),
+        glass = lerp(from.glass, to.glass, f),
+        onGlass = lerp(from.onGlass, to.onGlass, f),
+        outline = lerp(from.outline, to.outline, f),
+        accent = lerp(from.accent, to.accent, f),
+    )
+
+/**
  * Pulls [ArtworkPalette] out of the artwork at [imageUrl], or out of
  * [keyColors] when the source already supplied them and there is nothing to
  * decode.
@@ -143,6 +209,22 @@ data class PlayerTones(
 fun rememberArtworkPalette(
     imageUrl: String?,
     dark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f,
+    artPx: Int = CARD_ART_PX,
+    keyColors: ArtworkKeyColors? = null,
+): ArtworkPalette = rememberArtworkPaletteState(imageUrl, dark, artPx, keyColors).value
+
+/**
+ * [rememberArtworkPalette] as a [State] the caller does not read: hand it
+ * to the leaf that paints with it and the crossfade recomposes that leaf
+ * alone, never the page above it. This is the form a root that only needs
+ * one colour (a page background behind a tab switcher, say) should take —
+ * reading `.value.background` in a small leaf, or deriving a
+ * `State<Color>` from this, keeps the fade out of the root's scope.
+ */
+@Composable
+fun rememberArtworkPaletteState(
+    imageUrl: String?,
+    dark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f,
     /**
      * The artwork size to read, which should be whichever one the surface
      * already has on screen, matching the backdrop drawn from it.
@@ -153,7 +235,7 @@ fun rememberArtworkPalette(
      */
     artPx: Int = CARD_ART_PX,
     keyColors: ArtworkKeyColors? = null,
-): ArtworkPalette {
+): State<ArtworkPalette> {
     val scheme = MaterialTheme.colorScheme
     val reduceAnimation by PlayerPlatform.host.settings.reduceAnimation.collectAsStateWithLifecycle()
     // Always asked, so the composable call is unconditional; handed nothing to
@@ -165,32 +247,40 @@ fun rememberArtworkPalette(
     // front of a surface that could already be right.
     val knownUpFront = remember(imageUrl) { decoded != null }
 
-    val target = seed?.toPalette(dark) ?: ArtworkPalette(
-        background = scheme.background,
-        wash = scheme.background,
-        elevated = scheme.surfaceVariant,
-        accent = scheme.primary,
-        onBackground = scheme.onBackground,
-        onBackgroundVariant = scheme.onSurfaceVariant,
-        divider = scheme.outline,
-    )
-
-    val spec: AnimationSpec<Color> = if (reduceAnimation || knownUpFront) {
-        snap()
-    } else {
-        tween(TINT_FADE_MS)
+    val target = remember(seed, dark, scheme) {
+        seed?.toPalette(dark) ?: ArtworkPalette(
+            background = scheme.background,
+            wash = scheme.background,
+            elevated = scheme.surfaceVariant,
+            accent = scheme.primary,
+            onBackground = scheme.onBackground,
+            onBackgroundVariant = scheme.onSurfaceVariant,
+            divider = scheme.outline,
+        )
     }
-    return ArtworkPalette(
-        background = animateColorAsState(target.background, spec, label = "tintBackground").value,
-        wash = animateColorAsState(target.wash, spec, label = "tintWash").value,
-        elevated = animateColorAsState(target.elevated, spec, label = "tintElevated").value,
-        accent = animateColorAsState(target.accent, spec, label = "tintAccent").value,
-        onBackground = animateColorAsState(target.onBackground, spec, label = "tintOn").value,
-        onBackgroundVariant = animateColorAsState(
-            target.onBackgroundVariant, spec, label = "tintOnVariant",
-        ).value,
-        divider = animateColorAsState(target.divider, spec, label = "tintDivider").value,
-    )
+
+    val animated = remember { AnimatedValueState(target, ::lerpPalette) }
+    val animate = !reduceAnimation && !knownUpFront
+    LaunchedEffect(target, animate) {
+        animated.animateTo(target, animate, TINT_FADE_MS)
+    }
+    return animated.state
+}
+
+/**
+ * Leaf form of [rememberArtworkPaletteState]: [content] is the only scope
+ * that recomposes while the palette crossfades.
+ */
+@Composable
+fun WithArtworkPalette(
+    imageUrl: String?,
+    dark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f,
+    artPx: Int = CARD_ART_PX,
+    keyColors: ArtworkKeyColors? = null,
+    content: @Composable (ArtworkPalette) -> Unit,
+) {
+    val palette by rememberArtworkPaletteState(imageUrl, dark, artPx, keyColors)
+    content(palette)
 }
 
 /**
@@ -234,34 +324,26 @@ fun rememberPlayerTint(imageUrl: String?, artPx: Int = CARD_ART_PX, trackKey: St
  * cut.
  */
 @Composable
-fun rememberPlayerTones(imageUrl: String?, artPx: Int = CARD_ART_PX, trackKey: String? = null): PlayerTones {
+fun rememberPlayerTones(imageUrl: String?, artPx: Int = CARD_ART_PX, trackKey: String? = null): PlayerTones =
+    rememberPlayerTonesState(imageUrl, artPx, trackKey).value
+
+/** [rememberPlayerTones] as a [State]; see [rememberArtworkPaletteState]. */
+@Composable
+fun rememberPlayerTonesState(
+    imageUrl: String?,
+    artPx: Int = CARD_ART_PX,
+    trackKey: String? = null,
+): State<PlayerTones> {
     val reduceAnimation by PlayerPlatform.host.settings.reduceAnimation.collectAsStateWithLifecycle()
     val seed = rememberArtworkSeed(imageUrl, artPx, trackKey)
     val knownUpFront = remember(trackKey, imageUrl) { seed != null }
-    val target = seed?.playerTones() ?: PlayerTones.Neutral
-    val spec: AnimationSpec<Color> = if (reduceAnimation || knownUpFront) {
-        snap()
-    } else {
-        tween(TONE_FADE_MS)
+    val target = remember(seed) { seed?.playerTones() ?: PlayerTones.Neutral }
+    val animated = remember { AnimatedValueState(target, ::lerpTones) }
+    val animate = !reduceAnimation && !knownUpFront
+    LaunchedEffect(target, animate) {
+        animated.animateTo(target, animate, TONE_FADE_MS)
     }
-    return PlayerTones(
-        primaryContainer = animateColorAsState(
-            target.primaryContainer, spec, label = "tonePrimary",
-        ).value,
-        onPrimaryContainer = animateColorAsState(
-            target.onPrimaryContainer, spec, label = "toneOnPrimary",
-        ).value,
-        secondaryContainer = animateColorAsState(
-            target.secondaryContainer, spec, label = "toneSecondary",
-        ).value,
-        onSecondaryContainer = animateColorAsState(
-            target.onSecondaryContainer, spec, label = "toneOnSecondary",
-        ).value,
-        glass = animateColorAsState(target.glass, spec, label = "toneGlass").value,
-        onGlass = animateColorAsState(target.onGlass, spec, label = "toneOnGlass").value,
-        outline = animateColorAsState(target.outline, spec, label = "toneOutline").value,
-        accent = animateColorAsState(target.accent, spec, label = "toneAccent").value,
-    )
+    return animated.state
 }
 
 /** Long enough to read as the record changing colour, short enough not to lag behind it. */
@@ -316,7 +398,15 @@ fun rememberArtworkColorScheme(
         if (imageUrl == null) heldSeed = null else if (seed != null) heldSeed = seed
     }
     val shown = seed ?: heldSeed ?: NEUTRAL_SEED
-    val spec: AnimationSpec<Color> = if (reduceAnimation) snap() else tween(THEME_FADE_MS)
+    if (reduceAnimation) {
+        // No animation states at all under reduce-animation: the scheme is
+        // built once per seed instead of three idle Animatable colours
+        // being carried for a fade that will never run.
+        return remember(shown) {
+            dynamicDarkScheme(shown.dominant, shown.vibrant, shown.secondary)
+        }
+    }
+    val spec: AnimationSpec<Color> = tween(THEME_FADE_MS)
     val base = animateColorAsState(shown.dominant, spec, label = "themeBase").value
     val accent = animateColorAsState(shown.vibrant, spec, label = "themeAccent").value
     // The cover's second hue, when it has one: secondary/tertiary and the

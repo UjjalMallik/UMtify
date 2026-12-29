@@ -39,7 +39,6 @@ import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import com.music.bitchord.ui.components.backdrop.backdrops.LayerBackdrop
 import com.music.bitchord.ui.components.backdrop.highlight.Highlight
 import com.music.bitchord.ui.components.backdrop.highlight.HighlightElement
 import com.music.bitchord.ui.components.backdrop.internal.ShapeProvider
@@ -58,7 +57,6 @@ fun Modifier.drawPlainBackdrop(
     shape: () -> Shape,
     effects: BackdropEffectScope.() -> Unit,
     layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
-    exportedBackdrop: LayerBackdrop? = null,
     onDrawBehind: (DrawScope.() -> Unit)? = null,
     onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit = DefaultOnDrawBackdrop,
     onDrawSurface: (DrawScope.() -> Unit)? = null,
@@ -79,7 +77,6 @@ fun Modifier.drawPlainBackdrop(
                 shapeProvider = shapeProvider,
                 effects = effects,
                 layerBlock = layerBlock,
-                exportedBackdrop = exportedBackdrop,
                 onDrawBehind = onDrawBehind,
                 onDrawBackdrop = onDrawBackdrop,
                 onDrawSurface = onDrawSurface,
@@ -97,7 +94,6 @@ fun Modifier.drawBackdrop(
     shadow: (() -> Shadow?)? = DefaultShadow,
     innerShadow: (() -> InnerShadow?)? = null,
     layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
-    exportedBackdrop: LayerBackdrop? = null,
     onDrawBehind: (DrawScope.() -> Unit)? = null,
     onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit = DefaultOnDrawBackdrop,
     onDrawSurface: (DrawScope.() -> Unit)? = null,
@@ -154,7 +150,6 @@ fun Modifier.drawBackdrop(
                 shapeProvider = shapeProvider,
                 effects = effects,
                 layerBlock = layerBlock,
-                exportedBackdrop = exportedBackdrop,
                 onDrawBehind = onDrawBehind,
                 onDrawBackdrop = onDrawBackdrop,
                 onDrawSurface = onDrawSurface,
@@ -169,7 +164,6 @@ private class DrawBackdropElement(
     val shapeProvider: ShapeProvider,
     val effects: BackdropEffectScope.() -> Unit,
     val layerBlock: (GraphicsLayerScope.() -> Unit)?,
-    val exportedBackdrop: LayerBackdrop?,
     val onDrawBehind: (DrawScope.() -> Unit)?,
     val onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit,
     val onDrawSurface: (DrawScope.() -> Unit)?,
@@ -183,7 +177,6 @@ private class DrawBackdropElement(
             shapeProvider = shapeProvider,
             effects = effects,
             layerBlock = layerBlock,
-            exportedBackdrop = exportedBackdrop,
             onDrawBehind = onDrawBehind,
             onDrawBackdrop = onDrawBackdrop,
             onDrawSurface = onDrawSurface,
@@ -197,10 +190,6 @@ private class DrawBackdropElement(
         node.shapeProvider = shapeProvider
         node.effects = effects
         node.layerBlock = layerBlock
-        if (node.exportedBackdrop != exportedBackdrop) {
-            node.exportedBackdrop?.layerCoordinates = null
-            node.exportedBackdrop = exportedBackdrop
-        }
         node.onDrawBehind = onDrawBehind
         node.onDrawBackdrop = onDrawBackdrop
         node.onDrawSurface = onDrawSurface
@@ -215,7 +204,6 @@ private class DrawBackdropElement(
         properties["shapeProvider"] = shapeProvider
         properties["effects"] = effects
         properties["layerBlock"] = layerBlock
-        properties["exportedBackdrop"] = exportedBackdrop
         properties["onDrawBehind"] = onDrawBehind
         properties["onDrawBackdrop"] = onDrawBackdrop
         properties["onDrawSurface"] = onDrawSurface
@@ -230,7 +218,6 @@ private class DrawBackdropElement(
         if (shapeProvider != other.shapeProvider) return false
         if (effects != other.effects) return false
         if (layerBlock != other.layerBlock) return false
-        if (exportedBackdrop != other.exportedBackdrop) return false
         if (onDrawBehind != other.onDrawBehind) return false
         if (onDrawBackdrop != other.onDrawBackdrop) return false
         if (onDrawSurface != other.onDrawSurface) return false
@@ -245,7 +232,6 @@ private class DrawBackdropElement(
         result = 31 * result + shapeProvider.hashCode()
         result = 31 * result + effects.hashCode()
         result = 31 * result + (layerBlock?.hashCode() ?: 0)
-        result = 31 * result + (exportedBackdrop?.hashCode() ?: 0)
         result = 31 * result + (onDrawBehind?.hashCode() ?: 0)
         result = 31 * result + onDrawBackdrop.hashCode()
         result = 31 * result + (onDrawSurface?.hashCode() ?: 0)
@@ -260,7 +246,6 @@ private class DrawBackdropNode(
     var shapeProvider: ShapeProvider,
     var effects: BackdropEffectScope.() -> Unit,
     var layerBlock: (GraphicsLayerScope.() -> Unit)?,
-    var exportedBackdrop: LayerBackdrop?,
     var onDrawBehind: (DrawScope.() -> Unit)?,
     var onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit,
     var onDrawSurface: (DrawScope.() -> Unit)?,
@@ -339,10 +324,9 @@ private class DrawBackdropNode(
         }
     }
 
-    // Vendored change: the export below draws the layer this frame already
-    // recorded, rather than recording the backdrop a second time. Upstream
-    // re-runs the whole capture and effect chain for the export, which doubles
-    // the surface's cost on every frame it is exported.
+    // Draws the layer recorded above; upstream also re-ran the whole capture
+    // and effect chain to export it for a lens above, which nothing here
+    // sampled — that export is deleted rather than paid for every frame.
     private val drawRecordedBackdrop: DrawScope.() -> Unit = {
         val layer = graphicsLayer
         if (layer != null) {
@@ -379,15 +363,6 @@ private class DrawBackdropNode(
         onDrawSurface?.invoke(this)
         drawContent()
         onDrawFront?.invoke(this)
-
-        exportedBackdrop?.graphicsLayer?.let { layer ->
-            recordLayer(this@DrawBackdropNode, layer) {
-                onDrawBehind?.invoke(this)
-                drawRecordedBackdrop()
-                onDrawSurface?.invoke(this)
-                onDrawFront?.invoke(this)
-            }
-        }
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
@@ -399,7 +374,6 @@ private class DrawBackdropNode(
                     layoutCoordinates = null
                 }
             }
-            exportedBackdrop?.layerCoordinates = coordinates
         }
     }
 
@@ -439,6 +413,5 @@ private class DrawBackdropNode(
 
         effectScope.reset()
         layoutCoordinates = null
-        exportedBackdrop?.layerCoordinates = null
     }
 }

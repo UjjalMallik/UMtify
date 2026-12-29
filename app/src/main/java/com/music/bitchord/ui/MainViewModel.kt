@@ -301,17 +301,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * When the current offline snapshot was read, and the cheap fingerprint
+     * of everything it was read from. Entry points ask for a reload on
+     * every tab return and mode flip; the snapshot already on screen is
+     * the answer until an input actually changed or it ages out, so the
+     * disk scan (downloads, cache, MediaStore, album/folder derivation)
+     * only runs then. A file added outside the app is caught by the age
+     * limit; downloads, deletions, cache writes, stars and local-music
+     * settings move the fingerprint at once.
+     */
+    private var offlineHomeReadAtMs = 0L
+    private var offlineHomeFingerprint: List<Any?>? = null
+
+    private fun offlineInputsFingerprint(): List<Any?> = listOf(
+        Downloads.saved.value,
+        Downloads.collections.value,
+        AudioCache.contentsChanged.value,
+        OfflineStarStore.records.value,
+        System.identityHashCode(LocalMediaRepository.allLocalSongsFlow.value),
+        LocalMediaRepository.allLocalSongsFlow.value.size,
+        AppSettings.localMusicFolders.value,
+        AppSettings.localMusicFolderUri.value,
+        AppSettings.localMusicCustomFolders.value,
+        AppSettings.localMusicExcludedSongs.value,
+        AppSettings.localMusicSelectedSongs.value,
+        AppSettings.scanAllAudioFolders.value,
+        AppSettings.localMusicExcludedFolders.value,
+        AppSettings.removedAudioFolders.value,
+        AppSettings.filterNonMusicAudio.value,
+    )
+
+    private fun offlineHomeIsFresh(): Boolean =
+        _offlineHome.value != null &&
+            System.currentTimeMillis() - offlineHomeReadAtMs < OFFLINE_HOME_FRESH_MS &&
+            offlineHomeFingerprint == offlineInputsFingerprint()
+
+    /** The snapshot if it is still true, else a fresh read that becomes it. */
+    private suspend fun readOfflineHomeCached(force: Boolean = false): OfflineHome {
+        if (!force && offlineHomeIsFresh()) return _offlineHome.value!!
+        val snapshot = readOfflineHome()
+        _offlineHome.value = snapshot
+        // Fingerprinted after the read: the read itself publishes the
+        // local dataset it scanned, and a before-read fingerprint would
+        // differ from that on every entry and rescan forever.
+        offlineHomeFingerprint = offlineInputsFingerprint()
+        offlineHomeReadAtMs = System.currentTimeMillis()
+        return snapshot
+    }
+
+    /**
      * Reads this device for the offline Home. Null until the first read lands,
      * and the previous snapshot stays on screen while a later one is taken —
      * the page is drawn from files, so a refresh must never blank it.
+     * Unforced calls (tab returns, mode flips) keep a fresh snapshot
+     * instead of rescanning; [force] is for the mutations and explicit
+     * refreshes that know the device changed under it.
      */
-    fun loadOfflineHome() {
+    fun loadOfflineHome(force: Boolean = false) {
+        if (!force) {
+            if (offlineHomeJob?.isActive == true) return
+            if (offlineHomeIsFresh()) return
+        }
         // Cancel the previous read: two overlapping disk scans race, and
         // the slower (older) one landing last would overwrite the newer
         // snapshot with stale contents. Cancellation also stops the
         // superseded scan's result from being published at all.
         offlineHomeJob?.cancel()
-        offlineHomeJob = viewModelScope.launch { _offlineHome.value = readOfflineHome() }
+        offlineHomeJob = viewModelScope.launch { readOfflineHomeCached(force) }
     }
 
     /**
@@ -321,7 +377,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun toggleOfflineStar(song: Song) {
         OfflineStarStore.toggle(song)
-        loadOfflineHome()
+        loadOfflineHome(force = true)
         if (_detailStack.value.any { it.browseId == OFFLINE_STAR_BROWSE_ID }) {
             reloadLocalDetail(OFFLINE_STAR_BROWSE_ID)
         }
@@ -358,7 +414,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             text(R.string.cached_songs),
         )
         return withContext(Dispatchers.IO) {
-            val snapshot = readOfflineHome()
+            val snapshot = readOfflineHomeCached()
             val seen = mutableSetOf<String>()
             fun matched(songs: List<Song>): List<Song> = songs
                 .filter { it.matchesSearch(term) }
@@ -405,7 +461,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // common case and the scan is the expensive one.
         if (term.isEmpty()) return emptyList()
         return withContext(Dispatchers.IO) {
-            val snapshot = runCatching { readOfflineHome() }.getOrNull()
+            val snapshot = runCatching { readOfflineHomeCached() }.getOrNull()
                 ?: return@withContext emptyList()
             val seen = mutableSetOf<String>()
             val words = mutableListOf<String>()
@@ -1580,15 +1636,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _playlistsLoading = MutableStateFlow(false)
     val playlistsLoading: StateFlow<Boolean> = _playlistsLoading.asStateFlow()
 
-    /** Re-fetched rather than cached for the session: playlists are edited here. */
-    fun loadPlaylists() {
+    /** When [loadPlaylists] last landed, and for whom; see its stale gate. */
+    private var playlistsFetchedAtMs = 0L
+    private var playlistsFetchedFor: String? = null
+
+    /**
+     * Re-fetched rather than cached for the session: playlists are edited
+     * here. But not on every Library tab return: a list fetched moments
+     * ago for the same listener is still the answer (in-app edits update
+     * it in place), so unforced calls inside [PLAYLISTS_FRESH_MS] keep
+     * it. [force] is for account changes and a stale-marked library.
+     */
+    fun loadPlaylists(force: Boolean = false) {
         // Offline Library reads off disk only; no network dependency.
         if (AppSettings.isOffline) return
         if (!_signedIn.value || _playlistsLoading.value) return
         val identity = listenerKey()
+        if (!force &&
+            playlistsFetchedFor == identity &&
+            System.currentTimeMillis() - playlistsFetchedAtMs < PLAYLISTS_FRESH_MS
+        ) {
+            return
+        }
         _playlistsLoading.value = true
         viewModelScope.launch {
-            YtMusicRepository.userPlaylists().onSuccess { if (identity == listenerKey()) _playlists.value = it }
+            YtMusicRepository.userPlaylists().onSuccess {
+                if (identity == listenerKey()) {
+                    _playlists.value = it
+                    playlistsFetchedAtMs = System.currentTimeMillis()
+                    playlistsFetchedFor = identity
+                }
+            }
             if (identity == listenerKey()) _playlistsLoading.value = false
         }
     }
@@ -2166,7 +2244,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Call when the library tab becomes visible. */
     fun onLibraryShown() {
-        loadPlaylists()
+        // A stale-marked library (a playlist edit landed since) or the
+        // deferred first load forces the playlist refetch; a plain tab
+        // return keeps the fresh list instead of re-asking YouTube.
+        loadPlaylists(force = libraryStale || deferredLibraryJob != null)
         if (deferredLibraryJob != null) {
             // The deferred first load is the freshest answer available;
             // it supersedes any stale-refresh the tab was owed.
@@ -2379,7 +2460,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ) { _ -> Unit }
                 .drop(1)
                 .collect {
-                    loadOfflineHome()
+                    loadOfflineHome(force = true)
                     loadLibrary()
                     loadLibrarySongs()
                     if (_detailStack.value.any { page -> page.browseId == "local:all" }) {
@@ -2575,7 +2656,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (feed in _refreshing.value) return
         if (AppSettings.isOffline) {
             if (feed == Feed.HOME) {
-                loadOfflineHome()
+                loadOfflineHome(force = true)
             }
             return
         }
@@ -4467,6 +4548,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val DEFERRED_EXPLORE_DELAY_MS = 1_600L
 
         private const val HOME_FRESH_SNAPSHOT_MS = 5 * 60 * 1000L
+
+        /** How long an offline snapshot answers tab returns without a rescan. */
+        private const val OFFLINE_HOME_FRESH_MS = 30 * 1000L
+
+        /** How long the playlist list answers tab returns without a refetch. */
+        private const val PLAYLISTS_FRESH_MS = 60 * 1000L
         private const val RECENTS_TITLE = "Recents"
         private const val RECENTS_KEY = "recents"
         /** How many history rows the Recents 3×6 grid draws. The store keeps 300. */
@@ -5908,7 +5995,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             loadHome()
             loadLibrary()
             loadAccount()
-            loadPlaylists()
+            loadPlaylists(force = true)
         }
     }
 

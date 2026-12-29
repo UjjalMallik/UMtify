@@ -24,12 +24,15 @@ import kotlin.math.abs
 
 /**
  * The spring every open and close runs on: critically damped, so it never
- * bounces, with about 0.45s of response — the way Apple Music's player sheet
+ * bounces, with about 0.30s of response — the way Apple Music's player sheet
  * moves. Unlike a timed ease it has no fast end: it leaves briskly and then
  * spends most of its time settling, slower and slower, into place, which is
  * where the eye is following the artwork home.
  */
-private const val SLIDE_STIFFNESS = 195f
+// 195 gave the old ~0.45s response; stiffness scales with the square of the
+// speed, so (0.45 / 0.30)^2 x 195 lands the same critically damped slide in
+// about 0.30s.
+private const val SLIDE_STIFFNESS = 440f
 
 /** Close enough to stop, in pixels — rather than a spring's whole long tail. */
 private const val SLIDE_SETTLED_PX = 0.5f

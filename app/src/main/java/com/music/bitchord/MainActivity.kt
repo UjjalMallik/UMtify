@@ -29,7 +29,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
@@ -111,6 +110,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -281,6 +281,7 @@ import com.music.bitchord.ui.components.LocalLiquidGlassEnabled
 import com.music.bitchord.ui.components.LocalLowRamDevice
 import com.music.bitchord.ui.components.backdrop.backdrops.LayerBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.layerBackdrop
+import com.music.bitchord.ui.components.backdrop.backdrops.rememberBackdropRecordingGate
 import com.music.bitchord.ui.components.backdrop.backdrops.rememberLayerBackdrop
 import com.music.bitchord.ui.components.isGlassSupported
 import com.music.bitchord.data.sources.SourceConfig
@@ -1111,7 +1112,6 @@ private fun BitChordApp(
     // suggestions, and pressing the button appeared to do nothing, because it
     // turned the party's setting on while the label already said so.
     val autoplayEnabled = autoplayEnabledFor(partyState, autoplay)
-    val partyServerStatus by ListenTogether.serverConnectionState.collectAsStateWithLifecycle()
     val listenBrainzToken by AppSettings.listenBrainzToken.collectAsStateWithLifecycle()
     // Set each time the search tab is tapped, which SearchScreen uses as a
     // signal to focus the input field.
@@ -1191,10 +1191,6 @@ private fun BitChordApp(
     onboardingShown.targetState = !onboardingComplete
     SystemBarIcons(dark = false)
 
-    val homeState by viewModel.home.collectAsStateWithLifecycle()
-    val homeLoadingMore by viewModel.homeLoadingMore.collectAsStateWithLifecycle()
-    val homeRecentlyPlayedLoading by viewModel.homeRecentlyPlayedLoading.collectAsStateWithLifecycle()
-    val homeSmartShelvesLoading by viewModel.homeSmartShelvesLoading.collectAsStateWithLifecycle()
 
     // Home has two faces and the device decides which: no network takes it
     // offline by itself, and Settings can ask for the offline one while there is
@@ -1206,7 +1202,6 @@ private fun BitChordApp(
     val offlineHome by viewModel.offlineHome.collectAsStateWithLifecycle()
     // Hoisted in the view model, so the hub keeps its segment across detail
     // pages, tab switches, playback, deletions, and refreshes.
-    val offlineSegment by viewModel.offlineSegment.collectAsStateWithLifecycle()
     // Read on the way in rather than once: a download that finished while the
     // listener was on another tab is on this page the moment they come back.
     LaunchedEffect(showOfflineHome, selectedTab) {
@@ -1302,26 +1297,13 @@ private fun BitChordApp(
     }
 
     val query by viewModel.query.collectAsStateWithLifecycle()
-    val results by viewModel.results.collectAsStateWithLifecycle()
-    val exploreState by viewModel.explore.collectAsStateWithLifecycle()
     val selectedMoodGenre by viewModel.selectedMoodGenre.collectAsStateWithLifecycle()
-    val moodGenreShelves by viewModel.moodGenreShelves.collectAsStateWithLifecycle()
-    val libraryState by viewModel.library.collectAsStateWithLifecycle()
-    val mostPlayedTracks by ListeningStats.mostPlayedFlow.collectAsStateWithLifecycle()
-    val mostPlayedLoaded by ListeningStats.mostPlayedLoaded.collectAsStateWithLifecycle()
-    val mostPlayedByPeriod by ListeningStats.mostPlayedByPeriod.collectAsStateWithLifecycle()
-    val mostPlayedPeriodsLoaded by ListeningStats.mostPlayedPeriodsLoaded
-        .collectAsStateWithLifecycle()
     // (play request, row index) while a Most Played tap resolves its
     // selected entry; held as the state object so async completions
     // clear exactly their own request.
     val mostPlayedResolvingState = remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    val librarySnapshotShelves by viewModel.librarySnapshotShelves.collectAsStateWithLifecycle()
     val filter by viewModel.filter.collectAsStateWithLifecycle()
     val searchSource by viewModel.searchSource.collectAsStateWithLifecycle()
-    val libraryResults by viewModel.libraryResults.collectAsStateWithLifecycle()
-    val offlineSearch by viewModel.offlineSearch.collectAsStateWithLifecycle()
-    val addonResults by viewModel.addonResults.collectAsStateWithLifecycle()
     val signedIn by viewModel.signedIn.collectAsStateWithLifecycle()
     val incomingJamInvite by JamInviteLink.pending.collectAsStateWithLifecycle()
     var activeJamInviteCode by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1362,17 +1344,7 @@ private fun BitChordApp(
     val googleAccounts by viewModel.googleAccounts.collectAsStateWithLifecycle()
     val activeAccountId by viewModel.activeAccountId.collectAsStateWithLifecycle()
     val activeProfileId by viewModel.activeProfileId.collectAsStateWithLifecycle()
-    val historyState by viewModel.history.collectAsStateWithLifecycle()
-    val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
-    val lyricsSource by viewModel.lyricsSource.collectAsStateWithLifecycle()
-    val lyricsChecked by viewModel.lyricsChecked.collectAsStateWithLifecycle()
-    val lyricsProviderStates by viewModel.lyricsProviderStates.collectAsStateWithLifecycle()
-    val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
-    val searchSuggestions by viewModel.suggestions.collectAsStateWithLifecycle()
-    val searchLoadingMore by viewModel.searchLoadingMore.collectAsStateWithLifecycle()
-    val searchScrollReset by viewModel.searchScrollReset.collectAsStateWithLifecycle()
     val detailStack by viewModel.detailStack.collectAsStateWithLifecycle()
-    val releaseLibrary by viewModel.releaseLibrary.collectAsStateWithLifecycle()
     val detail = detailStack.lastOrNull()
     // Local Music, Downloads and the other device folders draw as release
     // pages, but they have no artwork to wash the top inset in, so they keep
@@ -1419,7 +1391,6 @@ private fun BitChordApp(
     // Which tracks are being held on YouTube's own upload, so the player's menu
     // offers the way back out of a revert rather than the revert again.
     val pinnedToOriginal by OriginalVersion.pinned.collectAsStateWithLifecycle()
-    val qualityUpgradesInFlight by NerdStats.racingLossless.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val playlistsLoading by viewModel.playlistsLoading.collectAsStateWithLifecycle()
 
@@ -3315,15 +3286,6 @@ private fun BitChordApp(
     // An artist page is coloured from Apple's art when it has some, so this has
     // to read the same source the page does or the bars stay the YouTube photo's
     // colour while the page beneath them has moved on.
-    val appleArtVersion by AppleArtistArtRepository.updates.collectAsStateWithLifecycle()
-    val detailApple = remember(detail?.title, detail?.type, appleArtVersion) {
-        detail?.takeIf { it.type == BrowseType.ARTIST }
-            ?.let { AppleArtistArtRepository.cached(it.title) }
-    }
-    val detailPalette = rememberArtworkPalette(
-        imageUrl = detailApple?.heroUrl ?: detail?.thumbnailUrl,
-        keyColors = detailApple?.keyColors(),
-    )
 
     // One set of numbers for the cards, the page, the stories and the shared
     // picture, so they cannot disagree. Read while any of them is on screen —
@@ -3394,6 +3356,13 @@ private fun BitChordApp(
     // The player's whole parameter list, kept apart from the sheet that
     // mounts it so the sheet's own setup reads on its own.
     val nowPlaying: @Composable (Song) -> Unit = { song ->
+        // Lyrics state is the player's alone; collecting it in the root
+        // recomposed the whole app on every lyrics emission.
+        val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
+        val lyricsSource by viewModel.lyricsSource.collectAsStateWithLifecycle()
+        val lyricsChecked by viewModel.lyricsChecked.collectAsStateWithLifecycle()
+        val lyricsProviderStates by viewModel.lyricsProviderStates
+            .collectAsStateWithLifecycle()
         val effectiveSong = optimisticVersionSong?.takeIf {
             it.videoId == convertedAudioId || it.videoId == keepVideoId ||
             it.videoId == song.videoId ||
@@ -3687,16 +3656,16 @@ private fun BitChordApp(
         )
     }
 
+    val rootColorScheme = MaterialTheme.colorScheme
+    val rootAmoledBlack = LocalAmoledBlack.current
+    val rootDynamicTheme = LocalDynamicTheme.current
+    val rootAmbientBrush = remember(rootColorScheme, rootAmoledBlack, rootDynamicTheme) {
+        ambientBackdropBrush(rootColorScheme, rootAmoledBlack, rootDynamicTheme)
+    }
     Box(
         Modifier
             .fillMaxSize()
-            .background(
-                ambientBackdropBrush(
-                    MaterialTheme.colorScheme,
-                    LocalAmoledBlack.current,
-                    LocalDynamicTheme.current,
-                ),
-            ),
+            .background(rootAmbientBrush),
     ) {
         // A pushed album/artist/playlist page replaces the tab content but
         // leaves the tab bar and mini player in place.
@@ -4079,6 +4048,25 @@ private fun BitChordApp(
                 }
             }
         }
+        // Per-page saveable state (tab pages, Settings, Sources) survives
+        // disposal: a buried page under an overlay, or a tab switched away
+        // from, does not stay composed just to keep its scroll/state.
+        val pageStateHolder = rememberSaveableStateHolder()
+        // Whole-page glass recording gate: paused while the player covers
+        // the page, during a tab switch's first frames, while the page is
+        // scrolling/flinging, and while a transient haze surface is up (so
+        // dialog-open records once, via haze, not twice). Glass samples
+        // the last recorded layer meanwhile; content still draws fresh.
+        val backdropGate = rememberBackdropRecordingGate()
+        var backdropTabPause by remember { mutableStateOf(false) }
+        LaunchedEffect(selectedTab) {
+            backdropTabPause = true
+            delay(260L)
+            backdropTabPause = false
+        }
+        val backdropPaused = showNowPlaying || backdropTabPause ||
+            transientHazeSurfaceOpen || currentListState.isScrollInProgress
+        LaunchedEffect(backdropPaused) { backdropGate.paused = backdropPaused }
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 AnimatedContent(
@@ -4147,20 +4135,15 @@ private fun BitChordApp(
                         // pushed/non-tab pages keep the fade below.
                         val tabToTab = initialState.startsWith(TAB_KEY) &&
                             targetState.startsWith(TAB_KEY)
-                        if (libraryShowAllSwap || tabToTab) {
+                        if (libraryShowAllSwap || tabToTab || reducePlayerMotion) {
                             EnterTransition.None togetherWith ExitTransition.None
                         } else {
-                            // One lightweight motion for every pushed page
-                            // change — Settings and every sub-screen: a
-                            // 180ms fade with the faintest scale
-                            // up from 0.98 on the way in, and a 150ms fade out.
-                            // Deliberately no slide: a tab is not a place you
-                            // travel to, and a pushed page should feel like the
-                            // same surface resolving rather than a carousel.
-                            (
-                                fadeIn(tween(180)) +
-                                    scaleIn(initialScale = 0.98f, animationSpec = tween(180))
-                                ) togetherWith fadeOut(tween(150))
+                            // Pushed pages resolve in one short fade. The old
+                            // 180ms fade-plus-scale kept both full screens
+                            // composing, laying out and recording into the
+                            // glass backdrop under a scale layer; 120ms with
+                            // no scale is the same surface resolving, sooner.
+                            fadeIn(tween(120)) togetherWith fadeOut(tween(100))
                         }
                     },
                     modifier = Modifier
@@ -4176,7 +4159,7 @@ private fun BitChordApp(
                                     // cost that setting exists to remove.
                                     .then(
                                         if (glassSamplesBackdrop) {
-                                            Modifier.layerBackdrop(appBackdrop)
+                                            Modifier.layerBackdrop(appBackdrop, backdropGate)
                                         } else {
                                             Modifier
                                         },
@@ -4221,6 +4204,7 @@ private fun BitChordApp(
                         // is composed — see downloadSummary at the root.
                         val activeDownloads by com.music.bitchord.download.Downloads.active
                             .collectAsStateWithLifecycle()
+                        val historyState by viewModel.history.collectAsStateWithLifecycle()
                         HistoryScreen(
                             state = historyState,
                             listState = historyListState,
@@ -4320,6 +4304,10 @@ private fun BitChordApp(
                             contentPadding = listPadding,
                         )
                     } else if (key == "sources") {
+                        // Extensions overlays this page opaquely; dispose
+                        // Sources beneath it, holder keeps its state.
+                        if (!showExtensions) {
+                        pageStateHolder.SaveableStateProvider("sources") {
                         SourcesScreen(
                             contentPadding = listPadding,
                             onEditSource = { editingSource = it },
@@ -4328,6 +4316,8 @@ private fun BitChordApp(
                             onConfirmJioSaavn = { confirmJioSaavn = true },
                             onOpenExtensions = { showExtensions = true },
                         )
+                        }
+                        }
                     } else if (key == "wear_os") {
                         WearOsScreen(contentPadding = listPadding)
                     } else if (key == "listen_together") {
@@ -4350,6 +4340,13 @@ private fun BitChordApp(
                     } else if (key == "equalizer") {
                         EqualizerScreen(contentPadding = listPadding)
                     } else if (key == "settings") {
+                        // Buried under a sub-screen overlay: dispose the
+                        // composition (its ~85 collects and scroll column)
+                        // instead of keeping it live beneath an opaque
+                        // surface; the holder restores its saveable state
+                        // (scroll included) on pop.
+                        if (settingsSubScreen == null) {
+                        pageStateHolder.SaveableStateProvider("settings") {
                         SettingsScreen(
                             windowWidth = windowWidth,
                             previewSong = player.song,
@@ -4392,7 +4389,11 @@ private fun BitChordApp(
                             onEditSignatureApi = { editingSignatureApi = true },
                             contentPadding = listPadding,
                         )
+                        }
+                        }
                     } else if (page != null) {
+                        val releaseLibrary by viewModel.releaseLibrary
+                            .collectAsStateWithLifecycle()
                         // Local Music, Downloads and the other device folders are
                         // this same release page: the header any playlist has, then
                         // Songs / Artists / Albums under it. An album or artist
@@ -4674,7 +4675,8 @@ private fun BitChordApp(
                             contentPadding = listPadding,
                         )
                         }
-                    } else when (key.removePrefix(TAB_KEY).toIntOrNull() ?: selectedTab) {
+                    } else pageStateHolder.SaveableStateProvider(key) {
+                    when (key.removePrefix(TAB_KEY).toIntOrNull() ?: selectedTab) {
                         // Online/offline is the same tab changing face,
                         // not a pushed page: swap outright instead of
                         // composing both feeds through a fade (which also
@@ -4686,6 +4688,19 @@ private fun BitChordApp(
                             },
                             label = "HomeFeed",
                         ) { offline ->
+                            // Page-scoped collects: these StateFlows were
+                            // collected in the root, so every Home emission
+                            // re-executed the whole app body. Here only
+                            // this tab slot recomposes.
+                            val homeState by viewModel.home.collectAsStateWithLifecycle()
+                            val homeLoadingMore by viewModel.homeLoadingMore
+                                .collectAsStateWithLifecycle()
+                            val homeRecentlyPlayedLoading by viewModel
+                                .homeRecentlyPlayedLoading.collectAsStateWithLifecycle()
+                            val homeSmartShelvesLoading by viewModel
+                                .homeSmartShelvesLoading.collectAsStateWithLifecycle()
+                            val offlineSegment by viewModel.offlineSegment
+                                .collectAsStateWithLifecycle()
                             if (offline) {
                                 OfflineHomeScreen(
                                     data = offlineHome,
@@ -4745,7 +4760,12 @@ private fun BitChordApp(
                                 )
                             }
                         }
-                        TAB_EXPLORE -> selectedMoodGenre?.let { category ->
+                        TAB_EXPLORE -> {
+                            val exploreState by viewModel.explore
+                                .collectAsStateWithLifecycle()
+                            val moodGenreShelves by viewModel.moodGenreShelves
+                                .collectAsStateWithLifecycle()
+                            selectedMoodGenre?.let { category ->
                             MoodGenrePlaylistsScreen(
                                 title = category.title,
                                 state = moodGenreShelves,
@@ -4786,7 +4806,24 @@ private fun BitChordApp(
                             onReorder = AppSettings::setExploreCardOrder,
                             onSearchClick = { onTabSelected(TAB_SEARCH) },
                         )
-                        TAB_SEARCH -> SearchScreen(
+                        }
+                        TAB_SEARCH -> {
+                            val results by viewModel.results.collectAsStateWithLifecycle()
+                            val searchLoadingMore by viewModel.searchLoadingMore
+                                .collectAsStateWithLifecycle()
+                            val searchScrollReset by viewModel.searchScrollReset
+                                .collectAsStateWithLifecycle()
+                            val searchHistory by viewModel.searchHistory
+                                .collectAsStateWithLifecycle()
+                            val searchSuggestions by viewModel.suggestions
+                                .collectAsStateWithLifecycle()
+                            val libraryResults by viewModel.libraryResults
+                                .collectAsStateWithLifecycle()
+                            val offlineSearch by viewModel.offlineSearch
+                                .collectAsStateWithLifecycle()
+                            val addonResults by viewModel.addonResults
+                                .collectAsStateWithLifecycle()
+                            SearchScreen(
                             query = query,
                             onQueryChange = viewModel::onQueryChange,
                             filter = filter,
@@ -5027,7 +5064,21 @@ private fun BitChordApp(
                                 )
                             },
                         )
-                        else -> LibraryScreen(
+                        }
+                        else -> {
+                            val libraryState by viewModel.library
+                                .collectAsStateWithLifecycle()
+                            val mostPlayedTracks by ListeningStats.mostPlayedFlow
+                                .collectAsStateWithLifecycle()
+                            val mostPlayedLoaded by ListeningStats.mostPlayedLoaded
+                                .collectAsStateWithLifecycle()
+                            val mostPlayedByPeriod by ListeningStats.mostPlayedByPeriod
+                                .collectAsStateWithLifecycle()
+                            val mostPlayedPeriodsLoaded by ListeningStats
+                                .mostPlayedPeriodsLoaded.collectAsStateWithLifecycle()
+                            val librarySnapshotShelves by viewModel.librarySnapshotShelves
+                                .collectAsStateWithLifecycle()
+                            LibraryScreen(
                             isOffline = showOfflineHome,
                             signedIn = signedIn,
                             state = libraryState,
@@ -5111,6 +5162,8 @@ private fun BitChordApp(
                                 }
                             },
                         )
+                        }
+                    }
                     }
                 }
 
@@ -5250,12 +5303,6 @@ private fun BitChordApp(
                         detail.type == BrowseType.ARTIST) &&
                     !isLocalDetail && !showDiscord && !showHistory && !showSettings &&
                     !showAccountScrobbling && !showSources && !showListenTogether && !showWearOs && !showEqualizer && !showReplay
-                val chromePageColor = if (isDetailVisible) {
-                    detailPalette.background
-                } else {
-                    // Gradient foot colour; exact #000000 in Dark AMOLED.
-                    MaterialTheme.colorScheme.background
-                }
                 // This is the bottom floor itself turned upside down, not a
                 // separately maintained approximation. Both edges therefore
                 // share the same curve, height and page-aware colour — including
@@ -5278,13 +5325,15 @@ private fun BitChordApp(
                             (header * TOP_FADE_RAMP)).coerceIn(0f, 1f)
                     }
                 }
-                BottomFadeScrim(
-                    pageColor = chromePageColor,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .rotate(180f)
-                        .graphicsLayer { alpha = topFadeAlpha },
-                )
+                DetailChromeColor(detail, isDetailVisible) { chromePageColor ->
+                    BottomFadeScrim(
+                        pageColor = chromePageColor,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .rotate(180f)
+                            .graphicsLayer { alpha = topFadeAlpha },
+                    )
+                }
 
                 if (showExtensions) {
                     Surface(
@@ -5420,6 +5469,8 @@ private fun BitChordApp(
                         // round-trip time is meaningful while coordinating a
                         // party, but would be noise in the rest of the app.
                         if (showListenTogether) {
+                            val partyServerStatus by ListenTogether
+                                .serverConnectionState.collectAsStateWithLifecycle()
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 8.dp),
@@ -5664,14 +5715,16 @@ private fun BitChordApp(
                 )
 
                 // Drawn before the bars so their own glass reads on top of it.
-                BottomFadeScrim(
-                    withMiniPlayer = player.song != null,
-                    // Not the wash: by the foot of the screen the page has finished
-                    // easing out of it and into this, so this is what is actually
-                    // under the tab bar.
-                    pageColor = chromePageColor,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
+                DetailChromeColor(detail, isDetailVisible) { chromePageColor ->
+                    BottomFadeScrim(
+                        withMiniPlayer = player.song != null,
+                        // Not the wash: by the foot of the screen the page has
+                        // finished easing out of it and into this, so this is
+                        // what is actually under the tab bar.
+                        pageColor = chromePageColor,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
 
                 // Whichever bar is drawing reports its height here, for the
                 // guard to read at layout — never in composition, see the guard.
@@ -6027,6 +6080,10 @@ private fun BitChordApp(
             // carries the per-entry id a removal is expressed in.
             val editable = viewModel.editablePlaylist(detail?.browseId)
                 ?.takeIf { !fromPlayer && song.setVideoId != null }
+            // Scoped to the sheet: a lossless race ticking in the root
+            // recomposed the whole app for one menu row's spinner.
+            val qualityUpgradesInFlight by NerdStats.racingLossless
+                .collectAsStateWithLifecycle()
             SongActionsSheet(
                 song = song,
                 presentation = presentation,
@@ -7820,6 +7877,36 @@ private fun isSameSong(a: Song?, b: Song?): Boolean {
         return true
     }
     return false
+}
+
+
+/**
+ * Chrome tint for a detail page, computed in this leaf rather than the root.
+ *
+ * The palette crossfades over ~260ms and the Apple-art version flow ticks
+ * whenever any artist art lands; collecting either in [BitChordApp] recomposed
+ * the whole root on every animation frame / art fetch. Here only the scrim
+ * that consumes the colour recomposes.
+ */
+@Composable
+private fun DetailChromeColor(
+    detail: DetailPage?,
+    detailVisible: Boolean,
+    content: @Composable (Color) -> Unit,
+) {
+    val appleArtVersion by AppleArtistArtRepository.updates.collectAsStateWithLifecycle()
+    val detailApple = remember(detail?.title, detail?.type, appleArtVersion) {
+        detail?.takeIf { it.type == BrowseType.ARTIST }
+            ?.let { AppleArtistArtRepository.cached(it.title) }
+    }
+    val palette = rememberArtworkPalette(
+        imageUrl = detailApple?.heroUrl ?: detail?.thumbnailUrl,
+        keyColors = detailApple?.keyColors(),
+    )
+    content(
+        if (detailVisible) palette.background
+        else MaterialTheme.colorScheme.background,
+    )
 }
 
 // Tab indices (TAB_HOME/TAB_LIBRARY/TAB_EXPLORE/TAB_SEARCH) live in

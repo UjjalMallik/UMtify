@@ -85,6 +85,7 @@ import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.stableOccurrenceKeys
 import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.LocalArtworkImage
+import com.music.bitchord.ui.components.MOSAIC_ART_MAX_PX
 import com.music.bitchord.ui.components.SongRow
 import com.music.bitchord.ui.components.isLocalArtUrl
 import com.music.bitchord.ui.components.rememberRemoteArtworkUrl
@@ -146,6 +147,46 @@ fun OfflineHomeScreen(
     val nothingLabel = stringResource(R.string.offline_nothing_yet)
 
     val offlineHomeBg = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)
+    // Builder prep cached on snapshot identity: the LazyColumn DSL
+    // below re-runs on every recomposition (playback state included),
+    // and the occurrence keys, grid chunking and playing-row matcher
+    // are all O(n) over the whole device library. Identity, not
+    // remember(data): data-class equality would walk every song on
+    // every recomposition to decide nothing changed.
+    val prep = remember { OfflinePrepCache() }
+    if (prep.data !== data || prep.segment != segment) {
+        prep.data = data
+        prep.segment = segment
+        prep.segmentSongs = when (segment) {
+            OfflineSegment.ALL_SONGS -> data?.allSongs.orEmpty()
+            OfflineSegment.DOWNLOADS -> data?.downloads.orEmpty()
+            else -> emptyList()
+        }
+        prep.segmentSongKeys = stableOccurrenceKeys(prep.segmentSongs) {
+            "song-${OfflineHomeDerivation.identityKey(it)}"
+        }
+        prep.albumRows = data?.albums.orEmpty().chunked(2)
+        prep.folderRows = data?.folders.orEmpty().chunked(2)
+        prep.matcherSongs = null
+    }
+    if (prep.matcherSongs !== prep.segmentSongs || prep.matcherCurrent != currentSong) {
+        prep.matcherSongs = prep.segmentSongs
+        prep.matcherCurrent = currentSong
+        prep.isCurrentSegmentSong = playingRowMatcher(prep.segmentSongs, currentSong)
+    }
+    val segmentSongs = prep.segmentSongs
+    val segmentSongKeys = prep.segmentSongKeys
+    val isCurrentSegmentSong = prep.isCurrentSegmentSong
+    val albumRows = prep.albumRows
+    val folderRows = prep.folderRows
+    val segmentLabels = remember(allSongsLabel, albumsLabel, downloadsLabel, foldersLabel) {
+        mapOf(
+            OfflineSegment.ALL_SONGS to allSongsLabel,
+            OfflineSegment.ALBUMS to albumsLabel,
+            OfflineSegment.DOWNLOADS to downloadsLabel,
+            OfflineSegment.LOCAL_FOLDERS to foldersLabel,
+        )
+    }
     LazyColumn(
         state = listState,
         modifier = modifier
@@ -213,12 +254,7 @@ fun OfflineHomeScreen(
         item(key = "offline-segments", contentType = "segments") {
             OfflineSegmentedControl(
                 segment = segment,
-                labels = mapOf(
-                    OfflineSegment.ALL_SONGS to allSongsLabel,
-                    OfflineSegment.ALBUMS to albumsLabel,
-                    OfflineSegment.DOWNLOADS to downloadsLabel,
-                    OfflineSegment.LOCAL_FOLDERS to foldersLabel,
-                ),
+                labels = segmentLabels,
                 onSelect = onSegmentChange,
                 modifier = Modifier
                     .padding(horizontal = PAGE_GUTTER)
@@ -226,11 +262,6 @@ fun OfflineHomeScreen(
             )
         }
 
-        val segmentSongs = when (segment) {
-            OfflineSegment.ALL_SONGS -> snapshot.allSongs
-            OfflineSegment.DOWNLOADS -> snapshot.downloads
-            else -> emptyList()
-        }
         val filteredSongs = segmentSongs
         val sourceLabel = if (segment == OfflineSegment.DOWNLOADS) downloadsLabel else allSongsLabel
 
@@ -264,13 +295,9 @@ fun OfflineHomeScreen(
                     MessageState(nothingLabel)
                 }
             } else {
-                val isCurrent = playingRowMatcher(filteredSongs, currentSong)
-                val songKeys = stableOccurrenceKeys(filteredSongs) {
-                    "song-${OfflineHomeDerivation.identityKey(it)}"
-                }
                 itemsIndexed(
                     items = filteredSongs,
-                    key = { index, _ -> songKeys[index] },
+                    key = { index, _ -> segmentSongKeys[index] },
                     contentType = { _, _ -> "offline_song_row" },
                 ) { index, song ->
                     SongRow(
@@ -278,8 +305,8 @@ fun OfflineHomeScreen(
                         onClick = { onPlay(filteredSongs, index, sourceLabel) },
                         onLongPress = onSongMenu?.let { menu -> { menu(song) } },
                         onMore = onSongMenu?.let { menu -> { menu(song) } },
-                        isCurrent = isCurrent(song),
-                        isPlaying = isCurrent(song) && isPlaying,
+                        isCurrent = isCurrentSegmentSong(song),
+                        isPlaying = isCurrentSegmentSong(song) && isPlaying,
                         showQualityBadge = true,
                     )
                 }
@@ -294,7 +321,7 @@ fun OfflineHomeScreen(
                 }
             } else {
                 items(
-                    items = albums.chunked(2),
+                    items = albumRows,
                     key = { row -> "album-row-" + row.joinToString("|") { it.browseId } },
                     contentType = { "offline_album_row" },
                 ) { row ->
@@ -326,7 +353,7 @@ fun OfflineHomeScreen(
                 }
             } else {
                 items(
-                    items = folders.chunked(2),
+                    items = folderRows,
                     key = { row -> "folder-row-" + row.joinToString("|") { it.key } },
                     contentType = { "offline_folder_row" },
                 ) { row ->
@@ -811,7 +838,7 @@ private fun FolderCard(
 @Composable
 private fun MosaicTile(song: Song, modifier: Modifier = Modifier) {
     // Same resolver as track rows: sidecar -> embedded -> high-res remote.
-    val art = rememberRemoteArtworkUrl(song)?.artworkAt(CARD_ART_PX)
+    val art = rememberRemoteArtworkUrl(song)?.artworkAt(MOSAIC_ART_MAX_PX)
     Box(
         modifier = modifier
             .fillMaxHeight()
@@ -821,6 +848,7 @@ private fun MosaicTile(song: Song, modifier: Modifier = Modifier) {
         if (!art.isNullOrBlank() && isLocalArtUrl(art)) {
             LocalArtworkImage(
                 url = art,
+                maxSizePx = MOSAIC_ART_MAX_PX,
                 localUri = song.localUri ?: song.localPath,
                 title = song.title,
                 artist = song.artist,
@@ -1065,3 +1093,16 @@ private fun OfflineChip(
     }
 }
 
+
+/** Identity-keyed builder prep for [OfflineHomeScreen]; main thread only. */
+private class OfflinePrepCache {
+    var data: OfflineHome? = null
+    var segment: OfflineSegment? = null
+    var segmentSongs: List<Song> = emptyList()
+    var segmentSongKeys: List<String> = emptyList()
+    var albumRows: List<List<LocalGroup>> = emptyList()
+    var folderRows: List<List<OfflineFolder>> = emptyList()
+    var matcherSongs: List<Song>? = null
+    var matcherCurrent: Song? = null
+    var isCurrentSegmentSong: (Song) -> Boolean = { false }
+}

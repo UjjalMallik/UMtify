@@ -30,7 +30,7 @@
  *   it last saw — so one shared instance is invalidated by whichever surface
  *   drew last and re-creates all three outlines every frame. A factory gives
  *   each surface its own.
- * - The expanded tab group's selection pill is a lifted glass lens in motion
+ * - The expanded tab group's selection pill is a lifted glass pill in motion
  *   (see [GlassSelectionPill]): a tap inflates it past the bar, carries it to
  *   the tab on a spring, squashes it with its acceleration, and sheds the glass
  *   back into a flat fill on landing. Horizontal drags pick it up the same way,
@@ -52,8 +52,9 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Indication
 import androidx.compose.foundation.LocalIndication
@@ -79,7 +80,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,10 +113,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.settings.AppSettings
-import com.music.bitchord.ui.components.GlassSpring
-import com.music.bitchord.ui.components.LocalGlassExport
-import com.music.bitchord.ui.components.backdrop.backdrops.layerBackdrop
-import com.music.bitchord.ui.components.backdrop.backdrops.rememberLayerBackdrop
 import com.music.bitchord.ui.components.isGlassSupported
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
@@ -221,7 +217,12 @@ fun FloatingTabBar(
     SharedTransitionLayout(modifier = modifier) {
         AnimatedContent(
             targetState = scrollConnection.isInline,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            // One bar, not two: the default cross-fade kept the inline and
+            // expanded bars composed and drawn together for its whole run —
+            // up to six glass surfaces sampling the backdrop mid-fold, for a
+            // morph between two layouts of the same bar. No enter/exit means
+            // the outgoing bar leaves on the frame the incoming one arrives.
+            transitionSpec = { EnterTransition.None togetherWith ExitTransition.None },
             contentAlignment = Alignment.BottomCenter
         ) { isInline ->
             if (isInline) {
@@ -748,21 +749,25 @@ private fun SharedTransitionScope.ExpandedTabs(
     val currentSelectedTabIndex by rememberUpdatedState(selectedTabIndex)
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val reduceDynamicBlur by AppSettings.effectiveReduceDynamicBlur.collectAsStateWithLifecycle()
+    // Stiffer than the shared GlassSpring (380): the selected icon's scale
+    // settles inside ~200ms alongside the pill instead of trailing it.
     val selectionSpec: AnimationSpec<Float> = if (reduceAnimation) {
         snap()
     } else {
-        GlassSpring
+        spring(dampingRatio = 0.85f, stiffness = 900f)
     }
     val haptics = rememberHaptics()
 
     val coroutineScope = rememberCoroutineScope()
     val pill = remember { GlassPillMotion(coroutineScope, selectedTabIndex.coerceAtLeast(0)) }
     pill.reduceMotion = reduceAnimation
-    // The lens samples the recorded page, and "reduce dynamic blur" stops that
-    // recording. There the flat pill carries the whole motion on its own.
+    // "Reduce dynamic blur" stops the backdrop recording the glass bar
+    // samples, so there the flat pill carries the whole motion on its own.
+    // The pill itself samples nothing: the tab-row recording and the bar-glass
+    // export it used to refract were recorded every frame and never read, and
+    // are deleted — which is also why no lens sampling runs during travel or
+    // on the first frame.
     val glassPill = isGlassSupported() && !reduceDynamicBlur
-    val barGlass = rememberLayerBackdrop()
-    val tabRow = rememberLayerBackdrop()
 
     var rowSize by remember { mutableStateOf(IntSize.Zero) }
     var lastHapticTab by remember { mutableIntStateOf(selectedTabIndex) }
@@ -829,150 +834,142 @@ private fun SharedTransitionScope.ExpandedTabs(
                 zIndexInOverlay = 1f
             )
     ) {
-        // The bar's glass is exported for the lens to refract.
-        CompositionLocalProvider(LocalGlassExport provides barGlass) {
-            Box(
-                modifier = Modifier
-                    .shadow(
-                        shape = shapes.tabBarShape,
-                        elevation = elevations.expandedElevation
-                    )
-                    .background(
-                        color = colors.backgroundColor,
-                        shape = shapes.tabBarShape
-                    )
-                    .clip(shapes.tabBarShape)
-                    .then(tabBarContentModifier())
-                    .padding(contentPadding)
+        Box(
+            modifier = Modifier
+                .shadow(
+                    shape = shapes.tabBarShape,
+                    elevation = elevations.expandedElevation
+                )
+                .background(
+                    color = colors.backgroundColor,
+                    shape = shapes.tabBarShape
+                )
+                .clip(shapes.tabBarShape)
+                .then(tabBarContentModifier())
+                .padding(contentPadding)
 
-            ) {
-                if (showPill && (!glassPill || pill.isFlat)) {
-                    FlatSelectionPill(
-                        color = colors.indicatorColor,
-                        modifier = Modifier
-                            .matchParentSize()
-                            .pillPlacement(
-                                center = { pillCenterInRow(pill.position) },
-                                size = { pill.liveSize(restSize, liftedSize) },
-                            ),
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(sizes.tabSpacing),
+        ) {
+            if (showPill && (!glassPill || pill.isFlat)) {
+                FlatSelectionPill(
+                    color = colors.indicatorColor,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .onSizeChanged { rowSize = it }
-                        .layerBackdrop(tabRow)
-                        .pointerInput(Unit) {
-                            if (currentSelectedTabIndex < 0 || tabStepPx <= 0f) return@pointerInput
+                        .matchParentSize()
+                        .pillPlacement(
+                            center = { pillCenterInRow(pill.position) },
+                            size = { pill.liveSize(restSize, liftedSize) },
+                        ),
+                )
+            }
 
-                            // In tab order, whichever way the row runs.
-                            val direction = if (isRtl) -1f else 1f
-                            var totalDrag = 0f
-                            var dragStartIndex = currentSelectedTabIndex
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    totalDrag = 0f
-                                    dragStartIndex = currentSelectedTabIndex
-                                    pill.startDrag()
-                                },
-                                onDragCancel = { pill.release(currentSelectedTabIndex) },
-                                onDragEnd = {
-                                    val ratio = totalDrag / tabStepPx
-                                    val shift = when {
-                                        ratio > 0.35f -> maxOf(1, ratio.roundToInt())
-                                        ratio < -0.35f -> minOf(-1, ratio.roundToInt())
-                                        else -> 0
-                                    }
-                                    val absoluteIndexFloat = (dragStartIndex + totalDrag / tabStepPx)
-                                        .coerceIn(0f, scope.tabs.lastIndex.toFloat())
-                                    val newIndex = absoluteIndexFloat.roundToInt()
-                                    pill.release(newIndex)
-                                    if (newIndex != currentSelectedTabIndex) {
-                                        scope.tabs[newIndex].onClick()
-                                    }
-                                },
-                                onHorizontalDrag = { _, delta ->
-                                    totalDrag += delta * direction
-                                    val absoluteIndexFloat = (dragStartIndex + totalDrag / tabStepPx)
-                                        .coerceIn(0f, scope.tabs.lastIndex.toFloat())
-                                    pill.dragTo(absoluteIndexFloat)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(sizes.tabSpacing),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { rowSize = it }
+                    .pointerInput(Unit) {
+                        if (currentSelectedTabIndex < 0 || tabStepPx <= 0f) return@pointerInput
 
-                                    val approximateTab = absoluteIndexFloat.roundToInt()
-                                    if (approximateTab != lastHapticTab) {
-                                        haptics.play(Haptic.Tick)
-                                        lastHapticTab = approximateTab
-                                    }
+                        // In tab order, whichever way the row runs.
+                        val direction = if (isRtl) -1f else 1f
+                        var totalDrag = 0f
+                        var dragStartIndex = currentSelectedTabIndex
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                totalDrag = 0f
+                                dragStartIndex = currentSelectedTabIndex
+                                pill.startDrag()
+                            },
+                            onDragCancel = { pill.release(currentSelectedTabIndex) },
+                            onDragEnd = {
+                                val ratio = totalDrag / tabStepPx
+                                val shift = when {
+                                    ratio > 0.35f -> maxOf(1, ratio.roundToInt())
+                                    ratio < -0.35f -> minOf(-1, ratio.roundToInt())
+                                    else -> 0
                                 }
-                            )
-                        }
-                ) {
-                    scope.tabs.forEach { tab ->
-                        val isSelected = tab.key == selectedTabKey
-                        val iconScale by animateFloatAsState(
-                            targetValue = if (isSelected) 1.08f else 1f,
-                            animationSpec = selectionSpec,
-                            label = "glassTabScale"
-                        )
-                        Tab(
-                            icon = {
-                                Box(
-                                    modifier = (if (tab.key == inlineTab?.key) {
-                                        Modifier.sharedElement(
-                                            sharedContentState = rememberSharedContentState("tab#${tab.key}-icon"),
-                                            animatedVisibilityScope = animatedVisibilityScope,
-                                            zIndexInOverlay = 1f
-                                        )
-                                    } else {
-                                        Modifier.animateEnterExitTab(
-                                            sharedTransitionScope = this@ExpandedTabs,
-                                            animatedVisibilityScope = animatedVisibilityScope
-                                        )
-                                    }).graphicsLayer {
-                                        scaleX = iconScale
-                                        scaleY = iconScale
-                                    }
-                                ) {
-                                    tab.icon()
+                                val absoluteIndexFloat = (dragStartIndex + totalDrag / tabStepPx)
+                                    .coerceIn(0f, scope.tabs.lastIndex.toFloat())
+                                val newIndex = absoluteIndexFloat.roundToInt()
+                                pill.release(newIndex)
+                                if (newIndex != currentSelectedTabIndex) {
+                                    scope.tabs[newIndex].onClick()
                                 }
                             },
-                            title = {
-                                Box(
+                            onHorizontalDrag = { _, delta ->
+                                totalDrag += delta * direction
+                                val absoluteIndexFloat = (dragStartIndex + totalDrag / tabStepPx)
+                                    .coerceIn(0f, scope.tabs.lastIndex.toFloat())
+                                pill.dragTo(absoluteIndexFloat)
+
+                                val approximateTab = absoluteIndexFloat.roundToInt()
+                                if (approximateTab != lastHapticTab) {
+                                    haptics.play(Haptic.Tick)
+                                    lastHapticTab = approximateTab
+                                }
+                            }
+                        )
+                    }
+            ) {
+                scope.tabs.forEach { tab ->
+                    val isSelected = tab.key == selectedTabKey
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1.08f else 1f,
+                        animationSpec = selectionSpec,
+                        label = "glassTabScale"
+                    )
+                    Tab(
+                        icon = {
+                            Box(
+                                modifier = (if (tab.key == inlineTab?.key) {
+                                    Modifier.sharedElement(
+                                        sharedContentState = rememberSharedContentState("tab#${tab.key}-icon"),
+                                        animatedVisibilityScope = animatedVisibilityScope,
+                                        zIndexInOverlay = 1f
+                                    )
+                                } else {
                                     Modifier.animateEnterExitTab(
                                         sharedTransitionScope = this@ExpandedTabs,
                                         animatedVisibilityScope = animatedVisibilityScope
                                     )
-                                ) {
-                                    tab.title()
+                                }).graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
                                 }
-                            },
-                            isInline = false,
-                            // An equal share of the pill each, the way the plain nav bar
-                            // divides its own width, rather than each tab being as wide as
-                            // its label happens to be.
-                            modifier = Modifier
-                                .weight(1f)
-                                .skipToLookaheadSize()
-                                .clip(shapes.tabShape)
-                                .clickable(
-                                    onClick = tab.onClick,
-                                    indication = tab.indication?.invoke(),
-                                    interactionSource = remember { MutableInteractionSource() }
+                            ) {
+                                tab.icon()
+                            }
+                        },
+                        title = {
+                            Box(
+                                Modifier.animateEnterExitTab(
+                                    sharedTransitionScope = this@ExpandedTabs,
+                                    animatedVisibilityScope = animatedVisibilityScope
                                 )
-                                .padding(sizes.tabExpandedContentPadding)
-                        )
-                    }
+                            ) {
+                                tab.title()
+                            }
+                        },
+                        isInline = false,
+                        // An equal share of the pill each, the way the plain nav bar
+                        // divides its own width, rather than each tab being as wide as
+                        // its label happens to be.
+                        modifier = Modifier
+                            .weight(1f)
+                            .skipToLookaheadSize()
+                            .clip(shapes.tabShape)
+                            .clickable(
+                                onClick = tab.onClick,
+                                indication = tab.indication?.invoke(),
+                                interactionSource = remember { MutableInteractionSource() }
+                            )
+                            .padding(sizes.tabExpandedContentPadding)
+                    )
                 }
             }
         }
 
         if (glassPill && showPill && !pill.isFlat) {
             GlassSelectionPill(
-                motion = pill,
-                fillColor = colors.indicatorColor,
-                barGlass = barGlass,
-                tabRow = tabRow,
                 modifier = Modifier
                     .matchParentSize()
                     .pillPlacement(

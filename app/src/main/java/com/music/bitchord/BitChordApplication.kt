@@ -83,13 +83,43 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         // The player is drawn by the shared UI module; this is what it reads
         // underneath — settings, the Canvas decoder, outputs, the party.
         AndroidStreamHooks.installEarly()
-        // Before the player, because its host reads a track's custom cover on
-        // the first composition — a reopened player must show the listener's
-        // artwork rather than the source's for a frame.
-        SongEditStore.init(this)
-        // A removed icon alias leaves every known alias disabled; repair that
-        // before anything reads the current icon, so the launcher entry survives.
-        AppIcon.ensureValid(this)
+        // Independent synchronous opens, overlapped with the encrypted-auth
+        // and settings chain below and joined before onCreate returns, so
+        // every init-semantics guarantee the serial order gave still holds
+        // at first composition — only the wall-clock cost changes. Each of
+        // these opens one or two preferences files (a `.all` read blocks on
+        // the XML parse) or talks to PackageManager, and none of them reads
+        // AppSettings, AuthStore, or each other:
+        //  - SongEditStore: before the player, because its host reads a
+        //    track's custom cover on the first composition — a reopened
+        //    player must show the listener's artwork rather than the
+        //    source's for a frame. Deferring it past first frame would
+        //    flash the source cover and leave set/clear racing a lateinit
+        //    prefs, so it is parallelised, not deferred.
+        //  - AppIcon.ensureValid: a removed icon alias leaves every known
+        //    alias disabled; repair that before anything reads the current
+        //    icon, so the launcher entry survives.
+        //  - The queue-restore prefs (LastPlayed, BoundedContextPersistence,
+        //    PartyPersonalQueueStash, OriginalVersion): PlaybackService and
+        //    the restart snapshot read them as facts, with no flow to arrive
+        //    late on, so they stay synchronous — just not serial.
+        // What deliberately stays on the main thread below: AuthStore's
+        // encrypted open and AppSettings.init (its readAll, PEQ profile and
+        // presets included). First frame reads theme, quality and cookie
+        // as facts, setters write through a lateinit prefs, and the
+        // encrypted stores must not race the shared keystore master key's
+        // creation; splitting readAll so the PEQ parse can defer is an
+        // AppSettings change, not a startup-order one.
+        val editsAndIconInit = ParallelInit("startup-edits-icon") {
+            SongEditStore.init(this)
+            AppIcon.ensureValid(this)
+        }
+        val queuePrefsInit = ParallelInit("startup-queue-prefs") {
+            LastPlayed.init(this)
+            BoundedContextPersistence.init(this)
+            com.music.bitchord.playback.PartyPersonalQueueStash.init(this)
+            OriginalVersion.init(this)
+        }
         PlayerPlatform.install(AndroidPlayerHost(this))
         com.music.bitchord.ui.AppUi.install(com.music.bitchord.ui.AndroidAppUiHost)
         // The shared data layer (lyrics, the YouTube Music client) logs to
@@ -154,17 +184,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         // and the clock offset are not restored — both are re-established on
         // the next connect, which is the only way to be sure they are current.
         ListenTogether.init(this)
-        // Queue-restore prefs stay synchronous: PlaybackService and the
-        // restart snapshot read them as facts (no flow to arrive late on),
-        // and each is one small preferences file. The heavy opens —
-        // encrypted stores, Downloads JSON, SimpleCache — are deferred.
-        LastPlayed.init(this)
-        BoundedContextPersistence.init(this)
-        com.music.bitchord.playback.PartyPersonalQueueStash.init(this)
-        // Which tracks the listener has reverted to YouTube's own upload. Read
-        // by [Song.toMediaItem], so it has to be open before the restart
-        // snapshot below is turned back into queue items.
-        OriginalVersion.init(this)
+        // Queue-restore prefs (including OriginalVersion, read by
+        // Song.toMediaItem before the restart snapshot is turned back into
+        // queue items) are opening on queuePrefsInit above; joined below.
         // The offscreen WebView that mints a Spotify access token from the
         // listener's own session cookie needs a Context, and nothing in the
         // suspend call chain that reaches it (a track's canvas lookup) has
@@ -180,6 +202,11 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         // because the lifecycle observer has to be registered before the
         // first onStart or this launch never counts as open.
         com.music.bitchord.data.presence.AndroidPresence.install(this)
+        // Everything the serial order guaranteed is in hand before the
+        // deferred groups (which assume AppSettings and the queue prefs
+        // are up) and before the first Activity composes.
+        editsAndIconInit.join()
+        queuePrefsInit.join()
         startDeferredInit()
     }
 
@@ -433,6 +460,31 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             .allowRgb565(true)
             .crossfade(false)
             .build()
+
+    /**
+     * One group of independent synchronous inits running beside the main
+     * startup chain. [join] rethrows whatever the group threw, so a failed
+     * open fails startup exactly as it did when it ran serially on the main
+     * thread, instead of dying quietly on a background thread while the
+     * app composes against half-open stores.
+     */
+    private class ParallelInit(name: String, block: () -> Unit) {
+        @Volatile
+        private var failure: Throwable? = null
+
+        private val thread = thread(name = name) {
+            try {
+                block()
+            } catch (error: Throwable) {
+                failure = error
+            }
+        }
+
+        fun join() {
+            thread.join()
+            failure?.let { throw it }
+        }
+    }
 
     companion object {
         /** Brief pause before the one AudioCache.init retry; see startDeferredInit. */

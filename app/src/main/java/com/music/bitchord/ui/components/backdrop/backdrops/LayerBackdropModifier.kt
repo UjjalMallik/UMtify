@@ -9,7 +9,14 @@
  */
 package com.music.bitchord.ui.components.backdrop.backdrops
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -20,28 +27,63 @@ import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.InspectorInfo
 import com.music.bitchord.ui.components.backdrop.internal.recordLayer
 
-fun Modifier.layerBackdrop(backdrop: LayerBackdrop): Modifier =
-    this then LayerBackdropElement(backdrop)
+/**
+ * Pauses backdrop recording while the page is moving too fast for the glass
+ * sampling it to be worth a full-page record every frame — the player sheet
+ * up or travelling, a tab switch, a fling. Drive it from the host:
+ *
+ * ```
+ * val gate = rememberBackdropRecordingGate()
+ * LaunchedEffect(playerUp, tabSwitching, flinging) {
+ *     gate.paused = playerUp || tabSwitching || flinging
+ * }
+ * Modifier.layerBackdrop(appBackdrop, gate)
+ * ```
+ *
+ * While paused the content still draws to the screen fresh every frame; only
+ * the recording is skipped, so glass surfaces
+ * sample the last recorded layer until recording resumes. The first frame and
+ * any size change always record, so the sampled layer is never empty or the
+ * wrong size.
+ */
+@Stable
+class BackdropRecordingGate {
+    var paused by mutableStateOf(false)
+}
+
+@Composable
+fun rememberBackdropRecordingGate(): BackdropRecordingGate =
+    remember { BackdropRecordingGate() }
+
+fun Modifier.layerBackdrop(
+    backdrop: LayerBackdrop,
+    gate: BackdropRecordingGate? = null,
+): Modifier =
+    this then LayerBackdropElement(backdrop, gate)
 
 private class LayerBackdropElement(
-    val backdrop: LayerBackdrop
+    val backdrop: LayerBackdrop,
+    val gate: BackdropRecordingGate?,
 ) : ModifierNodeElement<LayerBackdropNode>() {
 
     override fun create(): LayerBackdropNode {
-        return LayerBackdropNode(backdrop)
+        return LayerBackdropNode(backdrop, gate)
     }
 
     override fun update(node: LayerBackdropNode) {
         if (node.backdrop != backdrop) {
             node.backdrop.layerCoordinates = null
             node.backdrop = backdrop
+            node.recordedSize = Size.Zero
         }
+        node.gate = gate
         node.invalidateDraw()
     }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "layerBackdrop"
         properties["backdrop"] = backdrop
+        properties["gate"] = gate
     }
 
     override fun equals(other: Any?): Boolean {
@@ -49,18 +91,23 @@ private class LayerBackdropElement(
         if (other !is LayerBackdropElement) return false
 
         if (backdrop != other.backdrop) return false
+        if (gate != other.gate) return false
 
         return true
     }
 
     override fun hashCode(): Int {
-        return backdrop.hashCode()
+        return 31 * backdrop.hashCode() + (gate?.hashCode() ?: 0)
     }
 }
 
 private class LayerBackdropNode(
-    var backdrop: LayerBackdrop
+    var backdrop: LayerBackdrop,
+    var gate: BackdropRecordingGate?,
 ) : DrawModifierNode, GlobalPositionAwareModifierNode, Modifier.Node() {
+
+    /** Size of the last recorded layer; zero until the first record. */
+    var recordedSize: Size = Size.Zero
 
     override fun ContentDrawScope.draw() {
         // Vendored change: record once and composite, rather than upstream's
@@ -83,7 +130,19 @@ private class LayerBackdropNode(
             drawContent()
             return
         }
+        // Gated (see BackdropRecordingGate): draw the same pixels straight to
+        // the screen — onDraw is the ambient floor plus the content — and skip
+        // recording the whole page into the layer. Glass surfaces keep sampling
+        // the last recorded layer, a frame or a fling behind, which the blur
+        // hides; the page itself never freezes. Reading `paused` here, in the
+        // draw phase, is what re-runs this when the host flips the gate. A
+        // never-recorded or resized layer records anyway, gated or not.
+        if (gate?.paused == true && recordedSize == size) {
+            backdrop.onDraw(this@draw)
+            return
+        }
         recordLayer(this@LayerBackdropNode, backdrop.graphicsLayer) { backdrop.onDraw(this@draw) }
+        recordedSize = size
         drawLayer(backdrop.graphicsLayer)
     }
 

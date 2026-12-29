@@ -2,7 +2,10 @@ package com.music.bitchord.ui.components
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.animation.core.animateFloat
@@ -49,32 +52,47 @@ private const val SHIMMER_PERIOD_MS = 1400
 
 private val BlockShape = RoundedCornerShape(6.dp)
 private val LineShape = RoundedCornerShape(4.dp)
+private val RowArtShape = RoundedCornerShape(8.dp)
+private val CompactArtShape = RoundedCornerShape(10.dp)
+private val HeroCardShape = RoundedCornerShape(18.dp)
+private val ReplayCardShape = RoundedCornerShape(20.dp)
 
 // Ragged widths, so a run of rows reads as text rather than as a barcode.
 private val TitleWidths = listOf(0.68f, 0.46f, 0.58f, 0.74f, 0.52f)
 private val SubtitleWidths = listOf(0.34f, 0.44f, 0.27f, 0.38f, 0.31f)
 
 /**
- * One placeholder block, with a highlight sweeping across it.
- *
- * The sweep is read inside the draw block rather than the composable body: a
- * screenful of these would otherwise recompose on every animation frame, and
- * all any of them needs per frame is a fresh gradient.
+ * The one shimmer sweep a skeleton subtree shares. Null where no ancestor
+ * provided one; [ShimmerBox] then provides its own for itself alone.
+ */
+private val LocalShimmerSweep = staticCompositionLocalOf<State<Float>?> { null }
+
+/**
+ * Provides the shared shimmer sweep for [content]: one infinite transition
+ * for the whole subtree instead of one per placeholder box, and no sweep at
+ * all while the app is not in the foreground or reduce-animation is on —
+ * a skeleton under a raised player sheet, or on an off-screen pager page
+ * that is still composed, must not keep requesting frames. Nested calls
+ * are free: an inner provider sees the outer sweep and passes it through,
+ * so every skeleton root below can wrap itself and the topmost one wins.
+ * Callers that compose several skeleton roots side by side (a feed of
+ * shelves) can wrap the whole feed to share one transition across all of
+ * them.
  */
 @Composable
-fun ShimmerBox(modifier: Modifier = Modifier, shape: Shape = BlockShape) {
-    val base = MaterialTheme.colorScheme.surfaceVariant
-    val highlight = MaterialTheme.colorScheme.onSurfaceVariant
-        .copy(alpha = 0.16f)
-        .compositeOver(base)
-    // One transition per placeholder box adds up across a skeleton
-    // screen; under reduce-animation (the low-RAM default) the boxes
-    // are flat instead of sweeping.
+fun ProvideShimmerSweep(content: @Composable () -> Unit) {
+    if (LocalShimmerSweep.current != null) {
+        content()
+        return
+    }
     val reduceAnimation by com.music.bitchord.ui.player.PlayerSettings.reduceAnimation
         .collectAsStateWithLifecycle()
+    val foreground = com.music.bitchord.ui.rememberIsForeground()
     val transition = rememberInfiniteTransition(label = "skeleton")
     val restingSweep = remember { mutableFloatStateOf(0f) }
-    val sweep: androidx.compose.runtime.State<Float> = if (reduceAnimation) {
+    // animateFloat is only called while the sweep can actually be seen:
+    // registering it is what makes the transition request frames.
+    val sweep: State<Float> = if (reduceAnimation || !foreground) {
         restingSweep
     } else {
         transition.animateFloat(
@@ -83,6 +101,31 @@ fun ShimmerBox(modifier: Modifier = Modifier, shape: Shape = BlockShape) {
             animationSpec = infiniteRepeatable(tween(SHIMMER_PERIOD_MS, easing = LinearEasing)),
             label = "sweep",
         )
+    }
+    CompositionLocalProvider(LocalShimmerSweep provides sweep) {
+        content()
+    }
+}
+
+/**
+ * One placeholder block, with a highlight sweeping across it.
+ *
+ * The sweep is read inside the draw block rather than the composable body: a
+ * screenful of these would otherwise recompose on every animation frame, and
+ * all any of them needs per frame is a fresh gradient. The sweep itself is
+ * shared by the whole skeleton subtree — see [ProvideShimmerSweep].
+ */
+@Composable
+fun ShimmerBox(modifier: Modifier = Modifier, shape: Shape = BlockShape) {
+    val sweep = LocalShimmerSweep.current
+    if (sweep == null) {
+        ProvideShimmerSweep { ShimmerBox(modifier, shape) }
+        return
+    }
+    val base = MaterialTheme.colorScheme.surfaceVariant
+    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    val highlight = remember(base, onSurfaceVariant) {
+        onSurfaceVariant.copy(alpha = 0.16f).compositeOver(base)
     }
     Box(
         modifier
@@ -118,8 +161,10 @@ private fun SkeletonLine(fraction: Float, height: Dp, modifier: Modifier = Modif
  */
 @Composable
 private fun SectionHeaderSkeleton(index: Int = 0) {
+    ProvideShimmerSweep {
     Column(Modifier.padding(horizontal = PAGE_GUTTER, vertical = 10.dp)) {
         SkeletonLine(fraction = TitleWidths[index % TitleWidths.size] * 0.7f, height = 18.dp)
+    }
     }
 }
 
@@ -129,19 +174,21 @@ private fun SectionHeaderSkeleton(index: Int = 0) {
  */
 @Composable
 fun SongRowSkeleton(index: Int = 0, circular: Boolean = false, modifier: Modifier = Modifier) {
+    ProvideShimmerSweep {
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ShimmerBox(Modifier.size(52.dp), if (circular) CircleShape else RoundedCornerShape(8.dp))
+        ShimmerBox(Modifier.size(52.dp), if (circular) CircleShape else RowArtShape)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             SkeletonLine(fraction = TitleWidths[index % TitleWidths.size], height = 14.dp)
             Spacer(Modifier.height(7.dp))
             SkeletonLine(fraction = SubtitleWidths[index % SubtitleWidths.size], height = 11.dp)
         }
+    }
     }
 }
 
@@ -168,6 +215,7 @@ fun LazyListScope.songListSkeleton(
  */
 @Composable
 private fun HeroShelfSkeleton() {
+    ProvideShimmerSweep {
     Column(Modifier.padding(bottom = 26.dp)) {
         SectionHeaderSkeleton()
         BoxWithConstraints {
@@ -180,11 +228,12 @@ private fun HeroShelfSkeleton() {
                 items(2) {
                     ShimmerBox(
                         modifier = Modifier.width(cardWidth).aspectRatio(HERO_CARD_RATIO),
-                        shape = RoundedCornerShape(18.dp),
+                        shape = HeroCardShape,
                     )
                 }
             }
         }
+    }
     }
 }
 
@@ -219,7 +268,7 @@ fun LazyListScope.recentlyPlayedSkeleton(listLayout: Boolean) {
                         items(2) {
                             ShimmerBox(
                                 modifier = Modifier.width(cardWidth).aspectRatio(HERO_CARD_RATIO),
-                                shape = RoundedCornerShape(18.dp),
+                                shape = HeroCardShape,
                             )
                         }
                     }
@@ -232,6 +281,7 @@ fun LazyListScope.recentlyPlayedSkeleton(listLayout: Boolean) {
 /** Recents heading plus the adjacent list/grid toggle placeholder. */
 @Composable
 private fun RecentsHeaderSkeleton() {
+    ProvideShimmerSweep {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -244,11 +294,13 @@ private fun RecentsHeaderSkeleton() {
         Spacer(Modifier.width(8.dp))
         ShimmerBox(Modifier.size(32.dp), CircleShape)
     }
+    }
 }
 
 /** The compact carousel of square cards used by every shelf below the first. */
 @Composable
 fun ShelfSkeleton(index: Int = 0, cardWidth: Dp = SHELF_CARD_WIDTH, cardCorner: Dp = 12.dp) {
+    ProvideShimmerSweep {
     Column(Modifier.padding(bottom = 26.dp)) {
         SectionHeaderSkeleton(index = index)
         LazyRow(
@@ -260,7 +312,7 @@ fun ShelfSkeleton(index: Int = 0, cardWidth: Dp = SHELF_CARD_WIDTH, cardCorner: 
                 Column(Modifier.width(cardWidth)) {
                     ShimmerBox(
                         modifier = Modifier.width(cardWidth).aspectRatio(1f),
-                        shape = RoundedCornerShape(cardCorner),
+                        shape = remember(cardCorner) { RoundedCornerShape(cardCorner) },
                     )
                     Spacer(Modifier.height(12.dp))
                     SkeletonLine(fraction = TitleWidths[card % TitleWidths.size], height = 13.dp)
@@ -269,6 +321,7 @@ fun ShelfSkeleton(index: Int = 0, cardWidth: Dp = SHELF_CARD_WIDTH, cardCorner: 
                 }
             }
         }
+    }
     }
 }
 
@@ -310,6 +363,7 @@ fun LazyListScope.smartShelfSkeletons(count: Int = 2) {
  */
 @Composable
 fun ReplayCardRowSkeleton(modifier: Modifier = Modifier) {
+    ProvideShimmerSweep {
     LazyRow(
         modifier = modifier.padding(vertical = 6.dp),
         contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
@@ -319,9 +373,10 @@ fun ReplayCardRowSkeleton(modifier: Modifier = Modifier) {
         items(2) {
             ShimmerBox(
                 modifier = Modifier.width(300.dp).aspectRatio(1.586f),
-                shape = RoundedCornerShape(20.dp),
+                shape = ReplayCardShape,
             )
         }
+    }
     }
 }
 
@@ -335,6 +390,7 @@ fun LazyListScope.librarySkeleton() {
 /** The Play / Shuffle pair, which only appears once there is something to play. */
 @Composable
 private fun DetailActionsSkeleton(isArtist: Boolean) {
+    ProvideShimmerSweep {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -348,6 +404,7 @@ private fun DetailActionsSkeleton(isArtist: Boolean) {
         if (!isArtist) {
             ShimmerBox(Modifier.size(50.dp), CircleShape)
         }
+    }
     }
 }
 
@@ -403,16 +460,18 @@ fun LazyListScope.detailSkeleton(isArtist: Boolean) {
 /** The tighter row used inside the artist page's top-songs pager. */
 @Composable
 private fun CompactSongRowSkeleton(index: Int) {
+    ProvideShimmerSweep {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ShimmerBox(Modifier.size(44.dp), RoundedCornerShape(10.dp))
+        ShimmerBox(Modifier.size(44.dp), CompactArtShape)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             SkeletonLine(fraction = TitleWidths[index % TitleWidths.size], height = 14.dp)
             Spacer(Modifier.height(6.dp))
             SkeletonLine(fraction = SubtitleWidths[index % SubtitleWidths.size], height = 11.dp)
         }
+    }
     }
 }

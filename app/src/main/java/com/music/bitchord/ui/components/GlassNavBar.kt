@@ -12,9 +12,11 @@ package com.music.bitchord.ui.components
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,10 +59,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import androidx.compose.ui.layout.ContentScale
 import com.music.bitchord.R
+import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.artworkDecodePx
@@ -124,6 +129,21 @@ fun GlassNavBar(
     val selectedColor = contentColor
     val unselectedColor = contentColor.copy(alpha = 0.65f)
     val haptics = rememberHaptics()
+
+    // Tab icon springs settle with the pill (~200ms), not after it; the old
+    // 380-stiffness spring trailed the switch. "Reduce animation" snaps them,
+    // as it already did the pill — it was not honoured here at all.
+    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val iconScaleSpec: AnimationSpec<Float> = if (reduceAnimation) {
+        snap()
+    } else {
+        spring(dampingRatio = 0.85f, stiffness = 900f)
+    }
+    val iconFloatSpec: AnimationSpec<Dp> = if (reduceAnimation) {
+        snap()
+    } else {
+        spring(dampingRatio = 0.85f, stiffness = 900f)
+    }
 
     // The tab content lambdas below are captured once per contentKey and held
     // until it changes, so a click handler that reached back to this call's
@@ -223,8 +243,8 @@ fun GlassNavBar(
         ),
         // Held too: this is declared `Any?`, so a fresh list every pass is a
         // changed argument by identity and defeats skipping on its own.
-        contentKey = remember(selectedIndex, tabs, contentColor, account) {
-            listOf(selectedIndex, tabs, contentColor, account)
+        contentKey = remember(selectedIndex, tabs, contentColor, account, reduceAnimation) {
+            listOf(selectedIndex, tabs, contentColor, account, reduceAnimation)
         },
     ) {
         tabs.forEachIndexed { index, tab ->
@@ -251,12 +271,12 @@ fun GlassNavBar(
                     icon = {
                         val tabScale by animateFloatAsState(
                             targetValue = if (isSelected) 1.15f else 1f,
-                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
+                            animationSpec = iconScaleSpec,
                             label = "tabScale_$index",
                         )
                         val tabFloatY by animateDpAsState(
                             targetValue = if (isSelected) (-1.5).dp else 0.dp,
-                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
+                            animationSpec = iconFloatSpec,
                             label = "tabFloatY_$index",
                         )
                         Icon(
@@ -324,9 +344,14 @@ private fun GlassNowPlaying(
     val haptics = rememberHaptics()
     val pressSource = remember { MutableInteractionSource() }
     val isPressed by pressSource.collectIsPressedAsState()
+    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val pressScale by animateFloatAsState(
         targetValue = if (isPressed) 1.04f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (reduceAnimation) {
+            snap()
+        } else {
+            spring(stiffness = Spring.StiffnessMediumLow)
+        },
         label = "accessoryPressScale",
     )
 

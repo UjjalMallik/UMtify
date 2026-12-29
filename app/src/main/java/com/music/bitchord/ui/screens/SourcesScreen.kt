@@ -26,10 +26,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bluetooth
@@ -200,40 +199,45 @@ fun SourcesScreen(
     val health = remember { mutableStateMapOf<String, SourceHealth>() }
     val losslessOutput by LosslessOutput.state.collectAsStateWithLifecycle()
 
-    // Probe enabled audio-capable addons concurrently
-    val probeKey = configs.filter { it.kind.needsServer && !it.metadataOnly }
-        .joinToString { "${it.id}@${it.baseUrl}@${it.enabled}@${it.downloadEnabled}@${it.checkValidLossless}" } + "@${losslessOutput.capable}"
-    LaunchedEffect(probeKey) {
-        coroutineScope {
-            configs.filter {
-                !it.metadataOnly &&
-                    it.kind.needsServer &&
-                    it.isComplete &&
-                    !it.awaitsLosslessOutput &&
-                    !SourceHealthTracker.isHealthFresh(it.id)
-            }.forEach { config ->
-                launch {
-                    val source = SourceRegistry.instance(config.id) ?: return@launch
-                    val startMs = System.currentTimeMillis()
-                    val probed = withContext(Dispatchers.IO) {
-                        runCatching { source.health() }
-                            .getOrElse { SourceHealth.Unreachable(it.message ?: "Failed") }
-                    }
-                    health[config.id] = probed
-                    val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                    when (probed) {
-                        is SourceHealth.Ok -> {
-                            if (SourceHealthTracker.statusOf(config.id) !is SourceRuntimeStatus.Ready) {
-                                SourceHealthTracker.recordReady(config.id, latencyMs)
-                            }
+    // Zero-network entry: health probes used to fire for every enabled
+    // addon the moment this screen composed, competing with the page
+    // transition and waking servers nobody asked about. Probing is now
+    // explicit only -- enabling a source, or the Reset provider health
+    // row (which doubles as the check) -- while rows keep showing the
+    // last known health and the runtime status real playback recorded.
+    fun probeSources(force: Boolean = false) {
+        coroutineScope.launch {
+            coroutineScope {
+                configs.filter {
+                    !it.metadataOnly &&
+                        it.kind.needsServer &&
+                        it.isComplete &&
+                        !it.awaitsLosslessOutput &&
+                        (force || !SourceHealthTracker.isHealthFresh(it.id))
+                }.forEach { config ->
+                    launch {
+                        val source = SourceRegistry.instance(config.id) ?: return@launch
+                        val startMs = System.currentTimeMillis()
+                        val probed = withContext(Dispatchers.IO) {
+                            runCatching { source.health() }
+                                .getOrElse { SourceHealth.Unreachable(it.message ?: "Failed") }
                         }
-                        is SourceHealth.Rejected -> SourceHealthTracker.recordError(config.id, probed.reason)
-                        is SourceHealth.Unreachable -> SourceHealthTracker.recordError(config.id, probed.reason)
-                    }
-                    if (source is AddonSource) {
-                        val named = withContext(Dispatchers.IO) { runCatching { source.manifestName() }.getOrNull() }
-                        if (named != null && named != config.label) {
-                            SourceRegistry.update(config.copy(label = named))
+                        health[config.id] = probed
+                        val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                        when (probed) {
+                            is SourceHealth.Ok -> {
+                                if (SourceHealthTracker.statusOf(config.id) !is SourceRuntimeStatus.Ready) {
+                                    SourceHealthTracker.recordReady(config.id, latencyMs)
+                                }
+                            }
+                            is SourceHealth.Rejected -> SourceHealthTracker.recordError(config.id, probed.reason)
+                            is SourceHealth.Unreachable -> SourceHealthTracker.recordError(config.id, probed.reason)
+                        }
+                        if (source is AddonSource) {
+                            val named = withContext(Dispatchers.IO) { runCatching { source.manifestName() }.getOrNull() }
+                            if (named != null && named != config.label) {
+                                SourceRegistry.update(config.copy(label = named))
+                            }
                         }
                     }
                 }
@@ -264,17 +268,20 @@ fun SourcesScreen(
             (it.hasAudioSource || it.hasDownloadSource)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(contentPadding),
+    // Lazy so the groups below the fold (remote libraries, matching)
+    // compose on scroll instead of during the page transition; each
+    // group is one item because the reorderable streaming list needs
+    // all of its rows composed for its drag mechanics.
+    LazyColumn(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = contentPadding,
     ) {
         // No extra top spacer: contentPadding already carries the top-bar
         // inset, and SettingsGroup adds its own header room — stacking a
         // status-bar spacer on top left an oversized blank gap here that
         // no other settings page has.
         // Group 1 — AUDIO STREAMING (TRIED IN THIS ORDER) (Draggable; only direct audio/FLAC streaming sources)
+        item(key = "sources-streaming") {
         SettingsGroup(
             header = "AUDIO STREAMING (TRIED IN THIS ORDER)",
             footer = buildString {
@@ -306,6 +313,9 @@ fun SourcesScreen(
                             onConfirmJioSaavn = onConfirmJioSaavn,
                             handle = handle,
                             applyPlaybackQualityGate = true,
+                            onAfterToggle = { _, enabled ->
+                                if (enabled) probeSources()
+                            },
                         )
                         is UnifiedSourceItem.Extension -> ExtensionRow(
                             position = position,
@@ -361,10 +371,16 @@ fun SourcesScreen(
                 onClick = {
                     ExtensionManager.resetProviderHealth()
                     providerHealthReset = true
+                    // The explicit check: after a reset the rows would
+                    // otherwise keep showing pre-reset health until a
+                    // track happened to play through each source.
+                    probeSources(force = true)
                 },
             )
         }
 
+        }
+        item(key = "sources-webdav") {
         // A personal library rather than a catalogue in the order above: it
         // holds the listener's own files instead of answering for YouTube's,
         // so it takes no part in the ranking and gets its own group. The
@@ -391,6 +407,8 @@ fun SourcesScreen(
             onDisconnect = { AppSettings.clearWebDav() },
         )
 
+        }
+        item(key = "sources-smb") {
         // A personal library on a file share, filed next to the WebDAV one
         // for the same reason: it holds the listener's own files instead of
         // answering for YouTube's, so it takes no part in the ranking above.
@@ -422,6 +440,8 @@ fun SourcesScreen(
             onDisconnect = { AppSettings.clearSmb() },
         )
 
+        }
+        item(key = "sources-matching") {
         SettingsGroup(
             header = stringResource(R.string.source_matching),
             footer = stringResource(R.string.upgrade_length_slack_footer),
@@ -457,7 +477,10 @@ fun SourcesScreen(
             )
         }
 
-        Spacer(Modifier.height(32.dp))
+        }
+        item(key = "sources-bottom-spacer") {
+            Spacer(Modifier.height(32.dp))
+        }
     }
 
     if (showInstallDialog) {
@@ -1132,6 +1155,7 @@ private fun ManagedSourceRow(
     showStatusPill: Boolean = true,
     isDownloadRow: Boolean = false,
     onToggleOverride: ((Boolean) -> Unit)? = null,
+    onAfterToggle: ((SourceConfig, Boolean) -> Unit)? = null,
 ) {
     SourceRow(
         position = position,
@@ -1154,6 +1178,7 @@ private fun ManagedSourceRow(
                     onConfirmJioSaavn()
                 } else {
                     SourceRegistry.setEnabled(config.id, enabled)
+                    onAfterToggle?.invoke(config, enabled)
                 }
             }
         },
@@ -1402,7 +1427,8 @@ private fun SourceConfig.statusLine(health: SourceHealth?, isDownloadRow: Boolea
     ).joinToString(" · ")
     health is SourceHealth.Rejected -> health.reason
     health is SourceHealth.Unreachable -> stringResource(R.string.source_unreachable, health.reason)
-    kind.needsServer -> stringResource(R.string.checking)
+    // No probe has run (entry is zero-network): name what the source
+    // is rather than claiming a check that is not happening.
     else -> kind.labels.take(3).joinToString(" · ")
 }
 

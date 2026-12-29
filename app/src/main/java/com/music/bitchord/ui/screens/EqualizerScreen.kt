@@ -50,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -76,6 +77,7 @@ import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.settings.EqualizerMode
 import com.music.bitchord.data.sources.DeviceCodecs
 import com.music.bitchord.playback.AudioOutputStatus
+import com.music.bitchord.playback.EqCurve
 import com.music.bitchord.playback.EqLayout
 import com.music.bitchord.playback.EqualizerPreset
 import com.music.bitchord.playback.Surround3dMode
@@ -87,6 +89,8 @@ import com.music.bitchord.playback.toneCurve
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -424,20 +428,29 @@ fun EqualizerScreen(
         )
         Column(modifier = Modifier.graphicsLayer { alpha = settingsAlpha }) {
             Spacer(Modifier.height(18.dp))
-            // Keyed on every curve input: peqCurve walks up to 20 bands,
-            // and this recomposes on any settings change on the page.
-            val response = remember(mode, toneX, toneY, focused, bands, peqBands, peqAutoMakeup) {
-                when (mode) {
-                    EqualizerMode.DYNAMIC -> toneCurve(toneX, toneY, focused)
-                    EqualizerMode.MANUAL -> manualCurve(bands)
-                    EqualizerMode.PEQ -> peqCurve(peqBands, peqAutoMakeup)
+            // Curve math off the main thread: peqCurve walks up to 20
+            // bands and responseCurveDb samples the cascade, and this
+            // recomposes on any settings change on the page (every tone
+            // pad or fader drag frame included). The previous curve
+            // stays on screen while the next one is computed, and the
+            // card's own tween smooths the step. The PEQ tab has its
+            // own truthful 20 Hz-20 kHz / +-15 dB graph, so no curve
+            // is computed for this 60Hz-14kHz / +-12 dB card there.
+            val responseState by produceState<Pair<EqCurve, List<Float>>>(
+                initialValue = EqCurve.FLAT to emptyList(),
+                mode, toneX, toneY, focused, bands, peqBands, peqAutoMakeup, preampDb,
+            ) {
+                if (mode == EqualizerMode.PEQ) return@produceState
+                value = withContext(Dispatchers.Default) {
+                    val curve = when (mode) {
+                        EqualizerMode.DYNAMIC -> toneCurve(toneX, toneY, focused)
+                        EqualizerMode.MANUAL -> manualCurve(bands)
+                        EqualizerMode.PEQ -> peqCurve(peqBands, peqAutoMakeup)
+                    }
+                    curve to responseCurveDb(curve, preampDb)
                 }
             }
-            // The PEQ tab has its own truthful 20 Hz-20 kHz / +-15 dB graph;
-            // this 60Hz-14kHz / +-12 dB card would only duplicate and mislead.
-            val responsePoints = remember(response, preampDb) {
-                responseCurveDb(response, preampDb)
-            }
+            val (response, responsePoints) = responseState
             if (mode != EqualizerMode.PEQ) {
                 FrequencyResponseCard(
                     responsePoints,

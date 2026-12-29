@@ -172,6 +172,23 @@ fun isLocalImageFileUrl(url: String?): Boolean {
         clean.endsWith(".png", true) || clean.endsWith(".webp", true)
 }
 
+/**
+ * Decode cap for one tile of a 2x2 cover mosaic (Offline folder cards,
+ * playlist collages): a tile draws at roughly half a card's width, so the
+ * 544px card default decodes four covers at four times the pixels any of
+ * them can show. At or under 256 the Android decoder also takes the
+ * thumbnail cache and RGB_565 path.
+ */
+const val MOSAIC_ART_MAX_PX = 256
+
+/**
+ * [maxSizePx] bounds the decode, and callers that know their display size
+ * must pass it: `artworkDecodePx(displayDp, density, lowRamDevice)` for a
+ * tile of a known dp size, [MOSAIC_ART_MAX_PX] for a mosaic quadrant. The
+ * 544 default is a full card's worth of pixels — right for a card, waste
+ * for anything smaller, and every row/mosaic caller that omits it pays
+ * that decode and memory per tile.
+ */
 @Composable
 expect fun LocalArtworkImage(
     url: String,

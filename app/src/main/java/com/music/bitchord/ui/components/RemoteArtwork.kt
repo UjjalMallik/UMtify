@@ -157,6 +157,8 @@ fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String
         // its file or re-ask for its online cover.
         var extractionAttempted = false
         var lastUpgradeRequestKey: String? = null
+        // The last chain winner, for the settled check below.
+        var settled: ArtworkCandidate? = null
 
         fun publish(url: String?) {
             if (url != resolved) resolved = url
@@ -177,7 +179,26 @@ fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String
             OnlineArtworkStore.revision,
         ) { artworkVersion, failedRevision, onlineRevision ->
             Triple(artworkVersion, failedRevision, onlineRevision)
-        }.collect {
+        }.distinctUntilChanged().collect {
+            // The revision flows are global counters with no per-track key,
+            // so every cover landing anywhere re-runs this collector for
+            // every row on screen. A row already settled on its custom cover
+            // or a good saved sidecar cannot be outranked by anything a
+            // revision bump could bring — only a custom-cover change can,
+            // and that is in [cacheKey], so it restarts this effect — so
+            // the re-resolution is skipped outright. Anything less settled
+            // (embedded, online, matched copy, small, missing) still
+            // re-resolves, because a sidecar or online cover landing for
+            // this track really can outrank it.
+            val previous = settled
+            if (previous != null &&
+                (previous.source == ArtworkSource.CUSTOM ||
+                    previous.source == ArtworkSource.SIDECAR) &&
+                !artworkNeedsUpgrade(previous) &&
+                !FailedArtworkCache.isFailed(previous.url)
+            ) {
+                return@collect
+            }
             val chosen = withContext(artworkResolveDispatcher) {
                 resolveArtworkCandidate(
                     context = context,
@@ -190,6 +211,7 @@ fun rememberRemoteArtworkUrl(song: Song?, ignoreCustom: Boolean = false): String
                     offline = offline,
                 )
             }
+            settled = chosen
             // Never blank while fetching: a local file with nothing
             // resolved yet still attempts embedded extraction in the image
             // composable, and a small interim (already in the chain) keeps
