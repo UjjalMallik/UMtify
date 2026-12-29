@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.components
 
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 
 /**
@@ -31,3 +32,11 @@ val LocalLiquidGlassEnabled = staticCompositionLocalOf { false }
  * tests) keeps the Dark behaviour.
  */
 val LocalDynamicTheme = staticCompositionLocalOf { false }
+
+/**
+ * Whether page animations (pager auto-advance, shimmer, playing bars)
+ * may run. False once the player sheet covers the page: RESUMED alone
+ * does not change under a sheet, so covered animations kept requesting
+ * frames and driving backdrop records. Toggling, hence not static.
+ */
+val LocalPageAnimationsEnabled = compositionLocalOf { true }

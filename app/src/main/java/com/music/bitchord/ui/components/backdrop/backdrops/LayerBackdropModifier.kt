@@ -17,7 +17,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.node.DrawModifierNode
@@ -49,6 +51,30 @@ import com.music.bitchord.ui.components.backdrop.internal.recordLayer
 @Stable
 class BackdropRecordingGate {
     var paused by mutableStateOf(false)
+
+    /**
+     * Strip recording: glass consumers are only the top bar and the
+     * floating bottom bars, so only those strips are rasterized into
+     * the sampled layer (middle stays transparent, coordinates
+     * unchanged). Heights are read in the draw phase. Zero/overlap
+     * falls back to a full record. The one mid-screen consumer, the
+     * account selector, sets [fullRecordOnce] while open.
+     * New mid-screen liquidGlass consumers must do the same.
+     */
+    var topStripPx: () -> Int = { 0 }
+    var bottomStripPx: () -> Int = { 0 }
+    var fullRecordOnce by mutableStateOf(false)
+}
+
+/** Strip heights for [heightPx], or null when a full record is needed. */
+internal fun backdropStrips(
+    heightPx: Int,
+    topStripPx: Int,
+    bottomStripPx: Int,
+): Pair<Int, Int>? {
+    if (heightPx <= 0 || topStripPx <= 0 || bottomStripPx <= 0) return null
+    if (topStripPx + bottomStripPx >= heightPx) return null
+    return topStripPx to bottomStripPx
 }
 
 @Composable
@@ -108,6 +134,7 @@ private class LayerBackdropNode(
 
     /** Size of the last recorded layer; zero until the first record. */
     var recordedSize: Size = Size.Zero
+    private var fullRecordedSize: Size = Size.Zero
 
     override fun ContentDrawScope.draw() {
         // Vendored change: record once and composite, rather than upstream's
@@ -137,13 +164,57 @@ private class LayerBackdropNode(
         // hides; the page itself never freezes. Reading `paused` here, in the
         // draw phase, is what re-runs this when the host flips the gate. A
         // never-recorded or resized layer records anyway, gated or not.
+        if (gate?.fullRecordOnce == true) {
+            if (fullRecordedSize == size && recordedSize == size) {
+                backdrop.onDraw(this@draw)
+                return
+            }
+            recordLayer(this@LayerBackdropNode, backdrop.graphicsLayer) {
+                backdrop.onDraw(this@draw)
+            }
+            recordedSize = size
+            fullRecordedSize = size
+            drawLayer(backdrop.graphicsLayer)
+            return
+        }
+        fullRecordedSize = Size.Zero
         if (gate?.paused == true && recordedSize == size) {
             backdrop.onDraw(this@draw)
             return
         }
-        recordLayer(this@LayerBackdropNode, backdrop.graphicsLayer) { backdrop.onDraw(this@draw) }
+        val strips = gate?.let {
+            backdropStrips(
+                heightPx = size.height.toInt(),
+                topStripPx = it.topStripPx(),
+                bottomStripPx = it.bottomStripPx(),
+            )
+        }
+        if (strips == null) {
+            recordLayer(this@LayerBackdropNode, backdrop.graphicsLayer) {
+                backdrop.onDraw(this@draw)
+            }
+            recordedSize = size
+            drawLayer(backdrop.graphicsLayer)
+            return
+        }
+        // Strip record: page draws direct to screen; only the top and
+        // bottom glass strips rasterize into the sampled layer.
+        backdrop.onDraw(this@draw)
+        val (topStrip, bottomStrip) = strips
+        recordLayer(this@LayerBackdropNode, backdrop.graphicsLayer) {
+            clipRect(0f, 0f, size.width, size.height) {
+                clipRect(
+                    0f,
+                    topStrip.toFloat(),
+                    size.width,
+                    size.height - bottomStrip,
+                    ClipOp.Difference,
+                ) {
+                    backdrop.onDraw(this@draw)
+                }
+            }
+        }
         recordedSize = size
-        drawLayer(backdrop.graphicsLayer)
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {

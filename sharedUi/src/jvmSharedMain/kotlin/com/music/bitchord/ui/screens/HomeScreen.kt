@@ -745,6 +745,46 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
             isMoodMixShelf(shelf.title) -> "shelf-mix"
             else -> "shelf-cards"
         }
+        if (shelfKind == "shelf-wide") {
+            // Per-card lazy items: one eager Column composed up to ~30
+            // wide cards (and fired every image request) at shelf entry.
+            item(
+                key = "shelf-${shelf.title.lowercase(Locale.ROOT)}-header",
+                contentType = "shelf-wide-header",
+            ) {
+                SectionHeader(title = shelf.title, subtitle = shelf.subtitle)
+            }
+            val wideKeys = stableOccurrenceKeys(shelf.items) {
+                "wide-${shelf.title}-${shelfItemId(it)}"
+            }
+            val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
+            itemsIndexed(
+                shelf.items,
+                key = { position, _ -> wideKeys[position] },
+                contentType = { _, _ -> "shelf-wide-card" },
+            ) { index, item ->
+                val current = isCurrentItem(item)
+                val openWideItem: (ShelfItem) -> Unit =
+                    remember(onItemClick, shelf.title) {
+                        { clicked -> onItemClick(clicked, shelf.title) }
+                    }
+                Box(
+                    Modifier
+                        .padding(horizontal = PAGE_GUTTER)
+                        .padding(bottom = if (index == shelf.items.lastIndex) 18.dp else 10.dp),
+                ) {
+                    WideFeatureCard(
+                        item = item,
+                        sectionTitle = shelf.title,
+                        onClick = rememberItemClick(item, openWideItem),
+                        onLongPress = rememberItemLongPress(item, onItemLongPress),
+                        isCurrent = current,
+                        isPlaying = current && isPlaying,
+                    )
+                }
+            }
+            return@forEach
+        }
         item(key = "shelf-${shelf.title.lowercase(Locale.ROOT)}", contentType = shelfKind) {
             val openItem: (ShelfItem) -> Unit = remember(onItemClick, shelf.title) {
                 { item -> onItemClick(item, shelf.title) }
@@ -769,15 +809,6 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                     CircularTopArtistsShelf(
                         shelf = shelf,
                         onItemClick = openItem,
-                    )
-                }
-                shelfKind == "shelf-wide" && shelf.items.isNotEmpty() -> {
-                    WideFeatureShelf(
-                        shelf = shelf,
-                        onItemClick = openItem,
-                        onItemLongPress = onItemLongPress,
-                        currentSong = currentSong,
-                        isPlaying = isPlaying,
                     )
                 }
                 shelfKind == "shelf-spotlight" && shelf.items.isNotEmpty() -> {
@@ -1010,51 +1041,6 @@ private fun CircularArtistItem(
                     .fillMaxWidth()
                     .padding(horizontal = 2.dp),
             )
-        }
-    }
-}
-
-/**
- * Full-Width Glassy Wide Feature Card for sparse sections (1-2 items)
- * such as Forgotten Favorites, Time-of-Day Smart Mixes, and Local-to-Online highlights.
- */
-@Composable
-private fun WideFeatureShelf(
-    shelf: HomeShelf,
-    onItemClick: (ShelfItem) -> Unit,
-    onItemLongPress: ((ShelfItem) -> Unit)? = null,
-    currentSong: Song? = null,
-    isPlaying: Boolean = false,
-    onRefresh: (() -> Unit)? = null,
-    isRefreshing: Boolean = false,
-) {
-    Column(Modifier.padding(bottom = 18.dp)) {
-        SectionHeader(
-            title = shelf.title,
-            subtitle = shelf.subtitle,
-            onRefresh = onRefresh,
-            isRefreshing = isRefreshing,
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = PAGE_GUTTER),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            val isCurrentItem = remember(shelf.items, currentSong?.videoId, currentSong?.title, currentSong?.artist) {
-                shelf.items.playingItemMatcher(currentSong)
-            }
-            shelf.items.forEachIndexed { _, item ->
-                val current = isCurrentItem(item)
-                WideFeatureCard(
-                    item = item,
-                    sectionTitle = shelf.title,
-                    onClick = rememberItemClick(item, onItemClick),
-                    onLongPress = rememberItemLongPress(item, onItemLongPress),
-                    isCurrent = current,
-                    isPlaying = current && isPlaying,
-                )
-            }
         }
     }
 }
@@ -1854,13 +1840,19 @@ private fun SlimTimeOfDayPill(
             listState.layoutInfo.visibleItemsInfo.any { it.key == "home-time-of-day-pill" }
         }.collect { pillVisible = it }
     }
+    val pageAnimationsEnabled =
+        androidx.compose.runtime.rememberUpdatedState(
+            com.music.bitchord.ui.components.LocalPageAnimationsEnabled.current,
+        )
     LaunchedEffect(items.size, foreground, reduceAnimation, pillVisible) {
         if (items.size <= 1 || !foreground || reduceAnimation || !pillVisible) {
             return@LaunchedEffect
         }
         while (true) {
             delay(3_000L)
-            if (!pagerState.isScrollInProgress) {
+            // Skip starting an advance under the player sheet; an
+            // in-flight one finishes (cancelling could rest mid-page).
+            if (!pagerState.isScrollInProgress && pageAnimationsEnabled.value) {
                 pagerState.animateScrollToPage(
                     page = pagerState.currentPage + 1,
                     animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),

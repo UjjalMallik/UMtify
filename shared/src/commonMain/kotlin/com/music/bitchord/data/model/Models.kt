@@ -417,12 +417,11 @@ private val SIZE_HINT = Regex("""w\d+-h\d+""")
 private val PARAM_SIZE_HINT = Regex("""=s\d+""")
 
 /**
- * Artwork for a list row. 544px — YouTube's own high-resolution square —
- * so a `w60-h60`/`w120-h120` thumbnail hint is always upgraded to a crisp
- * `w544-h544` instead of being stretched over the row, and every row in
- * the app shares the one cache entry.
+ * Artwork for a list row. 320px covers the largest row consumer (84dp
+ * artist circle) past 3.5x density and matches the good-art bar, at a
+ * fraction of the 544 fetch bytes; decode was already bounded.
  */
-const val ROW_ART_PX = 544
+const val ROW_ART_PX = 320
 
 /** Artwork for a shelf card, at the same high-resolution square as rows. */
 const val CARD_ART_PX = 544

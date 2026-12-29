@@ -1155,6 +1155,7 @@ object AppSettings {
         com.music.bitchord.data.spotify.LocalPlaylistStore.init(context)
         com.music.bitchord.data.OfflineStarStore.init(context)
         readAll()
+        scheduleDeferredSettings()
         watchConnection(context)
         watchPowerSaver(context)
     }
@@ -1172,7 +1173,78 @@ object AppSettings {
      */
     fun reload() {
         if (!this::prefs.isInitialized) return
+        ensureDeferredSettingsLoaded()
         readAll()
+        readDeferredSettings()
+    }
+
+    private val deferredSettingsDone = java.util.concurrent.CountDownLatch(1)
+    @Volatile
+    private var deferredSettingsStarted = false
+
+    /**
+     * PEQ profile/presets + saved playlists JSON parses, off the main
+     * thread: first frame needs theme/quality/cookie, not these.
+     * Mutators await [ensureDeferredSettingsLoaded] first so an early
+     * toggle cannot overwrite stored values with flow defaults
+     * (same pattern as LocalPlaylistStore.awaitLoaded).
+     */
+    private fun readDeferredSettings() {
+        val storedPeq = prefs.getString(KEY_EQ_PEQ_PROFILE, null)
+            ?.let { PeqProfileCodec.parseJson(it).profile }
+        if (storedPeq != null) {
+            peqBands.value = ensurePeqBandIds(storedPeq.bands)
+            peqProfileName.value = storedPeq.name
+        }
+        savedPeqPresets.value = prefs.getString(KEY_EQ_PEQ_PRESETS, null)
+            ?.let { PeqProfileCodec.parseProfilesJson(it) }
+            ?: emptyList()
+        savedPlaylists.value = runCatching {
+            val raw = prefs.getString(KEY_SAVED_PLAYLISTS, null).orEmpty()
+            if (raw.isBlank()) {
+                emptyList()
+            } else {
+                val arr = org.json.JSONArray(raw)
+                buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val id = obj.optString("id")
+                        if (id.isNotBlank()) {
+                            add(
+                                SavedPlaylistEntry(
+                                    id = id,
+                                    title = obj.optString("title"),
+                                    subtitle = obj.optString("subtitle"),
+                                    thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
+                                    trackCount = obj.optInt("trackCount", 0),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun scheduleDeferredSettings() {
+        if (deferredSettingsStarted) return
+        deferredSettingsStarted = true
+        kotlin.concurrent.thread(
+            name = "startup-deferred-settings",
+            priority = Thread.NORM_PRIORITY - 1,
+        ) {
+            try {
+                readDeferredSettings()
+            } finally {
+                deferredSettingsDone.countDown()
+            }
+        }
+    }
+
+    fun ensureDeferredSettingsLoaded() {
+        if (deferredSettingsStarted) {
+            runCatching { deferredSettingsDone.await() }
+        }
     }
 
     private fun readAll() {
@@ -1306,17 +1378,8 @@ object AppSettings {
         equalizerBands.value = readEqualizerBands()
         equalizerPreset.value = EqualizerPreset.matching(equalizerBands.value)
         savedEqualizerPreset.value = readSavedEqualizerPreset()
-        val storedPeq = prefs.getString(KEY_EQ_PEQ_PROFILE, null)
-            ?.let { PeqProfileCodec.parseJson(it).profile }
-        if (storedPeq != null) {
-            peqBands.value = ensurePeqBandIds(storedPeq.bands)
-            peqProfileName.value = storedPeq.name
-        }
         peqProfileDirty.value = prefs.getBoolean(KEY_EQ_PEQ_DIRTY, false)
         peqAutoMakeup.value = prefs.getBoolean(KEY_EQ_PEQ_AUTO_MAKEUP, true)
-        savedPeqPresets.value = prefs.getString(KEY_EQ_PEQ_PRESETS, null)
-            ?.let { PeqProfileCodec.parseProfilesJson(it) }
-            ?: emptyList()
         if (bitPerfectMode.value) {
             // The snapshot is normally already taken at the top of the
             // DSP load, before Clarity normalisation rewrites the stored
@@ -1362,31 +1425,6 @@ object AppSettings {
             prefs.edit().remove("listening_counting_paused").apply()
         }
         likedPlaylistIds.value = prefs.getStringSet(KEY_LIKED_PLAYLIST_IDS, emptySet())?.toSet() ?: emptySet()
-        savedPlaylists.value = runCatching {
-            val raw = prefs.getString(KEY_SAVED_PLAYLISTS, null).orEmpty()
-            if (raw.isBlank()) {
-                emptyList()
-            } else {
-                val arr = org.json.JSONArray(raw)
-                buildList(arr.length()) {
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.getJSONObject(i)
-                        val id = obj.optString("id")
-                        if (id.isNotBlank()) {
-                            add(
-                                SavedPlaylistEntry(
-                                    id = id,
-                                    title = obj.optString("title"),
-                                    subtitle = obj.optString("subtitle"),
-                                    thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
-                                    trackCount = obj.optInt("trackCount", 0),
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-        }.getOrDefault(emptyList())
         // A legacy "LIGHT"/"SYSTEM" value throws here and resolves to DARK.
         themeMode.value = runCatching {
             ThemeMode.valueOf(prefs.getString(KEY_THEME, null) ?: "DARK")
@@ -2193,6 +2231,7 @@ object AppSettings {
      * carries the folded value only for `.txt`/older readers.
      */
     fun currentPeqProfile(): PeqProfile {
+        ensureDeferredSettingsLoaded()
         val makeup = if (peqAutoMakeup.value) peqCurve(peqBands.value, autoMakeup = true).preampDb else 0f
         // The live flow carries the active mode's preamp; outside PEQ
         // mode that is another tab's trim, so read PEQ's own stored one.
@@ -2211,6 +2250,7 @@ object AppSettings {
     }
 
     fun setPeqBands(bands: List<PeqBand>) {
+        ensureDeferredSettingsLoaded()
         val clamped = bands.take(PeqLimits.MAX_BANDS).map { it.clamped() }
             .ifEmpty { defaultPeqBands() }
         peqBands.value = ensurePeqBandIds(clamped)
@@ -2232,6 +2272,7 @@ object AppSettings {
 
     /** Lands any debounced PEQ persist now (screen dispose, tab exit). */
     fun flushPeqPersist() {
+        ensureDeferredSettingsLoaded()
         if (peqPersistHandlerDelegate.isInitialized()) {
             peqPersistHandler.removeCallbacks(peqPersistRunnable)
         }
@@ -2239,6 +2280,7 @@ object AppSettings {
     }
 
     fun setPeqAutoMakeup(value: Boolean) {
+        ensureDeferredSettingsLoaded()
         if (value != peqAutoMakeup.value) peqProfileDirty.value = true
         peqAutoMakeup.value = value
         prefs.edit()
@@ -2258,6 +2300,7 @@ object AppSettings {
      * without one, auto make-up guards the boost.
      */
     fun applyPeqProfile(profile: PeqProfile, hasExplicitPreamp: Boolean) {
+        ensureDeferredSettingsLoaded()
         val clamped = profile.clamped()
         peqBands.value = ensurePeqBandIds(clamped.bands)
         peqProfileName.value = clamped.name
@@ -2287,6 +2330,7 @@ object AppSettings {
      * modes' preamps are untouched.
      */
     fun resetPeqFlat() {
+        ensureDeferredSettingsLoaded()
         peqBands.value = ensurePeqBandIds(defaultPeqBands())
         peqProfileName.value = "PEQ"
         peqAutoMakeup.value = true
@@ -2302,6 +2346,7 @@ object AppSettings {
 
     /** Saves (or overwrites, by name) the live PEQ tuning as a named preset. */
     fun savePeqPreset(name: String) {
+        ensureDeferredSettingsLoaded()
         val trimmed = name.trim().ifBlank { return }
         val profile = currentPeqProfile().copy(name = trimmed)
         val updated = savedPeqPresets.value.filterNot {
@@ -2315,6 +2360,7 @@ object AppSettings {
     }
 
     fun renamePeqPreset(oldName: String, newName: String) {
+        ensureDeferredSettingsLoaded()
         val trimmed = newName.trim().ifBlank { return }
         if (savedPeqPresets.value.none { it.name.equals(oldName, ignoreCase = true) }) return
         savedPeqPresets.value = savedPeqPresets.value
@@ -2328,6 +2374,7 @@ object AppSettings {
     }
 
     fun deletePeqPreset(name: String) {
+        ensureDeferredSettingsLoaded()
         savedPeqPresets.value = savedPeqPresets.value.filterNot {
             it.name.equals(name, ignoreCase = true)
         }
@@ -2340,6 +2387,7 @@ object AppSettings {
     }
 
     fun applySavedPeqPreset(name: String) {
+        ensureDeferredSettingsLoaded()
         val profile = savedPeqPresets.value.firstOrNull {
             it.name.equals(name, ignoreCase = true)
         } ?: return
@@ -2478,16 +2526,20 @@ object AppSettings {
         return nowLiked
     }
 
-    fun isPlaylistSaved(playlistId: String): Boolean =
-        savedPlaylists.value.any { it.id == playlistId }
+    fun isPlaylistSaved(playlistId: String): Boolean {
+        ensureDeferredSettingsLoaded()
+        return savedPlaylists.value.any { it.id == playlistId }
+    }
 
     fun savePlaylist(entry: SavedPlaylistEntry) {
+        ensureDeferredSettingsLoaded()
         if (savedPlaylists.value.any { it.id == entry.id }) return
         val next = listOf(entry) + savedPlaylists.value
         persistSavedPlaylists(next)
     }
 
     fun unsavePlaylist(playlistId: String) {
+        ensureDeferredSettingsLoaded()
         val next = savedPlaylists.value.filterNot { it.id == playlistId }
         if (next.size != savedPlaylists.value.size) {
             persistSavedPlaylists(next)

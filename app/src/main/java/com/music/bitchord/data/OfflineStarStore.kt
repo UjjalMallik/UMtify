@@ -215,19 +215,45 @@ object OfflineStarStore {
     private val _records = MutableStateFlow<List<OfflineStarRecord>>(emptyList())
     val records: StateFlow<List<OfflineStarRecord>> = _records.asStateFlow()
 
+    private val loadDone = java.util.concurrent.CountDownLatch(1)
+    @Volatile
+    private var loadStarted = false
+
     fun init(context: Context) {
+        if (loadStarted) return
+        loadStarted = true
         val store = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         prefs = store
-        _records.value = OfflineStarLogic.decode(store.getString(KEY_RECORDS, null))
+        // Decode off the main thread; toggle/isStarred await it so an
+        // early tap cannot erase stored stars (LocalPlaylistStore pattern).
+        kotlin.concurrent.thread(
+            name = "startup-offline-star",
+            priority = Thread.NORM_PRIORITY - 1,
+        ) {
+            try {
+                _records.value =
+                    OfflineStarLogic.decode(store.getString(KEY_RECORDS, null))
+            } finally {
+                loadDone.countDown()
+            }
+        }
     }
 
-    fun isStarred(song: Song): Boolean = OfflineStarLogic.isStarred(_records.value, song)
+    private fun awaitLoaded() {
+        if (loadStarted) runCatching { loadDone.await() }
+    }
+
+    fun isStarred(song: Song): Boolean {
+        awaitLoaded()
+        return OfflineStarLogic.isStarred(_records.value, song)
+    }
 
     /**
      * Flip [song]'s starred state and persist it immediately. Returns the
      * new state: true when the track joined Offline Star.
      */
     fun toggle(song: Song): Boolean {
+        awaitLoaded()
         val before = _records.value
         val after = OfflineStarLogic.toggle(before, song, System.currentTimeMillis())
         if (after != before) {

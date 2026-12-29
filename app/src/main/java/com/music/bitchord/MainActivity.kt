@@ -279,6 +279,7 @@ import com.music.bitchord.ui.components.LocalAppBackdrop
 import com.music.bitchord.ui.components.LocalDynamicTheme
 import com.music.bitchord.ui.components.LocalLiquidGlassEnabled
 import com.music.bitchord.ui.components.LocalLowRamDevice
+import com.music.bitchord.ui.components.LocalPageAnimationsEnabled
 import com.music.bitchord.ui.components.backdrop.backdrops.LayerBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.layerBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.rememberBackdropRecordingGate
@@ -1206,7 +1207,6 @@ private fun BitChordApp(
     val internetAvailable by AppSettings.internetAvailable.collectAsStateWithLifecycle()
     val offlineModeEnabled by AppSettings.offlineModeEnabled.collectAsStateWithLifecycle()
     val showOfflineHome = !internetAvailable || offlineModeEnabled
-    val offlineHome by viewModel.offlineHome.collectAsStateWithLifecycle()
     // Hoisted in the view model, so the hub keeps its segment across detail
     // pages, tab switches, playback, deletions, and refreshes.
     // Read on the way in rather than once: a download that finished while the
@@ -1303,14 +1303,11 @@ private fun BitChordApp(
         }
     }
 
-    val query by viewModel.query.collectAsStateWithLifecycle()
     val selectedMoodGenre by viewModel.selectedMoodGenre.collectAsStateWithLifecycle()
     // (play request, row index) while a Most Played tap resolves its
     // selected entry; held as the state object so async completions
     // clear exactly their own request.
     val mostPlayedResolvingState = remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    val filter by viewModel.filter.collectAsStateWithLifecycle()
-    val searchSource by viewModel.searchSource.collectAsStateWithLifecycle()
     val signedIn by viewModel.signedIn.collectAsStateWithLifecycle()
     val incomingJamInvite by JamInviteLink.pending.collectAsStateWithLifecycle()
     var activeJamInviteCode by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1394,10 +1391,8 @@ private fun BitChordApp(
     // sort control because the button that opens it sits in the top bar beside
     // it, and reset with the page so a filter never follows you to the next one.
     var detailSearching by rememberSaveable(detail?.browseId) { mutableStateOf(false) }
-    val likeStatuses by viewModel.likeStatuses.collectAsStateWithLifecycle()
     // Which tracks are being held on YouTube's own upload, so the player's menu
     // offers the way back out of a revert rather than the revert again.
-    val pinnedToOriginal by OriginalVersion.pinned.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val playlistsLoading by viewModel.playlistsLoading.collectAsStateWithLifecycle()
 
@@ -1426,7 +1421,6 @@ private fun BitChordApp(
     val webdavUrl by AppSettings.webdavUrl.collectAsStateWithLifecycle()
     val smbHost by AppSettings.smbHost.collectAsStateWithLifecycle()
     val librarySort by AppSettings.librarySort.collectAsStateWithLifecycle()
-    val exploreOrder by AppSettings.exploreCardOrder.collectAsStateWithLifecycle()
     // The releases those files were asked for as — read here rather than in the
     // page so the Downloads folder recomposes when one is added, the same way it
     // does when a file is.
@@ -3405,6 +3399,7 @@ private fun BitChordApp(
         val lyricsChecked by viewModel.lyricsChecked.collectAsStateWithLifecycle()
         val lyricsProviderStates by viewModel.lyricsProviderStates
             .collectAsStateWithLifecycle()
+        val likeStatuses by viewModel.likeStatuses.collectAsStateWithLifecycle()
         val effectiveSong = optimisticVersionSong?.takeIf {
             it.videoId == convertedAudioId || it.videoId == keepVideoId ||
             it.videoId == song.videoId ||
@@ -4114,6 +4109,42 @@ private fun BitChordApp(
         val backdropPaused = showNowPlaying || backdropTabPause ||
             transientHazeSurfaceOpen || currentListState.isScrollInProgress
         LaunchedEffect(backdropPaused) { backdropGate.paused = backdropPaused }
+        // Strip recording geometry: top bar box + blur halo; measured
+        // floating bars + margin for halo/press-scale/pull-lift.
+        val backdropDensity = LocalDensity.current
+        val backdropTopStripPx = with(backdropDensity) {
+            (statusBarTop + 60.dp).roundToPx()
+        }
+        val backdropBottomMarginPx = with(backdropDensity) { 72.dp.roundToPx() }
+        backdropGate.topStripPx = { backdropTopStripPx }
+        backdropGate.bottomStripPx = {
+            val measured = floatingBarsHeight.intValue
+            if (measured <= 0) 0 else measured + backdropBottomMarginPx
+        }
+        // Account selector is the one mid-screen glass consumer: one
+        // full record while it is up (plus exit tail), strips otherwise.
+        LaunchedEffect(showAccountSelector) {
+            if (showAccountSelector) {
+                backdropGate.fullRecordOnce = true
+            } else if (backdropGate.fullRecordOnce) {
+                delay(300L)
+                backdropGate.fullRecordOnce = false
+            }
+        }
+        // Page animations pause once the player sheet covers the page
+        // (400ms in, so nothing snaps during slide-up).
+        var pageAnimationsEnabled by remember { mutableStateOf(true) }
+        LaunchedEffect(showNowPlaying) {
+            if (showNowPlaying) {
+                delay(400L)
+                pageAnimationsEnabled = false
+            } else {
+                pageAnimationsEnabled = true
+            }
+        }
+        CompositionLocalProvider(
+            LocalPageAnimationsEnabled provides pageAnimationsEnabled,
+        ) {
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 AnimatedContent(
@@ -4814,6 +4845,8 @@ private fun BitChordApp(
                                 .homeSmartShelvesLoading.collectAsStateWithLifecycle()
                             val offlineSegment by viewModel.offlineSegment
                                 .collectAsStateWithLifecycle()
+                            val offlineHome by viewModel.offlineHome
+                                .collectAsStateWithLifecycle()
                             if (offline) {
                                 OfflineHomeScreen(
                                     data = offlineHome,
@@ -4882,6 +4915,8 @@ private fun BitChordApp(
                                 .collectAsStateWithLifecycle()
                             val moodGenreShelves by viewModel.moodGenreShelves
                                 .collectAsStateWithLifecycle()
+                            val exploreOrder by AppSettings.exploreCardOrder
+                                .collectAsStateWithLifecycle()
                             selectedMoodGenre?.let { category ->
                             MoodGenrePlaylistsScreen(
                                 title = category.title,
@@ -4939,6 +4974,10 @@ private fun BitChordApp(
                             val offlineSearch by viewModel.offlineSearch
                                 .collectAsStateWithLifecycle()
                             val addonResults by viewModel.addonResults
+                                .collectAsStateWithLifecycle()
+                            val query by viewModel.query.collectAsStateWithLifecycle()
+                            val filter by viewModel.filter.collectAsStateWithLifecycle()
+                            val searchSource by viewModel.searchSource
                                 .collectAsStateWithLifecycle()
                             SearchScreen(
                             query = query,
@@ -5194,6 +5233,8 @@ private fun BitChordApp(
                             val mostPlayedPeriodsLoaded by ListeningStats
                                 .mostPlayedPeriodsLoaded.collectAsStateWithLifecycle()
                             val librarySnapshotShelves by viewModel.librarySnapshotShelves
+                                .collectAsStateWithLifecycle()
+                            val offlineHome by viewModel.offlineHome
                                 .collectAsStateWithLifecycle()
                             LibraryScreen(
                             isOffline = showOfflineHome,
@@ -5553,6 +5594,9 @@ private fun BitChordApp(
                             // The search field lives up here in the bar, beside the
                             // account photo, so it answers the nav bar's Search tap
                             // itself: focus and keyboard, the way the page used to.
+                            val query by viewModel.query.collectAsStateWithLifecycle()
+                            val searchSource by viewModel.searchSource
+                                .collectAsStateWithLifecycle()
                             val keyboard = LocalSoftwareKeyboardController.current
                             LaunchedEffect(searchFocusRequested) {
                                 if (searchFocusRequested) {
@@ -5949,6 +5993,7 @@ private fun BitChordApp(
             }
 
         }
+        }
 
         val playerRaised = showNowPlaying && playerSong != null
 
@@ -6200,6 +6245,9 @@ private fun BitChordApp(
             // Scoped to the sheet: a lossless race ticking in the root
             // recomposed the whole app for one menu row's spinner.
             val qualityUpgradesInFlight by NerdStats.racingLossless
+                .collectAsStateWithLifecycle()
+            val likeStatuses by viewModel.likeStatuses.collectAsStateWithLifecycle()
+            val pinnedToOriginal by OriginalVersion.pinned
                 .collectAsStateWithLifecycle()
             SongActionsSheet(
                 song = song,

@@ -334,6 +334,9 @@ fun EqualizerScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    // PEQ profile/presets parse deferred at startup; opening EQ waits
+    // for that one parse instead of flashing flat bands.
+    remember { AppSettings.ensureDeferredSettingsLoaded(); true }
     val sessionId by AppSettings.audioSessionId.collectAsStateWithLifecycle()
     val enabled by AppSettings.equalizerEnabled.collectAsStateWithLifecycle()
     val mode by AppSettings.equalizerMode.collectAsStateWithLifecycle()

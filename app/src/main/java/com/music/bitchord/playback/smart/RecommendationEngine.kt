@@ -807,10 +807,11 @@ object RecommendationEngine {
     fun init(context: Context) {
         val dir = File(context.filesDir, "recommendations").apply { mkdirs() }
         baseDir = dir
-        scope.launch {
-            loadPersistedLogs(dir)
-            refreshSmartShelves(context)
-        }
+        // No unconditional smart refresh here: it bypassed the Home
+        // freshness gate on every cold start (full search fan-out).
+        // MainViewModel loadHome/library collector trigger generation
+        // after the snapshot seed, gated on freshness.
+        scope.launch { loadPersistedLogs(dir) }
     }
 
     private fun loadPersistedLogs(dir: File) {

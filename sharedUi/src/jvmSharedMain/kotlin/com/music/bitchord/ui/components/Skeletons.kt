@@ -87,7 +87,8 @@ fun ProvideShimmerSweep(content: @Composable () -> Unit) {
     }
     val reduceAnimation by com.music.bitchord.ui.player.PlayerSettings.reduceAnimation
         .collectAsStateWithLifecycle()
-    val foreground = com.music.bitchord.ui.rememberIsForeground()
+    val foreground = com.music.bitchord.ui.rememberIsForeground() &&
+        LocalPageAnimationsEnabled.current
     val transition = rememberInfiniteTransition(label = "skeleton")
     val restingSweep = remember { mutableFloatStateOf(0f) }
     // animateFloat is only called while the sweep can actually be seen:

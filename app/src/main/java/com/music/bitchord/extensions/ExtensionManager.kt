@@ -103,6 +103,7 @@ object ExtensionManager {
     private const val PREFS_PLAIN = "umtify_extensions_plain"
     private const val KEY_INSTALLED = "installed_extensions"
     private const val KEY_UNINSTALLED_BUNDLED = "uninstalled_bundled_extensions"
+    private const val KEY_BUNDLED_SEED_VERSION = "bundled_seed_version_code"
     private const val KEY_REPOSITORIES = "extension_repositories"
     private const val KEY_AUTH_STATES = "extension_auth_states"
     private const val KEY_LOSSLESS_LEG_RESET_V1 = "lossless_flac_leg_reset_v1"
@@ -483,7 +484,23 @@ object ExtensionManager {
         // Warm the curated catalog here (background startup) so Store entry
         // reads the cache instead of parsing assets on the Main thread.
         curatedCatalog()
+        // Assets only change with the APK (versionCode monotonic):
+        // skip reading+unzipping both zips every launch once this
+        // version's seeds are all resolved (installed or uninstalled).
+        val versionCode = com.music.bitchord.BuildConfig.VERSION_CODE
+        if (::prefs.isInitialized && shouldSkipBundledSeed(
+                stamped = prefs.getInt(KEY_BUNDLED_SEED_VERSION, 0),
+                current = versionCode,
+                seedIds = BUNDLED_SEED_IDS,
+                installedIds = _installed.value.mapTo(HashSet()) { it.id },
+                uninstalledIds = uninstalledBundledIds,
+            )
+        ) {
+            resetLosslessFlacLegsV2()
+            return
+        }
         val assetFiles = runCatching { appContext.assets.list("extensions") }.getOrNull() ?: return
+        var seedFailed = false
         for (fileName in assetFiles) {
             if (!fileName.endsWith(".zip", ignoreCase = true)) continue
             runCatching {
@@ -524,13 +541,35 @@ object ExtensionManager {
                     Log.d(TAG, "Seeded bundled extension $id (${pkg.manifest.version}) from $fileName")
                 }
             }.onFailure { err ->
+                seedFailed = true
                 Log.w(TAG, "Failed to seed bundled extension $fileName: ${err.message}")
             }
+        }
+        // Stamp only after a clean pass with every seed resolved, so a
+        // failed seed retries next launch.
+        if (!seedFailed && ::prefs.isInitialized && shouldSkipBundledSeed(
+                stamped = versionCode,
+                current = versionCode,
+                seedIds = BUNDLED_SEED_IDS,
+                installedIds = _installed.value.mapTo(HashSet()) { it.id },
+                uninstalledIds = uninstalledBundledIds,
+            )
+        ) {
+            prefs.edit().putInt(KEY_BUNDLED_SEED_VERSION, versionCode).apply()
         }
         // Migration v2 runs after seeding too: v1 could burn its
         // marker before the extension existed (fresh install).
         resetLosslessFlacLegsV2()
     }
+
+    internal fun shouldSkipBundledSeed(
+        stamped: Int,
+        current: Int,
+        seedIds: Set<String>,
+        installedIds: Set<String>,
+        uninstalledIds: Set<String>,
+    ): Boolean =
+        stamped == current && seedIds.all { it in installedIds || it in uninstalledIds }
 
     /**
      * The explicit first-run seed list: exactly these bundled packages

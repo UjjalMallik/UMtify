@@ -576,6 +576,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Debounced Home snapshot save, rescheduled on every publish. */
     private var homeSnapshotSaveJob: kotlinx.coroutines.Job? = null
+    private var homeSnapshotSaveKey: Pair<String, Long>? = null
 
     /**
      * First-frame gate: feed legs must not publish a Home page before
@@ -588,6 +589,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile
     private var homeInitialSeedDone = false
     private val homeInitialSeedBuffer = mutableListOf<HomeShelf>()
+
+    /** Completed when snapshot decode+seed settle; smart gate waits on it. */
+    private val homeInitialSeedSettled = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+    private fun smartShelvesFreshEnough(): Boolean =
+        HomeCache.isSnapshotFresh(HOME_FRESH_SNAPSHOT_MS) &&
+            RecommendationEngine.getSmartShelves().isNotEmpty() &&
+            RecommendationEngine.hasResolvedFavoriteArtists()
     private var homeSmartRetryJob: kotlinx.coroutines.Job? = null
 
     private fun finishHomeInitialSeed() {
@@ -599,6 +608,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             homeInitialSeedBuffer.clear()
         }
         if (buffered.isNotEmpty()) publishMergedHomeShelves(buffered)
+        if (!homeInitialSeedSettled.isCompleted) homeInitialSeedSettled.complete(Unit)
     }
 
     /**
@@ -653,6 +663,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // switch inside the window.
         val identity = snapshotIdentity()
         val generation = homeLoadGeneration.get()
+        // Dedupe: an active save for same identity+generation reads _home
+        // at fire time, so restarting only starves the debounce.
+        if (homeSnapshotSaveJob?.isActive == true &&
+            homeSnapshotSaveKey == identity to generation
+        ) {
+            return
+        }
+        homeSnapshotSaveKey = identity to generation
         homeSnapshotSaveJob?.cancel()
         homeSnapshotSaveJob = viewModelScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(800L)
@@ -2539,14 +2557,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // caller's 20s wrapper already fired.
         RecommendationEngine.onSmartShelvesUpdated = {
             viewModelScope.launch(Dispatchers.Default) {
-                _home.update { state ->
-                    val current = (state as? UiState.Success)?.data.orEmpty()
-                    if (current.isEmpty()) {
-                        state
-                    } else {
-                        UiState.Success(injectSmartShelves(current))
-                    }
-                }
+                refreshHomeWithRecents()
                 scheduleHomeSnapshotSave()
             }
         }
@@ -2560,44 +2571,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ?.let { _librarySnapshotShelves.value = it }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            // Deterministic first frame: decode the snapshot, seed the
-            // engine's smart cache from it, and — when the snapshot
-            // has no favorite-artists shelf — generate that local-only
-            // shelf BEFORE the first publish. Feed legs buffer behind
-            // homeInitialSeedDone meanwhile, so Home opens as one live
-            // page instead of a page that rearranges itself.
+            // Publish the decoded snapshot immediately (seed first, so
+            // smart shelves never vanish on the first feed publish);
+            // favorite-artists generation continues behind it and
+            // injects into its reserved skeleton slot in place.
+            // Strict shelf ordering keeps every section in its final
+            // position, so early publish cannot reorder the page.
+            val identity = snapshotIdentity()
             smartShelvesRefreshStarted()
             try {
-                kotlinx.coroutines.withTimeoutOrNull(4_000L) {
-                    val cached = HomeCache.loadAsync(
-                        getApplication(),
-                        snapshotIdentity(),
-                    )?.filterValidDurationShelves().orEmpty()
-                    if (cached.isNotEmpty()) {
-                        RecommendationEngine.seedSmartShelvesFromSnapshot(cached)
-                    }
-                    if (!RecommendationEngine.hasFavoriteArtistsShelf()) {
-                        com.music.bitchord.data.stats.UserTasteEngine
-                            .awaitProfileLoaded(1_500L)
-                        kotlinx.coroutines.withTimeoutOrNull(2_500L) {
-                            RecommendationEngine.generateTopArtistsShelf(
-                                getApplication(),
-                            )
-                        }?.takeIf { it.items.isNotEmpty() }
-                            ?.let { RecommendationEngine.seedTopArtistsShelf(it) }
-                    }
-                    if (cached.isNotEmpty()) {
-                        _home.update { state ->
-                            val existing =
-                                (state as? UiState.Success)?.data.orEmpty()
-                            val merged = if (existing.isEmpty()) {
-                                cached
-                            } else {
-                                mergeNonEmptyHomeShelves(cached, existing)
-                            }
-                            UiState.Success(injectSmartShelves(merged))
+                val cached = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                    HomeCache.loadAsync(getApplication(), identity)
+                }?.filterValidDurationShelves().orEmpty()
+                if (cached.isNotEmpty()) {
+                    RecommendationEngine.seedSmartShelvesFromSnapshot(cached)
+                    _home.update { state ->
+                        val existing =
+                            (state as? UiState.Success)?.data.orEmpty()
+                        val merged = if (existing.isEmpty()) {
+                            cached
+                        } else {
+                            mergeNonEmptyHomeShelves(cached, existing)
                         }
+                        UiState.Success(injectSmartShelves(merged))
                     }
+                }
+                finishHomeInitialSeed()
+                if (!RecommendationEngine.hasFavoriteArtistsShelf()) {
+                    com.music.bitchord.data.stats.UserTasteEngine
+                        .awaitProfileLoaded(1_500L)
+                    kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                        RecommendationEngine.generateTopArtistsShelf(
+                            getApplication(),
+                        )
+                    }?.takeIf { it.items.isNotEmpty() }
+                        ?.let { shelf ->
+                            if (identity == snapshotIdentity()) {
+                                RecommendationEngine.seedTopArtistsShelf(shelf)
+                                refreshHomeWithRecents()
+                                scheduleHomeSnapshotSave()
+                            }
+                        }
                 }
             } finally {
                 smartShelvesRefreshFinished()
@@ -2627,6 +2641,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         importedPlaylists = imported,
                         savedShelves = shelves,
                     )
+                    homeInitialSeedSettled.await()
+                    if (smartShelvesFreshEnough()) return@collect
                     smartShelvesRefreshStarted()
                     com.music.bitchord.playback.smart.RecommendationEngine.refreshSmartShelvesAsync(
                         context = getApplication(),
@@ -3266,11 +3282,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Freshness gate: a snapshot saved moments ago plus shelves on
         // screen does not need the full fan-out again (cold start,
         // reconnect flap and tab return all used to re-run it).
-        if (!forceRefresh && hasCachedHome &&
-            HomeCache.isSnapshotFresh(HOME_FRESH_SNAPSHOT_MS) &&
-            RecommendationEngine.getSmartShelves().isNotEmpty() &&
-            RecommendationEngine.hasResolvedFavoriteArtists()
-        ) {
+        if (!forceRefresh && hasCachedHome && smartShelvesFreshEnough()) {
             return
         }
         // Cancel the superseded load: its legs kept competing for the
@@ -3328,11 +3340,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // snapshot save) is not gated on up to 20s of
                     // smart generation.
                     viewModelScope.launch(Dispatchers.IO) {
-                        if (!forceRefresh &&
-                            HomeCache.isSnapshotFresh(HOME_FRESH_SNAPSHOT_MS) &&
-                            RecommendationEngine.getSmartShelves().isNotEmpty() &&
-                            RecommendationEngine.hasResolvedFavoriteArtists()
-                        ) {
+                        // Decide after snapshot decode+seed, not racing it:
+                        // cold start gate could never pass before.
+                        homeInitialSeedSettled.await()
+                        if (!forceRefresh && smartShelvesFreshEnough()) {
                             return@launch
                         }
                         smartShelvesRefreshStarted()
@@ -3464,13 +3475,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        var changed = false
         _home.update { state ->
             val existing = (state as? UiState.Success)?.data.orEmpty()
             val merged = mergeNonEmptyHomeShelves(existing, updates)
             val withSmart = injectSmartShelves(merged)
-            if (withSmart.isEmpty()) state else UiState.Success(withSmart)
+            if (withSmart.isEmpty() || withSmart == existing) {
+                state
+            } else {
+                changed = true
+                UiState.Success(withSmart)
+            }
         }
-        scheduleHomeSnapshotSave()
+        if (changed) scheduleHomeSnapshotSave()
     }
 
     /**
@@ -3654,7 +3671,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (current.isEmpty()) {
                 state
             } else {
-                UiState.Success(injectSmartShelves(current))
+                val injected = injectSmartShelves(current)
+                if (injected == current) state else UiState.Success(injected)
             }
         }
     }

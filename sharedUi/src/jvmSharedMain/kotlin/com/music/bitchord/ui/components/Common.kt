@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.components
 
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.luminance
 import com.music.bitchord.ui.LocalPullToRefreshEnabled
@@ -959,54 +960,66 @@ val PlayingAccent = Color(0xFFFB4A62)
 @Composable
 fun SearchPlayingBars(modifier: Modifier = Modifier) {
     // Callers already gate on isCurrent && isPlaying; this adds the
-    // lifecycle/reduce-animation half so bars under the raised player
-    // sheet or with the screen off stop requesting frames.
+    // lifecycle/reduce-animation/page-covered half so bars under the
+    // raised player sheet stop requesting frames.
     val reduceAnimation by com.music.bitchord.ui.player.PlayerSettings.reduceAnimation
         .collectAsStateWithLifecycle()
     val foreground = com.music.bitchord.ui.rememberIsForeground()
-    val animating = foreground && !reduceAnimation
+    val animating = foreground && !reduceAnimation && LocalPageAnimationsEnabled.current
     val transition = rememberInfiniteTransition(label = "search playing bars")
+    // Heights stay as State and are read in the draw phase: reading
+    // .value in composition recomposed + relaid out every frame.
     val heights = listOf(0.38f, 0.78f, 0.52f).mapIndexed { index, minimum ->
-        val height = if (!animating) minimum else transition.animateFloat(
-            initialValue = minimum,
-            targetValue = 1f - (index * 0.12f),
-            animationSpec = infiniteRepeatable(
-                animation = keyframes {
-                    durationMillis = 520 + index * 130
-                    minimum at 0
-                    1f at (260 + index * 50)
-                    minimum at durationMillis
-                },
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "search bar height $index",
-        ).value
-        height
+        if (!animating) {
+            androidx.compose.runtime.mutableFloatStateOf(minimum)
+        } else {
+            transition.animateFloat(
+                initialValue = minimum,
+                targetValue = 1f - (index * 0.12f),
+                animationSpec = infiniteRepeatable(
+                    animation = keyframes {
+                        durationMillis = 520 + index * 130
+                        minimum at 0
+                        1f at (260 + index * 50)
+                        minimum at durationMillis
+                    },
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "search bar height $index",
+            )
+        }
     }
-    // The plate is a fixed square so only the bars move, never the box around them.
+    // The plate is a fixed square so only the bars move, never the box.
     Box(
         modifier = modifier
             .size(24.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(Color.Black.copy(alpha = 0.52f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            modifier = Modifier.height(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            heights.forEach { height ->
-                Box(
-                    Modifier
-                        .width(3.dp)
-                        .height(14.dp * height)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White),
-                )
-            }
-        }
-    }
+            .background(Color.Black.copy(alpha = 0.52f))
+            .drawBehind {
+                val barWidth = 3.dp.toPx()
+                val gap = 2.dp.toPx()
+                val maxHeight = 14.dp.toPx()
+                val totalWidth = barWidth * 3 + gap * 2
+                var x = (size.width - totalWidth) / 2f
+                val bottom = (size.height + maxHeight) / 2f
+                heights.forEach { heightState ->
+                    val barHeight = maxHeight * heightState.value
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = androidx.compose.ui.geometry.Offset(
+                            x,
+                            bottom - barHeight,
+                        ),
+                        size = androidx.compose.ui.geometry.Size(barWidth, barHeight),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(
+                            2.dp.toPx(),
+                            2.dp.toPx(),
+                        ),
+                    )
+                    x += barWidth + gap
+                }
+            },
+    )
 }
 
 /**

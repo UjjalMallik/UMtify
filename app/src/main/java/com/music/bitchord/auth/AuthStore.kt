@@ -25,7 +25,14 @@ class AuthStore(context: Context) {
 
     var cookie: String?
         get() = prefs.getString(KEY_COOKIE, null)
-        set(value) = prefs.edit().putString(KEY_COOKIE, value).apply()
+        set(value) {
+            prefs.edit().putString(KEY_COOKIE, value).apply()
+            // Legacy migration source changed; a non-empty registry is
+            // unaffected (startup rewrites cookie every launch).
+            synchronized(sessionsLock) {
+                if (cachedSessions.isNullOrEmpty()) cachedSessions = null
+            }
+        }
 
     /**
      * The durable account registry. Credentials remain in this encrypted store;
@@ -34,23 +41,30 @@ class AuthStore(context: Context) {
      */
     var sessions: List<GoogleAccountSession>
         get() {
-            val saved = sessionsFromJson(prefs.getString(KEY_SESSIONS, null))
-            if (saved.isNotEmpty()) return saved
-            val legacy = cookie ?: return emptyList()
-            val profile = YouTubeProfile(
-                profileId = profileId(channelPageId, channelDataSyncId, channelName ?: "Personal"),
-                name = channelName ?: "Personal",
-                pageId = channelPageId,
-                dataSyncId = channelDataSyncId,
-                authUser = channelAuthUser,
-                isBrandAccount = channelPageId != null,
-            )
-            return listOf(GoogleAccountSession(
-                accountId = sessionId(legacy, channelDataSyncId), cookie = legacy,
-                profiles = listOf(profile), activeProfileId = profile.profileId,
-            )).also { replaceSessions(it) }
+            cachedSessions?.let { return it }
+            return synchronized(sessionsLock) {
+                cachedSessions ?: loadSessionsLocked().also { cachedSessions = it }
+            }
         }
         set(value) = replaceSessions(value)
+
+    private fun loadSessionsLocked(): List<GoogleAccountSession> {
+        val saved = sessionsFromJson(prefs.getString(KEY_SESSIONS, null))
+        if (saved.isNotEmpty()) return saved
+        val legacy = cookie ?: return emptyList()
+        val profile = YouTubeProfile(
+            profileId = profileId(channelPageId, channelDataSyncId, channelName ?: "Personal"),
+            name = channelName ?: "Personal",
+            pageId = channelPageId,
+            dataSyncId = channelDataSyncId,
+            authUser = channelAuthUser,
+            isBrandAccount = channelPageId != null,
+        )
+        return listOf(GoogleAccountSession(
+            accountId = sessionId(legacy, channelDataSyncId), cookie = legacy,
+            profiles = listOf(profile), activeProfileId = profile.profileId,
+        )).also { replaceSessions(it) }
+    }
 
     var activeAccountId: String?
         get() = prefs.getString(KEY_ACTIVE_ACCOUNT, null)
@@ -61,11 +75,17 @@ class AuthStore(context: Context) {
         set(value) = prefs.edit().putString(KEY_ACTIVE_PROFILE, value).apply()
 
     val activeSession: GoogleAccountSession?
-        get() = sessions.firstOrNull { it.accountId == activeAccountId }
-            ?: sessions.firstOrNull()
+        get() {
+            val all = sessions
+            val id = activeAccountId
+            return all.firstOrNull { it.accountId == id } ?: all.firstOrNull()
+        }
 
     fun replaceSessions(value: List<GoogleAccountSession>) {
-        prefs.edit().putString(KEY_SESSIONS, value.toJson()).apply()
+        synchronized(sessionsLock) {
+            prefs.edit().putString(KEY_SESSIONS, value.toJson()).apply()
+            cachedSessions = value
+        }
     }
 
     fun upsertSession(session: GoogleAccountSession, activate: Boolean = true) {
@@ -186,6 +206,7 @@ class AuthStore(context: Context) {
      * Signs out of YouTube Music only — the Discord login is a separate account.
      */
     fun signOut() {
+        synchronized(sessionsLock) { cachedSessions = emptyList() }
         prefs.edit().remove(KEY_COOKIE).remove(KEY_SESSIONS)
             .remove(KEY_ACTIVE_ACCOUNT).remove(KEY_ACTIVE_PROFILE).apply()
         clearChannel()
@@ -197,6 +218,14 @@ class AuthStore(context: Context) {
     }
 
     companion object {
+        // Process-wide parsed registry: startup read sessions 6-8 times
+        // across instances, each an encrypted decrypt + JSON parse.
+        // KEY_SESSIONS is written only inside AuthStore, and every
+        // write funnels through replaceSessions/signOut above.
+        @Volatile
+        private var cachedSessions: List<GoogleAccountSession>? = null
+        private val sessionsLock = Any()
+
         /**
          * Whether a cookie header carries a secret Innertube requests can be
          * signed with.

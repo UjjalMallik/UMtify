@@ -269,11 +269,11 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
                 // a cache the new code didn't write.
                 deferredStep("version-update cache wipe") {
                     if (AppSettings.consumeVersionUpdate(BuildConfig.VERSION_CODE)) {
+                        // Audio bytes only. Coil disk keys are URL-based;
+                        // wiping them on every versionCode bump made the
+                        // first open after each update re-download every
+                        // cover. Manual clear stays in Settings.
                         AudioCache.clear()
-                        SingletonImageLoader.get(this).let { loader ->
-                            loader.memoryCache?.clear()
-                            loader.diskCache?.clear()
-                        }
                     }
                 }
                 // The slowest opens at startup — SourceRegistry's encrypted
@@ -395,6 +395,11 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
      */
     private val coilHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            // Covers concentrate on 1-2 Google hosts; OkHttp's default
+            // 5 requests/host queued them. Match the main client.
+            .dispatcher(
+                okhttp3.Dispatcher().apply { maxRequestsPerHost = 16 },
+            )
             .addInterceptor { chain ->
                 chain.proceed(
                     chain.request().newBuilder()
