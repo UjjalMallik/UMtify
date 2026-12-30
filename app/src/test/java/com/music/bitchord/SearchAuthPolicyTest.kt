@@ -235,7 +235,7 @@ class SearchAuthPolicyTest {
     // ---- Retry budget / deadline ------------------------------------------
 
     @Test
-    fun `refusal rotate plus fallbacks is four posts at most`() {
+    fun `refusal rotate plus fallbacks is five posts at most`() {
         val budget = SearchRetryBudget()
         assertTrue(budget.tryConsumePost()) // anonymous first POST
         assertTrue(budget.hasPostLeft() && budget.tryRotate())
@@ -246,11 +246,14 @@ class SearchAuthPolicyTest {
         // And the authenticated fallback still has the fourth.
         assertTrue(budget.hasPostLeft())
         assertTrue(budget.tryConsumePost())
-        // Nothing left for a scope-refresh repeat or another rotate.
+        // The fifth is reserved so the alternate lane is never starved
+        // by scope-refresh/empty layers spending ahead of it.
+        assertTrue(budget.hasPostLeft())
+        assertTrue(budget.tryConsumePost())
         assertFalse(budget.hasPostLeft())
         assertFalse(budget.tryConsumePost())
         assertFalse(budget.tryRotate())
-        assertEquals(4, budget.postsUsed())
+        assertEquals(5, budget.postsUsed())
     }
 
     @Test
@@ -282,7 +285,7 @@ class SearchAuthPolicyTest {
     @Test
     fun `user search deadline is fifteen seconds`() {
         assertEquals(15_000L, SearchRetryBudget.USER_SEARCH_DEADLINE_MS)
-        assertEquals(4, SearchRetryBudget.MAX_USER_SEARCH_POSTS)
+        assertEquals(5, SearchRetryBudget.MAX_USER_SEARCH_POSTS)
     }
 
     // ---- Guest lane: no Gmail required, no poisoned second search -----
@@ -323,6 +326,26 @@ class SearchAuthPolicyTest {
                 assertTrue(budget.hasPostLeft())
             }
         }
+    }
+
+    @Test
+    fun `empty or partial cookie is not a usable session`() {
+        assertFalse(SearchAuthPolicy.hasUsableCookie(null))
+        assertFalse(SearchAuthPolicy.hasUsableCookie(""))
+        assertFalse(SearchAuthPolicy.hasUsableCookie("  "))
+        assertFalse(SearchAuthPolicy.hasUsableCookie("VISITOR_INFO1_LIVE=abc; PREF=tz=UTC"))
+        assertFalse(SearchAuthPolicy.hasUsableCookie("SAPISID="))
+        assertFalse(SearchAuthPolicy.hasUsableCookie("XAPISID=abc"))
+        assertTrue(SearchAuthPolicy.hasUsableCookie("SAPISID=abc; HSID=def"))
+        assertTrue(SearchAuthPolicy.hasUsableCookie("__Secure-3PAPISID=abc"))
+        assertTrue(SearchAuthPolicy.hasUsableCookie("__Secure-1PAPISID=abc"))
+        // An unusable jar takes the guest lane, like no cookie at all.
+        assertTrue(
+            SearchAuthPolicy.effectiveAnonymous(
+                requestedAnonymous = false,
+                hasCookie = SearchAuthPolicy.hasUsableCookie("PREF=tz=UTC"),
+            ),
+        )
     }
 
     @Test

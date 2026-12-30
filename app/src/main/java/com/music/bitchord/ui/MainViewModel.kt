@@ -1009,6 +1009,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val filter: SearchFilter = SearchFilter.ALL,
         val localeTag: String = "",
         val anonymous: Boolean = true,
+        val guestAlternate: Boolean = false,
     )
 
     private data class SearchSession(
@@ -1018,6 +1019,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val continuation: String?,
         val anonymous: Boolean = true,
         val query: String = "",
+        val guestAlternate: Boolean = false,
+        val failedToken: String? = null,
+        val failedAtMs: Long = 0L,
     )
 
     private val searchCache = LruCache<String, SearchCacheEntry>(SEARCH_CACHE_ENTRIES)
@@ -1038,6 +1042,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun clearSearchCache() {
         searchCache.evictAll()
         searchSession = null
+        // Identity changed: an in-flight search started under the old
+        // identity must not publish, re-cache or install its
+        // continuation under the new one. Bumping the request id makes
+        // its completion stale; cancelling stops the work itself.
+        newestRequestId.incrementAndGet()
+        continuationJob?.cancel()
+        prefetchJob?.cancel()
+        _searchLoadingMore.value = false
+        searchAuthMode.record(anonymous = true)
+        _results.value = null
+    }
+
+    /**
+     * The field/source moved on: nothing started for the old text may
+     * publish over the new state. Without this, submit q1 then type q2
+     * (or clear, or switch source) and q1's completion passed the only
+     * generation check and landed under q2.
+     */
+    private fun invalidateSearchInFlight() {
+        newestRequestId.incrementAndGet()
+        continuationJob?.cancel()
+        prefetchJob?.cancel()
+        addonSearchJob?.cancel()
+        searchSession = null
+        _searchLoadingMore.value = false
     }
 
     /** Synced lyrics for whatever is playing; null while unknown or absent. */
@@ -4265,7 +4294,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // must not carry it into the account history in the previous
         // search's authenticated mode. Submitting records authenticated
         // again; picking a suggestion records anonymous.
-        if (newValue != _query.value) searchAuthMode.record(anonymous = true)
+        if (newValue != _query.value) {
+            searchAuthMode.record(anonymous = true)
+            invalidateSearchInFlight()
+        }
         _query.value = newValue
         if (newValue.isBlank()) {
             searchSubmitted = false
@@ -4335,7 +4367,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // first response's, which poisoned every later search; the
         // guest lane mints fresh per search and needs no Gmail.
         runSearch(
-            anonymous = com.music.bitchord.data.innertube.Innertube.cookie == null,
+            anonymous = !com.music.bitchord.data.innertube.Innertube.hasUsableSession,
             placeholderRows = placeholder,
         )
     }
@@ -4444,6 +4476,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun setSearchSource(source: SearchSource) {
         if (_searchSource.value == source) return
+        invalidateSearchInFlight()
         _searchSource.value = source
         _suggestions.value = emptyList()
         _typeaheadResults.value = emptyList()
@@ -4534,7 +4567,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         it.storedAtMs,
                         System.currentTimeMillis(),
                     ) &&
-                    it.normalizedQuery.isNotEmpty() &&
+                    it.normalizedQuery.length >= 3 &&
                     normalized.startsWith(it.normalizedQuery)
             }
             .maxByOrNull { it.normalizedQuery.length }
@@ -4658,7 +4691,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // query has been run before in this auth mode, otherwise the
         // closest earlier one. Only fall back to a spinner with neither.
         val exact = searchCache.get(key)
-        val cached = exact?.rows
+        val exactFresh = exact?.takeIf {
+            SearchCachePolicy.isFresh(it.storedAtMs, System.currentTimeMillis())
+        }
+        val cached = exactFresh?.rows
             ?: prefixMatch(request.query, request.filter, request.anonymous)
             // Typeahead rows for this very text stand in rather than a
             // skeleton; the committed page replaces them when it lands.
@@ -4679,6 +4715,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 continuation = exact.continuation,
                 anonymous = exact.anonymous,
                 query = request.query,
+                guestAlternate = exact.guestAlternate,
             )
             return
         }
@@ -4727,7 +4764,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // for a failed search. Prefix/typeahead placeholder rows
             // retained silently made a failing second search look
             // like it did nothing — no error, no retry.
-            if (exact == null) {
+            if (exactFresh == null) {
                 _results.value = UiState.Error(text(R.string.search_timed_out))
             }
             return
@@ -4746,7 +4783,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 // Same rule as the deadline: only exact cached rows
                 // for this query outrank the honest error.
-                exact?.rows?.let { UiState.Success(it) }
+                exactFresh?.rows?.let { UiState.Success(it) }
                     ?: UiState.Error(failure.friendly(request.anonymous))
             },
         )
@@ -4764,14 +4801,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val session = searchSession ?: return
         val token = session.continuation ?: return
         if (_searchLoadingMore.value) return
+        // A failed page must not auto-retry in a tight loop while the
+        // list sits at the bottom; one attempt per token per window.
+        if (session.failedToken == token &&
+            System.currentTimeMillis() - session.failedAtMs < 15_000L
+        ) return
         _searchLoadingMore.value = true
         continuationJob = viewModelScope.launch {
-            val next = YtMusicRepository.searchContinuation(
-                token,
-                session.filter,
-                anonymous = session.anonymous,
-                userInitiated = true,
-            )
+            val next = withTimeoutOrNull(SearchRetryBudget.USER_SEARCH_DEADLINE_MS) {
+                YtMusicRepository.searchContinuation(
+                    token,
+                    session.filter,
+                    anonymous = session.anonymous,
+                    userInitiated = true,
+                    guestAlternate = session.guestAlternate,
+                )
+            } ?: Result.failure(IllegalStateException("search continuation timed out"))
             val stillCurrent = searchSession == session && session.requestId == newestRequestId.get()
             if (stillCurrent) {
                 next.onSuccess { page ->
@@ -4792,21 +4837,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             continuation = page.continuation,
                             storedAtMs = previous?.storedAtMs
                                 ?: System.currentTimeMillis(),
-                            normalizedQuery = previous?.normalizedQuery.orEmpty(),
+                            normalizedQuery = previous?.normalizedQuery
+                                ?: SearchCachePolicy.normalize(session.query),
                             filter = session.filter,
-                            localeTag = previous?.localeTag.orEmpty(),
+                            localeTag = previous?.localeTag
+                                ?: Locale.getDefault().toLanguageTag(),
                             anonymous = page.anonymous,
+                            guestAlternate = page.guestAlternate,
                         ),
                     )
                     searchAuthMode.record(page.anonymous)
+                    val progressed = merged.size > current.size &&
+                        page.continuation != null && page.continuation != token
                     searchSession = session.copy(
                         key = key,
-                        continuation = page.continuation,
+                        continuation = if (progressed) page.continuation else null,
                         anonymous = page.anonymous,
+                        guestAlternate = page.guestAlternate,
+                        failedToken = null,
                     )
                     _results.value = UiState.Success(merged)
                 }
                 next.onFailure { failure ->
+                    searchSession = session.copy(
+                        failedToken = token,
+                        failedAtMs = System.currentTimeMillis(),
+                    )
                     Log.w(
                         "BitChord",
                         "search continuation failed filter=${session.filter.name} " +
@@ -4817,8 +4873,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             ) + ": ${failure.message}",
                     )
                 }
-                _searchLoadingMore.value = false
             }
+            // Always release the latch, even when superseded: a stuck
+            // true silently disabled pagination for the next search.
+            _searchLoadingMore.value = false
         }
     }
 
@@ -4940,6 +4998,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 filter = request.filter,
                 localeTag = Locale.getDefault().toLanguageTag(),
                 anonymous = page.anonymous,
+                guestAlternate = page.guestAlternate,
             ),
         )
         searchAuthMode.record(page.anonymous)
@@ -4950,6 +5009,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             continuation = page.continuation,
             anonymous = page.anonymous,
             query = request.query,
+            guestAlternate = page.guestAlternate,
         )
         prefetchTopResult(rows)
         return UiState.Success(rows)
@@ -6416,8 +6476,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeAccount(accountId: String) {
+        val wasActive = accountId == _activeAccountId.value
         val fallback = authStore.removeAccount(accountId)
         _googleAccounts.value = authStore.sessions
+        if (!wasActive) return
         if (fallback == null) { signOut(); return }
         selectProfile(fallback.accountId, fallback.activeProfileId ?: fallback.profiles.firstOrNull()?.profileId ?: return)
     }
@@ -6531,6 +6593,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         authStore.signOut()
         clearSearchCache()
+        listenerCache.clear()
+        SearchHistory.clear()
         Innertube.cookie = null
         // The mirror image: verdicts reached with a session in hand say nothing
         // about what an anonymous walk will be told, and the clients stood down
@@ -6584,7 +6648,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return when (
             SearchAuthPolicy.errorKind(
                 anonymous = anonymous,
-                hasCookie = Innertube.cookie != null,
+                hasCookie = Innertube.hasUsableSession,
                 kind = kind,
             )
         ) {

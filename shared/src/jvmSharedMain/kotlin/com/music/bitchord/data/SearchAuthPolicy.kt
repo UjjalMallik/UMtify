@@ -102,6 +102,24 @@ object SearchAuthPolicy {
         requestedAnonymous || !hasCookie
 
     /**
+     * Whether a cookie header can actually sign a request. A jar with no
+     * SAPISID (empty, partial, or a stale non-auth remnant) is not a
+     * session: treating mere presence as signed-in sent search down the
+     * authenticated lane unsigned, where it was refused, and the guest
+     * lane that would have answered was never reached first.
+     */
+    fun hasUsableCookie(cookie: String?): Boolean {
+        if (cookie.isNullOrBlank()) return false
+        return cookie.split(';').any { entry ->
+            val name = entry.substringBefore('=').trim()
+            val value = entry.substringAfter('=', "").trim()
+            value.isNotEmpty() && name in SAPISID_NAMES
+        }
+    }
+
+    private val SAPISID_NAMES = setOf("SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID")
+
+    /**
      * Whether a response's visitor id may be stored. Never from a
      * refusal — that id was just burned — and never on the anonymous
      * lane at all, where the id's bound cookies are dropped by this
@@ -157,10 +175,12 @@ class SearchRetryBudget(private val maxPosts: Int = MAX_USER_SEARCH_POSTS) {
     companion object {
         /**
          * Initial POST + one rotate retry + one fallback/refresh POST
-         * + one ANDROID_MUSIC guest-alternate POST. The 15s deadline
+         * + one empty-page retry + one ANDROID_MUSIC guest-alternate
+         * POST, so the alternate lane is never starved by the earlier
+         * layers. The 15s deadline
          * still caps the whole chain on screen.
          */
-        const val MAX_USER_SEARCH_POSTS = 4
+        const val MAX_USER_SEARCH_POSTS = 5
 
         /** Overall ceiling for one user search, retry chain included. */
         const val USER_SEARCH_DEADLINE_MS = 15_000L

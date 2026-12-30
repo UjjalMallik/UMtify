@@ -47,6 +47,64 @@ class SearchPagingTest {
     }
 
     @Test
+    fun `videos tab returns video rows and songs tab does not leak browse cards`() {
+        val json = """
+        { "contents": [
+          { "musicResponsiveListItemRenderer": {
+              "playlistItemData": { "videoId": "vid1" },
+              "navigationEndpoint": { "watchEndpoint": { "videoId": "vid1",
+                "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig":
+                  { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" } } } },
+              "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": {
+                  "text": { "runs": [{ "text": "Official Video" }] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": {
+                  "text": { "runs": [{ "text": "Video \u2022 Artist \u2022 3:10" }] } } }
+              ] } },
+          { "musicTwoRowItemRenderer": {
+              "title": { "runs": [{ "text": "Some Album" }] },
+              "subtitle": { "runs": [{ "text": "Album \u2022 2024" }] },
+              "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb123" } }
+          } },
+          { "musicResponsiveListItemRenderer": {
+              "navigationEndpoint": { "browseEndpoint": { "browseId": "UCartist1" } },
+              "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": {
+                  "text": { "runs": [{ "text": "Artist One" }] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": {
+                  "text": { "runs": [{ "text": "Artist" }] } } }
+              ] } }
+        ] }
+        """.trimIndent()
+        val root = Json.parseToJsonElement(json).jsonObject
+        val videos = InnertubeParser.parseSearchPage(root, SearchFilter.VIDEOS)
+        assertEquals(listOf("vid1"), videos.rows.filterIsInstance<SearchResult.Track>().map { it.song.videoId })
+        // Two-row grid album (alternate lane shape) + prefix-inferred type.
+        val albums = InnertubeParser.parseSearchPage(root, SearchFilter.ALBUMS)
+        assertEquals(listOf("MPREb123"), albums.rows.filterIsInstance<SearchResult.Browse>().map { it.item.browseId })
+        assertEquals(BrowseType.ALBUM, albums.rows.filterIsInstance<SearchResult.Browse>().single().item.type)
+        // Artist row without pageType is inferred from the UC prefix.
+        val artists = InnertubeParser.parseSearchPage(root, SearchFilter.ARTISTS)
+        assertEquals(listOf("UCartist1"), artists.rows.filterIsInstance<SearchResult.Browse>().map { it.item.browseId })
+    }
+
+    @Test
+    fun `track titled like a bot check is not a refusal`() {
+        val json = """
+        { "contents": [{ "musicResponsiveListItemRenderer": {
+            "playlistItemData": { "videoId": "x1" },
+            "flexColumns": [
+              { "musicResponsiveListItemFlexColumnRenderer": {
+                "text": { "runs": [{ "text": "Sign in to confirm you are not a bot" }] } } },
+              { "musicResponsiveListItemFlexColumnRenderer": {
+                "text": { "runs": [{ "text": "Song \u2022 Artist \u2022 3:10" }] } } }
+            ] } }] }
+        """.trimIndent()
+        val page = InnertubeParser.parseSearchPage(Json.parseToJsonElement(json).jsonObject)
+        assertEquals(1, page.rows.size)
+    }
+
+    @Test
     fun `search song keeps artists that have no browse link`() {
         val json = """
         {

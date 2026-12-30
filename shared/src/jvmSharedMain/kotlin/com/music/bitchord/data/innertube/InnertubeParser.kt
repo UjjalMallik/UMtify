@@ -95,8 +95,11 @@ object InnertubeParser {
                 if (node.containsKey("consentRenderer")) {
                     "Search blocked by a consent wall"
                 } else {
-                    val text = (node["text"] as? JsonPrimitive)?.contentOrNull
-                        ?.lowercase(Locale.ROOT)
+                    // Only a message/alert renderer can refuse the request;
+                    // a track merely titled "sign in to confirm" is a result.
+                    val text = if (node.containsKey("messageRenderer") || node.containsKey("alertRenderer")) {
+                        (node["text"] as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.ROOT)
+                    } else null
                     if (text != null &&
                         ("not a bot" in text || "sign in to confirm" in text)
                     ) {
@@ -113,7 +116,7 @@ object InnertubeParser {
     }
 
     /** One page of search rows, plus the token for the next page if YouTube offers one. */
-    data class SearchPage(val rows: List<SearchResult>, val continuation: String?)
+    data class SearchPage(val rows: List<SearchResult>, val continuation: String?, val guestAlternate: Boolean = false)
 
     /**
      * Search results are heterogeneous: songs carry a videoId, while albums,
@@ -127,19 +130,35 @@ object InnertubeParser {
         filter: SearchFilter = SearchFilter.ALL,
     ): SearchPage {
         searchRefusalMessage(response)?.let { throw SearchRefusedException(it) }
-        val topResults: List<SearchResult> = if (filter == SearchFilter.VIDEOS) emptyList() else {
+        val topResults: List<SearchResult> = run {
             collectRenderers(response, "musicCardShelfRenderer")
                 .mapNotNull { card ->
                     parseCardShelfSong(card)
-                        ?.takeIf { isAllowedListeningContent(it) && (filter != SearchFilter.PODCASTS || PodcastContentFilter.isPodcastSong(it)) }
+                        ?.takeIf {
+                            isAllowedListeningContent(it) && when (filter) {
+                                SearchFilter.ALL, SearchFilter.SONGS -> true
+                                SearchFilter.VIDEOS -> it.isVideoOrigin
+                                SearchFilter.PODCASTS -> PodcastContentFilter.isPodcastSong(it)
+                                SearchFilter.ALBUMS, SearchFilter.ARTISTS, SearchFilter.PLAYLISTS -> false
+                            }
+                        }
                         ?.let(SearchResult::TopTrack)
                         ?: parseCardShelfBrowse(card)
-                            ?.takeIf { filter != SearchFilter.PODCASTS || it.isPodcast }
+                            ?.takeIf {
+                                when (filter) {
+                                    SearchFilter.ALL -> true
+                                    SearchFilter.PODCASTS -> it.isPodcast
+                                    SearchFilter.ALBUMS -> it.type == BrowseType.ALBUM
+                                    SearchFilter.ARTISTS -> it.type == BrowseType.ARTIST
+                                    SearchFilter.PLAYLISTS -> it.type == BrowseType.PLAYLIST
+                                    SearchFilter.SONGS, SearchFilter.VIDEOS -> false
+                                }
+                            }
                             ?.let(SearchResult::Browse)
                 }
         }
 
-        val cardCredits: List<Pair<JsonObject, Credits>> = if (filter == SearchFilter.VIDEOS) emptyList() else {
+        val cardCredits: List<Pair<JsonObject, Credits>> = run {
             collectRenderers(response, "musicCardShelfRenderer").flatMap { card ->
                 val credit = cardShelfCredit(card) ?: return@flatMap emptyList()
                 collectRenderers(card, "musicResponsiveListItemRenderer").map { it to credit } +
@@ -175,8 +194,13 @@ object InnertubeParser {
                         }
                         if (keepBrowse && seen.add("b:${browse.browseId}")) {
                             add(SearchResult.Browse(browse))
+                            return
                         }
-                        return
+                        if (keepBrowse) return
+                        // A row can carry both endpoints; on Songs/Videos the
+                        // browse half is filtered out, so fall through to its
+                        // track half instead of dropping the row whole.
+                        if (filter != SearchFilter.SONGS && filter != SearchFilter.VIDEOS) return
                     }
                 }
 
@@ -190,7 +214,7 @@ object InnertubeParser {
                 val allowed = isAllowedListeningContent(song) && when (filter) {
                     SearchFilter.ALL -> true
                     SearchFilter.SONGS -> true
-                    SearchFilter.VIDEOS -> song.isVideo
+                    SearchFilter.VIDEOS -> song.isVideoOrigin
                     SearchFilter.PODCASTS -> isPodcastOrEpisode(song, renderer)
                     SearchFilter.ALBUMS, SearchFilter.ARTISTS, SearchFilter.PLAYLISTS -> false
                 }
@@ -207,6 +231,24 @@ object InnertubeParser {
                         }
                         (node["musicMultiRowListItemRenderer"] as? JsonObject)?.let {
                             processRow(it, true)
+                        }
+                        (node["musicTwoRowItemRenderer"] as? JsonObject)?.let { twoRow ->
+                            // Grid-shaped album/artist/playlist rows (the
+                            // ANDROID_MUSIC guest lane serves these) carry
+                            // no flex columns; parse their browse half.
+                            parseTwoRowBrowse(twoRow)?.let { browse ->
+                                val keep = when (filter) {
+                                    SearchFilter.ALL -> true
+                                    SearchFilter.PODCASTS -> browse.isPodcast
+                                    SearchFilter.ALBUMS -> browse.type == BrowseType.ALBUM
+                                    SearchFilter.ARTISTS -> browse.type == BrowseType.ARTIST
+                                    SearchFilter.PLAYLISTS -> browse.type == BrowseType.PLAYLIST
+                                    SearchFilter.SONGS, SearchFilter.VIDEOS -> false
+                                }
+                                if (keep && seen.add("b:${browse.browseId}")) {
+                                    add(SearchResult.Browse(browse))
+                                }
+                            }
                         }
                         node.values.forEach(::walkSearch)
                     }
@@ -263,6 +305,37 @@ object InnertubeParser {
         return out
     }
 
+    private fun parseTwoRowBrowse(renderer: JsonObject): BrowseItem? {
+        val endpoint = renderer.o("navigationEndpoint").o("browseEndpoint") ?: return null
+        val browseId = endpoint.s("browseId") ?: return null
+        val pageType = endpoint.o("browseEndpointContextSupportedConfigs")
+            .o("browseEndpointContextMusicConfig").s("pageType").orEmpty()
+        val title = renderer.o("title").runs()
+        if (title.isBlank()) return null
+        val subtitle = renderer.o("subtitle").runs()
+        val isPodcast = "PODCAST" in pageType || browseId.startsWith("MPSP")
+        val type = when {
+            "ALBUM" in pageType -> BrowseType.ALBUM
+            "ARTIST" in pageType -> BrowseType.ARTIST
+            "PLAYLIST" in pageType || isPodcast -> BrowseType.PLAYLIST
+            browseId.startsWith("MPREb") -> BrowseType.ALBUM
+            browseId.startsWith("UC") -> BrowseType.ARTIST
+            browseId.startsWith("VL") || browseId.startsWith("PL") -> BrowseType.PLAYLIST
+            else -> BrowseType.OTHER
+        }
+        return BrowseItem(
+            browseId = browseId,
+            title = title,
+            subtitle = subtitle,
+            thumbnailUrl = renderer.o("thumbnailRenderer").o("musicThumbnailRenderer")
+                .o("thumbnail").a("thumbnails").best()
+                ?: renderer.o("thumbnail").o("musicThumbnailRenderer")
+                    .o("thumbnail").a("thumbnails").best(),
+            type = type,
+            isPodcast = isPodcast,
+        )
+    }
+
     private fun parseBrowseItem(renderer: JsonObject): BrowseItem? {
         val endpoint = renderer.o("navigationEndpoint").o("browseEndpoint") ?: return null
         val browseId = endpoint.s("browseId") ?: return null
@@ -286,6 +359,11 @@ object InnertubeParser {
             "ALBUM" in pageType -> BrowseType.ALBUM
             "ARTIST" in pageType -> BrowseType.ARTIST
             "PLAYLIST" in pageType || isPodcast -> BrowseType.PLAYLIST
+            // pageType is sometimes absent (alternate lane); the id prefix
+            // still says what this is, and OTHER is dropped by every tab.
+            browseId.startsWith("MPREb") -> BrowseType.ALBUM
+            browseId.startsWith("UC") -> BrowseType.ARTIST
+            browseId.startsWith("VL") || browseId.startsWith("PL") -> BrowseType.PLAYLIST
             else -> BrowseType.OTHER
         }
         if (type != BrowseType.PLAYLIST && !isPodcast && (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle))) {
@@ -1015,7 +1093,7 @@ object InnertubeParser {
             albumId = credits.albumId,
             albumName = credits.albumName,
             isVideo = false,
-            isVideoOrigin = rowType == "video" || thumbnails.isNotSquare(),
+            isVideoOrigin = rowType == "video" || musicVideoType in setOf("MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC") || thumbnails.isNotSquare(),
             isPodcast = musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" ||
                 rowType == "episode" ||
                 PodcastContentFilter.isPodcastSong(Song(videoId, title, artist.orEmpty(), null)),
@@ -1067,6 +1145,11 @@ object InnertubeParser {
             "ALBUM" in pageType -> BrowseType.ALBUM
             "ARTIST" in pageType -> BrowseType.ARTIST
             "PLAYLIST" in pageType || isPodcast -> BrowseType.PLAYLIST
+            // pageType is sometimes absent (alternate lane); the id prefix
+            // still says what this is, and OTHER is dropped by every tab.
+            browseId.startsWith("MPREb") -> BrowseType.ALBUM
+            browseId.startsWith("UC") -> BrowseType.ARTIST
+            browseId.startsWith("VL") || browseId.startsWith("PL") -> BrowseType.PLAYLIST
             else -> BrowseType.OTHER
         }
         if (type != BrowseType.PLAYLIST && !isPodcast && (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle))) {

@@ -111,7 +111,7 @@ object YtMusicRepository {
      * Signed-in only; there is no history to read as a guest.
      */
     private suspend fun recentlyPlayed(): HomeShelf? {
-        val ytSongs = if (Innertube.cookie != null) {
+        val ytSongs = if (Innertube.hasUsableSession) {
             runCatching { fetchHistory() }.getOrDefault(emptyList())
         } else {
             emptyList()
@@ -158,7 +158,7 @@ object YtMusicRepository {
 
     /** Account listening history for the Recents feed. */
     suspend fun recents(): Result<List<Song>> = call("recents") {
-        if (Innertube.cookie != null) {
+        if (Innertube.hasUsableSession) {
             val history = runCatching { fetchHistory() }.getOrDefault(emptyList())
             if (history.isNotEmpty()) return@call history
         }
@@ -299,6 +299,8 @@ object YtMusicRepository {
         val rows: List<SearchResult>,
         val continuation: String?,
         val anonymous: Boolean = true,
+        /** True when the ANDROID_MUSIC guest lane issued this page. */
+        val guestAlternate: Boolean = false,
     )
 
     /**
@@ -331,16 +333,17 @@ object YtMusicRepository {
         // poisoned every later search. Guests always take the guest
         // lane, so search never depends on Gmail being added.
         val effectiveAnonymous =
-            SearchAuthPolicy.effectiveAnonymous(anonymous, Innertube.cookie != null)
+            SearchAuthPolicy.effectiveAnonymous(anonymous, Innertube.hasUsableSession)
         suspend fun fetch(modeAnonymous: Boolean): SearchPage {
-            suspend fun once(): SearchPage = InnertubeParser.parseSearchPage(
-                Innertube.search(query, filter.params, modeAnonymous, budget),
-                filter = filter,
-            ).let { page ->
-                SearchPage(
+            suspend fun once(): SearchPage {
+                val (response, alternate) =
+                    Innertube.searchWithLane(query, filter.params, modeAnonymous, budget)
+                val page = InnertubeParser.parseSearchPage(response, filter = filter)
+                return SearchPage(
                     page.rows.distinctBy { it.identityKey() },
                     page.continuation,
                     anonymous = modeAnonymous,
+                    guestAlternate = alternate,
                 )
             }
             val first = once()
@@ -351,6 +354,7 @@ object YtMusicRepository {
             // until the process restarted. The rotation is the budget's
             // one: if the refusal layer already spent it, empty is
             // believed rather than rotating a second time.
+            if (!modeAnonymous) return first
             if (budget != null && !(budget.hasPostLeft() && budget.tryRotate())) {
                 return first
             }
@@ -370,6 +374,7 @@ object YtMusicRepository {
                             page.rows.distinctBy { it.identityKey() },
                             page.continuation,
                             anonymous = true,
+                            guestAlternate = true,
                         )
                     }
                 }.onFailure {
@@ -396,7 +401,7 @@ object YtMusicRepository {
         // Authenticated lane refused: the guest alternate lane is the
         // last resort, so even a signed-in listener's search does not
         // depend on the account session being accepted.
-        if (!effectiveAnonymous && userInitiated && kind != SearchAuthPolicy.FailureKind.OTHER &&
+        if (!effectiveAnonymous && userInitiated &&
             budget?.hasPostLeft() != false
         ) {
             Log.w(
@@ -417,6 +422,7 @@ object YtMusicRepository {
                         page.rows.distinctBy { it.identityKey() },
                         page.continuation,
                         anonymous = true,
+                        guestAlternate = true,
                     )
                 }
             }
@@ -425,7 +431,7 @@ object YtMusicRepository {
         if (!SearchAuthPolicy.shouldRetryAuthenticated(
                 anonymous = effectiveAnonymous,
                 userInitiated = userInitiated,
-                hasCookie = Innertube.cookie != null,
+                hasCookie = Innertube.hasUsableSession,
                 kind = kind,
             ) || budget?.hasPostLeft() == false
         ) {
@@ -456,21 +462,28 @@ object YtMusicRepository {
         filter: SearchFilter,
         anonymous: Boolean = true,
         userInitiated: Boolean = false,
+        guestAlternate: Boolean = false,
     ): Result<SearchPage> {
         val budget = if (userInitiated) SearchRetryBudget() else null
+        val effectiveAnonymous =
+            SearchAuthPolicy.effectiveAnonymous(anonymous, Innertube.hasUsableSession)
         suspend fun fetch(modeAnonymous: Boolean): SearchPage =
             InnertubeParser.parseSearchPage(
-                Innertube.searchContinuation(token, modeAnonymous, budget),
+                Innertube.searchContinuation(
+                    token, modeAnonymous, budget,
+                    guestAlternate = guestAlternate && modeAnonymous,
+                ),
                 filter = filter,
             ).let { page ->
                 SearchPage(
                     page.rows.distinctBy { it.identityKey() },
                     page.continuation,
                     anonymous = modeAnonymous,
+                    guestAlternate = guestAlternate && modeAnonymous,
                 )
             }
-        val first = call("search:continuation", anonymous = anonymous, budget = budget) {
-            fetch(anonymous)
+        val first = call("search:continuation", anonymous = effectiveAnonymous, budget = budget) {
+            fetch(effectiveAnonymous)
         }
         val failure = first.exceptionOrNull() ?: return first
         val kind = SearchAuthPolicy.failureKind(
@@ -478,9 +491,9 @@ object YtMusicRepository {
             refused = failure is InnertubeParser.SearchRefusedException,
         )
         if (!SearchAuthPolicy.shouldRetryAuthenticated(
-                anonymous = anonymous,
+                anonymous = effectiveAnonymous,
                 userInitiated = userInitiated,
-                hasCookie = Innertube.cookie != null,
+                hasCookie = Innertube.hasUsableSession,
                 kind = kind,
             ) || budget?.hasPostLeft() == false
         ) {
@@ -1481,7 +1494,7 @@ object YtMusicRepository {
                 if (!SearchAuthPolicy.shouldRefreshScope(
                         anonymous = anonymous,
                         rejected = rejected,
-                        hasCookie = Innertube.cookie != null,
+                        hasCookie = Innertube.hasUsableSession,
                     ) || budget?.hasPostLeft() == false
                 ) {
                     throw failure

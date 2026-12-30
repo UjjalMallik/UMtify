@@ -24,6 +24,8 @@ import io.ktor.serialization.kotlinx.json.json
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.PlaylistMove
 import com.music.bitchord.data.model.PlaylistPrivacy
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -113,7 +115,8 @@ object Innertube {
 
     /** Session cookie captured by the login WebView; null = browse as guest. */
     var cookie: String? = null
-        set(value) {
+        set(rawValue) {
+            val value = rawValue?.takeIf { it.isNotBlank() }
             if (field != value) {
                 // Both belong to the session that just left. A scope kept across
                 // a sign-in would credit the new account's plays to the old one,
@@ -134,6 +137,16 @@ object Innertube {
             }
             field = value
         }
+
+    /**
+     * Whether the stored cookie can sign a request and the shell has not
+     * already told us it is signed out. Search lane selection keys off
+     * this, not mere cookie presence: an empty/partial jar, or one the
+     * shell served signed-out (expired session), must take the guest
+     * lane instead of being refused as a broken authenticated request.
+     */
+    val hasUsableSession: Boolean
+        get() = SearchAuthPolicy.hasUsableCookie(cookie) && scope?.signedIn != false
 
     /**
      * Google's per-session visitor id.
@@ -184,6 +197,9 @@ object Innertube {
 
     private val anonymousMintLock = Mutex()
 
+    @Volatile
+    private var anonymousMintFailedAtNanos: Long = 0L
+
     /**
      * Mints (or re-mints) the anonymous visitor id, serialized so a
      * typeahead mint and a committed-search mint cannot interleave.
@@ -203,14 +219,29 @@ object Innertube {
         if (!refresh && anonymousVisitorData != null) return anonymousVisitorData
         return anonymousMintLock.withLock {
             if (!refresh && anonymousVisitorData != null) return@withLock anonymousVisitorData
-            if (refresh) anonymousVisitorData = null
-            runCatching { fetchVisitorData() }
+            // Negative cache: while the mint endpoint is failing, every
+            // keystroke/search re-minting serialized on this lock ate
+            // the deadline before any POST. One attempt per window.
+            if (anonymousMintFailedAtNanos != 0L &&
+                System.nanoTime() - anonymousMintFailedAtNanos < 30_000_000_000L
+            ) {
+                return@withLock anonymousVisitorData
+            }
+            // Keep the previous id until a fresh mint lands: clearing
+            // first meant a failed mint left the search with no visitor
+            // id at all, which bot scoring treats worse than a stale one.
+            val minted = runCatching { fetchVisitorData() }
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     Log.w(TAG, "could not mint an anonymous visitor id: ${it.message}")
                 }
                 .getOrNull()
-                ?.let { anonymousVisitorData = it }
+            if (minted != null) {
+                anonymousVisitorData = minted
+                anonymousMintFailedAtNanos = 0L
+            } else {
+                anonymousMintFailedAtNanos = System.nanoTime()
+            }
             anonymousVisitorData
         }
     }
@@ -251,7 +282,7 @@ object Innertube {
             }
             val fetched = runCatching {
                 val html = client.get("$MUSIC_ORIGIN/") {
-                    timeout { requestTimeoutMillis = 6_000 }
+                    timeout { requestTimeoutMillis = 3_500 }
                     header("User-Agent", WEB_USER_AGENT)
                     header("Accept-Language", acceptLanguageHeader)
                 }.bodyAsText()
@@ -275,7 +306,13 @@ object Innertube {
         if (anonymous) {
             ensureAnonymousVisitorData(refresh = true)
         } else {
-            ensureVisitorData(refresh = true)
+            // Authenticated rotation re-reads the shell, which installs
+            // the session-bound visitor id. Minting anonymously here
+            // downgraded the session identity for the whole process:
+            // one genuine no-results search replaced the bound id with
+            // an anonymous one and nothing ever restored it.
+            refreshSessionScope()
+            if (visitorData == null) ensureVisitorData()
         }
     }
 
@@ -311,7 +348,7 @@ object Innertube {
      */
     private suspend fun fetchVisitorData(): String? {
         val body = client.get("https://www.youtube.com/sw.js_data") {
-            timeout { requestTimeoutMillis = 6_000 }
+            timeout { requestTimeoutMillis = 3_500 }
             header("User-Agent", WEB_USER_AGENT)
         }.bodyAsText()
         val payload = Json.parseToJsonElement(body.substringAfter("\n", body.drop(5)))
@@ -362,6 +399,7 @@ object Innertube {
         val pageId: String?,
         val authUser: String,
         val clientVersion: String?,
+        val signedIn: Boolean = true,
     )
 
     @Volatile
@@ -465,7 +503,7 @@ object Innertube {
         val version = clientVersion ?: scope?.clientVersion
         if (!loggedIn) {
             Log.w(TAG, "captured page was signed out; not scoping requests to it")
-            scope = version?.let { SessionScope(null, null, "0", it) }
+            scope = version?.let { SessionScope(null, null, "0", it, signedIn = false) }
             if (scope != null) {
                 scopeFailureCookie = null
                 scopeFailureAtNanos = 0L
@@ -491,7 +529,8 @@ object Innertube {
 
     /** The brand channel to send, chosen one first. */
     private fun pageIdFor(session: SessionScope?): String? =
-        (channelOverride ?: return session?.pageId).pageId
+        if (session?.signedIn == false) null
+        else (channelOverride ?: return session?.pageId).pageId
 
     /**
      * The account to send as `onBehalfOfUser`, chosen one first.
@@ -502,11 +541,13 @@ object Innertube {
      * exist.
      */
     private fun dataSyncIdFor(session: SessionScope?): String? =
-        (channelOverride ?: return session?.dataSyncId).dataSyncId
+        if (session?.signedIn == false) null
+        else (channelOverride ?: return session?.dataSyncId).dataSyncId
 
     /** Which account in the cookie jar, chosen channel's first. */
     private fun authUserFor(session: SessionScope?): String =
-        channelOverride?.authUser ?: session?.authUser ?: "0"
+        if (session?.signedIn == false) "0"
+        else channelOverride?.authUser ?: session?.authUser ?: "0"
 
     /**
      * The WEB_REMIX version to claim, live if the shell has been read.
@@ -629,7 +670,7 @@ object Innertube {
         if (!signedIn) {
             Log.w(TAG, "music.youtube.com served a signed-out shell; not scoping requests")
             // Still worth the client version — that part is true either way.
-            return clientVersion?.let { SessionScope(null, null, "0", it) }
+            return clientVersion?.let { SessionScope(null, null, "0", it, signedIn = false) }
         }
 
         val pageId = CONFIG_PAGE_ID.find(html)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
@@ -854,6 +895,42 @@ object Innertube {
             }
         }
 
+    /** [search] plus whether the ANDROID_MUSIC guest lane answered. */
+    suspend fun searchWithLane(
+        query: String,
+        params: String? = null,
+        anonymous: Boolean = true,
+        budget: SearchRetryBudget? = null,
+    ): Pair<JsonObject, Boolean> {
+        var alternateAnswered = false
+        val response = withSearchRefusalRetry(
+            anonymous = anonymous,
+            budget = budget,
+            freshGuestMint = anonymous && budget != null,
+            alternate = if (anonymous) {
+                {
+                    alternateAnswered = true
+                    postMusicGuestAlternate(query, params)
+                }
+            } else {
+                null
+            },
+        ) {
+            if (anonymous) {
+                postMusicAnonymous("search") {
+                    put("query", query)
+                    params?.let { put("params", it) }
+                }
+            } else {
+                postMusic("search") {
+                    put("query", query)
+                    params?.let { put("params", it) }
+                }
+            }
+        }
+        return response to alternateAnswered
+    }
+
     /**
      * The ANDROID_MUSIC guest lane for one search, spending from
      * [budget] when given. Exposed for the repository's empty-page
@@ -881,10 +958,15 @@ object Innertube {
         token: String,
         anonymous: Boolean = true,
         budget: SearchRetryBudget? = null,
+        guestAlternate: Boolean = false,
     ): JsonObject =
         withSearchRefusalRetry(anonymous, budget) {
             val query = mapOf("ctoken" to token, "continuation" to token, "type" to "next")
-            if (anonymous) {
+            if (guestAlternate) {
+                // Page in the client that issued the token; a token is
+                // not portable across client identities.
+                postMusicGuestAlternateContinuation(token)
+            } else if (anonymous) {
                 postMusicAnonymous("search", query = query) {
                     put("continuation", token)
                 }
@@ -933,7 +1015,8 @@ object Innertube {
             if (anonymous) {
                 ensureAnonymousVisitorData(refresh = true)
             } else {
-                ensureVisitorData(refresh = true)
+                refreshSessionScope()
+                if (visitorData == null) ensureVisitorData()
             }
         }
         val first = try {
@@ -984,10 +1067,7 @@ object Innertube {
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (alternate == null ||
-                !SearchAuthPolicy.shouldRotateVisitorOnHttpFailure(failure.message) ||
-                budget?.hasPostLeft() == false
-            ) {
+            if (alternate == null || budget?.hasPostLeft() == false) {
                 throw failure
             }
             Log.w(TAG, "guest WEB_REMIX search refused; trying ANDROID_MUSIC lane")
@@ -1551,19 +1631,11 @@ object Innertube {
             }.body<JsonObject>()
         }
 
-        // Adopt only from an answer that was not a refusal: a refused
-        // response's visitor id is the one just burned, and storing it
-        // poisons every later request until restart.
-        if (visitorData == null &&
-            SearchAuthPolicy.shouldAdoptResponseVisitor(
-                anonymous = false,
-                refused = InnertubeParser.searchRefusalMessage(response) != null,
-            )
-        ) {
-            visitorData = response["responseContext"]?.jsonObject
-                ?.get("visitorData")?.jsonPrimitive?.content
-                ?.takeIf { it.isNotBlank() }
-        }
+        // Never adopt a response visitor id, authenticated lane
+        // included: its bound Set-Cookie companions are dropped by
+        // this stack, so the stored id is half a session — the same
+        // poison that broke guest search. The shell is the only
+        // source of the session-bound id.
         return response
     }
 
@@ -1581,9 +1653,14 @@ object Innertube {
     ): JsonObject {
         // Live guest version from the anonymous shell, not the aging
         // fallback constant and not the signed-in shell's version.
-        val clientVersion = ensureGuestClientVersion()
-        // Anonymous-minted id only — never the session-bound one.
-        val anonVisitor = ensureAnonymousVisitorData()
+        // Version shell and visitor mint in parallel: sequentially they
+        // could eat most of the user-search deadline before the POST.
+        val (clientVersion, anonVisitor) = coroutineScope {
+            val version = async { ensureGuestClientVersion() }
+            // Anonymous-minted id only — never the session-bound one.
+            val visitor = async { ensureAnonymousVisitorData() }
+            version.await() to visitor.await()
+        }
         val response = withRetry {
             client.post("$MUSIC_BASE/$endpoint") {
                 if (endpoint == "search") timeout { requestTimeoutMillis = SEARCH_REQUEST_TIMEOUT_MS }
@@ -1648,6 +1725,8 @@ object Innertube {
             parameter("prettyPrint", "false")
             parameter("hl", currentLanguage)
             header("User-Agent", ANDROID_MUSIC_USER_AGENT)
+            header("X-YouTube-Client-Name", "26")
+            header("X-YouTube-Client-Version", ANDROID_MUSIC_VERSION)
             header("Accept-Language", acceptLanguageHeader)
             setBody(
                 buildJsonObject {
@@ -1668,6 +1747,39 @@ object Innertube {
             )
         }.body<JsonObject>()
     }
+
+    private suspend fun postMusicGuestAlternateContinuation(token: String): JsonObject =
+        withRetry(attempts = 2) {
+            client.post("$MUSIC_BASE/search") {
+                timeout { requestTimeoutMillis = SEARCH_REQUEST_TIMEOUT_MS }
+                contentType(ContentType.Application.Json)
+                parameter("prettyPrint", "false")
+                parameter("hl", currentLanguage)
+                parameter("ctoken", token)
+                parameter("continuation", token)
+                parameter("type", "next")
+                header("User-Agent", ANDROID_MUSIC_USER_AGENT)
+                header("X-YouTube-Client-Name", "26")
+                header("X-YouTube-Client-Version", ANDROID_MUSIC_VERSION)
+                header("Accept-Language", acceptLanguageHeader)
+                setBody(
+                    buildJsonObject {
+                        putJsonObject("context") {
+                            putJsonObject("client") {
+                                put("clientName", "ANDROID_MUSIC")
+                                put("clientVersion", ANDROID_MUSIC_VERSION)
+                                put("hl", currentLanguage)
+                                put("gl", currentRegion)
+                                put("androidSdkVersion", 35)
+                            }
+                            putJsonObject("user") { put("lockedSafetyMode", false) }
+                            putJsonObject("request") { put("useSsl", true) }
+                        }
+                        put("continuation", token)
+                    },
+                )
+            }.body<JsonObject>()
+        }
 
     // Same identity PlayerClient models for ANDROID_MUSIC streams.
     private const val ANDROID_MUSIC_VERSION = "8.39.42"
