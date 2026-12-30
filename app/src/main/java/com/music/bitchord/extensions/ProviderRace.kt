@@ -384,7 +384,11 @@ class HostCircuitBreaker(
         val record = records[key(extensionId, host)] ?: return null
         if (record.openUntilMs <= 0L) return null
         val now = nowMs()
-        if (explicitProbe) {
+        // An explicit probe without an invocation identity
+        // cannot hold a lease scoped to one ask; it is treated
+        // as an ordinary call rather than letting every null-key
+        // caller through the bench.
+        if (explicitProbe && invocationKey != null) {
             // Explicit user ask (format picker): one probe
             // invocation goes through now instead of waiting
             // out the bench; its outcome records normally.

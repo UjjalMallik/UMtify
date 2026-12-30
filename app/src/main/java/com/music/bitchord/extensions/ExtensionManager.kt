@@ -100,6 +100,27 @@ object ExtensionManager {
         "aac", "mp3", "opus", "vorbis", "eac3", "m4a", "mp4",
         "mp4a", "ogg", "wma",
     )
+    /**
+     * Late lane answers from a streaming race that settled on a
+     * fast verified lossless: the remaining enabled lanes are
+     * never cancelled for the winner (standing decision — query
+     * every enabled source in parallel, never skip because a
+     * fast source returned); they finish in the background and
+     * their answers land here for the picker/next ask, keyed by
+     * extension+hook+track, short TTL (signed URLs age).
+     */
+    private val lateLaneOuts =
+        java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<String>>>()
+
+    private fun takeLateLaneOuts(key: String): List<String> {
+        val entry = lateLaneOuts.remove(key) ?: return emptyList()
+        return if (System.currentTimeMillis() - entry.first < 10 * 60_000L) {
+            entry.second
+        } else {
+            emptyList()
+        }
+    }
+
     private const val PREFS_NAME = "umtify_extensions"
     private const val PREFS_PLAIN = "umtify_extensions_plain"
     private const val KEY_INSTALLED = "installed_extensions"
@@ -1169,6 +1190,7 @@ object ExtensionManager {
         rejectionReason: (String) -> String? = { null },
         collectAllLanes: Boolean = false,
         explicitProbe: Boolean = false,
+        lateCacheKey: String? = null,
     ): RaceOutcome? {
         val lanes = providerLanes(ext) ?: return null
         if (RuntimeQuarantine.isQuarantined(
@@ -1289,6 +1311,7 @@ object ExtensionManager {
         }
         val results = mutableListOf<LaneResult>()
         var winner: LaneResult? = null
+        var handedOff = false
         try {
             for (ignored in jobs.indices) {
                 val left = budgetMs -
@@ -1302,12 +1325,15 @@ object ExtensionManager {
                 if (!collectAllLanes && out != null &&
                     classify(out) == LaneAnswerKind.VERIFIED_LOSSLESS
                 ) {
-                    // First verified lossless wins; losers are
-                    // cancelled in the finally below, not awaited.
-                    // An unverified lossless does not end the race:
-                    // a verified lane may still be running, and
-                    // the probe must judge the unverified file
-                    // before it can stand in for the track.
+                    // First verified lossless may swap in at
+                    // once, but the remaining enabled lanes are
+                    // NOT cancelled for it: they finish in the
+                    // background (below) and their answers land
+                    // in the late-candidate cache for the picker
+                    // and diagnostics. An unverified lossless
+                    // does not end the race: a verified lane may
+                    // still be running, and the probe must judge
+                    // the unverified file before it can stand in.
                     winner = result
                     break
                 }
@@ -1315,9 +1341,63 @@ object ExtensionManager {
         } catch (failure: InterruptedException) {
             Thread.currentThread().interrupt()
         } finally {
-            jobs.forEach { it.cancel(true) }
-            children.forEach { runCatching { it.close() } }
-            pool.shutdownNow()
+            if (winner != null && results.size < jobs.size &&
+                lateCacheKey != null
+            ) {
+                // Background completion: remaining lanes keep
+                // their full budget; nobody waits on them here.
+                handedOff = true
+                val remaining = jobs.size - results.size
+                Thread({
+                    val late = mutableListOf<LaneResult>()
+                    try {
+                        val deadlineMs = startedMs + budgetMs + 10_000L
+                        while (late.size < remaining) {
+                            val leftMs =
+                                deadlineMs - System.currentTimeMillis()
+                            if (leftMs <= 0L) break
+                            val result = completion.poll(
+                                leftMs,
+                                java.util.concurrent.TimeUnit.MILLISECONDS,
+                            )?.get() ?: break
+                            late += result
+                        }
+                    } catch (failure: Exception) {
+                        if (failure is InterruptedException) {
+                            Thread.currentThread().interrupt()
+                        }
+                    } finally {
+                        jobs.forEach { it.cancel(true) }
+                        children.forEach { runCatching { it.close() } }
+                        pool.shutdownNow()
+                    }
+                    mergeLaneStorage(realStorage, null, late)
+                    persistCircuitBreaker()
+                    val outs = late.mapNotNull { it.out }
+                        .filter { classify(it) != LaneAnswerKind.NONE }
+                    if (outs.isNotEmpty()) {
+                        lateLaneOuts[lateCacheKey] =
+                            System.currentTimeMillis() to outs
+                    }
+                    Log.d(
+                        TAG,
+                        "late lanes for ${ext.id}: " +
+                            late.joinToString("; ") {
+                                "${it.lane.code}=" +
+                                    (it.out?.let(classify)?.label
+                                        ?: it.failure ?: "none")
+                            },
+                    )
+                }, "ext-late-${ext.id}").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+            if (!handedOff) {
+                jobs.forEach { it.cancel(true) }
+                children.forEach { runCatching { it.close() } }
+                pool.shutdownNow()
+            }
         }
         // Ranked candidates in lane-priority order per tier:
         // unverified lossless ahead of lossy fallbacks, so the
@@ -1345,7 +1425,7 @@ object ExtensionManager {
             val kind = kindByLane[index]
             when {
                 result == null -> if (winner != null) {
-                    "${lane.code}: not awaited (winner first)"
+                    "${lane.code}: still checking in background (winner first)"
                 } else {
                     "${lane.code}: still checking (budget ended)"
                 }
@@ -1440,11 +1520,14 @@ object ExtensionManager {
         timeoutMs: Long,
         ahead: Boolean = false,
         explicitProbe: Boolean = false,
+        quality: String = "hi-res",
     ): Pair<AudioStream?, String?> = withContext(Dispatchers.IO) {
         if (!ext.enabled || !ext.hasAudioSource || !ext.audioEnabled) {
             return@withContext null to "audio hook not enabled"
         }
-        val queryJson = AudioQuery.toJson(track, ahead = ahead)
+        // Tier ask reaches the script explicitly: plain Lossless
+        // is `cd`, never the script's HI_RES default.
+        val queryJson = AudioQuery.toJson(track, ahead = ahead, quality = quality)
         // Floor low enough to honour a caller's sub-budget (the
         // audio hook's cap beside the download hook) instead of
         // silently inflating it past the search deadline.
@@ -1471,6 +1554,13 @@ object ExtensionManager {
                         stream == null ||
                             verdict == ExtensionIdentity.Verdict.REJECT ->
                             LaneAnswerKind.NONE
+                        // Known-lossy codec first: an AAC/MP3
+                        // claiming 16-bit depth is lossy, never
+                        // lossless — bit depth cannot rescue a
+                        // lossy codec.
+                        stream.codec?.lowercase() in
+                            KNOWN_LOSSY_CODECS ->
+                            LaneAnswerKind.LOSSY
                         stream.codec?.lowercase() in
                             setOf("flac", "alac", "wav", "lossless") ||
                             (stream?.bitDepth ?: 0) >= 16 ->
@@ -1481,9 +1571,6 @@ object ExtensionManager {
                             } else {
                                 LaneAnswerKind.UNVERIFIED_LOSSLESS
                             }
-                        stream.codec?.lowercase() in
-                            KNOWN_LOSSY_CODECS ->
-                            LaneAnswerKind.LOSSY
                         else -> LaneAnswerKind.UNKNOWN_CODEC
                     }
                 }
@@ -1497,6 +1584,7 @@ object ExtensionManager {
                     }
             },
             explicitProbe = explicitProbe,
+            lateCacheKey = "${ext.id}|audio|${track.id}|${track.title}",
         )?.let { outcome ->
             // Ranked candidates: probe-verify an identity-less
             // lossless first, fall through to the next candidate
@@ -1504,7 +1592,10 @@ object ExtensionManager {
             // refuses it. Playback identity stays strict either
             // way — nothing unverified is returned.
             var reason: String? = null
-            for (out in outcome.candidates) {
+            val allCandidates = (outcome.candidates +
+                takeLateLaneOuts("${ext.id}|audio|${track.id}|${track.title}"))
+                .distinct()
+            for (out in allCandidates) {
                 val parsed = runCatching { AudioStream.parse(out) }
                     .getOrNull() ?: continue
                 val (stream, why) = verifiedAudio(parsed, track)
@@ -1529,9 +1620,11 @@ object ExtensionManager {
                     ?: "extension runtime failed to start"
                 return@withTimeoutOrNull null
             }
-            rt.circuitProbeAllowance = explicitProbe
             val out = runCatching {
-                rt.call(Hook.AUDIO_SOURCE, queryJson, perExtTimeout)
+                rt.call(
+                    Hook.AUDIO_SOURCE, queryJson, perExtTimeout,
+                    explicitProbe = explicitProbe,
+                )
             }.getOrElse { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 failure = error.message ?: "audio hook failed"
@@ -1601,6 +1694,11 @@ object ExtensionManager {
         quality: String = "hi-res",
         timeoutMs: Long = HookBudgets.DOWNLOAD,
         forStreaming: Boolean = false,
+        // Explicit user ask (picker), independent of hook shape:
+        // a download-only extension asked from the picker keeps
+        // the probe-through-bench and collect-all-lanes benefits
+        // even though eligibility reads the streaming toggle.
+        explicitAsk: Boolean = !forStreaming,
     ): Pair<List<DownloadFile>, String?> = withContext(Dispatchers.IO) {
         val enabled = ext.enabled && if (forStreaming) ext.audioEnabled else ext.downloadEnabled
         if (!ext.hasDownloadSource || !enabled) {
@@ -1650,8 +1748,9 @@ object ExtensionManager {
             // Picker: await every lane and list every
             // provider's files; explicit user ask probes
             // through an open circuit bench.
-            collectAllLanes = !forStreaming,
-            explicitProbe = !forStreaming,
+            collectAllLanes = explicitAsk,
+            explicitProbe = explicitAsk,
+            lateCacheKey = "${ext.id}|download|${track.id}|${track.title}",
         )?.let { outcome ->
             // Same ranked walk as the audio hook: an
             // identity-less lossless file is probe-verified
@@ -1659,7 +1758,10 @@ object ExtensionManager {
             // probe falls through instead of discarding it.
             var reason: String? = null
             val union = mutableListOf<DownloadFile>()
-            for (out in outcome.candidates) {
+            val allCandidates = (outcome.candidates +
+                takeLateLaneOuts("${ext.id}|download|${track.id}|${track.title}"))
+                .distinct()
+            for (out in allCandidates) {
                 val parsed = runCatching {
                     DownloadFile.parseList(out)
                 }.getOrDefault(emptyList())
@@ -1672,7 +1774,7 @@ object ExtensionManager {
                 if (reason == null) reason = why
                 // Streaming takes the first verified candidate;
                 // the picker lists every lane's files.
-                if (forStreaming && union.isNotEmpty()) break
+                if (!explicitAsk && union.isNotEmpty()) break
             }
             if (union.isNotEmpty()) {
                 return@withContext union to
@@ -1692,9 +1794,11 @@ object ExtensionManager {
                     ?: "extension runtime failed to start"
                 return@withTimeoutOrNull null
             }
-            rt.circuitProbeAllowance = !forStreaming
             val out = runCatching {
-                rt.call(Hook.DOWNLOAD_SOURCE, queryJson, perExtTimeout)
+                rt.call(
+                    Hook.DOWNLOAD_SOURCE, queryJson, perExtTimeout,
+                    explicitProbe = explicitAsk,
+                )
             }.getOrElse { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 failure = error.message ?: "download hook failed"

@@ -988,6 +988,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var continuationJob: Job? = null
     private var suggestPipelineJob: Job? = null
     private var typeaheadPipelineJob: Job? = null
+    private var searchPipelineJob: Job? = null
 
     /**
      * Results of recent searches, so a query searched before is answered
@@ -1049,6 +1050,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         newestRequestId.incrementAndGet()
         continuationJob?.cancel()
         prefetchJob?.cancel()
+        // The committed-search pipeline itself must stop, not just
+        // unpublished: an in-flight authenticated search reads the
+        // cookie at POST time, so leaving it running across a
+        // switch/sign-out could credit the old listener's query to
+        // the new identity's history. Restarting cancels it.
+        if (searchPipelineJob != null) {
+            searchPipelineJob?.cancel()
+            searchPipelineJob = startSearchPipeline()
+        }
         _searchLoadingMore.value = false
         searchAuthMode.record(anonymous = true)
         _results.value = null
@@ -2727,7 +2737,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        startSearchPipeline()
+        searchPipelineJob = startSearchPipeline()
         suggestPipelineJob = startSuggestPipeline()
         typeaheadPipelineJob = startTypeaheadMediaPipeline()
         startTasteRefreshPipeline()
@@ -4841,6 +4851,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     anonymous = session.anonymous,
                     userInitiated = true,
                     guestAlternate = session.guestAlternate,
+                    query = session.query,
                 )
             } ?: Result.failure(IllegalStateException("search continuation timed out"))
             val stillCurrent = searchSession == session && session.requestId == newestRequestId.get()
@@ -6362,6 +6373,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val oldAccountId = _activeAccountId.value
         val oldProfileId = _activeProfileId.value
         viewModelScope.launch {
+            // Identity is about to change under validation: drop the
+            // old listener's search cache/rows and cancel in-flight
+            // search work BEFORE the candidate cookie is installed,
+            // so nothing old renders or publishes during the
+            // validation window and no old query can be credited to
+            // the candidate identity. First sign-in keeps guest
+            // history; a switch clears it like any identity change.
+            clearSearchCache(clearHistory = oldAccountId != null)
             // Validate the exact cookie/profile pair before writing any of it.
             // The old implementation persisted first and unconditionally set
             // signedIn=true; a half-finished channel chooser therefore became
@@ -6459,8 +6478,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun restoreActiveSession(accountId: String?, selectedProfileId: String?) {
         val account = authStore.sessions.firstOrNull { it.accountId == accountId }
         val profile = account?.profiles?.firstOrNull { it.profileId == selectedProfileId }
+        // Candidate-era search state goes first: rows/cache fetched
+        // under the rejected identity must not stand for the
+        // restored one. Setting the cookie back clears scope and
+        // visitor (cookie setter), so the shell is re-read for the
+        // restored session instead of keeping candidate scope.
+        clearSearchCache(clearHistory = accountId != null)
         Innertube.cookie = account?.cookie
         Innertube.selectChannel(profile?.pageId, profile?.dataSyncId, profile?.authUser)
+        StreamResolver.onSessionChanged()
     }
 
     /** Selects an identity without ever allowing a response to replace it. */

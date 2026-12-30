@@ -347,7 +347,9 @@ class ModuleSource(
         // Atmos label collapses it to E-AC-3 JOC.
         if ("AC-4" in qualityText || "AC4" in qualityText) return "ac4"
         if ("ATMOS" in qualityText || "EAC3_JOC" in qualityText || "EC-3" in qualityText) return "eac3-joc"
-        if (qualityTier(quality.orEmpty()) == LOSSLESS) return "flac"
+        // Claimed lossless, codec unstated: "lossless", never a
+        // FLAC stamp on an ALAC/WAV/unknown file.
+        if (qualityTier(quality.orEmpty()) == LOSSLESS) return "lossless"
         return url.substringBefore('?').substringAfterLast('.').lowercase(Locale.ROOT)
             .takeIf { it in AUDIO_EXTENSIONS }
     }
@@ -362,11 +364,9 @@ class ModuleSource(
      * asked for" in the case where the codec never gets named.
      */
     private fun kbpsFor(quality: String?, url: String): Int? =
-        kbpsIn(quality) ?: kbpsIn(url) ?: when (qualityTier(quality.orEmpty())) {
-            HIGH -> 320
-            LOW -> 128
-            else -> null
-        }
+        // A number stated in the label/URL only; a bare HIGH/LOW
+        // tier word is not a measured 320/128.
+        kbpsIn(quality) ?: kbpsIn(url)
 
     /** The `128` in `…/ikpkCKbPKAqA.128.mp3` or in a `128kbps` label. */
     private fun kbpsIn(text: String?): Int? {
@@ -404,6 +404,10 @@ class ModuleSource(
         // asks its backend for `MAX` regardless — so this is the polite ask
         // and the check on the response is the guarantee.
         "dolbyAtmos" to DeviceCodecs.offersDolbyAtmos.toString(),
+        // Plain Lossless vs Hi-Res, explicitly (see AddonClient).
+        "losslessQualityTier" to
+            com.music.bitchord.data.settings.AppSettings
+                .losslessQualityTier.value,
     )
 
     private val StreamRequest.tier: String

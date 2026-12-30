@@ -62,6 +62,26 @@ object SearchAuthPolicy {
     fun shouldRotateVisitorOnHttpFailure(message: String?): Boolean =
         httpStatus(message) != null
 
+    private val TRANSIENT_HTTP_STATUS = Regex("""\b(429|500|502|503|504)\b""")
+
+    /** Rate-limit / server / gateway statuses: not the query's fault. */
+    fun isTransientHttpFailure(message: String?): Boolean =
+        message?.let { TRANSIENT_HTTP_STATUS.containsMatchIn(it) } == true
+
+    /**
+     * Whether a failed user search earns the ANDROID_MUSIC guest
+     * alternate lane. Every failure class does — refusal, 429/5xx,
+     * timeout and transport alike. The alternate used to be reachable
+     * only after a refusal rotation, so a guest search that met a
+     * 429, a 500 or a dead socket failed outright while an
+     * independent client identity that could have answered was never
+     * asked. Background searches never spend the alternate lane.
+     */
+    fun shouldTryGuestAlternateOnFailure(
+        userInitiated: Boolean,
+        hasPostLeft: Boolean,
+    ): Boolean = userInitiated && hasPostLeft
+
     /**
      * Refreshing the session scope only helps a request that carried the
      * session. For an anonymous search it changed nothing and the identical

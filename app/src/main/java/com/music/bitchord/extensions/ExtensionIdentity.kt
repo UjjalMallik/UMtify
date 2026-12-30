@@ -21,8 +21,10 @@ import kotlin.math.min
  * Rules, in order:
  *  - ISRC stated on both sides: mismatch rejects; match accepts unless
  *    stated durations differ by more than [ISRC_DURATION_LIMIT_SEC].
- *    A self-asserted `isrcMatched` against a known target ISRC counts
- *    the same way.
+ *    A self-asserted `isrcMatched` flag counts for nothing: scripts
+ *    set it from duration alone with no ISRC comparison, so only an
+ *    actual stated ISRC equal to the target's is ISRC evidence. A
+ *    flag-only claim is identity-less and goes to the host probe.
  *  - Claimed title: parsed core must equal the target core (romaji
  *    equality allowed, packaging stripped by [TrackMatcher.parseTitle])
  *    and version-marker sets must be equal. Claimed artist against a
@@ -88,7 +90,7 @@ object ExtensionIdentity {
         when {
             rejectionReason(claim, target) == null -> Verdict.ACCEPT
             claim.title.isNullOrBlank() && claim.artist.isNullOrBlank() &&
-                claim.isrc.isNullOrBlank() && !claim.isrcMatched &&
+                claim.isrc.isNullOrBlank() &&
                 claim.durationMs == null -> Verdict.UNIDENTIFIED
             isTitleOnlyProbeClaim(claim, target) -> Verdict.UNIDENTIFIED
             else -> Verdict.REJECT
@@ -101,9 +103,7 @@ object ExtensionIdentity {
      */
     private fun isTitleOnlyProbeClaim(claim: Claim, target: TrackInfo): Boolean {
         val claimedTitle = claim.title?.takeIf { it.isNotBlank() } ?: return false
-        if (!claim.artist.isNullOrBlank() || !claim.isrc.isNullOrBlank() ||
-            claim.isrcMatched
-        ) {
+        if (!claim.artist.isNullOrBlank() || !claim.isrc.isNullOrBlank()) {
             return false
         }
         // A stated usable duration is evidence the gate already
@@ -156,8 +156,9 @@ object ExtensionIdentity {
         // artist/duration evidence is not already strong (below).
         val isrcMismatch = targetIsrc != null && claimIsrc != null &&
             targetIsrc != claimIsrc
-        val isrcProven = (targetIsrc != null && targetIsrc == claimIsrc) ||
-            (claim.isrcMatched && targetIsrc != null)
+        // Actual ISRC equality only. The self-asserted flag is
+        // deliberately not read here (see class doc).
+        val isrcProven = targetIsrc != null && targetIsrc == claimIsrc
         if (isrcProven) {
             return if (durationDrift != null &&
                 durationDrift > ISRC_DURATION_LIMIT_SEC

@@ -87,12 +87,16 @@ data class SourceConfig(
             else -> enabled && allowDownloads && (downloadEnabled ?: enabled)
         }
 
-    /** The two manifest switches, without the parts of the config the user set. */
+    /**
+     * The two manifest switches, without the parts of the config
+     * the user set. [downloadEnabled] is the user's toggle, not
+     * manifest policy: copying it from a manifest-derived config
+     * wiped the user's streaming/download choice on refresh.
+     */
     internal fun withPolicyOf(other: SourceConfig) =
         copy(
             allowDownloads = other.allowDownloads,
             checkValidLossless = other.checkValidLossless,
-            downloadEnabled = other.downloadEnabled,
         )
 
     /** What the sources screen and the player show. Never blank. */
@@ -225,18 +229,15 @@ object SourceRegistry {
 
         list = list + missing
 
-        val listWithLabels = list.map { config ->
-            if (config.kind == SourceKind.ADDON) {
-                config.copy(
-                    allowDownloads = true,
-                    downloadEnabled = config.enabled,
-                )
-            } else if (config.kind != SourceKind.YOUTUBE) {
-                config.copy(downloadEnabled = config.enabled)
-            } else {
-                config
-            }
-        }
+        // Stored user toggles and manifest policy survive
+        // restart verbatim. This used to rewrite every config
+        // on init (allowDownloads = true, downloadEnabled =
+        // enabled), so a download-off/streaming-on choice and
+        // an addon's allowDownloads=false both reset on every
+        // launch. Only a never-set download toggle inherits
+        // the streaming switch, via isDownloadEnabled's null
+        // handling — nothing is written here.
+        val listWithLabels = list
 
         if (applyDefaultSourcesV4) {
             val userAddons = listWithLabels.filter { it.kind.isUserAdded }
@@ -568,11 +569,9 @@ object SourceRegistry {
         publish(
             configs.value.map { config ->
                 if (config.id == configId) {
-                    config.copy(
-                        enabled = enabled,
-                        downloadEnabled = enabled,
-                        allowDownloads = config.allowDownloads,
-                    )
+                    // Streaming toggle only: the download
+                    // toggle is its own persisted choice.
+                    config.copy(enabled = enabled)
                 } else {
                     config
                 }
@@ -581,10 +580,9 @@ object SourceRegistry {
         syncBuiltInLosslessFlags(configs.value)
     }
 
-    /** Toggles whether [configId] is used by Group 2 (`DOWNLOAD PROVIDERS`) and syncs non-YouTube streaming toggle. */
+    /** Toggles whether [configId] is used by Group 2 (`DOWNLOAD PROVIDERS`) only; streaming keeps its own toggle. */
     fun setDownloadEnabled(configId: String, enabled: Boolean) {
         if (enabled) SourceHealthTracker.clear(configId)
-        val target = config(configId)
         if (!enabled) {
             SourceResolver.evictSourceFromCache(configId)
             com.music.bitchord.data.LosslessAudioProvider.clearMemoryCache()
@@ -592,15 +590,7 @@ object SourceRegistry {
         publish(
             configs.value.map { config ->
                 if (config.id == configId) {
-                    if (target?.kind == SourceKind.YOUTUBE) {
-                        config.copy(downloadEnabled = enabled, allowDownloads = config.allowDownloads)
-                    } else {
-                        config.copy(
-                            enabled = enabled,
-                            downloadEnabled = enabled,
-                            allowDownloads = config.allowDownloads,
-                        )
-                    }
+                    config.copy(downloadEnabled = enabled)
                 } else {
                     config
                 }

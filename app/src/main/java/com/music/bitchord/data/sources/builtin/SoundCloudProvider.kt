@@ -86,8 +86,8 @@ object SoundCloudProvider {
     ): SourceStream? = withContext(Dispatchers.IO) {
         if (!isEnabled || title.isBlank()) return@withContext null
 
-        val cleanTitle = title.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").trim()
-        val cleanArtist = artist.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").trim()
+        val cleanTitle = title.replace(Regex("""[^\p{L}\p{N}\p{M}\s\u200C\u200D]"""), " ").trim()
+        val cleanArtist = artist.replace(Regex("""[^\p{L}\p{N}\p{M}\s\u200C\u200D]"""), " ").trim()
         val query = if (cleanArtist.isNotBlank()) "$cleanTitle $cleanArtist" else cleanTitle
 
         val tracks = searchInternal(query, limit = 5)

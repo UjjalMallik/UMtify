@@ -747,8 +747,14 @@ object Innertube {
         expectSuccess = true
     }
 
-    /** Per-POST ceiling for the search endpoint; see [postMusic]. */
-    private const val SEARCH_REQUEST_TIMEOUT_MS = 12_000L
+    /**
+     * Per-POST ceiling for the search endpoint; see [postMusic].
+     * Kept well under the 15s user-search deadline so a first attempt
+     * that stalls still leaves time for the alternate lane to answer
+     * inside the same deadline instead of the deadline expiring
+     * during the only attempt.
+     */
+    private const val SEARCH_REQUEST_TIMEOUT_MS = 7_500L
 
     /**
      * Runs [block], giving transport failures another go before letting them
@@ -1049,9 +1055,24 @@ object Innertube {
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (!SearchAuthPolicy.shouldRotateVisitorOnHttpFailure(failure.message) ||
-                !mayRotate()
-            ) {
+            if (!SearchAuthPolicy.shouldRotateVisitorOnHttpFailure(failure.message)) {
+                // 429/5xx/timeout/transport: not a refusal, so no
+                // rotation — but the alternate guest lane is a
+                // different client identity and may still answer.
+                // It used to be unreachable for every non-refusal
+                // failure, so one dead socket failed the search.
+                if (alternate == null || budget?.hasPostLeft() == false) {
+                    throw failure
+                }
+                Log.w(
+                    TAG,
+                    "guest WEB_REMIX search failed (${failure.message}); " +
+                        "trying ANDROID_MUSIC lane",
+                )
+                if (budget != null && !budget.tryConsumePost()) throw failure
+                return alternate()
+            }
+            if (!mayRotate()) {
                 throw failure
             }
             Log.w(
@@ -1120,12 +1141,25 @@ object Innertube {
      * it affordable per keystroke where a search is not.
      */
     suspend fun searchSuggestions(input: String): JsonObject =
-        // Suggestions are anonymous for everyone, like media
-        // typeahead: typing must neither depend on an account nor
-        // exercise (and poison) the authenticated identity before
-        // the committed search runs.
-        postMusicAnonymous("music/get_search_suggestions") {
-            put("input", input)
+        try {
+            // Suggestions are anonymous for everyone, like media
+            // typeahead: typing must neither depend on an account nor
+            // exercise (and poison) the authenticated identity before
+            // the committed search runs.
+            postMusicAnonymous("music/get_search_suggestions") {
+                put("input", input)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // A burned guest visitor used to kill suggestions (and
+            // with them the typeahead list) silently on every
+            // keystroke. The ANDROID_MUSIC lane answers the same
+            // endpoint without that visitor id.
+            Log.w(TAG, "suggestions failed (${failure.message}); trying ANDROID_MUSIC lane")
+            postMusicGuestAlternateEndpoint("music/get_search_suggestions") {
+                put("input", input)
+            }
         }
 
     /**
@@ -1743,8 +1777,16 @@ object Innertube {
     private suspend fun postMusicGuestAlternate(
         query: String,
         params: String?,
+    ): JsonObject = postMusicGuestAlternateEndpoint("search") {
+        put("query", query)
+        params?.let { put("params", it) }
+    }
+
+    private suspend fun postMusicGuestAlternateEndpoint(
+        endpoint: String,
+        bodyExtras: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit,
     ): JsonObject = withRetry {
-        client.post("$MUSIC_BASE/search") {
+        client.post("$MUSIC_BASE/$endpoint") {
             timeout { requestTimeoutMillis = SEARCH_REQUEST_TIMEOUT_MS }
             contentType(ContentType.Application.Json)
             parameter("prettyPrint", "false")
@@ -1766,8 +1808,7 @@ object Innertube {
                         putJsonObject("user") { put("lockedSafetyMode", false) }
                         putJsonObject("request") { put("useSsl", true) }
                     }
-                    put("query", query)
-                    params?.let { put("params", it) }
+                    bodyExtras()
                 },
             )
         }.body<JsonObject>()

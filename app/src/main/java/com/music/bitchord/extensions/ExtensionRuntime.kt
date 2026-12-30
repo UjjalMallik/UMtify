@@ -124,11 +124,15 @@ class ExtensionRuntime(
     @Volatile private var activeInvocationKey: String? = null
 
     /**
-     * Set by the manager for one explicit user-ask call on a
-     * shared legacy runtime: the circuit breaker lets one probe
-     * invocation through an open bench.
+     * Explicit-ask circuit probe allowance for the invocation
+     * currently executing on the JS thread only. Set from the
+     * call's own parameter when its task starts and cleared
+     * when it ends — the old runtime-wide flag, set by the
+     * manager before submitting and never cleared, leaked the
+     * picker probe allowance to every later background call
+     * sharing this runtime.
      */
-    @Volatile var circuitProbeAllowance: Boolean = false
+    @Volatile private var activeCircuitProbe: Boolean = false
     @Volatile private var loading = false
 
     @Volatile var lastError: String? = null
@@ -180,7 +184,12 @@ class ExtensionRuntime(
 
     fun provides(hook: Hook): Boolean = hook.free || (hook.action?.let(::has) ?: Action.BLOCKS.any(::has))
 
-    fun call(hook: Hook, inputJson: String, timeoutMs: Long): String? {
+    fun call(
+        hook: Hook,
+        inputJson: String,
+        timeoutMs: Long,
+        explicitProbe: Boolean = false,
+    ): String? {
         faulted?.let { throw ExtensionFault("turned off: $it") }
         if (!provides(hook)) return null
         if (hook.drawn && guard.suspended) return null
@@ -197,7 +206,7 @@ class ExtensionRuntime(
         // network moving. One deadline, from submit.
         val out = run(
             timeoutMs, maxQueueMs = timeoutMs, queueCountsTowardTimeout = true,
-            hook = hook,
+            hook = hook, explicitProbe = explicitProbe,
         ) { cx -> dispatch(cx, "hook", hook.key, withBudgetMs(inputJson, timeoutMs)) }
         if (out != null) checkMedia(hook, out)
         return out
@@ -300,6 +309,7 @@ class ExtensionRuntime(
         maxQueueMs: Long = timeoutMs + QUEUE_MS,
         queueCountsTowardTimeout: Boolean = false,
         hook: Hook? = null,
+        explicitProbe: Boolean = false,
         block: (Context) -> T,
     ): T {
         val pause = Pause()
@@ -313,6 +323,7 @@ class ExtensionRuntime(
                 lastHostNote = null
             }
             activeHook = hook
+            activeCircuitProbe = explicitProbe
             activeBudgetMs = timeoutMs
             activeInvocationKey = lane.invocationKey
                 ?: InvocationKeys.next(id)
@@ -339,6 +350,7 @@ class ExtensionRuntime(
             } finally {
                 deadline = Long.MAX_VALUE
                 activePause = null
+                activeCircuitProbe = false
                 activeHook = null
                 activeBudgetMs = 0L
                 activeInvocationKey = null
@@ -584,7 +596,7 @@ class ExtensionRuntime(
             id, hostName,
             invocationKey = activeInvocationKey,
             explicitProbe = lane.explicitProbe ||
-                circuitProbeAllowance,
+                activeCircuitProbe,
         )?.let { reason ->
             noteHostDeath(request.url, "host-$reason")
             lane.httpObserver?.invoke(

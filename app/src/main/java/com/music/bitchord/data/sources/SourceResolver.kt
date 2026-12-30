@@ -254,18 +254,20 @@ object SourceResolver {
      * On a High/non-lossless connection a lossless stream is refused
      * however it was found — a module asked for its "best" rendition
      * answers FLAC on a High ceiling too (`HIGH` has no kbps cap), so
-     * the request alone never enforced the gate. Atmos is the exception:
-     * it is lossy, and the listener's Dolby Atmos switch is its own
-     * gate, so an Atmos candidate is allowed whenever that switch is on
-     * regardless of the lossless ceiling. Downloads are exempt: they
-     * read [requestForDownload], not this.
+     * the request alone never enforced the gate. Atmos gets no
+     * exemption: it only ever arrives from the lossless sources
+     * (addons/extensions/mirrors), and on a non-lossless tier
+     * those sources are bypassed entirely — searching them all
+     * for an Atmos row and filtering the FLAC afterwards still
+     * spent the capped connection on lossless-source traffic.
+     * Downloads are exempt: they read [requestForDownload].
      */
     internal fun gateAllows(
         format: StreamFormat,
         losslessAllowed: Boolean,
         atmosAllowed: Boolean = AppSettings.dolbyAtmos.value,
     ): Boolean = when {
-        format.isDolbyAtmos -> losslessAllowed || atmosAllowed
+        format.isDolbyAtmos -> losslessAllowed && atmosAllowed
         else -> losslessAllowed || format.isLossless != true
     }
 
@@ -1168,7 +1170,8 @@ object SourceResolver {
             // A DASH manifest names its codec in the codecs
             // attribute when it names one; the dash-flac contract
             // is FLAC only when nothing contradicts it.
-            stream.manifest != null -> manifestCodec(stream.manifest) ?: "flac"
+            stream.manifest != null && manifestCodec(stream.manifest) != null ->
+                manifestCodec(stream.manifest)!!
             // Codec truth: a lossless/hi-res tier claim or a stated
             // bit depth alone never stamps `flac` — the codec is
             // unstated, so the candidate is claimed-lossless
@@ -1413,7 +1416,10 @@ object SourceResolver {
         val playback = purpose == LosslessPurpose.PLAYBACK
         val losslessAllowed = !playback || losslessAllowedNow()
         val wantsLossless = losslessAllowed
-        val atmosWanted = wantsAtmos // Atmos is lossy; not gated by lossless ceiling
+        // Atmos rides the lossless sources, so the network gate
+        // covers it too: capped tier = no lossless-source search
+        // at all, not a search filtered down to Atmos afterwards.
+        val atmosWanted = wantsAtmos && losslessAllowed
         val order = SourceRegistry.orderedKeysFor()
             .withIndex().associate { it.value to it.index }
         fun rankOf(key: String, fallback: Int) = order[key] ?: fallback
@@ -1426,7 +1432,7 @@ object SourceResolver {
             LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value),
         )
 
-        if (losslessAllowed || atmosWanted) {
+        if (losslessAllowed) {
             // Addons (Lossless FLAC / Qobuz / Deezer style catalogues).
             val addons = if (playback) {
                 SourceRegistry.activeAddonSources()
@@ -1463,11 +1469,12 @@ object SourceResolver {
                         flac?.let(results::add)
                         bestDeferred.await()?.let { best ->
                             if (results.none { it.url == best.url }) {
-                                val normalized = if (best.format.codec == null &&
-                                    !best.format.isDolbyAtmos && best.format.kbps == null
-                                ) {
+                                // Unknown codec stays unknown: a
+                                // URL naming a lossless codec is
+                                // evidence, the ask is not.
+                                val normalized = if (best.format.codec == null) {
                                     best.format.copy(
-                                        codec = losslessCodecFromUrl(best.url) ?: "lossless",
+                                        codec = losslessCodecFromUrl(best.url),
                                     )
                                 } else {
                                     best.format
@@ -1503,11 +1510,9 @@ object SourceResolver {
                         // opening playback race lacked.
                         matchAndStream(addon, target, StreamRequest.Lossless, waitForAll = false)
                             ?.let { s ->
-                                val normalized = if (s.format.codec == null &&
-                                    !s.format.isDolbyAtmos && s.format.kbps == null
-                                ) {
+                                val normalized = if (s.format.codec == null) {
                                     s.format.copy(
-                                        codec = losslessCodecFromUrl(s.url) ?: "lossless",
+                                        codec = losslessCodecFromUrl(s.url),
                                     )
                                 } else {
                                     s.format
@@ -1660,6 +1665,12 @@ object SourceResolver {
                                             quality = downloadQuality,
                                             timeoutMs = downloadBudgetMs,
                                             forStreaming = playback || !ext.hasAudioSource,
+                                            // Picker ask keeps its
+                                            // probe/collect-all benefits
+                                            // even for a download-only
+                                            // extension (hook shape must
+                                            // not demote an explicit ask).
+                                            explicitAsk = !playback,
                                         )
                                     }.getOrElse { failure ->
                                         if (failure is CancellationException) throw failure
@@ -1721,6 +1732,7 @@ object SourceResolver {
                                             ExtensionManager.queryAudioSourceOutcome(
                                                 ext, trackInfo, budgetMs,
                                                 explicitProbe = !playback,
+                                                quality = downloadQuality,
                                             )
                                         }.getOrElse { failure ->
                                             if (failure is CancellationException) throw failure
@@ -1999,7 +2011,7 @@ object SourceResolver {
         lateTimeoutMs: Long = timeoutMs,
     ): List<LosslessPolicy.Candidate> {
         if (target.title.isBlank() || target.isVideo) return emptyList()
-        if (purpose == LosslessPurpose.PLAYBACK && !losslessAllowedNow() && !allowLossy && !wantsAtmos) {
+        if (purpose == LosslessPurpose.PLAYBACK && !losslessAllowedNow() && !allowLossy) {
             return emptyList()
         }
         // Per-provider diagnostics state, keyed by stable job id
@@ -2255,16 +2267,14 @@ object SourceResolver {
                                     // settle on it instead of waiting
                                     // out the budget. The audition
                                     // still measures the real codec.
-                                    format = if (stream.format.codec == null &&
-                                        stream.format.kbps == null &&
-                                        !stream.format.isDolbyAtmos
-                                    ) {
+                                    // Unknown codec stays unknown
+                                    // (isLossless == null): the URL
+                                    // naming a codec is evidence,
+                                    // an unstated codec is not a
+                                    // lossless claim.
+                                    format = if (stream.format.codec == null) {
                                         stream.format.copy(
-                                            // Unstated codec is
-                                            // claimed-lossless at most,
-                                            // never stamped FLAC.
-                                            codec = losslessCodecFromUrl(stream.url)
-                                                ?: "lossless",
+                                            codec = losslessCodecFromUrl(stream.url),
                                         )
                                     } else {
                                         stream.format
@@ -3486,7 +3496,7 @@ object SourceResolver {
                             foundFlac = opened.copy(
                                 format = if (opened.format.codec == null) {
                                     opened.format.copy(
-                                        codec = losslessCodecFromUrl(opened.url) ?: "flac",
+                                        codec = losslessCodecFromUrl(opened.url) ?: "lossless",
                                     )
                                 } else {
                                     opened.format
@@ -3499,7 +3509,7 @@ object SourceResolver {
                         if (looksLossless) {
                             val normalizedFormat = if (opened.format.codec == null) {
                                 opened.format.copy(
-                                    codec = losslessCodecFromUrl(opened.url) ?: "flac",
+                                    codec = losslessCodecFromUrl(opened.url) ?: "lossless",
                                 )
                             } else {
                                 opened.format

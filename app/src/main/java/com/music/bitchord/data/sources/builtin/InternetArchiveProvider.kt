@@ -34,7 +34,7 @@ object InternetArchiveProvider : BuiltInLosslessProvider {
     }
 
     private fun clean(term: String): String =
-        term.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").trim().replace(Regex("""\s+"""), " ")
+        term.replace(Regex("""[^\p{L}\p{N}\p{M}\s\u200C\u200D]"""), " ").trim().replace(Regex("""\s+"""), " ")
 
     override suspend fun resolveStream(
         title: String,
@@ -128,16 +128,12 @@ object InternetArchiveProvider : BuiltInLosslessProvider {
 
                 val encodedName = Uri.encode(matched.name, "/")
                 val streamUrl = "https://archive.org/download/$identifier/$encodedName"
-                val isLossless = matched.format in listOf("flac", "wav")
 
                 SourceStream(
                     url = streamUrl,
-                    format = StreamFormat(
-                        codec = matched.format,
-                        sampleRateHz = 44100,
-                        bitDepth = if (isLossless) 16 else null,
-                        kbps = if (isLossless) 1411 else 320,
-                    ),
+                    // Stated codec only; depth/rate/kbps were
+                    // fabricated constants (16/44.1/1411, mp3 320).
+                    format = StreamFormat(codec = matched.format),
                     durationSec = matched.durationSec ?: targetDurationSec,
                     sourceName = "Archive.org",
                 )

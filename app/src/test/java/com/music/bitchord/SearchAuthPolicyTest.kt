@@ -154,6 +154,32 @@ class SearchAuthPolicyTest {
     }
 
     @Test
+    fun `transient failures earn the guest alternate lane for user searches`() {
+        assertTrue(SearchAuthPolicy.isTransientHttpFailure("429 Too Many Requests"))
+        assertTrue(SearchAuthPolicy.isTransientHttpFailure("500 Internal Server Error"))
+        assertTrue(SearchAuthPolicy.isTransientHttpFailure("503 Service Unavailable"))
+        assertFalse(SearchAuthPolicy.isTransientHttpFailure("401 Unauthorized"))
+        assertFalse(SearchAuthPolicy.isTransientHttpFailure("Socket timeout"))
+        // Every failure class earns the alternate for a user search
+        // with budget left; background searches never spend it.
+        assertTrue(
+            SearchAuthPolicy.shouldTryGuestAlternateOnFailure(
+                userInitiated = true, hasPostLeft = true,
+            ),
+        )
+        assertFalse(
+            SearchAuthPolicy.shouldTryGuestAlternateOnFailure(
+                userInitiated = false, hasPostLeft = true,
+            ),
+        )
+        assertFalse(
+            SearchAuthPolicy.shouldTryGuestAlternateOnFailure(
+                userInitiated = true, hasPostLeft = false,
+            ),
+        )
+    }
+
+    @Test
     fun `scope refresh retry is never futile anonymous repetition`() {
         // Anonymous search: refreshing the session scope changes nothing.
         assertFalse(

@@ -215,6 +215,15 @@ class AddonClient(rawBaseUrl: String) {
                 ?.options.orEmpty()
                 .mapNotNull { it.stringValue }
             params[QUALITY_KEY] = matchTier(tier, options) ?: tier
+            // The lossless tier itself, explicitly: plain
+            // Lossless (16-bit) vs Hi-Res must not be inferred
+            // by the addon from the negotiated quality option.
+            if (tier.equals(TIER_LOSSLESS, ignoreCase = true) ||
+                tier.equals(TIER_HI_RES_LOSSLESS, ignoreCase = true)
+            ) {
+                params["losslessQualityTier"] =
+                    AppSettings.losslessQualityTier.value
+            }
         }
         if (stereoOnly) {
             // Asked for the stereo mix by name, so nothing that lets the addon
@@ -293,13 +302,25 @@ class AddonClient(rawBaseUrl: String) {
             AppSettings.losslessQualityTier.value == "LOSSLESS"
         ) {
             val plainWords = listOf("16-bit", "16bit", "cd", "lossless", "flac", "hifi")
+            // Hi-res-labelled means hi-res words, not bare
+            // "flac": HI_RES_WORDS contains "flac", which
+            // filtered every FLAC option out of nonHiRes and
+            // left mp3 as the plain-Lossless pick.
+            val hiResLabelWords = listOf(
+                "hi-res", "hi_res", "hires", "24-bit", "24bit", "max",
+            )
             val nonHiRes = options.filter { option ->
-                HI_RES_WORDS.none { it in option.lowercase() }
+                hiResLabelWords.none { it in option.lowercase() }
             }
             plainWords.firstNotNullOfOrNull { word ->
                 nonHiRes.firstOrNull { word in it.lowercase() }
             }?.let { return it }
-            nonHiRes.firstOrNull()?.let { return it }
+            // Never fall back to a lossy-labelled option on a
+            // lossless ask while any other option exists.
+            val lossyWords = listOf("mp3", "aac", "opus", "320", "128")
+            nonHiRes.firstOrNull { option ->
+                lossyWords.none { it in option.lowercase() }
+            }?.let { return it }
             // Every option is hi-res-labelled: fall through to the
             // generic match; downstream tier filtering refuses a
             // stated-24-bit answer for playback.

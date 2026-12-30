@@ -437,15 +437,22 @@ object YtMusicRepository {
             failure.message,
             refused = failure is InnertubeParser.SearchRefusedException,
         )
-        // Authenticated lane refused: the guest alternate lane is the
-        // last resort, so even a signed-in listener's search does not
-        // depend on the account session being accepted.
-        if (!effectiveAnonymous && userInitiated &&
-            budget?.hasPostLeft() != false
+        // Any failed user search earns the guest alternate lane —
+        // refusal, 429/5xx, timeout or transport, in either lane.
+        // It used to be authenticated-refusal only, so a guest
+        // search meeting a transient failure died while an
+        // independent client identity was never asked. Rows from
+        // the alternate win; an empty alternate does not mask the
+        // original failure as fake no-results, and the
+        // authenticated fallback below still gets its turn.
+        if (SearchAuthPolicy.shouldTryGuestAlternateOnFailure(
+                userInitiated = userInitiated,
+                hasPostLeft = budget?.hasPostLeft() != false,
+            )
         ) {
             Log.w(
                 TAG,
-                "search filter=${filter.name} authenticated refused; " +
+                "search filter=${filter.name} anonymous=$effectiveAnonymous failed; " +
                     "trying guest alternate lane",
             )
             val alternate = call(
@@ -465,13 +472,12 @@ object YtMusicRepository {
                     )
                 }
             }
-            if (alternate.isSuccess) {
-                // The guest lane answered where the session was
-                // refused: stop spending the first POST of every
-                // search on the dead auth lane for a while.
-                if (alternate.getOrNull()?.rows?.isNotEmpty() == true) {
-                    Innertube.noteSearchAuthLaneDead()
-                }
+            if (alternate.getOrNull()?.rows?.isNotEmpty() == true) {
+                // The guest lane answered where the first lane
+                // failed: if that lane was authenticated, stop
+                // spending the first POST of every search on the
+                // dead auth lane for a while.
+                if (!effectiveAnonymous) Innertube.noteSearchAuthLaneDead()
                 return alternate
             }
         }
@@ -510,6 +516,7 @@ object YtMusicRepository {
         anonymous: Boolean = true,
         userInitiated: Boolean = false,
         guestAlternate: Boolean = false,
+        query: String? = null,
     ): Result<SearchPage> {
         val budget = if (userInitiated) SearchRetryBudget() else null
         // The token's issuing lane is the only lane it may be spent
@@ -527,22 +534,51 @@ object YtMusicRepository {
                 ),
             )
         }
-        return call("search:continuation", anonymous = anonymous, budget = budget) {
+        val page = call("search:continuation", anonymous = anonymous, budget = budget) {
             InnertubeParser.parseSearchPage(
                 Innertube.searchContinuation(
                     token, anonymous, budget,
                     guestAlternate = guestAlternate && anonymous,
                 ),
                 filter = filter,
-            ).let { page ->
+            ).let { parsed ->
                 SearchPage(
-                    page.rows.distinctBy { it.identityKey() },
-                    page.continuation,
+                    parsed.rows.distinctBy { it.identityKey() },
+                    parsed.continuation,
                     anonymous = anonymous,
                     guestAlternate = guestAlternate && anonymous,
                 )
             }
         }
+        if (page.isSuccess || !userInitiated || guestAlternate ||
+            query.isNullOrBlank() || budget?.hasPostLeft() == false
+        ) {
+            return page
+        }
+        // The token itself cannot cross to the alternate lane, but
+        // paging need not die with it: restart the query on the
+        // guest alternate lane and hand back its first page. The
+        // caller merges by identity, so rows already visible are
+        // not duplicated, and its continuation pages on in the
+        // lane that issued it.
+        val alternate = call(
+            "search:continuation:guest-alternate-restart",
+            anonymous = true,
+            budget = budget,
+        ) {
+            InnertubeParser.parseSearchPage(
+                Innertube.searchGuestAlternate(query, filter.params, budget),
+                filter = filter,
+            ).let { parsed ->
+                SearchPage(
+                    parsed.rows.distinctBy { it.identityKey() },
+                    parsed.continuation,
+                    anonymous = true,
+                    guestAlternate = true,
+                )
+            }
+        }
+        return if (alternate.getOrNull()?.rows?.isNotEmpty() == true) alternate else page
     }
 
     /**

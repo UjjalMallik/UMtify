@@ -133,12 +133,14 @@ class SourcesTest {
     }
 
     @Test
-    fun `gate allows Atmos on a non-lossless ceiling when the Atmos switch is on`() {
+    fun `gate refuses Atmos on a non-lossless ceiling even when the Atmos switch is on`() {
         val atmos = StreamFormat(codec = "eac3-joc")
         val ac4 = StreamFormat(codec = "ac4")
-        // High/mobile ceiling (lossless refused) + Atmos switch on: allowed.
-        assertTrue(SourceResolver.gateAllows(atmos, losslessAllowed = false, atmosAllowed = true))
-        assertTrue(SourceResolver.gateAllows(ac4, losslessAllowed = false, atmosAllowed = true))
+        // High/mobile ceiling: lossless sources are bypassed
+        // entirely, Atmos included — no search-then-filter.
+        assertFalse(SourceResolver.gateAllows(atmos, losslessAllowed = false, atmosAllowed = true))
+        assertFalse(SourceResolver.gateAllows(ac4, losslessAllowed = false, atmosAllowed = true))
+        assertTrue(SourceResolver.gateAllows(atmos, losslessAllowed = true, atmosAllowed = true))
         // Switch off and no lossless ceiling: refused.
         assertFalse(SourceResolver.gateAllows(atmos, losslessAllowed = false, atmosAllowed = false))
         // Lossless itself stays refused on the High ceiling either way.

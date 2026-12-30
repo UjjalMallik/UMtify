@@ -351,7 +351,7 @@ object Genius {
         )
     }
     private val BRACKETED_CONTENT by lazy { Regex("""\s*[\(\[].*?[\)\]]""") }
-    private val NON_ALPHANUMERIC by lazy { Regex("[^\\p{L}\\p{N}\\s]") }
+    private val NON_ALPHANUMERIC by lazy { Regex("[^\\p{L}\\p{N}\\p{M}\\s\\u200C\\u200D]") }
     private val YOU_MIGHT_ALSO_LIKE by lazy { Regex("""\d*You might also like""", RegexOption.IGNORE_CASE) }
     private val TRAILING_EMBED by lazy { Regex("""\d*Embed\s*$""", RegexOption.IGNORE_CASE) }
 }

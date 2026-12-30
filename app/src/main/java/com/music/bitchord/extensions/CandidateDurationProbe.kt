@@ -11,8 +11,10 @@ import kotlin.math.abs
  * cannot be trusted on its word, but rejecting it outright killed
  * correct lossless from every third-party script. Instead the host
  * measures the candidate itself: FLAC STREAMINFO total-samples,
- * MP4 mvhd, DASH manifest duration, or stated size over stated
- * bitrate. Measured duration within the user's Track length
+ * MP4 mvhd, or DASH manifest duration. Stated size over stated
+ * bitrate is not evidence — both numbers are the extension's own
+ * claim, and a fabricated pair rescues any wrong track — so it
+ * is never used. Measured duration within the user's Track length
  * tolerance of the target is positive evidence; a contradiction
  * rejects; unverifiable stays rejected with a named reason.
  */
@@ -33,12 +35,9 @@ object CandidateDurationProbe {
         timeoutMs: Long = 4_000L,
     ): Long? {
         manifestBase64?.let { dashDurationMs(it)?.let { ms -> return ms } }
-        if (sizeBytes != null && sizeBytes > 0 &&
-            bitrateKbps != null && bitrateKbps > 0
-        ) {
-            // CBR estimate; only used when nothing better exists.
-            return sizeBytes * 8L / bitrateKbps
-        }
+        // sizeBytes/bitrateKbps are accepted for signature
+        // compatibility and deliberately ignored: stated figures
+        // are not measured evidence.
         val clean = url?.trim().orEmpty()
         if (!clean.startsWith("https://") && !clean.startsWith("http://")) {
             return null
@@ -68,9 +67,36 @@ object CandidateDurationProbe {
         call.timeout().timeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
         call.execute().use { response ->
             if (!response.isSuccessful && response.code != 206) return null
-            val bytes = response.body?.bytes() ?: return null
+            // Hard byte cap: a server ignoring Range must not make
+            // the probe download a whole FLAC into memory. The
+            // headers judged here live in the first 64 KiB.
+            val bytes = readCapped(response.body, MAX_PROBE_BYTES)
+                ?: return null
             return flacDurationMs(bytes) ?: mp4DurationMs(bytes)
         }
+    }
+
+    /** Probe read ceiling, matching the Range ask. */
+    internal const val MAX_PROBE_BYTES = 65_536
+
+    /** At most [cap] bytes of [body]; null when there is no body. */
+    internal fun readCapped(
+        body: okhttp3.ResponseBody?,
+        cap: Int,
+    ): ByteArray? {
+        val source = body?.source() ?: return null
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8_192)
+        var remaining = cap
+        while (remaining > 0) {
+            val read = source.read(
+                buffer, 0, minOf(buffer.size, remaining),
+            )
+            if (read < 0) break
+            out.write(buffer, 0, read)
+            remaining -= read
+        }
+        return out.toByteArray()
     }
 
     /** FLAC STREAMINFO: sample rate + 36-bit total samples. */

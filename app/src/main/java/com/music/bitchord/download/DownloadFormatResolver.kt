@@ -239,7 +239,14 @@ object DownloadFormatResolver {
      */
     internal fun downloadOptionKey(option: DownloadFormatOption): String =
         listOf(
-            providerSlug(option.sourceName ?: "source"),
+            // Provider identity, not just the source/extension
+            // name: NetEase and Qobuz rows inside one extension
+            // are distinct providers and must not share a key.
+            providerSlug(
+                providerIdentity(
+                    option.displaySourceName ?: option.sourceName,
+                ).ifBlank { option.sourceName ?: "source" },
+            ),
             option.codec.lowercase(Locale.ROOT),
             (option.bitDepth ?: 0).toString(),
             (option.sampleRateHz ?: 0).toString(),
@@ -489,6 +496,20 @@ object DownloadFormatResolver {
         // format label: Lossless FLAC, Deezer, Qobuz and a JS
         // module each keep their own row even when two of them
         // return the same CDN file.
+        // Distinct named providers never collapse, even inside
+        // one extension (same source id): a NetEase FLAC and a
+        // Qobuz FLAC from the same extension are two choices.
+        // Only exact same-provider twins collapse below; a
+        // generic/format-only label has no provider identity
+        // and does not trigger this gate.
+        val identityA = providerIdentity(a.displaySourceName ?: a.sourceName)
+        val identityB = providerIdentity(b.displaySourceName ?: b.sourceName)
+        if (identityA.isNotBlank() && identityB.isNotBlank() &&
+            !sameProvider(a.displaySourceName ?: a.sourceName,
+                b.displaySourceName ?: b.sourceName)
+        ) {
+            return false
+        }
         val sameSourceId = a.sourceConfigId != null &&
             a.sourceConfigId == b.sourceConfigId
         val distinctSourceIds = a.sourceConfigId != null &&

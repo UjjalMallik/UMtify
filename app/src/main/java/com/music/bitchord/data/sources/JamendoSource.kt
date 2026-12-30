@@ -29,7 +29,13 @@ class JamendoSource(
         if (trackId.startsWith("http://") || trackId.startsWith("https://")) {
             return SourceStream(
                 url = trackId,
-                format = StreamFormat(codec = "flac", bitDepth = 16, sampleRateHz = 44100, kbps = 1411),
+                // Codec only from the URL's own extension;
+                // depth/rate/kbps unstated stay unknown.
+                format = StreamFormat(
+                    codec = trackId.substringBefore('?')
+                        .substringAfterLast('.').lowercase()
+                        .takeIf { it in setOf("flac", "wav", "mp3", "ogg", "opus", "m4a", "aac") },
+                ),
                 sourceName = "Jamendo",
             )
         }

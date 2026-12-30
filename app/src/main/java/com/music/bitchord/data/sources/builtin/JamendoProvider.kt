@@ -42,8 +42,8 @@ object JamendoProvider : BuiltInLosslessProvider {
         if (!isEnabled || title.isBlank()) return@withContext null
 
         val clientId = effectiveClientId
-        val cleanTitle = title.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").trim()
-        val cleanArtist = artist.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").trim()
+        val cleanTitle = title.replace(Regex("""[^\p{L}\p{N}\p{M}\s\u200C\u200D]"""), " ").trim()
+        val cleanArtist = artist.replace(Regex("""[^\p{L}\p{N}\p{M}\s\u200C\u200D]"""), " ").trim()
 
         val encodedTitle = URLEncoder.encode(cleanTitle, "UTF-8")
         val queryUrl = if (cleanArtist.isNotBlank()) {
@@ -102,12 +102,9 @@ object JamendoProvider : BuiltInLosslessProvider {
 
                 SourceStream(
                     url = chosen.streamUrl,
-                    format = StreamFormat(
-                        codec = "flac",
-                        bitDepth = 16,
-                        sampleRateHz = 44100,
-                        kbps = 1411,
-                    ),
+                    // FLAC is the requested audioformat; depth,
+                    // rate and kbps are unstated, not 16/44.1/1411.
+                    format = StreamFormat(codec = "flac"),
                     durationSec = chosen.duration ?: durationSec,
                     sourceName = "Jamendo",
                 )

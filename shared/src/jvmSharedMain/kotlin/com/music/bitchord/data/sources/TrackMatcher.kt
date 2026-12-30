@@ -908,7 +908,11 @@ object TrackMatcher {
      * ASCII-only (`[^a-z0-9]`) is what emptied every CJK/Devanagari title to
      * `""` — and an empty core matches nothing and asks for nothing.
      */
-    private val NON_ALNUM = Regex("""[^\p{L}\p{N}]""")
+    // Marks (\p{M}) stay: Bangla/Devanagari vowel signs and the
+    // virama are combining marks, and stripping them collapsed
+    // distinct words onto one core (কি/কা/কু all became ক).
+    // ZWNJ/ZWJ stay for the same reason (conjunct spelling).
+    private val NON_ALNUM = Regex("""[^\p{L}\p{N}\p{M}\u200C\u200D]""")
     private val LATIN = Regex("[a-z0-9]")
     private const val LATIN_QUERY_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789 "
     private val KANA_ROMAJI: Map<Char, String> = run {

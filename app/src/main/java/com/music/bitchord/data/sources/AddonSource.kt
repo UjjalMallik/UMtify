@@ -449,21 +449,20 @@ class AddonSource(
             ?: if (answer.isDolbyAtmos) {
                 "eac3-joc"
             } else if (ModuleSource.qualityTier(answer.qualityText) == ModuleSource.LOSSLESS) {
-                "flac"
+                // Claimed lossless, codec unstated: never stamp
+                // FLAC on an ALAC/WAV/unknown file.
+                "lossless"
             } else {
                 urlExt.takeIf { it in AUDIO_CODECS }
             }
 
         return StreamFormat(
             codec = codec,
-            // The tier's own published meaning is the last resort and only for
-            // the lossy rungs, where "HIGH" is a statement of 320 and the
-            // number is what says "this is not what you asked for".
-            kbps = answer.kbps ?: when (tier) {
-                AddonClient.TIER_HIGH -> 320
-                AddonClient.TIER_LOW -> 128
-                else -> null
-            },
+            // Stated kbps only. The requested tier is not a
+            // measurement: stamping HIGH=320 / LOW=128 fabricated
+            // a bitrate nobody stated (picker kbps is actual or
+            // size/duration, never hardcoded).
+            kbps = answer.kbps,
             sampleRateHz = answer.sampleRateHz,
             bitDepth = answer.bits,
         )

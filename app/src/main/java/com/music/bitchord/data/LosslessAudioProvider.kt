@@ -361,8 +361,12 @@ object LosslessAudioProvider {
             .replace(Regex("""\s+"""), " ")
             .trim()
 
-    private fun normalize(s: String): String {
-        return s.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9]"""), "")
+    internal fun normalize(s: String): String {
+        // Letters/marks/digits of every script: [^a-z0-9] erased
+        // Bangla titles to "" (and vowel signs are marks), so
+        // every Bangla candidate compared equal-empty.
+        return s.lowercase(Locale.ROOT)
+            .replace(Regex("""[^\p{L}\p{N}\p{M}\u200C\u200D]"""), "")
     }
 
     private data class TrackCandidate(
@@ -384,13 +388,39 @@ object LosslessAudioProvider {
     /** Drops any cached FLAC result for [title] / [artist] so an expired URL is re-fetched cleanly. */
     fun evictTrack(title: String, artist: String) {
         if (title.isBlank()) return
-        val prefix = "${title.trim().lowercase(Locale.ROOT)}|${artist.trim().lowercase(Locale.ROOT)}|"
+        val prefix = mirrorCacheKey(title, artist, "", "")
+            .substringBeforeLast("||")
         synchronized(memoryCache) {
             memoryCache.snapshot().keys.forEach { key ->
                 if (key.startsWith(prefix)) memoryCache.remove(key)
             }
         }
     }
+
+    /** Cleaned-identity mirror cache key (see resolveLosslessTrack). */
+    internal fun mirrorCacheKey(
+        title: String,
+        artist: String,
+        qualityTier: String,
+        scopeTag: String,
+    ): String =
+        "${normalize(cleanTitle(title))}|" +
+            "${normalize(primaryArtistName(cleanTitle(artist)))}|" +
+            "$qualityTier|$scopeTag"
+
+    /**
+     * A stated candidate duration more than 20s from the target
+     * is a different recording, not a scoring nudge: it vetoes
+     * the candidate (and a cached result) outright. Unstated on
+     * either side cannot veto.
+     */
+    internal fun durationVetoed(
+        candidateSec: Int?,
+        targetSec: Int?,
+    ): Boolean =
+        candidateSec != null && candidateSec > 0 &&
+            targetSec != null && targetSec > 0 &&
+            abs(candidateSec - targetSec) > 20
 
     suspend fun resolveLosslessTrack(
         title: String,
@@ -420,14 +450,26 @@ object LosslessAudioProvider {
         } else {
             "LOSSLESS"
         }
-        val scopeTag = sourceLabel ?: endpointsOverride?.firstOrNull() ?: "auto"
         val effectiveIsrc = isrc?.takeIf { it.isNotBlank() } ?: cachedIsrcFor(title, artist)
-        val cacheKey = "${title.trim().lowercase(Locale.ROOT)}|${artist.trim().lowercase(Locale.ROOT)}|$qualityTier|$scopeTag"
+        // One key per recording+tier, built from the cleaned
+        // identity every caller shares. The old key carried the
+        // raw title/artist plus a per-caller scope tag (source
+        // label / first endpoint), so the picker, playback and
+        // prefetch each minted their own entry and the mirror
+        // cache was effectively never reused. Endpoint-scoped
+        // asks (tests/extension mirrors) keep their own key.
+        val scopeTag = endpointsOverride?.firstOrNull()?.let { "ep:$it" }
+            ?: "auto"
+        val cacheKey = mirrorCacheKey(title, artist, qualityTier, scopeTag)
         synchronized(memoryCache) {
             val cached = memoryCache.get(cacheKey)
-            if (cached != null && System.currentTimeMillis() - cached.timestamp < CACHE_TTL_MS) {
+            if (cached != null &&
+                System.currentTimeMillis() - cached.timestamp < CACHE_TTL_MS &&
+                !durationVetoed(cached.result.durationSec, durationSec)
+            ) {
                 return@withContext cached.result
             }
+            if (cached != null) memoryCache.remove(cacheKey)
         }
 
         val cleanedTitle = cleanTitle(title)
@@ -1037,6 +1079,14 @@ object LosslessAudioProvider {
                     }
                 }
 
+                // Duration veto: 20s+ from the target is another
+                // recording however well title/artist read (an
+                // exact ISRC match is the one exception — edition
+                // timing differs). This used to be score -= 30,
+                // which a strong title match simply outscored.
+                if (!isrcMatched && durationVetoed(duration, targetDurationSec)) {
+                    continue
+                }
                 val toleranceSec = AppSettings.upgradeLengthSlackSeconds.value.coerceAtLeast(3)
                 if (targetDurationSec != null && targetDurationSec > 0 && duration > 0) {
                     val diff = abs(duration - targetDurationSec)
@@ -1044,7 +1094,6 @@ object LosslessAudioProvider {
                         diff <= 3 -> score += 40
                         diff <= toleranceSec -> score += 25
                         diff <= toleranceSec + 4 -> score += 10
-                        diff > 20 -> score -= 30
                     }
                 }
 

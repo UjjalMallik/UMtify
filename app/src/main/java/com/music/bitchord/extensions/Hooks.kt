@@ -236,9 +236,28 @@ data class AudioStream(
 }
 
 object AudioQuery {
-    fun toJson(track: TrackInfo, ahead: Boolean): String {
+    /**
+     * [quality] is the lossless tier ask (`hi-res` / `cd` /
+     * `small`, same vocabulary as [DownloadQuery]): plain
+     * Lossless must reach the script as `cd`, or a script whose
+     * own default is HI_RES answers 24-bit on a 16-bit tier and
+     * the host then filters its only answer out. The tier name
+     * rides beside it for scripts that read that spelling.
+     */
+    fun toJson(
+        track: TrackInfo,
+        ahead: Boolean,
+        quality: String = "hi-res",
+    ): String {
+        require(quality in DownloadQuery.QUALITIES) { "quality $quality" }
         val o = ExtJson.encodeToJsonElement(TrackInfo.serializer(), track).jsonObject
-        return JsonObject(o + ("ahead" to JsonPrimitive(ahead))).toString()
+        return JsonObject(
+            o + ("ahead" to JsonPrimitive(ahead)) +
+                ("quality" to JsonPrimitive(quality)) +
+                ("losslessQualityTier" to JsonPrimitive(
+                    if (quality == "hi-res") "HI_RES_LOSSLESS" else "LOSSLESS",
+                )),
+        ).toString()
     }
 }
 
@@ -350,7 +369,12 @@ object DownloadQuery {
     fun toJson(track: TrackInfo, quality: String): String {
         require(quality in QUALITIES) { "quality $quality" }
         val o = ExtJson.encodeToJsonElement(TrackInfo.serializer(), track).jsonObject
-        return JsonObject(o + ("quality" to JsonPrimitive(quality))).toString()
+        return JsonObject(
+            o + ("quality" to JsonPrimitive(quality)) +
+                ("losslessQualityTier" to JsonPrimitive(
+                    if (quality == "hi-res") "HI_RES_LOSSLESS" else "LOSSLESS",
+                )),
+        ).toString()
     }
 }
 

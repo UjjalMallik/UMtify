@@ -277,10 +277,17 @@ class ExtensionIdentityTest {
                 claim(isrc = "us-um7-21-00001"), target,
             ),
         )
-        assertNull(
+        // A self-asserted isrcMatched flag is not evidence:
+        // scripts set it duration-only. Flag-only is
+        // identity-less (host probe), never an accept.
+        assertNotNull(
             ExtensionIdentity.rejectionReason(
                 claim(isrcMatched = true), target,
             ),
+        )
+        assertEquals(
+            ExtensionIdentity.Verdict.UNIDENTIFIED,
+            ExtensionIdentity.verdict(claim(isrcMatched = true), target),
         )
     }
 
