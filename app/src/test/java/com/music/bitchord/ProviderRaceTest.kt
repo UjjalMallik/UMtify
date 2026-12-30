@@ -509,8 +509,10 @@ class ProviderRaceTest {
         // Not-configured lane: no request, said out loud instead
         // of a bare [none] at 0s.
         val noRequest = LaneDiagnostics.fateText(null, null, emptyList())
-        assertTrue(noRequest.contains("no request"))
-        assertTrue(noRequest.contains("not configured"))
+        assertTrue(noRequest.startsWith("no request made"))
+        // No conflation: an unnamed empty lane must not claim
+        // a cause it does not know.
+        assertFalse(noRequest.contains("not configured"))
         // Last three events, host refusal included; the first
         // event and the restated host-cut note drop out.
         val fate = LaneDiagnostics.fateText(

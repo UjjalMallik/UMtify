@@ -1208,9 +1208,16 @@ internal object HookSoftDeadline {
         var cause: Throwable? = failure
         while (cause != null) {
             if (cause is java.net.SocketTimeoutException) return true
-            // InterruptedIOException alone is cancellation-shaped
-            // (lane cancelled on winner), not a server timeout.
             val message = cause.message.orEmpty()
+            // OkHttp spells a call timeout as a plain
+            // InterruptedIOException("timeout"); the same type
+            // with any other message is cancellation-shaped
+            // (lane cancelled on winner), not a server timeout.
+            if (cause is java.io.InterruptedIOException &&
+                "timeout" in message.lowercase()
+            ) {
+                return true
+            }
             if ("host-timeout" in message) return true
             cause = cause.cause
         }

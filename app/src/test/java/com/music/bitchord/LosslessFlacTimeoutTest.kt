@@ -124,9 +124,10 @@ class LosslessFlacTimeoutTest {
                 budgetMs = 12_000L,
             ),
         )
-        // Small direct-download budget: 4s floor, usable-bound.
+        // Small direct-download budget: budget minus reserve
+        // (5.5s - 687ms), usable-bound.
         assertEquals(
-            4_000,
+            4_813,
             HookSoftDeadline.requestCapMs(
                 requestedMs = 28_000,
                 remainingMs = 5_500L,
@@ -244,6 +245,12 @@ class LosslessFlacTimeoutTest {
         assertFalse(
             HookSoftDeadline.isHostTimeout(
                 IllegalStateException("host-redirect: refused"),
+            ),
+        )
+        // Cancellation-shaped interruption is not a timeout.
+        assertFalse(
+            HookSoftDeadline.isHostTimeout(
+                java.io.InterruptedIOException("cancelled"),
             ),
         )
     }

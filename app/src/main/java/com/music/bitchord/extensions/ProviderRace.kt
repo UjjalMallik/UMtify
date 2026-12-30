@@ -443,7 +443,11 @@ class HostCircuitBreaker(
         // as "transport" and bench healthy hosts.
         if (failure is kotlinx.coroutines.CancellationException ||
             failure is InterruptedException ||
-            failure is IllegalArgumentException
+            failure is IllegalArgumentException ||
+            // InterruptedIOException that is not a timeout
+            // spelling is a cancelled lane, not host evidence.
+            (failure is java.io.InterruptedIOException &&
+                !HookSoftDeadline.isHostTimeout(failure))
         ) {
             record.probeClaimedAtMs = 0L
             record.probeInvocationKey = null
@@ -453,7 +457,8 @@ class HostCircuitBreaker(
         // Streak decay: failures spread over a whole process
         // lifetime must not open the circuit on a rare host.
         if (record.openUntilMs <= now &&
-            record.lastFailureAtMs > 0L &&
+            (record.failures > 0 || record.timeouts > 0 ||
+                record.authFailures > 0) &&
             now - record.lastFailureAtMs > STREAK_DECAY_MS
         ) {
             clear(record)
