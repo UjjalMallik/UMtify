@@ -148,6 +148,20 @@ object BasicHttp {
     internal fun effectiveTimeoutMs(requestedMs: Int): Int =
         requestedMs.coerceIn(250, 20_000)
 
+    /**
+     * Whether a transport failure is worth one fresh-connection
+     * retry: a reset/refused/DNS/TLS blip on an idempotent read.
+     * Timeouts already spent the budget, a SafeNet policy refusal
+     * must never be retried around, and a protocol error will
+     * repeat identically. Pure, for tests.
+     */
+    internal fun isRetryableTransport(failure: Throwable): Boolean =
+        failure is java.io.IOException &&
+            failure !is java.net.SocketTimeoutException &&
+            failure !is java.io.InterruptedIOException &&
+            failure !is SafeNet.LocalAddress &&
+            failure !is java.net.ProtocolException
+
     fun send(
         request: HttpRequest,
         userAgent: String,
@@ -157,6 +171,41 @@ object BasicHttp {
         // address refusal; tests inject a no-op for loopback
         // MockWebServer URLs the production check rightly refuses.
         checkHost: (String) -> Unit = SafeNet::checkUrlHost,
+    ): HttpResponse {
+        val startedMs = System.currentTimeMillis()
+        return try {
+            sendOnce(request, userAgent, client, validateRedirect, checkHost)
+        } catch (failure: java.io.IOException) {
+            // SafeNet's client disables OkHttp's connection-failure
+            // retry, so one stale pooled connection (an idle
+            // fly.dev proxy closing its side between tracks) read
+            // as status 0 in the script and the provider answered
+            // a bare "proxy http error" on every track — the Qobuz
+            // shape. One retry on a fresh connection, inside the
+            // original timeout, for idempotent reads only: a POST
+            // may already have reached the server.
+            val method = request.method.uppercase()
+            val remainingMs = effectiveTimeoutMs(request.timeout) -
+                (System.currentTimeMillis() - startedMs)
+            if ((method != "GET" && method != "HEAD") ||
+                !isRetryableTransport(failure) ||
+                remainingMs < 500L
+            ) {
+                throw failure
+            }
+            sendOnce(
+                request.copy(timeout = remainingMs.toInt()),
+                userAgent, client, validateRedirect, checkHost,
+            )
+        }
+    }
+
+    private fun sendOnce(
+        request: HttpRequest,
+        userAgent: String,
+        client: okhttp3.OkHttpClient,
+        validateRedirect: (String) -> String?,
+        checkHost: (String) -> Unit,
     ): HttpResponse {
         var method = request.method.uppercase()
         require(method in METHODS) { "method $method is not allowed" }

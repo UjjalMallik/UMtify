@@ -1365,7 +1365,12 @@ object SourceResolver {
     internal fun isHostRefusalError(error: String?): Boolean {
         if (error == null) return false
         val text = error.lowercase(java.util.Locale.ROOT)
-        return "http 408" in text || "host cut:" in text ||
+        // Not bare "host cut:": the manager's note now also names
+        // exact transport causes ("host cut: qbz-api.fly.dev
+        // transport (SocketException: ...)"), and a transport
+        // failure is a real provider error the audio hook must
+        // still be asked after, not a host refusal.
+        return "http 408" in text ||
             "host-deadline" in text || "host-quota" in text ||
             "host-circuit-open" in text || "host-timeout" in text
     }

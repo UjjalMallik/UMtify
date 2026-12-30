@@ -209,6 +209,25 @@ internal object LaneRaceRanking {
 
 /** Per-lane diagnostic wording, pure for testing. */
 internal object LaneDiagnostics {
+    /**
+     * Exact transport cause for diagnostics: exception class and
+     * message, bounded. A bare "proxy http error" (the script's
+     * status-0 spelling) cannot distinguish a dead proxy from a
+     * DNS failure from a TLS reset, and every audit then guesses.
+     */
+    fun transportText(failure: Throwable): String {
+        val message = failure.message
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            ?.take(120)
+            ?.takeIf { it.isNotEmpty() }
+        return if (message == null) {
+            "transport (${failure.javaClass.simpleName})"
+        } else {
+            "transport (${failure.javaClass.simpleName}: $message)"
+        }
+    }
+
     /** Elapsed at tenth-of-a-second precision, never a bare 0s. */
     fun elapsedText(elapsedMs: Long): String =
         if (elapsedMs < 100L) {

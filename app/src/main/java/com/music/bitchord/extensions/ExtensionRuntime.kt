@@ -631,6 +631,22 @@ class ExtensionRuntime(
                     },
                 ),
             )
+            // Name the exact transport cause beside the script's
+            // status-0 answer: "proxy http error" alone cannot
+            // tell a dead proxy from DNS/TLS/reset. Cancellation
+            // and policy refusals are not host evidence and stay
+            // unnoted, matching the circuit breaker.
+            if (!HookSoftDeadline.isHostTimeout(failure) &&
+                failure !is kotlinx.coroutines.CancellationException &&
+                failure !is InterruptedException &&
+                failure !is IllegalArgumentException &&
+                !SafeNet.isRefusal(failure)
+            ) {
+                noteHostDeath(
+                    request.url,
+                    LaneDiagnostics.transportText(failure),
+                )
+            }
             throw failure
         }
     }
@@ -640,11 +656,15 @@ class ExtensionRuntime(
         refusal(r)?.let { throw error(it) }
         if (!softDeadlineActive()) {
             throttle()
+            // Through the same gate as the soft path: a lyrics
+            // call to a benched host used to bypass the circuit
+            // breaker entirely (no check, no record, no exact
+            // transport note), so Qobuz lyrics kept burning the
+            // dead proxy and its failure named nothing.
             val response = runCatching {
-                host.http(
-                    id,
+                gatedHttp(
                     r.copy(timeout = r.timeout.coerceAtMost(remainingMs())),
-                    validateRedirect = { url -> refusal(HttpRequest(url)) },
+                    scriptAskMs = r.timeout,
                 )
             }
                 .getOrElse { throw error("http: ${it.message ?: it.javaClass.simpleName}") }

@@ -386,6 +386,90 @@ class BasicHttpTest {
         )
     }
 
+    // ---- Transport retry (Qobuz proxy shape) ---------------------------
+
+    @Test
+    fun `get retries once on a transport reset`() {
+        // SafeNet disables OkHttp's connection-failure retry, so a
+        // stale pooled connection to an idle proxy read as status
+        // 0 and Qobuz answered "proxy http error" on every track.
+        val seen = mutableListOf<Request>()
+        var attempts = 0
+        val client = fakeTransport(seen) { request ->
+            attempts += 1
+            if (attempts == 1) {
+                throw java.net.SocketException("Connection reset")
+            }
+            fakeResponse(request, 200, body = "ok")
+        }
+        val response = sendFake(
+            HttpRequest("https://qbz-api.fly.dev/qobuz/search/tracks?q=x"),
+            client,
+        )
+        assertEquals(200, response.status)
+        assertEquals("ok", response.body)
+        assertEquals(2, seen.size)
+    }
+
+    @Test
+    fun `post and timeout never retry`() {
+        val seenPost = mutableListOf<Request>()
+        val postClient = fakeTransport(seenPost) {
+            throw java.net.SocketException("Connection reset")
+        }
+        val postFailure = runCatching {
+            sendFake(
+                HttpRequest(
+                    "https://api.example.com/submit",
+                    method = "POST", body = "x=1",
+                ),
+                postClient,
+            )
+        }
+        assertTrue(postFailure.isFailure)
+        assertEquals(1, seenPost.size)
+
+        val seenTimeout = mutableListOf<Request>()
+        val timeoutClient = fakeTransport(seenTimeout) {
+            throw java.net.SocketTimeoutException("timeout")
+        }
+        val timeoutFailure = runCatching {
+            sendFake(
+                HttpRequest("https://api.example.com/slow"),
+                timeoutClient,
+            )
+        }
+        assertTrue(timeoutFailure.isFailure)
+        assertEquals(1, seenTimeout.size)
+    }
+
+    @Test
+    fun `second transport failure throws`() {
+        val seen = mutableListOf<Request>()
+        val client = fakeTransport(seen) {
+            throw java.net.UnknownHostException("Unable to resolve host")
+        }
+        val failure = runCatching {
+            sendFake(
+                HttpRequest("https://qbz-api.fly.dev/qobuz/search/tracks?q=x"),
+                client,
+            )
+        }
+        assertTrue(failure.isFailure)
+        assertEquals(2, seen.size)
+        assertTrue(
+            BasicHttp.isRetryableTransport(
+                java.net.SocketException("Connection reset"),
+            ),
+        )
+        assertEquals(
+            false,
+            BasicHttp.isRetryableTransport(
+                java.net.SocketTimeoutException("timeout"),
+            ),
+        )
+    }
+
     // ---- Range probe against a Range-ignoring CDN ----------------------
 
     @Test

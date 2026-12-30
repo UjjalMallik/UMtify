@@ -537,6 +537,20 @@ class ProviderRaceTest {
         )
         assertTrue(named.contains("rejected wrong track"))
         assertTrue(named.contains("api.example 200"))
+        // Exact transport cause, bounded: a bare "proxy http
+        // error" cannot tell a dead proxy from DNS/TLS/reset.
+        assertEquals(
+            "transport (SocketException: Connection reset)",
+            LaneDiagnostics.transportText(
+                java.net.SocketException("Connection reset"),
+            ),
+        )
+        assertEquals(
+            "transport (UnknownHostException)",
+            LaneDiagnostics.transportText(
+                java.net.UnknownHostException(),
+            ),
+        )
     }
 
     @Test

@@ -312,6 +312,15 @@ class LosslessFlacTimeoutTest {
         assertFalse(
             SourceResolver.isHostRefusalError("none (proxy http 503)"),
         )
+        // An exact transport note is a provider error, not a
+        // host refusal: the audio hook is still asked.
+        assertFalse(
+            SourceResolver.isHostRefusalError(
+                "none (proxy unreachable (transport)); " +
+                    "host cut: qbz-api.fly.dev transport " +
+                    "(SocketException: Connection reset)",
+            ),
+        )
         assertFalse(
             SourceResolver.isHostRefusalError(
                 "none (no catalogue hit)",
