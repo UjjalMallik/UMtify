@@ -123,6 +123,7 @@ object Innertube {
                 // and a visitor id minted under the old session is not bound to
                 // the new one — see [SessionScope] and [visitorData].
                 scope = null
+                searchAuthDistrustedAtNanos = 0L
                 scopeFailureCookie = null
                 scopeFailureAtNanos = 0L
                 visitorData = null
@@ -147,6 +148,30 @@ object Innertube {
      */
     val hasUsableSession: Boolean
         get() = SearchAuthPolicy.hasUsableCookie(cookie) && scope?.signedIn != false
+
+    /**
+     * When the authenticated search lane last proved dead (empty or
+     * refused while the guest lane answered rows). While fresh,
+     * search lane selection treats the session as unusable and goes
+     * guest-first: an expired SAPISID whose shell cannot be read used
+     * to repeat the auth lane for the whole 60s scope-failure window
+     * on every search. Search-only — library/history still try the
+     * session — and cleared by any cookie change.
+     */
+    @Volatile
+    private var searchAuthDistrustedAtNanos: Long = 0L
+
+    val hasUsableSessionForSearch: Boolean
+        get() = hasUsableSession && !SearchAuthPolicy.authLaneDistrusted(
+            searchAuthDistrustedAtNanos,
+            System.nanoTime(),
+        )
+
+    /** Records that the auth search lane answered empty/refused. */
+    fun noteSearchAuthLaneDead() {
+        searchAuthDistrustedAtNanos = System.nanoTime()
+        Log.w(TAG, "authenticated search lane distrusted; guest lane first for a while")
+    }
 
     /**
      * Google's per-session visitor id.

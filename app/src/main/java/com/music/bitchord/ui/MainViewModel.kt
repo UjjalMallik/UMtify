@@ -1039,7 +1039,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * them, so sign-out and every account/channel switch drop them rather
      * than serving one listener's answers to the next.
      */
-    private fun clearSearchCache() {
+    private fun clearSearchCache(clearHistory: Boolean = false) {
         searchCache.evictAll()
         searchSession = null
         // Identity changed: an in-flight search started under the old
@@ -1052,6 +1052,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _searchLoadingMore.value = false
         searchAuthMode.record(anonymous = true)
         _results.value = null
+        // The suggest/typeahead/addon pipelines are identity-scoped
+        // too: an in-flight lookup started for the previous listener
+        // must not publish its rows under the new one, and the lists
+        // already on screen are theirs, not the new listener's.
+        // Restarting the pipelines cancels the in-flight request;
+        // typing again re-emits into the new ones.
+        addonSearchJob?.cancel()
+        _addonResults.value = null
+        _suggestions.value = emptyList()
+        _typeaheadResults.value = emptyList()
+        if (suggestPipelineJob != null) {
+            suggestPipelineJob?.cancel()
+            suggestPipelineJob = startSuggestPipeline()
+        }
+        if (typeaheadPipelineJob != null) {
+            typeaheadPipelineJob?.cancel()
+            typeaheadPipelineJob = startTypeaheadMediaPipeline()
+        }
+        // Local search history is not stored per account, so on a
+        // switch or any sign-out the previous listener's queries
+        // would stand in the new listener's recents. First sign-in
+        // keeps the guest's own history (clearHistory false there).
+        if (clearHistory) {
+            SearchHistory.clear()
+            SearchHistory.clearAddonQueries()
+        }
     }
 
     /**
@@ -4823,8 +4849,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val current = (_results.value as? UiState.Success)?.data.orEmpty()
                     val merged = (current + page.rows.filterValidDurationResults()).distinctBy(::searchResultKey)
                     val previous = searchCache.get(session.key)
-                    // The fallback may have answered authenticated; cache
-                    // and page on in the mode that actually answered.
+                    // Cache and page on in the answering mode (the
+                    // token's issuing lane; continuations never cross
+                    // lanes, so this is the session's own mode).
                     val key = if (session.query.isNotEmpty()) {
                         cacheKey(session.query, session.filter, page.anonymous)
                     } else {
@@ -6536,7 +6563,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearListenerState(restoreCached: Boolean = false) {
-        clearSearchCache()
+        clearSearchCache(clearHistory = true)
         _account.value = null
         likedSyncJob?.cancel()
         LikeState.clear()
@@ -6592,9 +6619,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         authStore.signOut()
-        clearSearchCache()
+        clearSearchCache(clearHistory = true)
         listenerCache.clear()
-        SearchHistory.clear()
         Innertube.cookie = null
         // The mirror image: verdicts reached with a session in hand say nothing
         // about what an anonymous walk will be told, and the clients stood down

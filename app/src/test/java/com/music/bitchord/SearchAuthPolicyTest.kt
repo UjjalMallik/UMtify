@@ -305,14 +305,65 @@ class SearchAuthPolicyTest {
         assertTrue(SearchAuthPolicy.effectiveAnonymous(requestedAnonymous = true, hasCookie = true))
     }
 
+    // There is no response-visitor adoption policy to test: adoption
+    // in any lane was the poison (first search adopted the response
+    // id, its bound cookies were dropped, later searches presented it
+    // alone), so the policy function itself was removed rather than
+    // left as a trap that said authenticated adoption was fine.
+
     @Test
-    fun `response visitor id is never adopted on the guest lane or from a refusal`() {
-        // The poison: first search adopted the response id, its bound
-        // cookies were dropped, later searches presented it alone.
-        assertFalse(SearchAuthPolicy.shouldAdoptResponseVisitor(anonymous = true, refused = false))
-        assertFalse(SearchAuthPolicy.shouldAdoptResponseVisitor(anonymous = true, refused = true))
-        assertFalse(SearchAuthPolicy.shouldAdoptResponseVisitor(anonymous = false, refused = true))
-        assertTrue(SearchAuthPolicy.shouldAdoptResponseVisitor(anonymous = false, refused = false))
+    fun `authenticated empty page is refusal class not believed`() {
+        // Signed-in 200-with-zero-rows: rotate in the issuing lane,
+        // then cross-check the guest alternate lane. Only an
+        // independent lane answering empty is genuine no-results.
+        assertEquals(
+            SearchAuthPolicy.EmptyPageAction.ROTATE_AND_RETRY,
+            SearchAuthPolicy.emptyPageAction(
+                userInitiated = true, hasPostLeft = true, rotationAvailable = true,
+            ),
+        )
+        // Refusal already spent the rotation and the rotated page
+        // came back empty: straight to the alternate lane.
+        assertEquals(
+            SearchAuthPolicy.EmptyPageAction.TRY_GUEST_ALTERNATE,
+            SearchAuthPolicy.emptyPageAction(
+                userInitiated = true, hasPostLeft = true, rotationAvailable = false,
+            ),
+        )
+        // Budget spent: nothing left to ask, empty stands.
+        assertEquals(
+            SearchAuthPolicy.EmptyPageAction.BELIEVE_EMPTY,
+            SearchAuthPolicy.emptyPageAction(
+                userInitiated = true, hasPostLeft = false, rotationAvailable = false,
+            ),
+        )
+        // Background searches never spend the alternate lane.
+        assertEquals(
+            SearchAuthPolicy.EmptyPageAction.BELIEVE_EMPTY,
+            SearchAuthPolicy.emptyPageAction(
+                userInitiated = false, hasPostLeft = true, rotationAvailable = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `dead auth lane is distrusted for a bounded window only`() {
+        val ttl = SearchAuthPolicy.AUTH_LANE_DISTRUST_TTL_NANOS
+        // Never armed.
+        assertFalse(SearchAuthPolicy.authLaneDistrusted(0L, nowNanos = 123L))
+        // Fresh: guest lane first, no 60s auth repeat per search.
+        assertTrue(SearchAuthPolicy.authLaneDistrusted(1_000L, nowNanos = 1_000L + ttl - 1))
+        // Window over: the session is retried authenticated again.
+        assertFalse(SearchAuthPolicy.authLaneDistrusted(1_000L, nowNanos = 1_000L + ttl))
+    }
+
+    @Test
+    fun `continuation token never crosses lanes`() {
+        assertTrue(SearchAuthPolicy.mayCrossContinuationLane(issuedAnonymous = true, retryAnonymous = true))
+        assertTrue(SearchAuthPolicy.mayCrossContinuationLane(issuedAnonymous = false, retryAnonymous = false))
+        // Guest token resubmitted authenticated, and the reverse.
+        assertFalse(SearchAuthPolicy.mayCrossContinuationLane(issuedAnonymous = true, retryAnonymous = false))
+        assertFalse(SearchAuthPolicy.mayCrossContinuationLane(issuedAnonymous = false, retryAnonymous = true))
     }
 
     @Test

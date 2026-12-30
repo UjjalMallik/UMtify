@@ -237,10 +237,27 @@ object InnertubeParser {
                             processRow(it, true)
                         }
                         (node["musicTwoRowItemRenderer"] as? JsonObject)?.let { twoRow ->
-                            // Grid-shaped album/artist/playlist rows (the
-                            // ANDROID_MUSIC guest lane serves these) carry
-                            // no flex columns; parse their browse half.
-                            parseTwoRowBrowse(twoRow)?.let { browse ->
+                            // Grid-shaped rows (the ANDROID_MUSIC guest
+                            // lane serves these) carry no flex columns.
+                            // A watchEndpoint navigation is a track card:
+                            // it used to be dropped whole, so a guest
+                            // lane grid answer emptied Songs/Videos even
+                            // though the rows were right there.
+                            val twoRowSong = parseTwoRowSong(twoRow)
+                            if (twoRowSong != null) {
+                                val keepSong = isAllowedListeningContent(twoRowSong) &&
+                                    when (filter) {
+                                        SearchFilter.ALL, SearchFilter.SONGS -> true
+                                        SearchFilter.VIDEOS -> twoRowSong.isVideoOrigin
+                                        SearchFilter.PODCASTS ->
+                                            isPodcastOrEpisode(twoRowSong, twoRow)
+                                        SearchFilter.ALBUMS, SearchFilter.ARTISTS,
+                                        SearchFilter.PLAYLISTS -> false
+                                    }
+                                if (keepSong && seen.add("v:${twoRowSong.videoId}")) {
+                                    add(SearchResult.Track(twoRowSong))
+                                }
+                            } else parseTwoRowBrowse(twoRow)?.let { browse ->
                                 val keep = when (filter) {
                                     SearchFilter.ALL -> true
                                     SearchFilter.PODCASTS -> browse.isPodcast
@@ -307,6 +324,73 @@ object InnertubeParser {
         }
         walk(root)
         return out
+    }
+
+    /**
+     * A grid card whose own navigation is a watchEndpoint: a track,
+     * not a browse item. Only the card's navigation/onTap endpoint
+     * counts — an album card's play-button overlay also carries a
+     * watchEndpoint (its first track), and reading that would turn
+     * every album grid card into a song.
+     */
+    private fun parseTwoRowSong(renderer: JsonObject): Song? {
+        val endpoint = renderer.o("navigationEndpoint").o("watchEndpoint")
+            ?: renderer.o("onTap").o("watchEndpoint")
+            ?: return null
+        val videoId = endpoint.s("videoId") ?: return null
+        val title = renderer.o("title").runs()
+        if (title.isBlank()) return null
+        val subtitleRuns = renderer.o("subtitle").a("runs").orEmpty()
+        val subtitle = subtitleRuns.joinToString("") { it.s("text").orEmpty() }
+        val parts = subtitle.split(" • ", " · ").map(String::trim)
+            .filter { it.isNotBlank() }
+        val rowType = parts.firstOrNull {
+            it.lowercase(Locale.ROOT) in TYPE_WORDS
+        }?.lowercase(Locale.ROOT)
+        val duration = parts.lastOrNull {
+            it.matches(DURATION) || it.matches(DURATION_WORDS)
+        }
+        val credits = creditsOf(subtitleRuns)
+        val creditedArtists = artistNamesFromRuns(subtitleRuns)
+        val artist = parts.firstOrNull {
+            !it.matches(DURATION) && !it.matches(DURATION_WORDS) &&
+                it.lowercase(Locale.ROOT) !in TYPE_WORDS &&
+                !it.matches(TALLY) && !it.matches(DATE_OR_TIME_AGO)
+        }
+        val thumbnails = renderer.o("thumbnailRenderer")
+            .o("musicThumbnailRenderer").o("thumbnail").a("thumbnails")
+            ?: renderer.o("thumbnail").o("musicThumbnailRenderer")
+                .o("thumbnail").a("thumbnails")
+        val musicVideoType = endpoint
+            .o("watchEndpointMusicSupportedConfigs")
+            .o("watchEndpointMusicConfig").s("musicVideoType")
+        return Song(
+            videoId = videoId,
+            title = title,
+            artist = creditedArtists
+                ?: credits.artistName?.takeIf { it.isNotBlank() }
+                ?: artist
+                ?: "Unknown artist",
+            thumbnailUrl = thumbnails.best(),
+            durationText = duration,
+            artistId = credits.artistId,
+            artists = completeArtistCredits(artist.orEmpty(), credits.artists),
+            albumId = credits.albumId,
+            albumName = credits.albumName,
+            isVideo = false,
+            isVideoOrigin = rowType == "video" || rowType == "episode" ||
+                musicVideoType in setOf(
+                    "MUSIC_VIDEO_TYPE_OMV",
+                    "MUSIC_VIDEO_TYPE_UGC",
+                    "MUSIC_VIDEO_TYPE_PODCAST_EPISODE",
+                ) || thumbnails.isNotSquare(),
+            isPodcast = rowType == "episode" ||
+                musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" ||
+                PodcastContentFilter.isPodcastSong(
+                    Song(videoId, title, artist ?: "", null),
+                ),
+            isExplicit = renderer.hasExplicitBadge(),
+        )
     }
 
     private fun parseTwoRowBrowse(renderer: JsonObject): BrowseItem? {

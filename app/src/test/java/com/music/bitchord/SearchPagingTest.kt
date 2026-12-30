@@ -89,6 +89,75 @@ class SearchPagingTest {
     }
 
     @Test
+    fun `two row track cards parse as tracks on songs and videos`() {
+        // The ANDROID_MUSIC guest lane serves grid cards; a card whose
+        // navigation is a watchEndpoint is a track. It used to be
+        // dropped whole, emptying Songs/Videos on a grid answer.
+        val json = """
+        { "contents": [
+          { "musicTwoRowItemRenderer": {
+              "title": { "runs": [{ "text": "Grid Song" }] },
+              "subtitle": { "runs": [{ "text": "Song \u2022 Grid Artist \u2022 3:10" }] },
+              "navigationEndpoint": { "watchEndpoint": { "videoId": "grid1",
+                "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig":
+                  { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } } } },
+              "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail":
+                { "thumbnails": [{ "url": "https://example.com/sq.jpg",
+                  "width": 120, "height": 120 }] } } }
+          } },
+          { "musicTwoRowItemRenderer": {
+              "title": { "runs": [{ "text": "Grid Video" }] },
+              "subtitle": { "runs": [{ "text": "Video \u2022 Grid Artist \u2022 4:00" }] },
+              "navigationEndpoint": { "watchEndpoint": { "videoId": "grid2",
+                "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig":
+                  { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" } } } }
+          } },
+          { "musicTwoRowItemRenderer": {
+              "title": { "runs": [{ "text": "Grid Album" }] },
+              "subtitle": { "runs": [{ "text": "Album \u2022 2024" }] },
+              "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb999" } },
+              "thumbnailOverlay": { "musicItemThumbnailOverlayRenderer": {
+                "content": { "musicPlayButtonRenderer": {
+                  "playNavigationEndpoint": { "watchEndpoint":
+                    { "videoId": "album-first-track" } } } } } }
+          } },
+          { "musicTwoRowItemRenderer": {
+              "title": { "runs": [{ "text": "Grid Song" }] },
+              "subtitle": { "runs": [{ "text": "Song \u2022 Grid Artist \u2022 3:10" }] },
+              "navigationEndpoint": { "watchEndpoint": { "videoId": "grid1" } }
+          } }
+        ] }
+        """.trimIndent()
+        val root = Json.parseToJsonElement(json).jsonObject
+        val songs = InnertubeParser.parseSearchPage(root, SearchFilter.SONGS)
+        // Deduped: grid1 once, plus the video card; album stays out.
+        assertEquals(
+            listOf("grid1", "grid2"),
+            songs.rows.filterIsInstance<SearchResult.Track>().map { it.song.videoId },
+        )
+        val gridSong = songs.rows.filterIsInstance<SearchResult.Track>()
+            .first { it.song.videoId == "grid1" }.song
+        assertEquals("Grid Artist", gridSong.artist)
+        assertFalse(gridSong.isVideoOrigin)
+        // Videos tab keeps only the video-origin card.
+        val videos = InnertubeParser.parseSearchPage(root, SearchFilter.VIDEOS)
+        assertEquals(
+            listOf("grid2"),
+            videos.rows.filterIsInstance<SearchResult.Track>().map { it.song.videoId },
+        )
+        assertTrue(
+            videos.rows.filterIsInstance<SearchResult.Track>().single().song.isVideoOrigin,
+        )
+        // The album card is still a browse item, not its first track.
+        val albums = InnertubeParser.parseSearchPage(root, SearchFilter.ALBUMS)
+        assertEquals(
+            listOf("MPREb999"),
+            albums.rows.filterIsInstance<SearchResult.Browse>().map { it.item.browseId },
+        )
+        assertTrue(albums.rows.filterIsInstance<SearchResult.Track>().isEmpty())
+    }
+
+    @Test
     fun `track titled like a bot check is not a refusal`() {
         val json = """
         { "contents": [{ "musicResponsiveListItemRenderer": {

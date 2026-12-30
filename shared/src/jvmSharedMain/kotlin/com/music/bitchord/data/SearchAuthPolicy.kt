@@ -119,14 +119,65 @@ object SearchAuthPolicy {
 
     private val SAPISID_NAMES = setOf("SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID")
 
+    // NOTE: there is deliberately no "adopt the response visitor id"
+    // policy. A response id's bound Set-Cookie companions are dropped
+    // by this stack, so storing it in any lane keeps half a session
+    // and poisons later searches. The shell (authenticated) and the
+    // anonymous mint (guest) are the only visitor sources.
+
+    /** What an empty first page earns before "no results" is believed. */
+    enum class EmptyPageAction { ROTATE_AND_RETRY, TRY_GUEST_ALTERNATE, BELIEVE_EMPTY }
+
     /**
-     * Whether a response's visitor id may be stored. Never from a
-     * refusal — that id was just burned — and never on the anonymous
-     * lane at all, where the id's bound cookies are dropped by this
-     * stack and presenting it alone earns empty/bot answers.
+     * An empty page is refusal-class in BOTH lanes. Guest empty was
+     * already rotated and cross-checked on the ANDROID_MUSIC lane, but
+     * authenticated empty was believed at once: a signed-in session the
+     * server was quietly refusing (expired SAPISID, burned visitor)
+     * answered every repeat search with the same empty page forever.
+     * So: one rotation retry in the issuing lane, then the guest
+     * alternate lane, and only an empty answer from an independent
+     * lane is believed as genuine no-results.
      */
-    fun shouldAdoptResponseVisitor(anonymous: Boolean, refused: Boolean): Boolean =
-        !anonymous && !refused
+    fun emptyPageAction(
+        userInitiated: Boolean,
+        hasPostLeft: Boolean,
+        rotationAvailable: Boolean,
+    ): EmptyPageAction = when {
+        rotationAvailable && hasPostLeft -> EmptyPageAction.ROTATE_AND_RETRY
+        userInitiated && hasPostLeft -> EmptyPageAction.TRY_GUEST_ALTERNATE
+        else -> EmptyPageAction.BELIEVE_EMPTY
+    }
+
+    /**
+     * Whether the authenticated search lane is distrusted right now:
+     * it recently answered empty/refused while the guest lane answered
+     * with rows, so searches go guest-first instead of spending a POST
+     * (and, when the shell is unreadable, repeating the dead auth lane
+     * for the whole scope-failure window) on every query. The window
+     * is bounded and a cookie change clears it, so a session that
+     * recovers is retried authenticated again.
+     */
+    fun authLaneDistrusted(
+        distrustedAtNanos: Long,
+        nowNanos: Long,
+        ttlNanos: Long = AUTH_LANE_DISTRUST_TTL_NANOS,
+    ): Boolean =
+        distrustedAtNanos != 0L && nowNanos - distrustedAtNanos < ttlNanos
+
+    const val AUTH_LANE_DISTRUST_TTL_NANOS = 10L * 60 * 1_000_000_000L
+
+    /**
+     * A continuation token is issued by one lane (client identity +
+     * auth mode) and is not portable to another: resubmitting a
+     * guest-issued token authenticated (or the reverse when the
+     * session vanished mid-paging) is refused or, worse, pages a
+     * different result set. The only honest fallback is failing the
+     * page; the visible rows stand and Retry re-asks the issuing lane.
+     */
+    fun mayCrossContinuationLane(
+        issuedAnonymous: Boolean,
+        retryAnonymous: Boolean,
+    ): Boolean = issuedAnonymous == retryAnonymous
 
     /** Status label for failure logs: the HTTP status, or why there is none. */
     fun statusLabel(message: String?, refused: Boolean = false): String =

@@ -332,8 +332,18 @@ object YtMusicRepository {
         // visitor id and adopting the first response's — which then
         // poisoned every later search. Guests always take the guest
         // lane, so search never depends on Gmail being added.
+        // Resolve the session scope before choosing the lane: with an
+        // expired SAPISID the scope is still unknown at this point, so
+        // hasUsableSession said true and the first search ran
+        // authenticated into a signed-out shell. Reading the shell
+        // first lets a signed-out answer route straight to the guest
+        // lane; an unreadable shell is covered by the auth-empty
+        // handling below plus the distrust window it arms.
+        if (!anonymous && Innertube.hasUsableSessionForSearch) {
+            Innertube.ensureSessionScope()
+        }
         val effectiveAnonymous =
-            SearchAuthPolicy.effectiveAnonymous(anonymous, Innertube.hasUsableSession)
+            SearchAuthPolicy.effectiveAnonymous(anonymous, Innertube.hasUsableSessionForSearch)
         suspend fun fetch(modeAnonymous: Boolean): SearchPage {
             suspend fun once(): SearchPage {
                 val (response, alternate) =
@@ -348,41 +358,70 @@ object YtMusicRepository {
             }
             val first = once()
             if (first.rows.isNotEmpty()) return first
-            // An empty page for a real query is how a burned visitor
-            // id presents. Rotate it and ask exactly once more before
-            // believing "no results" — the old behaviour stayed empty
-            // until the process restarted. The rotation is the budget's
-            // one: if the refusal layer already spent it, empty is
-            // believed rather than rotating a second time.
-            if (!modeAnonymous) return first
-            if (budget != null && !(budget.hasPostLeft() && budget.tryRotate())) {
-                return first
+            // An empty page for a real query is refusal-class in both
+            // lanes: how a burned visitor id presents for guests, and
+            // how a quietly-refused session (expired SAPISID, dead
+            // visitor) presents signed in. Authenticated empty used
+            // to be believed at once, so every repeat search answered
+            // the same empty page indefinitely. Rotate once in the
+            // issuing lane, then cross-check the ANDROID_MUSIC guest
+            // lane; only an independent lane also answering empty is
+            // believed as genuine no-results. The rotation is the
+            // budget's one: if the refusal layer already spent it
+            // (refusal, then rotated-empty), go straight to the
+            // alternate lane instead of believing the empty.
+            suspend fun guestAlternatePage(): SearchPage =
+                InnertubeParser.parseSearchPage(
+                    Innertube.searchGuestAlternate(query, filter.params, budget),
+                    filter = filter,
+                ).let { page ->
+                    SearchPage(
+                        page.rows.distinctBy { it.identityKey() },
+                        page.continuation,
+                        anonymous = true,
+                        guestAlternate = true,
+                    )
+                }
+            val rotationAvailable = when {
+                budget != null -> budget.hasPostLeft() && budget.tryRotate()
+                // Unbudgeted background searches keep their old shape:
+                // guest empty rotates, authenticated empty is believed
+                // (no user is watching, no alternate-lane spend).
+                else -> modeAnonymous
             }
-            Innertube.rotateVisitorData(modeAnonymous)
-            val second = once()
-            if (second.rows.isNotEmpty()) return second
-            // Still empty after rotation: believe it only after the
-            // ANDROID_MUSIC guest lane has also answered empty. That
-            // lane needs no account and is not WEB_REMIX-scored.
-            if (userInitiated && budget != null && budget.hasPostLeft()) {
-                val alternate = runCatching {
-                    InnertubeParser.parseSearchPage(
-                        Innertube.searchGuestAlternate(query, filter.params, budget),
-                        filter = filter,
-                    ).let { page ->
-                        SearchPage(
-                            page.rows.distinctBy { it.identityKey() },
-                            page.continuation,
-                            anonymous = true,
-                            guestAlternate = true,
-                        )
+            when (SearchAuthPolicy.emptyPageAction(
+                userInitiated = userInitiated,
+                hasPostLeft = budget?.hasPostLeft() ?: true,
+                rotationAvailable = rotationAvailable,
+            )) {
+                SearchAuthPolicy.EmptyPageAction.ROTATE_AND_RETRY -> {
+                    Innertube.rotateVisitorData(modeAnonymous)
+                    val second = once()
+                    if (second.rows.isNotEmpty()) return second
+                    if (!userInitiated || budget?.hasPostLeft() == false) {
+                        return first
                     }
-                }.onFailure {
-                    if (it is CancellationException) throw it
-                }.getOrNull()
-                if (alternate != null && alternate.rows.isNotEmpty()) return alternate
+                    // Rotated page still empty: the guest alternate
+                    // lane decides. Its rows win; its empty confirms
+                    // no-results; its refusal is an honest error, not
+                    // a fake "No results".
+                    val alternate = guestAlternatePage()
+                    if (alternate.rows.isNotEmpty()) {
+                        if (!modeAnonymous) Innertube.noteSearchAuthLaneDead()
+                        return alternate
+                    }
+                    return first
+                }
+                SearchAuthPolicy.EmptyPageAction.TRY_GUEST_ALTERNATE -> {
+                    val alternate = guestAlternatePage()
+                    if (alternate.rows.isNotEmpty()) {
+                        if (!modeAnonymous) Innertube.noteSearchAuthLaneDead()
+                        return alternate
+                    }
+                    return first
+                }
+                SearchAuthPolicy.EmptyPageAction.BELIEVE_EMPTY -> return first
             }
-            return first
         }
         val first = call(
             "search:${filter.name}",
@@ -426,12 +465,20 @@ object YtMusicRepository {
                     )
                 }
             }
-            if (alternate.isSuccess) return alternate
+            if (alternate.isSuccess) {
+                // The guest lane answered where the session was
+                // refused: stop spending the first POST of every
+                // search on the dead auth lane for a while.
+                if (alternate.getOrNull()?.rows?.isNotEmpty() == true) {
+                    Innertube.noteSearchAuthLaneDead()
+                }
+                return alternate
+            }
         }
         if (!SearchAuthPolicy.shouldRetryAuthenticated(
                 anonymous = effectiveAnonymous,
                 userInitiated = userInitiated,
-                hasCookie = Innertube.hasUsableSession,
+                hasCookie = Innertube.hasUsableSessionForSearch,
                 kind = kind,
             ) || budget?.hasPostLeft() == false
         ) {
@@ -454,8 +501,8 @@ object YtMusicRepository {
 
     /**
      * Fetches the next page of a search only when the result list needs it,
-     * in the auth mode of the page that issued [token], with the same
-     * user-search-only authenticated fallback as [searchPage].
+     * in the auth mode of the page that issued [token] — never crossed
+     * to another lane, however that page fails.
      */
     suspend fun searchContinuation(
         token: String,
@@ -465,52 +512,36 @@ object YtMusicRepository {
         guestAlternate: Boolean = false,
     ): Result<SearchPage> {
         val budget = if (userInitiated) SearchRetryBudget() else null
-        val effectiveAnonymous =
-            SearchAuthPolicy.effectiveAnonymous(anonymous, Innertube.hasUsableSession)
-        suspend fun fetch(modeAnonymous: Boolean): SearchPage =
+        // The token's issuing lane is the only lane it may be spent
+        // in. A guest-issued token used to be resubmitted
+        // authenticated on refusal, and an auth-issued token was
+        // silently downgraded to guest when the session vanished —
+        // tokens are not portable across client/auth identities, so
+        // both crossings are refused here. An auth token with no
+        // usable session left fails honestly; the visible rows stand
+        // and Retry re-asks the issuing lane.
+        if (!anonymous && !Innertube.hasUsableSession) {
+            return Result.failure(
+                IllegalStateException(
+                    "search continuation session no longer available",
+                ),
+            )
+        }
+        return call("search:continuation", anonymous = anonymous, budget = budget) {
             InnertubeParser.parseSearchPage(
                 Innertube.searchContinuation(
-                    token, modeAnonymous, budget,
-                    guestAlternate = guestAlternate && modeAnonymous,
+                    token, anonymous, budget,
+                    guestAlternate = guestAlternate && anonymous,
                 ),
                 filter = filter,
             ).let { page ->
                 SearchPage(
                     page.rows.distinctBy { it.identityKey() },
                     page.continuation,
-                    anonymous = modeAnonymous,
-                    guestAlternate = guestAlternate && modeAnonymous,
+                    anonymous = anonymous,
+                    guestAlternate = guestAlternate && anonymous,
                 )
             }
-        val first = call("search:continuation", anonymous = effectiveAnonymous, budget = budget) {
-            fetch(effectiveAnonymous)
-        }
-        val failure = first.exceptionOrNull() ?: return first
-        val kind = SearchAuthPolicy.failureKind(
-            failure.message,
-            refused = failure is InnertubeParser.SearchRefusedException,
-        )
-        if (!SearchAuthPolicy.shouldRetryAuthenticated(
-                anonymous = effectiveAnonymous,
-                userInitiated = userInitiated,
-                hasCookie = Innertube.hasUsableSession,
-                kind = kind,
-            ) || budget?.hasPostLeft() == false
-        ) {
-            return first
-        }
-        Log.w(
-            TAG,
-            "search continuation filter=${filter.name} anonymous=true " +
-                "status=${SearchAuthPolicy.statusLabel(failure.message, kind == SearchAuthPolicy.FailureKind.REFUSED)}; " +
-                "retrying authenticated once (user search)",
-        )
-        return call(
-            "search:continuation:authenticated-fallback",
-            anonymous = false,
-            budget = budget,
-        ) {
-            fetch(modeAnonymous = false)
         }
     }
 
