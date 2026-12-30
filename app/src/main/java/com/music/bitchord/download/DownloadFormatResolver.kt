@@ -842,9 +842,12 @@ object DownloadFormatResolver {
         // unified walk only finishes once, and settled latches.
         // Call only under [stateMutex].
         fun completeLocked(): Boolean =
-            pendingNames.isEmpty() &&
-                (unifiedDone || mainWindowDone) &&
-                unifiedPendingNames.all { it in latePendingNames }
+            // Complete means the unified lossless walk truly
+            // ended; main-window expiry is settled, not
+            // complete, or batch pricing counts a track
+            // before its late FLAC lane answers.
+            pendingNames.isEmpty() && unifiedDone &&
+                unifiedPendingNames.isEmpty()
 
         fun progressLocked(): DownloadFormatProgress {
             val complete = completeLocked()
@@ -915,7 +918,8 @@ object DownloadFormatResolver {
                     // must not cache a manifest missing the late
                     // FLAC row still in flight.
                     if (unifiedDone && completeLocked() &&
-                        collected.isNotEmpty() && diagnosticsComplete()
+                        collected.any { it.isLossless } &&
+                        diagnosticsComplete()
                     ) {
                         manifestCache.put(cacheKey, sortOptions(collected))
                     }
@@ -1058,7 +1062,7 @@ object DownloadFormatResolver {
         coroutineScope {
             if (unifiedExpected && latePendingNames.isNotEmpty()) {
                 launch(Dispatchers.IO) {
-                    kotlinx.coroutines.delay(15_000L)
+                    kotlinx.coroutines.delay(20_000L)
                     stateMutex.withLock {
                         if (!unifiedDone) {
                             mainWindowDone = true
@@ -1079,14 +1083,14 @@ object DownloadFormatResolver {
                         // full window: rows emit progressively as each
                         // answers, and a slower 24-bit provider is not
                         // cut off at 7.5s just because Qobuz was fast.
-                        withTimeoutOrNull(21_000L) {
+                        withTimeoutOrNull(26_000L) {
                             SourceResolver.resolveAllAddonDownloadStreams(
                                 target = target,
                                 wantsDolbyAtmos = allowAtmos,
                                 wantsLossless = true,
                                 trackIdHint = song.videoId,
-                                timeoutMs = 15_000L,
-                                lateTimeoutMs = 20_000L,
+                                timeoutMs = 20_000L,
+                                lateTimeoutMs = 25_000L,
                                 onProgress = { partial ->
                                     val drafts = partial.mapIndexedNotNull { idx, stream ->
                                         draftFromStream(
@@ -1288,7 +1292,12 @@ object DownloadFormatResolver {
         stateMutex.withLock {
             pendingNames.clear()
             val sorted = sortOptions(collected)
-            if (diagnosticsComplete()) {
+            // Lossy-only / clean-none manifests are not
+            // cached: reopening re-asks every enabled source
+            // instead of replaying no-FLAC for the TTL.
+            if (diagnosticsComplete() &&
+                sorted.any { it.isLossless }
+            ) {
                 manifestCache.put(cacheKey, sorted)
             }
             send(

@@ -51,6 +51,10 @@ object SourceHealthTracker {
         }
     }
 
+    fun clearAll() {
+        _states.value = emptyMap()
+    }
+
     fun clear(configId: String) {
         if (configId.isBlank()) return
         _states.update { current -> current - configId }

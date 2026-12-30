@@ -12,6 +12,7 @@ import android.widget.Toast
 import com.music.bitchord.auth.EncryptedPrefs
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.sources.SourceHealthTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -977,6 +978,7 @@ object ExtensionManager {
      */
     fun resetProviderHealth() {
         circuitBreaker.clearAll()
+        SourceHealthTracker.clearAll()
         persistCircuitBreaker()
         if (!::rootDir.isInitialized) return
         _installed.value.forEach { ext ->
@@ -1165,6 +1167,8 @@ object ExtensionManager {
         budgetMs: Long,
         classify: (String) -> LaneAnswerKind,
         rejectionReason: (String) -> String? = { null },
+        collectAllLanes: Boolean = false,
+        explicitProbe: Boolean = false,
     ): RaceOutcome? {
         val lanes = providerLanes(ext) ?: return null
         if (RuntimeQuarantine.isQuarantined(
@@ -1238,6 +1242,7 @@ object ExtensionManager {
                         requestFloorHosts = lane.requestFloorHosts,
                         quota = quota,
                         circuitBreaker = circuitBreaker,
+                        explicitProbe = explicitProbe,
                         invocationKey = raceInvocationKey,
                         httpObserver = { event ->
                             synchronized(events) {
@@ -1294,7 +1299,7 @@ object ExtensionManager {
                 )?.get() ?: break
                 results += result
                 val out = result.out
-                if (out != null &&
+                if (!collectAllLanes && out != null &&
                     classify(out) == LaneAnswerKind.VERIFIED_LOSSLESS
                 ) {
                     // First verified lossless wins; losers are
@@ -1434,6 +1439,7 @@ object ExtensionManager {
         track: TrackInfo,
         timeoutMs: Long,
         ahead: Boolean = false,
+        explicitProbe: Boolean = false,
     ): Pair<AudioStream?, String?> = withContext(Dispatchers.IO) {
         if (!ext.enabled || !ext.hasAudioSource || !ext.audioEnabled) {
             return@withContext null to "audio hook not enabled"
@@ -1490,6 +1496,7 @@ object ExtensionManager {
                         )
                     }
             },
+            explicitProbe = explicitProbe,
         )?.let { outcome ->
             // Ranked candidates: probe-verify an identity-less
             // lossless first, fall through to the next candidate
@@ -1522,6 +1529,7 @@ object ExtensionManager {
                     ?: "extension runtime failed to start"
                 return@withTimeoutOrNull null
             }
+            rt.circuitProbeAllowance = explicitProbe
             val out = runCatching {
                 rt.call(Hook.AUDIO_SOURCE, queryJson, perExtTimeout)
             }.getOrElse { error ->
@@ -1567,6 +1575,7 @@ object ExtensionManager {
         ) {
             failure = "timeout after ${perExtTimeout}ms"
         }
+        persistCircuitBreaker()
         stream to failure
     }
 
@@ -1638,23 +1647,37 @@ object ExtensionManager {
                         )
                     }
             },
+            // Picker: await every lane and list every
+            // provider's files; explicit user ask probes
+            // through an open circuit bench.
+            collectAllLanes = !forStreaming,
+            explicitProbe = !forStreaming,
         )?.let { outcome ->
             // Same ranked walk as the audio hook: an
             // identity-less lossless file is probe-verified
             // before any lossy fallback is taken, and a refused
             // probe falls through instead of discarding it.
             var reason: String? = null
+            val union = mutableListOf<DownloadFile>()
             for (out in outcome.candidates) {
                 val parsed = runCatching {
                     DownloadFile.parseList(out)
                 }.getOrDefault(emptyList())
                 val (files, why) = verifiedFiles(parsed, track)
-                if (files.isNotEmpty()) {
-                    return@withContext files to
-                        listOfNotNull(outcome.diagnostic, reason)
-                            .joinToString("; ").ifBlank { null }
+                files.forEach { file ->
+                    if (union.none { it.url == file.url }) {
+                        union += file
+                    }
                 }
                 if (reason == null) reason = why
+                // Streaming takes the first verified candidate;
+                // the picker lists every lane's files.
+                if (forStreaming && union.isNotEmpty()) break
+            }
+            if (union.isNotEmpty()) {
+                return@withContext union to
+                    listOfNotNull(outcome.diagnostic, reason)
+                        .joinToString("; ").ifBlank { null }
             }
             return@withContext emptyList<DownloadFile>() to
                 listOfNotNull(outcome.diagnostic, reason)
@@ -1669,6 +1692,7 @@ object ExtensionManager {
                     ?: "extension runtime failed to start"
                 return@withTimeoutOrNull null
             }
+            rt.circuitProbeAllowance = !forStreaming
             val out = runCatching {
                 rt.call(Hook.DOWNLOAD_SOURCE, queryJson, perExtTimeout)
             }.getOrElse { error ->
@@ -1708,6 +1732,7 @@ object ExtensionManager {
         ) {
             failure = "timeout after ${perExtTimeout}ms"
         }
+        persistCircuitBreaker()
         files.orEmpty() to failure
     }
 

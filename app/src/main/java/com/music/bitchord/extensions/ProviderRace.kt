@@ -248,10 +248,13 @@ internal object LaneDiagnostics {
                 parts += text
             }
         }
-        if (events.isEmpty()) {
-            parts += "no request (script returned empty: " +
-                "not configured, cooled down, or no match " +
-                "before network)"
+        if (events.isEmpty() && namedReason.isNullOrBlank()) {
+            // Exact fact only: conflating not-configured /
+            // cooled-down / no-match hid the real cause and
+            // sent every audit guessing. A named reason from
+            // the script stands alone.
+            parts += "no request made (provider returned " +
+                "empty before network)"
         }
         return parts.joinToString("; ")
     }
@@ -335,6 +338,9 @@ class HostCircuitBreaker(
         var authBackoffMs: Long = OPEN_MS,
         var transientBackoffMs: Long = TRANSIENT_OPEN_MS,
         var probeClaimedAtMs: Long = 0L,
+        var probeInvocationKey: String? = null,
+        var lastFailureAtMs: Long = 0L,
+        val countedKeys: LinkedHashSet<String> = linkedSetOf(),
         var lastReason: String = "",
         /** True when the current open (or streak) is auth-gated. */
         var authGated: Boolean = false,
@@ -350,15 +356,23 @@ class HostCircuitBreaker(
      * "circuit-open 90s last http-503".
      */
     @Synchronized
-    fun check(extensionId: String, host: String): String? {
+    fun check(
+        extensionId: String,
+        host: String,
+        invocationKey: String? = null,
+        explicitProbe: Boolean = false,
+    ): String? {
         val record = records[key(extensionId, host)] ?: return null
         if (record.openUntilMs <= 0L) return null
         val now = nowMs()
-        if (record.openUntilMs <= now) {
-            // Half-open: one probe at a time, with a lease so a
-            // cancelled probe cannot wedge the circuit forever.
+        if (explicitProbe) {
+            // Explicit user ask (format picker): one probe
+            // invocation goes through now instead of waiting
+            // out the bench; its outcome records normally.
             if (record.probeClaimedAtMs > 0L &&
-                now - record.probeClaimedAtMs < PROBE_LEASE_MS
+                now - record.probeClaimedAtMs < PROBE_LEASE_MS &&
+                invocationKey != null &&
+                invocationKey != record.probeInvocationKey
             ) {
                 return refusal(
                     record,
@@ -366,6 +380,24 @@ class HostCircuitBreaker(
                 )
             }
             record.probeClaimedAtMs = now
+            record.probeInvocationKey = invocationKey
+            return null
+        }
+        if (record.openUntilMs <= now) {
+            // Half-open: one probe at a time, with a lease so a
+            // cancelled probe cannot wedge the circuit forever.
+            if (record.probeClaimedAtMs > 0L &&
+                now - record.probeClaimedAtMs < PROBE_LEASE_MS &&
+                !(invocationKey != null &&
+                    invocationKey == record.probeInvocationKey)
+            ) {
+                return refusal(
+                    record,
+                    record.probeClaimedAtMs + PROBE_LEASE_MS - now,
+                )
+            }
+            record.probeClaimedAtMs = now
+            record.probeInvocationKey = invocationKey
             return null
         }
         return refusal(record, record.openUntilMs - now)
@@ -397,12 +429,42 @@ class HostCircuitBreaker(
         invocationKey: String? = null,
         hostCapped: Boolean = false,
     ) {
-        if (status == 408) return // host refusal, never evidence
         val record = records.getOrPut(key(extensionId, host)) { Record() }
+        if (status == 408) {
+            // Host refusal, never evidence — but it must release
+            // a probe lease it consumed, or everyone else is
+            // refused up to a minute on zero evidence.
+            record.probeClaimedAtMs = 0L
+            record.probeInvocationKey = null
+            return
+        }
+        // Cancellation / policy refusal is not host evidence:
+        // a cancelled lane or a SafeNet refusal used to count
+        // as "transport" and bench healthy hosts.
+        if (failure is kotlinx.coroutines.CancellationException ||
+            failure is InterruptedException ||
+            failure is IllegalArgumentException
+        ) {
+            record.probeClaimedAtMs = 0L
+            record.probeInvocationKey = null
+            return
+        }
         val now = nowMs()
+        // Streak decay: failures spread over a whole process
+        // lifetime must not open the circuit on a rare host.
+        if (record.openUntilMs <= now &&
+            record.lastFailureAtMs > 0L &&
+            now - record.lastFailureAtMs > STREAK_DECAY_MS
+        ) {
+            clear(record)
+        }
         val timeout = failure != null &&
             HookSoftDeadline.isHostTimeout(failure)
-        if (timeout && hostCapped) return // host decision, not the server's
+        if (timeout && hostCapped) {
+            record.probeClaimedAtMs = 0L
+            record.probeInvocationKey = null
+            return // host decision, not the server's
+        }
         val auth = status != null && status in COUNTED_STATUSES
         val counted = when {
             failure != null -> true
@@ -417,11 +479,25 @@ class HostCircuitBreaker(
             // 404 during a half-open probe, which used to leave
             // the probe lease held and refuse the rest of the
             // invocation.
-            if (status != null) clear(record)
+            if (status != null) {
+                // A 2xx search answer must not erase an auth
+                // streak earned at the stream endpoint (the
+                // Monochrome 200-search/401-stream shape made
+                // the auth bench unreachable). A probe success
+                // (circuit was open) clears everything.
+                val wasOpen = record.openUntilMs > 0L
+                val authStreak = record.authFailures
+                clear(record)
+                if (!wasOpen && authStreak > 0) {
+                    record.authFailures = authStreak
+                    record.authGated = true
+                    record.lastFailureAtMs = now
+                }
+            }
             return
         }
         if (invocationKey != null &&
-            invocationKey == record.lastCountedKey
+            invocationKey in record.countedKeys
         ) {
             // Same track, same host: already counted once. Keep
             // the freshest reason for diagnostics, change nothing
@@ -430,6 +506,15 @@ class HostCircuitBreaker(
             return
         }
         record.lastCountedKey = invocationKey
+        if (invocationKey != null) {
+            record.countedKeys += invocationKey
+            while (record.countedKeys.size > 16) {
+                record.countedKeys.remove(
+                    record.countedKeys.first(),
+                )
+            }
+        }
+        record.lastFailureAtMs = now
         record.failures += 1
         if (timeout) record.timeouts += 1
         if (auth) record.authFailures += 1
@@ -437,12 +522,15 @@ class HostCircuitBreaker(
         record.lastReason = reason(timeout, failure, status)
         val wasProbe = record.openUntilMs > 0L &&
             record.probeClaimedAtMs > 0L
-        val shouldOpen = wasProbe ||
-            record.authFailures >= MAX_AUTH_FAILURES ||
-            record.timeouts >= MAX_TIMEOUTS ||
+        val authOpen = record.authFailures >= MAX_AUTH_FAILURES
+        val transientOpen = record.timeouts >= MAX_TIMEOUTS ||
             record.failures >= MAX_FAILURES
+        val shouldOpen = wasProbe || authOpen || transientOpen
         if (!shouldOpen) return
-        if (auth) {
+        // Backoff by the threshold actually met, not by the
+        // latest failure: 4x503 + 1x401 used to earn the
+        // 5-30min auth bench and persistence.
+        if (authOpen) {
             record.openUntilMs = now + record.authBackoffMs
             record.authBackoffMs =
                 (record.authBackoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
@@ -452,6 +540,7 @@ class HostCircuitBreaker(
                 .coerceAtMost(TRANSIENT_MAX_BACKOFF_MS)
         }
         record.probeClaimedAtMs = 0L
+        record.probeInvocationKey = null
     }
 
     private fun reason(
@@ -472,8 +561,11 @@ class HostCircuitBreaker(
         record.authBackoffMs = OPEN_MS
         record.transientBackoffMs = TRANSIENT_OPEN_MS
         record.probeClaimedAtMs = 0L
+        record.probeInvocationKey = null
         record.authGated = false
         record.lastCountedKey = null
+        record.lastFailureAtMs = 0L
+        record.countedKeys.clear()
     }
 
     /** User reset (Sources screen): every circuit closes now. */
@@ -491,7 +583,10 @@ class HostCircuitBreaker(
      */
     @Synchronized
     fun snapshot(): Map<String, String> = records
-        .filterValues { it.authGated && it.authFailures > 0 }
+        .filterValues {
+            it.authFailures >= MAX_AUTH_FAILURES &&
+                it.openUntilMs > nowMs()
+        }
         .mapValues { (_, r) ->
             listOf(
                 r.failures, r.timeouts, r.openUntilMs,
@@ -549,8 +644,15 @@ class HostCircuitBreaker(
         /** First transient open window. */
         const val TRANSIENT_OPEN_MS = 60_000L
 
-        /** Transient backoff ceiling: ~2min, never a session. */
-        const val TRANSIENT_MAX_BACKOFF_MS = 2 * 60_000L
+        /**
+         * Transient ceiling = first window: a probe failure
+         * reopens flat 60s, never doubling into a session-long
+         * bench one failure every two minutes.
+         */
+        const val TRANSIENT_MAX_BACKOFF_MS = 60_000L
+
+        /** Failure streaks older than this decay away. */
+        const val STREAK_DECAY_MS = 10 * 60_000L
 
         const val PROBE_LEASE_MS = 60_000L
         private val COUNTED_STATUSES = setOf(401, 403, 429)

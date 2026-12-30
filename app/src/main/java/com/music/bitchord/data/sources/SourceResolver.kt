@@ -1628,22 +1628,21 @@ object SourceResolver {
                         // walk, never a source. A download success,
                         // a clean none, or any other error still
                         // asks the audio hook exactly as before.
-                        var downloadSkipReason: String? = null
                         // Provider-race extension with a download
                         // hook: the race already searched every
                         // provider in parallel, so the download
                         // hook gets the whole late window and the
                         // duplicate audio walk is not re-asked.
-                        val raceDownloadOnly = jobLate && hasDownload
+                        // Both hooks always asked when enabled:
+                        // the race searched providers through
+                        // the download hook only; the audio
+                        // hook is a different walk and removing
+                        // it removed a whole FLAC chance.
                         val (downloadBudgetMs, audioBudgetMs) =
-                            if (raceDownloadOnly) {
-                                jobBudgetMs to 0L
-                            } else {
-                                LosslessPolicy.hookBudgets(
-                                    jobBudgetMs, hasAudio, hasDownload,
-                                    hiResOnly = hiResOnly,
-                                )
-                            }
+                            LosslessPolicy.hookBudgets(
+                                jobBudgetMs, hasAudio, hasDownload,
+                                hiResOnly = hiResOnly,
+                            )
                         deliverHooksInOrder(
                             downloadHook = {
                                 if (!hasDownload) {
@@ -1670,17 +1669,10 @@ object SourceResolver {
                                         // both mean the duplicate walk
                                         // would re-hit the same cut host
                                         // in the short tail.
-                                        if (files.isEmpty() &&
-                                            isHookTimeoutError(hookError)
-                                        ) {
-                                            downloadSkipReason =
-                                                AUDIO_HOOK_SKIPPED_TIMEOUT
-                                        } else if (files.isEmpty() &&
-                                            isHostRefusalError(hookError)
-                                        ) {
-                                            downloadSkipReason =
-                                                AUDIO_HOOK_SKIPPED_HOST_REFUSAL
-                                        }
+                                        // No audio-hook skip: a
+                                        // host-cut download leg is
+                                        // exactly when the other
+                                        // hook must be asked.
                                         TrackLog.w(
                                             TAG,
                                             "${ext.manifest.name} download hook: $hookError",
@@ -1692,22 +1684,6 @@ object SourceResolver {
                             },
                             audioHook = {
                                 if (!hasAudio) {
-                                    emptyList()
-                                } else if (raceDownloadOnly) {
-                                    onJobError?.invoke(
-                                        "ext:${ext.id}",
-                                        ext.manifest.name,
-                                        "audio hook not asked " +
-                                            "(provider race searched " +
-                                            "all providers)",
-                                    )
-                                    emptyList()
-                                } else if (downloadSkipReason != null) {
-                                    onJobError?.invoke(
-                                        "ext:${ext.id}",
-                                        ext.manifest.name,
-                                        downloadSkipReason!!,
-                                    )
                                     emptyList()
                                 } else {
                                     // Whatever of the job's budget is
@@ -1739,6 +1715,7 @@ object SourceResolver {
                                         val (stream, hookError) = runCatching {
                                             ExtensionManager.queryAudioSourceOutcome(
                                                 ext, trackInfo, budgetMs,
+                                                explicitProbe = !playback,
                                             )
                                         }.getOrElse { failure ->
                                             if (failure is CancellationException) throw failure
@@ -1806,6 +1783,7 @@ object SourceResolver {
                                 ),
                                 durationSec = it.durationSec.takeIf { d -> d > 0 },
                                 sourceName = it.sourceName,
+                                sourceConfigId = "lossless-mirrors",
                             )
                         },
                     )

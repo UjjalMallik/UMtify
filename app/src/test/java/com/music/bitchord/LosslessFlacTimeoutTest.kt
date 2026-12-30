@@ -96,9 +96,9 @@ class LosslessFlacTimeoutTest {
         // Qobuz proxy asks 12s (search) / 28s (file-url) inside
         // the picker's 12s download split: the old budget/3 cap
         // host-cut it at 4s and the script answered proxy 408.
-        // The download cap is now two thirds of the budget.
+        // The download cap is budget minus unwind reserve.
         assertEquals(
-            8_000,
+            10_500,
             HookSoftDeadline.requestCapMs(
                 requestedMs = 12_000,
                 remainingMs = 12_000L,
@@ -107,7 +107,7 @@ class LosslessFlacTimeoutTest {
             ),
         )
         assertEquals(
-            8_000,
+            10_500,
             HookSoftDeadline.requestCapMs(
                 requestedMs = 28_000,
                 remainingMs = 12_000L,

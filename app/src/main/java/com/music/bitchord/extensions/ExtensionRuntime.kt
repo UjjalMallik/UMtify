@@ -60,6 +60,8 @@ data class LanePolicy(
      * mints a fresh process-unique key per hook call.
      */
     val invocationKey: String? = null,
+    /** Explicit user ask: circuit allows one probe through. */
+    val explicitProbe: Boolean = false,
 )
 
 class ExtensionRuntime(
@@ -120,6 +122,13 @@ class ExtensionRuntime(
      * failures never accumulated into a bench.
      */
     @Volatile private var activeInvocationKey: String? = null
+
+    /**
+     * Set by the manager for one explicit user-ask call on a
+     * shared legacy runtime: the circuit breaker lets one probe
+     * invocation through an open bench.
+     */
+    @Volatile var circuitProbeAllowance: Boolean = false
     @Volatile private var loading = false
 
     @Volatile var lastError: String? = null
@@ -571,7 +580,12 @@ class ExtensionRuntime(
         scriptAskMs: Int,
     ): HttpResponse {
         val hostName = hostNameOf(request.url)
-        lane.circuitBreaker?.check(id, hostName)?.let { reason ->
+        lane.circuitBreaker?.check(
+            id, hostName,
+            invocationKey = activeInvocationKey,
+            explicitProbe = lane.explicitProbe ||
+                circuitProbeAllowance,
+        )?.let { reason ->
             noteHostDeath(request.url, "host-$reason")
             lane.httpObserver?.invoke(
                 LaneHttpEvent(hostName, 408, "host-$reason"),
@@ -1134,7 +1148,11 @@ internal object HookSoftDeadline {
         budgetMs: Long,
         downloadHook: Boolean = false,
     ): Long = if (downloadHook) {
-        (budgetMs * 2 / 3).coerceIn(4_000L, 12_000L)
+        // Budget minus unwind reserve: the old 2/3 cap host-cut
+        // a healthy-but-slow Qobuz proxy leg at 8s on LTE and
+        // the script answered proxy-408 with seconds unused.
+        (budgetMs - reserveMs(budgetMs))
+            .coerceIn(4_000L, 20_000L)
     } else {
         (budgetMs / 3).coerceIn(PER_REQUEST_CAP_MS.toLong(), 4_500L)
     }
@@ -1190,7 +1208,8 @@ internal object HookSoftDeadline {
         var cause: Throwable? = failure
         while (cause != null) {
             if (cause is java.net.SocketTimeoutException) return true
-            if (cause is java.io.InterruptedIOException) return true
+            // InterruptedIOException alone is cancellation-shaped
+            // (lane cancelled on winner), not a server timeout.
             val message = cause.message.orEmpty()
             if ("host-timeout" in message) return true
             cause = cause.cause

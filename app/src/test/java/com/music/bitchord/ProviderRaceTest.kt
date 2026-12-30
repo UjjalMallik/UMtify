@@ -239,7 +239,7 @@ class ProviderRaceTest {
     }
 
     @Test
-    fun `timeouts need four tracks and bench at most two minutes`() {
+    fun `timeouts need four tracks and bench flat sixty seconds`() {
         var now = 0L
         val breaker = HostCircuitBreaker { now }
         val timeout = java.net.SocketTimeoutException("host-timeout")
@@ -254,19 +254,19 @@ class ProviderRaceTest {
             "circuit-open 60s last host-timeout",
             breaker.check("ext", "music-api.gdstudio.xyz"),
         )
-        // Probe failure doubles once, then caps at ~2min.
+        // Probe failure reopens flat 60s, never doubling.
         now += 60_001L
         assertNull(breaker.check("ext", "music-api.gdstudio.xyz"))
         breaker.record("ext", "music-api.gdstudio.xyz", null, timeout)
         assertEquals(
-            "circuit-open 120s last host-timeout",
+            "circuit-open 60s last host-timeout",
             breaker.check("ext", "music-api.gdstudio.xyz"),
         )
-        now += 120_001L
+        now += 60_001L
         assertNull(breaker.check("ext", "music-api.gdstudio.xyz"))
         breaker.record("ext", "music-api.gdstudio.xyz", null, timeout)
         assertEquals(
-            "circuit-open 120s last host-timeout",
+            "circuit-open 60s last host-timeout",
             breaker.check("ext", "music-api.gdstudio.xyz"),
         )
     }
@@ -550,6 +550,80 @@ class ProviderRaceTest {
             ExtensionManager.reorderedLosslessPriorityV2(
                 "\"jiosaavn,netease,tidal\"",
             ),
+        )
+    }
+
+    @Test
+    fun `search 200 does not erase stream auth streak`() {
+        val breaker = HostCircuitBreaker { 0L }
+        repeat(3) { i ->
+            breaker.record("ext", "tracks.monochrome.st", 200, null)
+            breaker.record(
+                "ext", "tracks.monochrome.st", 401, null,
+                invocationKey = "ext#$i",
+            )
+        }
+        assertEquals(
+            "circuit-open 300s last http-401",
+            breaker.check("ext", "tracks.monochrome.st"),
+        )
+        // Explicit user ask probes through the bench.
+        assertNull(
+            breaker.check(
+                "ext", "tracks.monochrome.st",
+                invocationKey = "ext#picker",
+                explicitProbe = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `mixed streak earns transient not auth bench`() {
+        val breaker = HostCircuitBreaker { 0L }
+        repeat(4) { i ->
+            breaker.record(
+                "ext", "h", 503, null, invocationKey = "ext#$i",
+            )
+        }
+        breaker.record("ext", "h", 401, null, invocationKey = "ext#9")
+        assertEquals(
+            "circuit-open 60s last http-401",
+            breaker.check("ext", "h"),
+        )
+        assertTrue(breaker.snapshot().isEmpty())
+    }
+
+    @Test
+    fun `stale streak decays and cancellation never counts`() {
+        var now = 0L
+        val breaker = HostCircuitBreaker { now }
+        repeat(4) { i ->
+            breaker.record(
+                "ext", "h", 503, null, invocationKey = "ext#$i",
+            )
+        }
+        now += HostCircuitBreaker.STREAK_DECAY_MS + 1
+        breaker.record("ext", "h", 503, null, invocationKey = "ext#9")
+        assertNull(breaker.check("ext", "h"))
+        repeat(6) { i ->
+            breaker.record(
+                "ext", "h", null,
+                java.io.InterruptedIOException("cancelled"),
+                invocationKey = "ext#c$i",
+            )
+        }
+        assertNull(breaker.check("ext", "h"))
+    }
+
+    @Test
+    fun `named empty reason stands without conflation`() {
+        assertEquals(
+            "not configured",
+            LaneDiagnostics.fateText("not configured", null, emptyList()),
+        )
+        assertTrue(
+            LaneDiagnostics.fateText(null, null, emptyList())
+                .startsWith("no request made"),
         )
     }
 }
