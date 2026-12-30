@@ -97,9 +97,13 @@ object InnertubeParser {
                 } else {
                     // Only a message/alert renderer can refuse the request;
                     // a track merely titled "sign in to confirm" is a result.
-                    val text = if (node.containsKey("messageRenderer") || node.containsKey("alertRenderer")) {
-                        (node["text"] as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.ROOT)
-                    } else null
+                    // The wording lives inside the renderer, as text runs
+                    // (or a plain string), never as a sibling of it.
+                    val renderer = node.o("messageRenderer") ?: node.o("alertRenderer")
+                    val text = renderer?.let {
+                        (it["text"] as? JsonPrimitive)?.contentOrNull
+                            ?: it.o("text").runs().takeIf(String::isNotBlank)
+                    }?.lowercase(Locale.ROOT)
                     if (text != null &&
                         ("not a bot" in text || "sign in to confirm" in text)
                     ) {
