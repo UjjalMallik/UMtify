@@ -276,10 +276,14 @@ class SearchAuthPolicyTest {
         assertTrue(budget.tryConsumePost()) // refusal retry
         assertTrue(budget.hasPostLeft()) // scope refresh may repeat once
         assertTrue(budget.tryConsumePost())
-        // One POST remains for the guest alternate lane, then spent.
+        // The empty-page retry and the guest alternate lane each keep
+        // their reserved POST, then the purse is spent.
+        assertTrue(budget.hasPostLeft())
+        assertTrue(budget.tryConsumePost())
         assertTrue(budget.hasPostLeft())
         assertTrue(budget.tryConsumePost())
         assertFalse(budget.hasPostLeft())
+        assertFalse(budget.tryConsumePost())
     }
 
     @Test
