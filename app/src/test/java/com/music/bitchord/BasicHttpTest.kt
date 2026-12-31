@@ -447,7 +447,7 @@ class BasicHttpTest {
     fun `second transport failure throws`() {
         val seen = mutableListOf<Request>()
         val client = fakeTransport(seen) {
-            throw java.net.UnknownHostException("Unable to resolve host")
+            throw java.net.SocketException("Connection reset")
         }
         val failure = runCatching {
             sendFake(
@@ -478,6 +478,18 @@ class BasicHttpTest {
                 ),
             ),
         )
+        val seenDns = mutableListOf<Request>()
+        val dnsClient = fakeTransport(seenDns) {
+            throw java.net.UnknownHostException("Unable to resolve host")
+        }
+        val dnsFailure = runCatching {
+            sendFake(
+                HttpRequest("https://qbz-api.fly.dev/qobuz/search/tracks?q=x"),
+                dnsClient,
+            )
+        }
+        assertTrue(dnsFailure.isFailure)
+        assertEquals(1, seenDns.size)
     }
 
     // ---- Range probe against a Range-ignoring CDN ----------------------

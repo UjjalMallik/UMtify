@@ -150,7 +150,7 @@ object BasicHttp {
 
     /**
      * Whether a transport failure is worth one fresh-connection
-     * retry: a reset/refused/DNS/TLS blip on an idempotent read.
+     * retry: a reset/refused/TLS blip on an idempotent read.
      * Timeouts already spent the budget, a SafeNet policy refusal
      * must never be retried around, and a protocol error will
      * repeat identically. Pure, for tests.
