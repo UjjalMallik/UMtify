@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.music.bitchord.CrashDiagnostics
 import com.music.bitchord.R
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.model.Song
@@ -38,7 +39,10 @@ import kotlinx.coroutines.launch
  */
 class DownloadService : Service() {
 
-    private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+    private val scope = CoroutineScope(
+        Dispatchers.Main.immediate + SupervisorJob() +
+            CrashDiagnostics.handler("DownloadService"),
+    )
 
     private var drain: Job? = null
     private var notifier: Job? = null
@@ -90,10 +94,22 @@ class DownloadService : Service() {
 
         if (drain?.isActive != true) {
             drain = scope.launch {
-                drainQueue()
-                // Not shutdown(stopWork = true): this is the drain coroutine,
-                // and cancelling its own job here would be cancelling itself.
-                shutdown(stopWork = false)
+                var cancelled = false
+                try {
+                    drainQueue()
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    // A deliberate stop already owns shutdown; running it
+                    // here could relaunch the drain it just cancelled.
+                    cancelled = true
+                    throw error
+                } finally {
+                    // Not shutdown(stopWork = true): this is the drain
+                    // coroutine, and cancelling its own job here would be
+                    // cancelling itself. In finally so a drain failure
+                    // (contained by the scope handler) still takes the
+                    // foreground service down instead of stranding it.
+                    if (!cancelled) shutdown(stopWork = false)
+                }
             }
         }
         if (notifier?.isActive != true) {
@@ -202,8 +218,15 @@ class DownloadService : Service() {
         // refused — has already emptied the queue and skips this.)
         if (!stopWork && Downloads.busy()) {
             drain = scope.launch {
-                drainQueue()
-                shutdown(stopWork = false)
+                var cancelled = false
+                try {
+                    drainQueue()
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    cancelled = true
+                    throw error
+                } finally {
+                    if (!cancelled) shutdown(stopWork = false)
+                }
             }
             if (notifier?.isActive != true) {
                 notifier = scope.launch { reflectProgress() }

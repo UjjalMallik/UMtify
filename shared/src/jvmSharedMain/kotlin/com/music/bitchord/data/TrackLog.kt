@@ -198,6 +198,20 @@ object TrackLog {
      * track nothing was ever filed against — one served whole from the disk
      * cache, or the track a cold start resumes on.
      */
+    /**
+     * The last [maxLines] held lines, formatted as [forTrack] formats
+     * them. For crash diagnostics: the uncaught handler writes these
+     * beside the stack before the process dies, when there is no track
+     * to scope to and no time to suspend. Synchronous and bounded.
+     */
+    fun recentLines(maxLines: Int): List<String> {
+        if (maxLines <= 0) return emptyList()
+        val held = synchronized(lines) { lines.toList() }
+        return held.takeLast(maxLines).map { line ->
+            "${CLOCK.format(Date(line.at))} ${line.level} ${line.text}"
+        }
+    }
+
     suspend fun forTrack(song: Song, stats: NerdStats.Snapshot?): String = withContext(Dispatchers.Default) {
         val held = synchronized(lines) { lines.toList() }
         val from = listOfNotNull(

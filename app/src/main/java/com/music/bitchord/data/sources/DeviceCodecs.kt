@@ -2,6 +2,7 @@ package com.music.bitchord.data.sources
 
 import android.media.MediaCodecList
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.settings.AppSettings
@@ -101,6 +102,9 @@ object DeviceCodecs {
     @Volatile
     private var probedDigitalPlus: Boolean? = null
 
+    @Volatile
+    private var probedCanDecodeDolby: Boolean? = null
+
     /**
      * Test seam, and the field override of last resort. Exists so a caller can
      * stand in for a device without a Dolby decoder — which now changes only
@@ -160,6 +164,42 @@ object DeviceCodecs {
     val playsDolbyDigitalPlus: Boolean
         get() = probedDigitalPlus ?: probe(DOLBY_DIGITAL_PLUS_MIMES, "Dolby Digital Plus")
             .also { probedDigitalPlus = it }
+
+    /**
+     * Whether any decoder on this device can render a Dolby
+     * stream at all: a native Atmos (JOC/AC-4) decoder, a plain
+     * E-AC-3 bed decoder, or the bundled FFmpeg renderer. This
+     * is the capability gate for asking the resolver for an
+     * Atmos rendition — the listener's switch and its default
+     * are untouched, but on a device where every decode path
+     * is absent (no Dolby decoder and the FFmpeg native
+     * library unavailable) asking only buys a vendor-decoder
+     * failure or a silent skip at playback start. A device
+     * with only FFmpeg still gets Atmos as its bed, exactly as
+     * before; the gate removes only the no-decoder case.
+     *
+     * Answered once per process and cached, like the probes it
+     * combines. The [forced] seam stands in for the native
+     * Atmos verdict only, so it does not decide this gate.
+     */
+    val canDecodeDolby: Boolean
+        get() = probedCanDecodeDolby ?: canDecodeDolby(
+            nativeAtmos = playsDolbyAtmos,
+            nativeDigitalPlus = playsDolbyDigitalPlus,
+            ffmpegAvailable = ffmpegAvailable(),
+        ).also { probedCanDecodeDolby = it }
+
+    /** Pure capability rule, for tests. */
+    internal fun canDecodeDolby(
+        nativeAtmos: Boolean,
+        nativeDigitalPlus: Boolean,
+        ffmpegAvailable: Boolean,
+    ): Boolean = nativeAtmos || nativeDigitalPlus || ffmpegAvailable
+
+    @UnstableApi
+    private fun ffmpegAvailable(): Boolean =
+        runCatching { FfmpegLibrary.isAvailable() }
+            .getOrDefault(false)
 
     /**
      * Yes on anything that cannot be established.

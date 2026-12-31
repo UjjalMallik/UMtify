@@ -1209,6 +1209,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         _lyricsChecked.value = false
         lyricsJob = viewModelScope.launch {
+          try {
+            // Stagger behind audio start: lyrics are never what the
+            // first play tap is waiting on, and eight provider lanes
+            // starting in the same frame as service creation and Now
+            // Playing composition is exactly the first-play pile-up the
+            // Honor audit flagged. A track change cancels this job, so
+            // the delay cannot deliver stale lyrics.
+            delay(LYRICS_START_DELAY_MS)
             // The file first, and without the duration gate below: a length is
             // only needed to *match* a track against a stranger's database, and
             // nothing is being matched here — these lyrics were written into
@@ -1250,6 +1258,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _lyrics.value = selected?.lines
             _lyricsSource.value = selected?.source
             _lyricsChecked.value = true
+          } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+          } catch (error: Exception) {
+            // Contained: a lyrics failure is a missing lyric strip,
+            // never a process death at play time (audit P1-2).
+            com.music.bitchord.CrashDiagnostics.recordContained("MainViewModel.lyrics", error)
+            if (generation == lyricsGeneration) _lyricsChecked.value = true
+          }
         }
     }
 
@@ -1283,6 +1299,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         if (manualLyricsJobs[source]?.isActive == true) return
         manualLyricsJobs[source] = viewModelScope.launch {
+          try {
             LyricsRepository.lyrics(
                 videoId = request.videoId,
                 title = request.title,
@@ -1306,6 +1323,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 },
             )
+          } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+          } catch (error: Exception) {
+            com.music.bitchord.CrashDiagnostics.recordContained(
+                "MainViewModel.lyricsProvider",
+                error,
+            )
+            if (generation == lyricsGeneration) {
+                _lyricsProviderStates.update { it + (source to LyricsProviderState.NOT_FOUND) }
+            }
+          }
         }
     }
 
@@ -5162,6 +5190,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** Startup deferral for the Explore/Library first loads; see scheduleDeferredExplore. */
         private const val DEFERRED_LIBRARY_DELAY_MS = 800L
+
+        /** Lyrics start this long after the track does; see the lyrics job. */
+        private const val LYRICS_START_DELAY_MS = 350L
         private const val DEFERRED_EXPLORE_DELAY_MS = 1_600L
 
         private const val HOME_FRESH_SNAPSHOT_MS = 5 * 60 * 1000L

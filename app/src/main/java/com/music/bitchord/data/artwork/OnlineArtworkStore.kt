@@ -1,6 +1,7 @@
 package com.music.bitchord.data.artwork
 
 import android.content.Context
+import com.music.bitchord.CrashDiagnostics
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.BrowseItem
 import com.music.bitchord.data.model.BrowseType
@@ -65,7 +66,9 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object OnlineArtworkStore {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CrashDiagnostics.handler("OnlineArtworkStore"),
+    )
     private val semaphore = Semaphore(MAX_CONCURRENT)
     private val inFlight = ConcurrentHashMap<String, Deferred<String?>>()
 

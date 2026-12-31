@@ -1,6 +1,7 @@
 package com.music.bitchord.data.stats
 
 import android.os.SystemClock
+import com.music.bitchord.CrashDiagnostics
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.durationMillis
@@ -203,7 +204,9 @@ object ListeningRecorder {
     /** Ids already sent for, so a track on repeat is asked about once. */
     private val asked = ConcurrentHashMap.newKeySet<String>()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CrashDiagnostics.handler("ListeningRecorder"),
+    )
 
     /**
      * [song] with whatever the lookup has found so far.

@@ -8,8 +8,7 @@ import com.dokar.quickjs.binding.FunctionBinding
 import com.dokar.quickjs.binding.define
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -87,6 +86,19 @@ internal object QuickJsExecutor {
     private const val ACQUIRE_TIMEOUT_MS = 10_000L
 
     /**
+     * Concurrent module fetches across every pool. Engines bound
+     * callers per module, but one engine's script can fan out
+     * with Promise.all, so the fetch binding needs its own
+     * ceiling or a single module can open unbounded sockets and
+     * buffer unbounded bodies at once. Sixteen is above a whole
+     * index searching in parallel; past it fetches queue briefly
+     * and then fail instead of piling up.
+     */
+    private const val MAX_CONCURRENT_FETCHES = 16
+    private const val FETCH_QUEUE_TIMEOUT_MS = 10_000L
+    private val fetchPermits = Semaphore(MAX_CONCURRENT_FETCHES)
+
+    /**
      * One module's interpreters, and the source to make more from.
      *
      * [free] is the ones nobody is inside right now. It is unbounded and only
@@ -95,11 +107,54 @@ internal object QuickJsExecutor {
      */
     private class Pool(val jsCode: String, val fetchBase: String) {
         val free = Channel<QuickJs>(Channel.UNLIMITED)
-        val lock = Mutex()
-        /** Engines made or being made — the claim that stops two callers both growing the pool. */
+
+        /**
+         * Checkout refcount. Eviction retires the pool and closes
+         * only idle engines; a checked-out engine is closed by
+         * its holder on release, never under it. See
+         * [EnginePoolLifecycle].
+         */
+        val lifecycle = EnginePoolLifecycle()
+
+        /** Engines made or being made. Guarded by synchronized(this). */
         var started = 0
-        /** Engines actually made, for closing them on unload. Guarded by [lock]. */
+
+        /** Engines actually made. Guarded by synchronized(this). */
         val made = mutableListOf<QuickJs>()
+    }
+
+    /**
+     * Retires [pool] and closes its idle engines. Checked-out
+     * engines are not touched: their holders close them on
+     * release when check-in reports the retirement. The drain
+     * runs under the pool lock, the same lock release holds
+     * while deciding close-vs-return, so an engine cannot slip
+     * back into a retired pool's free list after the drain.
+     */
+    private fun retirePool(pool: Pool) {
+        val idle = synchronized(pool) {
+            pool.lifecycle.retire()
+            buildList {
+                while (true) {
+                    val engine = pool.free.tryReceive().getOrNull() ?: break
+                    add(engine)
+                }
+            }
+        }
+        idle.forEach { runCatching { it.close() } }
+    }
+
+    /** Returns [qjs] to [pool], or closes it if the pool retired. */
+    private fun release(pool: Pool, qjs: QuickJs) {
+        val closeIt = synchronized(pool) {
+            if (pool.lifecycle.checkin()) {
+                true
+            } else {
+                pool.free.trySend(qjs)
+                false
+            }
+        }
+        if (closeIt) runCatching { qjs.close() }
     }
 
     /** Whether [moduleId] still has a live pool, i.e. hasn't been evicted. */
@@ -134,11 +189,16 @@ internal object QuickJsExecutor {
                 while (pools.size >= MAX_MODULES) {
                     val lruId = pools.keys.firstOrNull() ?: break
                     TrackLog.d(TAG, "  Evicting LRU module engine: $lruId")
-                    pools.remove(lruId)?.let { addAll(it.made) }
+                    pools.remove(lruId)?.let { add(it) }
                 }
             }
         }
-        evicted.forEach { runCatching { it.close() } }
+        // Retire, do not close outright: an evicted module may
+        // have a call in flight on one of its engines right now,
+        // and closing that interpreter under the caller is a
+        // native use-after-close. Idle engines close now;
+        // checked-out ones close on release.
+        evicted.forEach { retirePool(it) }
 
         TrackLog.d(TAG, "QuickJsExecutor.loadModule($moduleId) fetchBase=$fetchBase jsCodeLength=${jsCode.length}")
         return withContext(Dispatchers.Default) {
@@ -151,7 +211,19 @@ internal object QuickJsExecutor {
                     pool.started = 1
                     pool.made += qjs
                     pool.free.trySend(qjs)
-                    synchronized(engineLock) { pools[moduleId] = pool }
+                    // Two concurrent loads of one module both build
+                    // an engine; the first pool in the map wins and
+                    // the loser's engine closes instead of leaking
+                    // as an unreachable pool.
+                    val installed = synchronized(engineLock) {
+                        if (pools.containsKey(moduleId)) {
+                            false
+                        } else {
+                            pools[moduleId] = pool
+                            true
+                        }
+                    }
+                    if (!installed) retirePool(pool)
                 }
                 .onFailure { TrackLog.e(TAG, "  ✗ loadModule FAILED for $moduleId: ${it.message}", it) }
                 .map { }
@@ -215,28 +287,68 @@ internal object QuickJsExecutor {
      * in the pool it never joined.
      */
     private suspend fun acquire(moduleId: String, pool: Pool): QuickJs {
-        pool.free.tryReceive().getOrNull()?.let { return it }
+        pool.free.tryReceive().getOrNull()?.let { idle ->
+            if (pool.lifecycle.tryCheckout()) return idle
+            // Retired between fetching the pool and here: this
+            // engine was idle, so closing it is safe, and the
+            // caller gets a clean not-loaded failure instead of
+            // a closed interpreter.
+            runCatching { idle.close() }
+            throw IllegalStateException("Module $moduleId is not loaded")
+        }
+        if (pool.lifecycle.isRetired()) {
+            throw IllegalStateException("Module $moduleId is not loaded")
+        }
 
-        val mine = pool.lock.withLock {
-            if (pool.started >= ENGINES_PER_MODULE) return@withLock false
-            pool.started++
-            true
+        val mine = synchronized(pool) {
+            if (pool.started >= ENGINES_PER_MODULE) {
+                false
+            } else {
+                pool.started++
+                true
+            }
         }
         if (!mine) {
             // Bounded wait: all engines busy/hung must fail this
             // call, not queue it indefinitely behind them.
-            return withTimeoutOrNull(ACQUIRE_TIMEOUT_MS) { pool.free.receive() }
-                ?: throw IllegalStateException(
-                    "Module $moduleId engines busy for ${ACQUIRE_TIMEOUT_MS}ms",
-                )
+            val waited = withTimeoutOrNull(ACQUIRE_TIMEOUT_MS) {
+                pool.free.receive()
+            } ?: throw IllegalStateException(
+                "Module $moduleId engines busy for ${ACQUIRE_TIMEOUT_MS}ms",
+            )
+            if (pool.lifecycle.tryCheckout()) return waited
+            runCatching { waited.close() }
+            throw IllegalStateException("Module $moduleId is not loaded")
         }
 
+        // The checkout is taken before the engine exists, so an
+        // eviction during creation retires the pool but cannot
+        // close an engine that is not in the free list yet; the
+        // retired re-check below closes it instead.
+        if (!pool.lifecycle.tryCheckout()) {
+            synchronized(pool) { pool.started-- }
+            throw IllegalStateException("Module $moduleId is not loaded")
+        }
         return try {
-            newEngine(pool.jsCode, pool.fetchBase).also { fresh ->
-                pool.lock.withLock { pool.made += fresh }
+            val fresh = newEngine(pool.jsCode, pool.fetchBase)
+            val retired = synchronized(pool) {
+                pool.made += fresh
+                pool.lifecycle.isRetired()
             }
+            if (retired) {
+                pool.lifecycle.checkin()
+                runCatching { fresh.close() }
+                throw IllegalStateException("Module $moduleId is not loaded")
+            }
+            fresh
         } catch (e: Throwable) {
-            pool.lock.withLock { pool.started-- }
+            if (e is IllegalStateException &&
+                e.message == "Module $moduleId is not loaded"
+            ) {
+                throw e
+            }
+            pool.lifecycle.checkin()
+            synchronized(pool) { pool.started-- }
             throw e
         }
     }
@@ -261,7 +373,10 @@ internal object QuickJsExecutor {
                 // Back into circulation on every path, including a throw: an
                 // engine that is never returned is a slot the pool can never
                 // hand out again, and three of those would deadlock the module.
-                pool.free.trySend(qjs)
+                // If the pool was evicted mid-call, release closes
+                // this engine instead — it was checked out, so the
+                // eviction deliberately did not touch it.
+                release(pool, qjs)
             }
         }
     }
@@ -314,18 +429,20 @@ internal object QuickJsExecutor {
     // ── Unload ───────────────────────────────────────────────────────────
 
     fun unload(moduleId: String) {
-        val closing = synchronized(engineLock) { pools.remove(moduleId) }?.made.orEmpty()
-        closing.forEach { runCatching { it.close() } }
+        val pool = synchronized(engineLock) { pools.remove(moduleId) }
+        // Same rule as eviction: idle engines close now, a
+        // checked-out engine closes when its call releases it.
+        pool?.let { retirePool(it) }
         TrackLog.d(TAG, "QuickJsExecutor.unload($moduleId)")
     }
 
     fun unloadAll() {
         val all = synchronized(engineLock) {
-            val values = pools.values.flatMap { it.made }
+            val values = pools.values.toList()
             pools.clear()
             values
         }
-        all.forEach { runCatching { it.close() } }
+        all.forEach { retirePool(it) }
         TrackLog.d(TAG, "QuickJsExecutor.unloadAll()")
     }
 
@@ -404,7 +521,24 @@ internal object QuickJsExecutor {
                     val url = resolveUrl(rawUrl, fetchBase)
 
                     TrackLog.d(TAG, "  → fetch $method ${redactModuleUrl(url)}")
-                    val (statusCode, responseBody, responseBytes) = fetchUrlSync(url, method, headersJson, body)
+                    // The queue timeout bounds waiting for a
+                    // permit only, never the fetch itself: a
+                    // legitimately slow response may take the
+                    // client's full call timeout.
+                    withTimeoutOrNull(
+                        FETCH_QUEUE_TIMEOUT_MS,
+                    ) {
+                        fetchPermits.acquire()
+                        true
+                    } ?: throw IllegalStateException(
+                        "fetch queue full: $MAX_CONCURRENT_FETCHES " +
+                            "module fetches already in flight",
+                    )
+                    val (statusCode, responseBody, responseBytes) = try {
+                        fetchUrlSync(url, method, headersJson, body)
+                    } finally {
+                        fetchPermits.release()
+                    }
                     TrackLog.d(TAG, "    HTTP $statusCode (${responseBody.length} bytes)")
 
                     val respObj = JSONObject().apply {
@@ -531,7 +665,31 @@ internal object QuickJsExecutor {
 
         syncHttpClient.newCall(builder.build()).execute().use { response ->
             val responseBody = response.body
-            val bodyBytes = responseBody?.bytes() ?: ByteArray(0)
+            // Capped streaming read, mirroring BasicHttp's 5 MB
+            // limit: an unbounded bytes() here let one module
+            // endpoint OOM the process, and the body is copied
+            // twice more (text, then base64) for the JS side.
+            // Oversize answers 413, the shape BasicHttp returns,
+            // instead of throwing into module code.
+            val bodyBytes: ByteArray? = if (responseBody == null) {
+                ByteArray(0)
+            } else {
+                responseBody.byteStream().use { stream ->
+                    FetchBodyCap.readCapped(stream)
+                }
+            }
+            if (bodyBytes == null) {
+                val message = "host-oversize: response larger than " +
+                    "${FetchBodyCap.MAX_BODY_BYTES / 1024 / 1024} MB"
+                return Triple(
+                    413,
+                    message,
+                    Base64.encodeToString(
+                        message.toByteArray(Charsets.UTF_8),
+                        Base64.NO_WRAP,
+                    ),
+                )
+            }
             val charset = responseBody?.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
             val bodyText = String(bodyBytes, charset)
             val responseBase64 = Base64.encodeToString(bodyBytes, Base64.NO_WRAP)

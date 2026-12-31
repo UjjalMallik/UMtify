@@ -1,6 +1,7 @@
 package com.music.bitchord.data.stats
 
 import android.content.Context
+import com.music.bitchord.CrashDiagnostics
 import com.music.bitchord.data.model.PlaybackSourceType
 import com.music.bitchord.data.model.Song
 import kotlinx.coroutines.CoroutineScope
@@ -147,7 +148,9 @@ object RecentPlays {
      * upsert belongs to the process, not to one service instance, and must
      * survive a service stop that lands between the play and the disk write.
      */
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CrashDiagnostics.handler("RecentPlays"),
+    )
 
     private var appContext: Context? = null
     @Volatile

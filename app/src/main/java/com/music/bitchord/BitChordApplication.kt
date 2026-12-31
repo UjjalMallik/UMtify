@@ -55,6 +55,12 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        // First, so even a startup crash leaves a stack + TrackLog tail
+        // on disk, and the previous process's exit reason (ANR/native
+        // included) is captured off the main thread. See CrashDiagnostics.
+        CrashDiagnostics.install(this)
+        CoroutineScope(Dispatchers.IO + CrashDiagnostics.handler("previous-exit"))
+            .launch { CrashDiagnostics.capturePreviousExit(this@BitChordApplication) }
         // One-time purge of folder-grouped artwork cached per-track before
         // the provenance fix (stuck download covers). Marker-guarded, so
         // this is a single file-exists check on every later launch.
@@ -173,7 +179,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             // first would restore it into the value about to be wiped.
             restoredSession.profiles.firstOrNull { it.profileId == restoredSession.activeProfileId }
                 ?.let { Innertube.selectChannel(it.pageId, it.dataSyncId, it.authUser) }
-            CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
+            CoroutineScope(Dispatchers.IO + CrashDiagnostics.handler("session-scope")).launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
         // Before anything resolves a track: an addon with `checkValidLossless`
@@ -216,9 +222,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
      *
      * The playback-critical group — AudioCache, the source registry, the
      * extension list, the InnerTubeX hooks — runs first on its own
-     * prioritised thread, because PlaybackService waits on exactly that
-     * group via [StartupInit.awaitDeferred] and first play must not queue
-     * behind Downloads' JSON or listening stats. The remaining stores
+     * prioritised thread, because first play reads exactly that group
+     * (degraded until it lands — PlaybackService no longer blocks on it)
+     * and must not queue behind Downloads' JSON or listening stats. The remaining stores
      * split across two background threads by ordering constraint:
      * ListeningStats before UserTasteEngine's backfill and the
      * recommendation engine that reads both, everything else independent.
@@ -352,7 +358,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             // TTL; the provider decides. After deferred init because it
             // warms enabled addon sources from SourceRegistry.
             deferredStep("LosslessAudioProvider.benchmarkTopServers") {
-                CoroutineScope(Dispatchers.IO).launch {
+                CoroutineScope(Dispatchers.IO + CrashDiagnostics.handler("lossless-benchmark")).launch {
                     com.music.bitchord.data.LosslessAudioProvider.benchmarkTopServers("startup")
                 }
             }

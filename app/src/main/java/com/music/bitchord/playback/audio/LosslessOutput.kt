@@ -6,6 +6,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import com.music.bitchord.CrashDiagnostics
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.playback.audio.bluetooth.BluetoothAudioTracker
 import kotlinx.coroutines.CoroutineScope
@@ -84,8 +85,10 @@ object LosslessOutput {
         tracker = bluetooth
         // Made here, not as a field: plain-JVM tests read [capable] through
         // the source registry, and have no main dispatcher to build one on.
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            .launch { bluetooth.telemetry.collect { recompute() } }
+        CoroutineScope(
+            SupervisorJob() + Dispatchers.Main.immediate +
+                CrashDiagnostics.handler("LosslessOutput"),
+        ).launch { bluetooth.telemetry.collect { recompute() } }
         recompute()
     }
 

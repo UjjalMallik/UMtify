@@ -279,6 +279,57 @@ internal object LaneDiagnostics {
     }
 }
 
+/**
+ * Which lane failures are runtime faults worth quarantining.
+ *
+ * A lane that returns no answer because a provider was down,
+ * slow, or had no match is ordinary race weather and must
+ * never quarantine the extension. A lane whose child runtime
+ * faulted — sandbox Error (OOM, stack overflow), an
+ * [ExtensionFault], or a failure to even start (compile/load)
+ * — is the same evidence the main runtime path quarantines
+ * on, and race children used to discard it: the extension was
+ * recompiled and re-crashed on every track with no backoff.
+ * Cancellation is never a fault; it is rethrown by the lane.
+ */
+internal object LaneFaults {
+    /** True for failures that must propagate, never be recorded. */
+    fun isCancellation(failure: Throwable): Boolean =
+        failure is kotlinx.coroutines.CancellationException ||
+            failure is InterruptedException
+
+    /**
+     * True when this lane failure should record one quarantine
+     * fault for the extension. [started] is false when the
+     * child never finished starting; [childFaulted] is the
+     * child runtime's own fault record, when it set one.
+     */
+    fun isQuarantineFault(
+        started: Boolean,
+        failure: Throwable,
+        childFaulted: String?,
+    ): Boolean = when {
+        isCancellation(failure) -> false
+        childFaulted != null -> true
+        failure is ExtensionFault -> true
+        failure is Error -> true
+        !started -> true
+        else -> false
+    }
+
+    /** Bounded fault reason for the quarantine diagnostic. */
+    fun reason(
+        laneCode: String,
+        failure: Throwable,
+        childFaulted: String?,
+    ): String {
+        val core = childFaulted
+            ?: failure.message?.takeIf { it.isNotBlank() }
+            ?: failure.javaClass.simpleName
+        return "lane $laneCode faulted: ${core.take(160)}"
+    }
+}
+
 /** Quota shared by a main runtime and all its race lanes. */
 class SharedQuota(private val maxPerMinute: Int) {
     private val times = ArrayDeque<Long>()

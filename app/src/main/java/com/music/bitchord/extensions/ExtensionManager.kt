@@ -1161,6 +1161,8 @@ object ExtensionManager {
         val events: List<LaneHttpEvent>,
         val elapsedMs: Long,
         val overlay: OverlayStorage?,
+        /** Quarantine-worthy runtime fault, when this lane faulted. */
+        val fault: String? = null,
     )
 
     /** Ranked candidate outputs of a race plus its diagnostic. */
@@ -1225,6 +1227,28 @@ object ExtensionManager {
                 "network.any", "storage", "notify",
             ),
         )
+        // One quarantine fault per race, however many lanes
+        // faulted: nine lanes crashing on the same script is
+        // one piece of evidence, not nine backoff doublings.
+        val faultRecorded = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun recordLaneFaults(
+            laneResults: List<LaneResult>,
+            raceProducedAnswer: Boolean = false,
+        ) {
+            // A race that produced an answer proved the runtime
+            // works; one lane faulting beside a winning lane is
+            // not grounds to quarantine the whole extension.
+            if (raceProducedAnswer ||
+                laneResults.any { it.out != null }
+            ) {
+                return
+            }
+            val fault = laneResults.firstNotNullOfOrNull { it.fault }
+                ?: return
+            if (faultRecorded.compareAndSet(false, true)) {
+                recordFault(ext.id, fault)
+            }
+        }
         val pool = java.util.concurrent.Executors.newFixedThreadPool(
             lanes.size,
         ) { r ->
@@ -1274,8 +1298,19 @@ object ExtensionManager {
                     ),
                 )
                 children.add(child)
+                // Deferred, named: reusing one compiled Rhino
+                // Script across lanes. Each lane still compiles
+                // its own copy because concurrent exec of one
+                // interpreted Script in separate scopes is not
+                // proven safe for this Rhino version, and a
+                // shared-script race would trade a bounded
+                // compile cost for possible cross-lane state
+                // corruption. Revisit only with a concurrency
+                // test on device.
+                var started = false
                 try {
                     child.start()
+                    started = true
                     val left = budgetMs -
                         (System.currentTimeMillis() - startedMs)
                     if (left <= 250L) {
@@ -1296,13 +1331,37 @@ object ExtensionManager {
                             overlay,
                         )
                     }
-                } catch (failure: Exception) {
+                } catch (failure: Throwable) {
+                    // An Error (OOM across simultaneous lane
+                    // compiles, stack overflow) used to escape
+                    // the Callable, surface as ExecutionException
+                    // at poll().get(), and kill the whole race;
+                    // it is one lane's fault, recorded into
+                    // quarantine like a main-runtime fault.
+                    // Cancellation still propagates.
+                    if (LaneFaults.isCancellation(failure)) {
+                        if (failure is InterruptedException) {
+                            Thread.currentThread().interrupt()
+                        }
+                        throw failure
+                    }
                     LaneResult(
                         lane, null,
                         failure.message ?: "lane failed",
                         events.toList(),
                         System.currentTimeMillis() - laneStarted,
                         overlay,
+                        fault = if (
+                            LaneFaults.isQuarantineFault(
+                                started, failure, child.faulted,
+                            )
+                        ) {
+                            LaneFaults.reason(
+                                lane.code, failure, child.faulted,
+                            )
+                        } else {
+                            null
+                        },
                     )
                 } finally {
                     runCatching { child.close() }
@@ -1340,6 +1399,30 @@ object ExtensionManager {
             }
         } catch (failure: InterruptedException) {
             Thread.currentThread().interrupt()
+        } catch (failure: Throwable) {
+            // A lane Error that still escaped its Callable, or a
+            // classifier fault: keep the answers already
+            // collected, quarantine once, and rank what exists
+            // instead of losing the race (and the track) to it.
+            // Cancellation is never swallowed.
+            if (failure is kotlinx.coroutines.CancellationException) {
+                throw failure
+            }
+            Log.w(
+                TAG,
+                "provider race for ${ext.id} faulted: " +
+                    "${failure.javaClass.simpleName}: ${failure.message}",
+            )
+            if (results.none { it.out != null } &&
+                faultRecorded.compareAndSet(false, true)
+            ) {
+                recordFault(
+                    ext.id,
+                    "provider race faulted: " +
+                        (failure.message
+                            ?: failure.javaClass.simpleName),
+                )
+            }
         } finally {
             if (winner != null && results.size < jobs.size &&
                 lateCacheKey != null
@@ -1362,15 +1445,29 @@ object ExtensionManager {
                             )?.get() ?: break
                             late += result
                         }
-                    } catch (failure: Exception) {
+                    } catch (failure: Throwable) {
                         if (failure is InterruptedException) {
                             Thread.currentThread().interrupt()
+                        } else if (
+                            failure !is
+                                kotlinx.coroutines.CancellationException
+                        ) {
+                            // Log only: a winner already proved
+                            // this runtime works, so a late-lane
+                            // fault never quarantines it.
+                            Log.w(
+                                TAG,
+                                "late lanes for ${ext.id} faulted: " +
+                                    failure.javaClass.simpleName +
+                                    ": " + failure.message,
+                            )
                         }
                     } finally {
                         jobs.forEach { it.cancel(true) }
                         children.forEach { runCatching { it.close() } }
                         pool.shutdownNow()
                     }
+                    recordLaneFaults(late, raceProducedAnswer = true)
                     mergeLaneStorage(realStorage, null, late)
                     persistCircuitBreaker()
                     val outs = late.mapNotNull { it.out }
@@ -1416,6 +1513,7 @@ object ExtensionManager {
                             it.out != null
                     }
                 }
+        recordLaneFaults(results)
         mergeLaneStorage(
             realStorage, candidateResults.firstOrNull(), results,
         )

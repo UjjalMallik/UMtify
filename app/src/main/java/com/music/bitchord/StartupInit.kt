@@ -23,16 +23,19 @@ import java.util.concurrent.TimeUnit
  *   the extension list. These open first, on their own prioritised thread,
  *   ahead of the merely-deferred groups.
  *
- * The one consumer that cannot tolerate a half-open store is playback
- * itself: [com.music.bitchord.playback.PlaybackService] reads the audio
- * cache, the source registry and the extension list as facts, not flows.
- * It calls [awaitDeferred] in `onCreate`, which waits only for that
- * playback-critical group — not for Downloads' JSON, listening stats or
- * anything else first play does not read. Since Phase 1 the service is
- * not started before the first play intent, so that wait is paid only by
- * a start that is about to play; a UI launch never pays it, and a
- * media-button/widget cold start now waits for the critical group alone
- * instead of the slowest deferred store.
+ * Playback used to wait for that group in
+ * [com.music.bitchord.playback.PlaybackService.onCreate] via
+ * [awaitDeferred] — a latch wait of up to 3 s on the main thread at the
+ * exact moment of the first play tap, which the Honor Magic8 Pro audit
+ * ranked the strongest hang-then-kick-out hypothesis (P0). It no longer
+ * blocks: the service checks [isPlaybackCriticalReady], proceeds
+ * degraded when the group is still opening (the audio cache streams
+ * straight through until it lands and picks the cache up for new data
+ * sources; source/extension lists publish through StateFlows and are
+ * read as facts only at resolve time, by which point a just-opened
+ * store is in hand), and the wait itself happens on a background thread
+ * purely to log how long degraded mode lasted. [awaitDeferred] remains
+ * for background callers that genuinely need the group finished.
  */
 object StartupInit {
 
@@ -65,21 +68,21 @@ object StartupInit {
     /**
      * Blocks the calling thread until the playback-critical deferred
      * stores (audio cache, source registry, extensions) have opened, but
-     * for at most [timeoutMs]. This is the wait PlaybackService pays in
-     * `onCreate`; it deliberately does not include the rest of deferred
-     * init, whose consumers read through StateFlows. Never call from a
-     * deferred-init thread itself, and never from a path the first frame
-     * waits on — that would re-create the old `join()`.
-     *
-     * The bound matters: the sole caller is PlaybackService.onCreate on
-     * the main thread, where an unbounded wait on a wedged store open
-     * would blow the foreground-service start deadline and ANR. On
-     * timeout the caller proceeds anyway — the deferred stores publish
-     * through StateFlows and tolerate arriving late, so playback starting
-     * a beat before they land beats not starting at all.
+     * for at most [timeoutMs]. Background callers only: never from the
+     * main thread, a deferred-init thread itself, or any path first
+     * play or first frame waits on — that would re-create the old
+     * `join()`. PlaybackService checks [isPlaybackCriticalReady]
+     * instead and proceeds degraded.
      *
      * @return true if the critical group had finished (or finished in time).
      */
+    /**
+     * Non-blocking readiness check for the playback-critical group.
+     * This is what PlaybackService.onCreate consults: first play must
+     * never park the main thread on a latch (see the class doc).
+     */
+    fun isPlaybackCriticalReady(): Boolean = playbackCriticalComplete
+
     fun awaitDeferred(timeoutMs: Long = DEFAULT_TIMEOUT_MS): Boolean =
         await(playbackCriticalDone, playbackCriticalComplete, timeoutMs, "Playback-critical")
 
@@ -112,13 +115,6 @@ object StartupInit {
 
     private const val TAG = "StartupInit"
 
-    /**
-     * Generous for a slow encrypted-store open, but well short of the
-     * foreground-service start deadline: the sole caller waits on the
-     * main thread in PlaybackService.onCreate and still has the rest of
-     * that method (and its startForeground call) to get through after
-     * this returns, so the wait must leave it headroom rather than
-     * consume nearly the whole deadline itself.
-     */
+    /** Generous for a slow encrypted-store open; background waits only. */
     private const val DEFAULT_TIMEOUT_MS = 3_000L
 }

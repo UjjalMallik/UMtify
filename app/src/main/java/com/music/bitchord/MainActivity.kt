@@ -4106,7 +4106,19 @@ private fun BitChordApp(
             delay(260L)
             backdropTabPause = false
         }
-        val backdropPaused = showNowPlaying || backdropTabPause ||
+        // Keep recording paused through the sheet's close animation too:
+        // showNowPlaying flips false at close start, and resuming whole-page
+        // glass recording mid-slide was a visible hitch on the way down.
+        var backdropPlayerTail by remember { mutableStateOf(false) }
+        LaunchedEffect(showNowPlaying) {
+            if (showNowPlaying) {
+                backdropPlayerTail = true
+            } else if (backdropPlayerTail) {
+                delay(350L)
+                backdropPlayerTail = false
+            }
+        }
+        val backdropPaused = showNowPlaying || backdropPlayerTail || backdropTabPause ||
             transientHazeSurfaceOpen || currentListState.isScrollInProgress
         LaunchedEffect(backdropPaused) { backdropGate.paused = backdropPaused }
         // Strip recording geometry: top bar box + blur halo; measured

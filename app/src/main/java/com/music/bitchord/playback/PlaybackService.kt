@@ -24,6 +24,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.music.bitchord.CrashDiagnostics
 import com.music.bitchord.data.TelemetryProvenance
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,6 +50,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.ResolvingDataSource
@@ -166,7 +168,6 @@ import com.music.bitchord.widget.MediaWidget
 import com.music.bitchord.widget.MediaWidgetSnapshot
 import com.music.bitchord.wear.WearBridge
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -230,6 +231,19 @@ const val EXTRA_SWAP_MEDIA_ITEM = "bitchord.swap.media_item"
 /** Session command used by the media notification's and the 4×1 widget's Favorite button. */
 /** How long the service may stay in the foreground, paused, while the watch plays. */
 private const val WATCH_SESSION_FOREGROUND_MS = 6 * 60 * 60 * 1000L
+
+/**
+ * Headroom between PlaybackService.onCreate returning and the deferred
+ * non-essential init competing for the main thread, so first audio
+ * starts first. See scheduleDeferredServiceInit.
+ */
+private const val DEFERRED_SERVICE_INIT_DELAY_MS = 150L
+
+/** Coalescing window for output-reconfiguration requests; see requestOutputReconfiguration. */
+private const val OUTPUT_RECONFIGURE_DEBOUNCE_MS = 300L
+
+/** Longest an output rebuild waits for first-track buffering to settle. */
+private const val OUTPUT_REBUILD_BUFFER_WAIT_MS = 5_000L
 
 const val ACTION_TOGGLE_FAVORITE = "com.music.bitchord.action.TOGGLE_FAVORITE"
 
@@ -1046,11 +1060,7 @@ class PlaybackService : MediaLibraryService() {
      * this only guarantees nothing uncaught can take playback down.
      */
     private val scope = CoroutineScope(
-        Dispatchers.Main + SupervisorJob() + CoroutineExceptionHandler { _, error ->
-            if (error !is CancellationException) {
-                TrackLog.w("BitChord", "background playback job failed", error)
-            }
-        },
+        Dispatchers.Main + SupervisorJob() + CrashDiagnostics.handler("PlaybackService"),
     )
 
     private var pauseFadeJob: Job? = null
@@ -2004,12 +2014,30 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         // Deferred startup init (Phase 5) opens the audio cache, source
-        // registry and extension store off the UI launch path. Playback is
-        // the consumer that reads those as facts rather than flows, so it
-        // waits here — paid only by a start that is about to play (the
-        // service is not started before the first play intent), where the
-        // old Application.onCreate join() charged every launch.
-        com.music.bitchord.StartupInit.awaitDeferred()
+        // registry and extension store off the UI launch path. This used
+        // to block here on StartupInit.awaitDeferred() — up to 3 s of
+        // main-thread latch wait inside the first play tap, the Honor
+        // audit's P0 hang hypothesis. It no longer blocks: when the
+        // playback-critical group is still opening, playback proceeds
+        // degraded (AudioCache streams straight through until it lands
+        // and new data sources pick it up; source/extension lists
+        // publish through StateFlows and are read at resolve time), and
+        // the wait runs on IO only to log how long degraded mode lasted.
+        if (!com.music.bitchord.StartupInit.isPlaybackCriticalReady()) {
+            TrackLog.w(
+                "BitChord",
+                "first play before playback-critical init finished; proceeding degraded",
+            )
+            scope.launch(Dispatchers.IO) {
+                val startedAt = SystemClock.elapsedRealtime()
+                val ready = com.music.bitchord.StartupInit.awaitDeferred()
+                TrackLog.i(
+                    "BitChord",
+                    "playback-critical init ready=$ready after " +
+                        "${SystemClock.elapsedRealtime() - startedAt}ms (degraded window)",
+                )
+            }
+        }
         isServiceRunning = true
         currentService = this
         playbackSpeedFlow.value = AppSettings.playbackSpeed.value
@@ -2109,18 +2137,15 @@ class PlaybackService : MediaLibraryService() {
                 }
         }
 
-        bluetoothTracker.start()
         scope.launch {
             bluetoothTracker.telemetry.collect {
                 applyOutputRoute()
             }
         }
-        // USB DAC attach/detach/permission: refresh state and re-evaluate
-        // routing + mixer pinning. Without this the DAC state (and the
-        // Pipeline sheet's DAC/mixer rows) never populated at all.
-        UsbDacManager.register(this) {
-            requestOutputReconfiguration()
-        }
+        // Bluetooth/USB registration and the first output-route probe
+        // are deferred to scheduleDeferredServiceInit: none of them is
+        // needed for the session or the first track, and each talks to
+        // system services on what used to be the first-play main thread.
 
         val streamResolver = ResolvingDataSource.Resolver { dataSpec ->
             val scheme = dataSpec.uri.scheme
@@ -2303,7 +2328,7 @@ class PlaybackService : MediaLibraryService() {
             val losslessAllowed = SourceResolver.losslessAllowedNow() &&
                 !StreamChoice.substitutesRefused(videoId)
             val wantsLossless = losslessAllowed
-            val wantsDolbyAtmos = AppSettings.dolbyAtmos.value
+            val wantsDolbyAtmos = wantsDolbyAtmosNow()
             val existingServing = StreamChoice.of(videoId)?.takeIf { stream ->
                 // A lossless pin from Wi-Fi is not served for a fresh
                 // play on capped mobile data; the race below re-resolves
@@ -2316,7 +2341,7 @@ class PlaybackService : MediaLibraryService() {
                     ((stream.format.isLossless == true &&
                         !SourceResolver.losslessAllowedNow()) ||
                         (stream.format.isDolbyAtmos &&
-                            !AppSettings.dolbyAtmos.value))
+                            !wantsDolbyAtmosNow()))
                 ) {
                     StreamChoice.forget(videoId)
                     return@takeIf false
@@ -2909,59 +2934,118 @@ class PlaybackService : MediaLibraryService() {
             fadeA,
             surround3dProcessorA,
         )
-        val sparePlayer = buildPlayer(
-            spatialAudioProcessorB,
-            equalizerProcessorB,
-            transitionFilterB,
-            loudnessB,
-            fadeB,
-            surround3dProcessorB,
-        )
         player = exoPlayer
-        spare = sparePlayer
-        // Both sinks feed the same session id, so the system equalizer and any
-        // other effect attached to the app applies to whichever player happens
-        // to be audible. Without it a crossfade would audibly change EQ halfway
-        // through, and again at every handoff.
-        sparePlayer.audioSessionId = exoPlayer.audioSessionId
-        audioManager?.registerAudioDeviceCallback(outputDeviceCallback, null)
-        applyOutputRoute()
+        // The spare (crossfade) player is built in
+        // scheduleDeferredServiceInit, after the session exists and
+        // onCreate has returned: building a second ExoPlayer with its
+        // DSP chain was half the synchronous first-play cost, and
+        // nothing audible needs it until the first transition, version
+        // swap or output rebuild — all of which already tolerate a
+        // null spare (the crossfade standby lambda falls back to the
+        // active player until it lands, a beat later).
+        runCatching {
+            audioManager?.registerAudioDeviceCallback(outputDeviceCallback, null)
+        }.onFailure { TrackLog.w("BitChord", "audio device callback registration failed", it) }
 
         AppSettings.audioSessionId.value = exoPlayer.audioSessionId
         applySettings(exoPlayer)
-        applySettings(sparePlayer)
         applySurround3d()
         applySpatialAudioEnabled()
         registerBecomingNoisyReceiver()
         observeSettings()
-        observeDiscord()
+        // Discord presence observation is deferred with the rest of the
+        // non-essential init (scheduleDeferredServiceInit).
         watchSleepTimer()
         watchUpgradeBadgeTimeout()
-        val restored = if (PartyPersonalQueueStash.hasStash()) {
-            val stashed = PartyPersonalQueueStash.load()
-            PartyPersonalQueueStash.clear()
-            if (stashed != null && stashed.songs.isNotEmpty()) {
-                persistedQueueStart = 0
-                exoPlayer.setMediaItems(stashed.songs.map { it.toMediaItem() }, stashed.index, stashed.positionMs)
-                true
+        // Contained: a corrupt persisted queue must degrade to an empty
+        // queue the listener can refill, not crash the first play tap.
+        val restored = runCatching {
+            if (PartyPersonalQueueStash.hasStash()) {
+                val stashed = PartyPersonalQueueStash.load()
+                PartyPersonalQueueStash.clear()
+                if (stashed != null && stashed.songs.isNotEmpty()) {
+                    persistedQueueStart = 0
+                    exoPlayer.setMediaItems(
+                        stashed.songs.map { it.toMediaItem() },
+                        stashed.index,
+                        stashed.positionMs,
+                    )
+                    true
+                } else {
+                    restoreLastQueue(exoPlayer)
+                }
             } else {
-                restoreLastQueue(exoPlayer)
+                restoreBoundedQueueOrLast(exoPlayer)
             }
-        } else {
-            restoreBoundedQueueOrLast(exoPlayer)
-        }
-        if (restored) {
-            publishWidgetState()
-        } else {
-            MediaWidgetSnapshot.save(this, MediaWidgetSnapshot.EMPTY)
-            MediaWidget.refresh(this)
-        }
+        }.onFailure { error ->
+            TrackLog.w("BitChord", "queue restore failed; starting empty", error)
+            CrashDiagnostics.recordContained("PlaybackService.queueRestore", error)
+        }.getOrDefault(false)
+        // The widget publish that follows from [restored] is deferred:
+        // it does disk IO (snapshot save) on what was the first-play
+        // main thread, for a surface nobody is looking at yet.
         // History pings fire once a track is actually audible — both when
         // playback starts and when the queue moves on while already playing.
         lastRepeatMode = exoPlayer.repeatMode
         exoPlayer.addListener(playbackListener)
-        // After the player exists and before the session is built: the
-        // session's wrapper reports the user's actions to it.
+        // PartySync, its AutoPlay election collectors and the first
+        // AutoPlay load are deferred (scheduleDeferredServiceInit): the
+        // session wrapper reads partySync null-safely, so a play in the
+        // first beat is a local play, exactly as with no party.
+
+        // Only the analytics listener reports the format the audio renderer was
+        // configured with. Treated as a trigger rather than a source: the
+        // publisher reads the format off the player, so it can't go stale
+        // against the track the bitrate is looked up for.
+        exoPlayer.addAnalyticsListener(formatListener)
+
+        reportProgress()
+
+        val controller = createCrossfadeController()
+        crossfade = controller
+        QueueShuffle.isCrossfadeTransitioning = { crossfade?.isTransitioning() == true }
+        controller.start()
+
+        mediaSession = MediaLibrarySession.Builder(
+            this,
+            newSessionPlayer(exoPlayer, controller),
+            MediaLibraryCallback(),
+        )
+            .setId(SESSION_ID)
+            .setSessionActivity(sessionActivity())
+            // The notification provider resolves the playing track's cover
+            // through this, and Media3's own reads local files only — these
+            // covers are https URLs, so without it the art never arrives.
+            .setBitmapLoader(SessionArtworkLoader(applicationContext, scope))
+            .build()
+        runCatching { refreshCustomLayouts() }
+            .onFailure { TrackLog.w("BitChord", "custom layout refresh failed", it) }
+
+        // Everything non-essential — spare player, Cast, party, widget,
+        // Bluetooth/USB registration, the first output-route probe,
+        // Discord — runs after onCreate returns, each step contained.
+        // The session, one player and the notification provider above
+        // are all first play actually needs.
+        scheduleDeferredServiceInit(restored)
+    }
+
+    /**
+     * One non-essential init step, contained: a failure is logged and
+     * recorded, the remaining steps still run, and playback — already
+     * possible before this is called — is never taken down by an
+     * accessory surface failing to start.
+     */
+    private fun nonEssentialInit(name: String, block: () -> Unit) {
+        runCatching(block).onFailure { error ->
+            TrackLog.w("BitChord", "deferred service init failed: $name", error)
+            CrashDiagnostics.recordContained("PlaybackService.deferredInit.$name", error)
+        }
+    }
+
+    /** Party sync + AutoPlay election, deferred; see scheduleDeferredServiceInit. */
+    private fun startPartySync() {
+        // The session's wrapper reports the user's actions to it; it
+        // reads partySync null-safely until this deferred start lands.
         partySync = PartySync(scope) { player }.also { it.start() }
         // AutoPlay has one shared supplier in a party. The host supplies it
         // while connected; if they disappear, the lowest stable connected member
@@ -2991,38 +3075,69 @@ class PlaybackService : MediaLibraryService() {
                 }
         }
         loadAutoplayForCurrentTrack()
+    }
 
-        // Only the analytics listener reports the format the audio renderer was
-        // configured with. Treated as a trigger rather than a source: the
-        // publisher reads the format off the player, so it can't go stale
-        // against the track the bitrate is looked up for.
-        exoPlayer.addAnalyticsListener(formatListener)
-
-        reportProgress()
-
-        val controller = createCrossfadeController()
-        crossfade = controller
-        QueueShuffle.isCrossfadeTransitioning = { crossfade?.isTransitioning() == true }
-        controller.start()
-
-        mediaSession = MediaLibrarySession.Builder(
-            this,
-            newSessionPlayer(exoPlayer, controller),
-            MediaLibraryCallback(),
-        )
-            .setId(SESSION_ID)
-            .setSessionActivity(sessionActivity())
-            // The notification provider resolves the playing track's cover
-            // through this, and Media3's own reads local files only — these
-            // covers are https URLs, so without it the art never arrives.
-            .setBitmapLoader(SessionArtworkLoader(applicationContext, scope))
-            .build()
-        refreshCustomLayouts()
-
-        // Last, so a receiver that outlived the app is adopted by a service
-        // whose queue is already restored.
-        CastController.ensureStarted(this)
-        CastController.attach(castPlayback)
+    /**
+     * The deferred half of service creation (Honor audit P0): posted
+     * after [onCreate] returns so the first play intent, the session
+     * and startForeground are never queued behind a second ExoPlayer,
+     * Cast discovery, party sync, widget disk IO or route probes. The
+     * short delay lets audio actually start before this competes for
+     * the main thread; every step is individually contained.
+     */
+    private fun scheduleDeferredServiceInit(queueRestored: Boolean) {
+        scope.launch {
+            delay(DEFERRED_SERVICE_INIT_DELAY_MS)
+            if (player == null) return@launch
+            nonEssentialInit("outputRoute") { applyOutputRoute() }
+            nonEssentialInit("sparePlayer") {
+                if (spare == null) {
+                    val active = player ?: return@nonEssentialInit
+                    val sparePlayer = buildPlayer(
+                        spatialAudioProcessorB,
+                        equalizerProcessorB,
+                        transitionFilterB,
+                        loudnessB,
+                        fadeB,
+                        surround3dProcessorB,
+                    )
+                    // Both sinks feed the same session id, so the system
+                    // equalizer applies to whichever player is audible.
+                    sparePlayer.audioSessionId = active.audioSessionId
+                    spare = sparePlayer
+                    applySettings(sparePlayer)
+                    applySurround3d()
+                    applySpatialAudioEnabled()
+                }
+            }
+            nonEssentialInit("bluetooth") { bluetoothTracker.start() }
+            nonEssentialInit("usbDac") {
+                // USB DAC attach/detach/permission: refresh state and
+                // re-evaluate routing + mixer pinning.
+                UsbDacManager.register(this@PlaybackService) {
+                    requestOutputReconfiguration()
+                }
+            }
+            nonEssentialInit("widget") {
+                if (queueRestored) {
+                    publishWidgetState()
+                } else {
+                    MediaWidgetSnapshot.save(
+                        this@PlaybackService,
+                        MediaWidgetSnapshot.EMPTY,
+                    )
+                    MediaWidget.refresh(this@PlaybackService)
+                }
+            }
+            nonEssentialInit("party") { startPartySync() }
+            nonEssentialInit("discord") { observeDiscord() }
+            nonEssentialInit("cast") {
+                // A receiver that outlived the app is adopted by a
+                // service whose queue is already restored.
+                CastController.ensureStarted(this@PlaybackService)
+                CastController.attach(castPlayback)
+            }
+        }
     }
 
     private fun newSessionPlayer(player: Player, crossfade: CrossfadeController) = SessionPlayer(
@@ -3057,7 +3172,10 @@ class PlaybackService : MediaLibraryService() {
     private fun createCrossfadeController() = CrossfadeController(
             scope,
             active = { requireNotNull(player) },
-            standby = { requireNotNull(spare) },
+            // Null until the deferred spare build lands; the active
+            // player stands in (distinct() in the controller makes
+            // speed application a no-op for the missing half).
+            standby = { spare ?: requireNotNull(player) },
             onHandoff = ::adoptPlayer,
             analysisFor = { item -> trackAnalyzer.analysisFor(item.mediaId) },
             requestAnalysis = { item, durationMs ->
@@ -6137,7 +6255,7 @@ class PlaybackService : MediaLibraryService() {
             ((shelved.format.isLossless == true &&
                 !SourceResolver.losslessAllowedNow()) ||
                 (shelved.format.isDolbyAtmos &&
-                    !AppSettings.dolbyAtmos.value))
+                    !wantsDolbyAtmosNow()))
         ) {
             NerdStats.setLosslessUpgradeStatus(
                 mediaId,
@@ -6624,7 +6742,7 @@ class PlaybackService : MediaLibraryService() {
             ((stream.format.isLossless == true &&
                 !SourceResolver.losslessAllowedNow()) ||
                 (stream.format.isDolbyAtmos &&
-                    !AppSettings.dolbyAtmos.value))
+                    !wantsDolbyAtmosNow()))
         ) {
             QualityUpgrade.shelve(mediaId, stream)
             NerdStats.setLosslessUpgradeStatus(
@@ -7181,6 +7299,36 @@ class PlaybackService : MediaLibraryService() {
         timeoutMs: Long = UPGRADE_AUDITION_MS,
         hiResStage3: Boolean = false,
     ): AuditionResult {
+        // Serialize against the other decoders: wait (bounded)
+        // for no crossfade, no analyzer decode, and a ready
+        // active player before opening a third decoder. The
+        // wait is outside the audition allowance and capped by
+        // AuditionGate, so it delays the proof by seconds at
+        // most and never vetoes the upgrade.
+        var waitedMs = 0L
+        while (true) {
+            val defer = withContext(Dispatchers.Main) {
+                AuditionGate.shouldDefer(
+                    crossfadeTransitioning =
+                        crossfade?.isTransitioning() == true,
+                    analyzerRunning = trackAnalyzer.isAnalysingAny(),
+                    activePlayerReady =
+                        player?.playbackState == Player.STATE_READY,
+                    waitedMs = waitedMs,
+                )
+            }
+            if (!defer) break
+            delay(AuditionGate.POLL_MS)
+            waitedMs += AuditionGate.POLL_MS
+        }
+        if (waitedMs > 0L) {
+            TrackLog.d(
+                "BitChord",
+                "audition for $mediaId deferred ${waitedMs}ms " +
+                    "for a stable decoder stack",
+                about = mediaId,
+            )
+        }
         QualityUpgrade.beginAudition(mediaId)
         val startedAt = SystemClock.elapsedRealtime()
         // Bytes actually read, since bufferedPosition can run far ahead of them on DASH.
@@ -8804,7 +8952,7 @@ class PlaybackService : MediaLibraryService() {
         if (song == null) {
             MediaWidgetSnapshot.setPlaying(this, false)
             val baseSnapshot = MediaWidgetSnapshot.load(this).copy(isPlaying = false)
-            MediaWidgetSnapshot.save(this, baseSnapshot, commitSync = true)
+            MediaWidgetSnapshot.save(this, baseSnapshot, commitSync = false)
             MediaWidget.refresh(this)
             return
         }
@@ -8833,11 +8981,22 @@ class PlaybackService : MediaLibraryService() {
             positionMs = reported?.currentPosition?.coerceAtLeast(0L) ?: 0L,
             durationMs = reported?.duration?.coerceAtLeast(0L) ?: 0L,
         )
-        MediaWidgetSnapshot.save(this, snapshot, commitSync = true)
-        MediaWidget.refresh(this)
+        // apply(), not commit(): this runs on play callbacks on the main
+        // thread, and a synchronous disk write per event was churn. The
+        // teardown publish keeps commitSync so the stopped state survives.
+        if (snapshot != lastPublishedWidgetSnapshot) {
+            lastPublishedWidgetSnapshot = snapshot
+            MediaWidgetSnapshot.save(this, snapshot, commitSync = false)
+            MediaWidget.refresh(this)
+        }
         // The watch app follows the widget — same moments, same snapshot.
         reported?.let { WearBridge.publish(this, snapshot, it, actuallyPlaying) }
     }
+
+    private var lastPublishedWidgetSnapshot: MediaWidgetSnapshot? = null
+    private var lastDirectProbeKey: Triple<Int, Int, Int>? = null
+    private var lastDirectProbeResult: DirectAudioProbe.DirectSupport =
+        DirectAudioProbe.DirectSupport.NONE
 
     private var foreignCachePurgeJob: Job? = null
 
@@ -9269,6 +9428,19 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Whether an Atmos rendition may be asked for right now:
+     * the listener's switch (default and stored value
+     * untouched) and a decoder that can render it — native
+     * Atmos, plain E-AC-3, or the bundled FFmpeg renderer.
+     * Without any decode path, asking only buys a
+     * vendor-decoder failure at playback start. Not
+     * network-gated: Atmos is a lossy rendition the switch
+     * alone has always decided, including on mobile data.
+     */
+    private fun wantsDolbyAtmosNow(): Boolean =
+        AppSettings.dolbyAtmos.value && DeviceCodecs.canDecodeDolby
+
     private fun prefetchNextQueueItem(exoPlayer: Player, forceRefresh: Boolean = false) {
         // Read-ahead is network work; Offline Mode ends it and no
         // listener re-arm during the prune may restart it.
@@ -9328,7 +9500,7 @@ class PlaybackService : MediaLibraryService() {
         // Atmos prefetch follows the Atmos switch alone, matching
         // playback — it is not held by the lossless gate.
         val wantsLossless = SourceResolver.losslessAllowedNow()
-        val wantsAtmos = AppSettings.dolbyAtmos.value
+        val wantsAtmos = wantsDolbyAtmosNow()
 
         for (nextItem in toPrefetch) {
             if (AppSettings.isOffline) return
@@ -9521,7 +9693,21 @@ class PlaybackService : MediaLibraryService() {
                 eventListener,
                 out,
             )
-            out.add(FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
+            // Lazy: only register the FFmpeg renderer when its
+            // native library actually loads. Constructing it
+            // unconditionally attempted a native load on every
+            // first play and left a dead renderer in the chain
+            // on devices where the library is unavailable;
+            // MediaCodec remains the primary renderer either way.
+            if (runCatching { FfmpegLibrary.isAvailable() }
+                    .getOrDefault(false)
+            ) {
+                out.add(
+                    FfmpegAudioRenderer(
+                        eventHandler, eventListener, audioSink,
+                    ),
+                )
+            }
         }
 
         override fun buildAudioSink(
@@ -9684,13 +9870,28 @@ class PlaybackService : MediaLibraryService() {
             ?: measured?.channels?.takeIf { it > 0 }
             ?: lastReportedChannelCount()
             ?: 2
+        // Probe result is a pure function of rate/channels/device; caching
+        // it keeps repeated route evaluations (every play event) off the
+        // AudioManager IPC path.
+        val probeKey = if (sampleRate != null) {
+            Triple(sampleRate, channels, activeDevice?.id ?: -1)
+        } else {
+            null
+        }
         val directSupport = if (sampleRate != null) {
-            DirectAudioProbe.probeDirectSupport(
-                audioManager = manager,
-                sampleRateHz = sampleRate,
-                channelCount = channels,
-                activeDevice = activeDevice,
-            )
+            if (probeKey == lastDirectProbeKey) {
+                lastDirectProbeResult
+            } else {
+                DirectAudioProbe.probeDirectSupport(
+                    audioManager = manager,
+                    sampleRateHz = sampleRate,
+                    channelCount = channels,
+                    activeDevice = activeDevice,
+                ).also {
+                    lastDirectProbeKey = probeKey
+                    lastDirectProbeResult = it
+                }
+            }
         } else {
             DirectAudioProbe.DirectSupport.NONE
         }
@@ -9960,9 +10161,29 @@ class PlaybackService : MediaLibraryService() {
         outputReconfigureJob?.cancel()
         outputReconfigureJob = scope.launch {
             try {
+                // Debounce: route callbacks and settings collectors fire
+                // in bursts around first play (Bluetooth telemetry, USB
+                // registration, output settings landing), and each used
+                // to rebuild both players synchronously on Main (audit
+                // P1-8). Cancelling the previous job coalesces a burst
+                // into one rebuild with the final requested state.
+                delay(OUTPUT_RECONFIGURE_DEBOUNCE_MS)
                 // Replacing two renderers during a blend would cut one half of it.
                 // Wait for the short transition to settle, then swap the engine.
                 while (crossfade?.isTransitioning() == true) delay(50)
+                // Nor during first-track buffering: rebuilding both
+                // players while the opening track is still loading is
+                // main-thread work stacked on the exact moment the
+                // listener is waiting for sound. Bounded, so a route
+                // change on a track that never buffers still lands.
+                var bufferWaitMs = 0L
+                while (player?.playbackState == Player.STATE_BUFFERING &&
+                    (player?.currentPosition ?: 0L) < 2_000L &&
+                    bufferWaitMs < OUTPUT_REBUILD_BUFFER_WAIT_MS
+                ) {
+                    delay(250)
+                    bufferWaitMs += 250
+                }
                 val requestedFloat = shouldEnableFloatOutput()
                 val requestedOffload = shouldEnableOffload()
                 if (requestedFloat == configuredFloatOutput &&
@@ -11311,7 +11532,7 @@ class PlaybackService : MediaLibraryService() {
                     if (lbEnabled && lbToken.isNotBlank()) {
                         val lastStart = listenBrainzStartMs
                         val lastDuration = player?.duration?.takeIf { it > 0 }
-                        CoroutineScope(Dispatchers.IO).launch {
+                        CoroutineScope(Dispatchers.IO + CrashDiagnostics.handler("listenbrainz-teardown")).launch {
                             ListenBrainzManager.submitFinished(
                                 lbToken, lastSong, lastStart, System.currentTimeMillis(), lastDuration,
                                 AppSettings.listenBrainzPrimaryArtistOnly.value,
@@ -11332,7 +11553,7 @@ class PlaybackService : MediaLibraryService() {
                     discordRpc = null
                     val wasUp = discordPresenceUp
                     discordPresenceUp = false
-                    CoroutineScope(Dispatchers.IO).launch {
+                    CoroutineScope(Dispatchers.IO + CrashDiagnostics.handler("discord-teardown")).launch {
                         withTimeoutOrNull(DISCORD_TEARDOWN_TIMEOUT_MS) {
                             if (wasUp) runCatching { rpc.close() }
                         }
