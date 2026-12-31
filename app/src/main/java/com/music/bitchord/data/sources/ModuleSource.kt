@@ -347,6 +347,12 @@ class ModuleSource(
         // Atmos label collapses it to E-AC-3 JOC.
         if ("AC-4" in qualityText || "AC4" in qualityText) return "ac4"
         if ("ATMOS" in qualityText || "EAC3_JOC" in qualityText || "EC-3" in qualityText) return "eac3-joc"
+        // An explicit codec word in the quality label is stated
+        // evidence ("Hi-Res FLAC"), unlike a bare tier claim.
+        if ("ALAC" in qualityText) return "alac"
+        if ("FLAC" in qualityText) return "flac"
+        if ("WAV" in qualityText) return "wav"
+        if ("AIFF" in qualityText) return "aiff"
         // Claimed lossless, codec unstated: "lossless", never a
         // FLAC stamp on an ALAC/WAV/unknown file.
         if (qualityTier(quality.orEmpty()) == LOSSLESS) return "lossless"

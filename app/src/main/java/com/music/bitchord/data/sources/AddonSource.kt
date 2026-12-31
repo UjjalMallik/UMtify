@@ -428,6 +428,10 @@ class AddonSource(
             "alac" in qualityLower || urlExt == "alac" -> "alac"
             "wav" in qualityLower || urlExt == "wav" -> "wav"
             "aiff" in qualityLower || urlExt == "aiff" -> "aiff"
+            // An explicit FLAC in the quality label is a stated
+            // codec (Tidal's "Hi-Res FLAC (DASH)" with no codec
+            // field), not the generic tier claim below.
+            "flac" in qualityLower || urlExt == "flac" -> "flac"
             // ALAC lives in an m4a/mp4 container; stated depth on
             // a lossless-tier answer in that container is ALAC,
             // not the AAC the container usually holds.
