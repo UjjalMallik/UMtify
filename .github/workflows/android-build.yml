@@ -194,6 +194,18 @@ jobs:
           cp app/build/outputs/apk/originos/release/app-originos-arm64-v8a-release.apk \
             "release/$APK_ORIGINOS_NAME"
 
+      # 16 KB page-size gate: every shipped .so must be stored at a
+      # 16 KB-aligned APK offset with 16 KB-aligned ELF LOAD
+      # segments, or it fails to load on a 16 KB-page kernel
+      # (Android 15+, targetSdk 35+). This is the check that
+      # verifies the transitive QuickJS/Conscrypt libraries,
+      # whose alignment cannot be seen from the repository.
+      - name: Verify 16 KB native library alignment
+        run: |
+          python3 .github/scripts/check-16kb-alignment.py \
+            "release/${{ steps.version.outputs.apk }}" \
+            "release/${{ steps.version.outputs.apk_originos }}"
+
       # Every run leaves its APKs here, so a commit can be installed and tested
       # without a release existing for it.
       - name: Upload Standard APK artifact
