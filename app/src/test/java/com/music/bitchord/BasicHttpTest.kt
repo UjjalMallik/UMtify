@@ -468,6 +468,16 @@ class BasicHttpTest {
                 java.net.SocketTimeoutException("timeout"),
             ),
         )
+        // DNS-dead name: a fresh connection resolves the same
+        // NXDOMAIN; retrying only burns the failover budget.
+        assertEquals(
+            false,
+            BasicHttp.isRetryableTransport(
+                java.net.UnknownHostException(
+                    "Unable to resolve host",
+                ),
+            ),
+        )
     }
 
     // ---- Range probe against a Range-ignoring CDN ----------------------

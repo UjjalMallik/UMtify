@@ -160,6 +160,12 @@ object BasicHttp {
             failure !is java.net.SocketTimeoutException &&
             failure !is java.io.InterruptedIOException &&
             failure !is SafeNet.LocalAddress &&
+            // A name that does not resolve (NXDOMAIN-dead proxy
+            // host) will not resolve 200ms later on a fresh
+            // connection; retrying only burns the hook budget
+            // that a failover lane could spend. The circuit
+            // breaker benches the host on this evidence.
+            failure !is java.net.UnknownHostException &&
             failure !is java.net.ProtocolException
 
     fun send(

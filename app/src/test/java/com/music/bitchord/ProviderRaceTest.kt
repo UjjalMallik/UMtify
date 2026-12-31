@@ -239,6 +239,39 @@ class ProviderRaceTest {
     }
 
     @Test
+    fun `dns dead host benches on one strike and probe pierces`() {
+        var now = 0L
+        val breaker = HostCircuitBreaker { now }
+        // NXDOMAIN-dead proxy (qbz-api.fly.dev shape): one
+        // UnknownHostException is conclusive, not five tracks
+        // of burned budget.
+        breaker.record(
+            "qobuz", "qbz-api.fly.dev", null,
+            java.net.UnknownHostException(
+                "Unable to resolve host \"qbz-api.fly.dev\"",
+            ),
+            invocationKey = "track-1",
+        )
+        assertEquals(
+            "circuit-open 60s last dns",
+            breaker.check("qobuz", "qbz-api.fly.dev"),
+        )
+        // Per-host: the failover host is untouched.
+        assertNull(breaker.check("qobuz", "arcod.xyz"))
+        // Explicit picker probe still pierces the bench.
+        assertNull(
+            breaker.check(
+                "qobuz", "qbz-api.fly.dev",
+                invocationKey = "track-2",
+                explicitProbe = true,
+            ),
+        )
+        // Probe success (host back) closes the circuit.
+        breaker.record("qobuz", "qbz-api.fly.dev", 200, null)
+        assertNull(breaker.check("qobuz", "qbz-api.fly.dev"))
+    }
+
+    @Test
     fun `timeouts need four tracks and bench flat sixty seconds`() {
         var now = 0L
         val breaker = HostCircuitBreaker { now }

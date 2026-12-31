@@ -493,6 +493,15 @@ class HostCircuitBreaker(
             record.probeInvocationKey = null
             return // host decision, not the server's
         }
+        // DNS-dead host (UnknownHostException, e.g. the
+        // NXDOMAIN qbz-api.fly.dev): the name no longer
+        // exists, so five tracks of evidence only burn five
+        // tracks. One strike opens the flat transient bench;
+        // the picker explicit probe still pierces it, and a
+        // probe success closes it. SafeNet's LocalAddress is
+        // a policy refusal subclass and never counts.
+        val dnsDead = failure is java.net.UnknownHostException &&
+            failure !is SafeNet.LocalAddress
         val auth = status != null && status in COUNTED_STATUSES
         val counted = when {
             failure != null -> true
@@ -530,7 +539,11 @@ class HostCircuitBreaker(
             // Same track, same host: already counted once. Keep
             // the freshest reason for diagnostics, change nothing
             // else (in particular, no second backoff doubling).
-            record.lastReason = reason(timeout, failure, status)
+            record.lastReason = reason(
+                timeout, failure, status,
+                failure is java.net.UnknownHostException &&
+                    failure !is SafeNet.LocalAddress,
+            )
             return
         }
         record.lastCountedKey = invocationKey
@@ -547,13 +560,13 @@ class HostCircuitBreaker(
         if (timeout) record.timeouts += 1
         if (auth) record.authFailures += 1
         record.authGated = auth
-        record.lastReason = reason(timeout, failure, status)
+        record.lastReason = reason(timeout, failure, status, dnsDead)
         val wasProbe = record.openUntilMs > 0L &&
             record.probeClaimedAtMs > 0L
         val authOpen = record.authFailures >= MAX_AUTH_FAILURES
         val transientOpen = record.timeouts >= MAX_TIMEOUTS ||
             record.failures >= MAX_FAILURES
-        val shouldOpen = wasProbe || authOpen || transientOpen
+        val shouldOpen = wasProbe || authOpen || transientOpen || dnsDead
         if (!shouldOpen) return
         // Backoff by the threshold actually met, not by the
         // latest failure: 4x503 + 1x401 used to earn the
@@ -575,7 +588,9 @@ class HostCircuitBreaker(
         timeout: Boolean,
         failure: Throwable?,
         status: Int?,
+        dnsDead: Boolean = false,
     ): String = when {
+        dnsDead -> "dns"
         timeout -> "host-timeout"
         failure != null -> "transport"
         else -> "http-$status"

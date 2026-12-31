@@ -1,7 +1,7 @@
 {
   "format": 1,
   "entries": [
-    {"key":"qobuz","id":"io.github.you.qobuz","name":"Qobuz","version":"1.0.9","versionCode":10,"author":"You","tier":"recommended","note":"Lossless streaming, downloads and lyrics. Uses the extension author's API proxy.","bundledAsset":"Qobuz.zip","category":"playback","actions":["lyrics.provide","audio.source","download.source","settings.page","network"]},
-    {"key":"lossless-flac","id":"audio.lossless.flac","name":"Lossless FLAC","version":"1.1.2","versionCode":4,"author":"Lossless Audio","tier":"recommended","note":"Lossless streaming and downloads, no login needed.","bundledAsset":"Lossless FLAC.zip","category":"tools","minAppVersion":"2.0.2","actions":["audio.source","download.source","trackinfo.provide","webview.page","webview.auth","settings.page","storage","notify","network"]}
+    {"key":"qobuz","id":"io.github.you.qobuz","name":"Qobuz","version":"1.1.0","versionCode":11,"author":"You","tier":"recommended","note":"Lossless streaming and downloads via the arcod catalogue proxy.","bundledAsset":"Qobuz.zip","category":"playback","actions":["lyrics.provide","audio.source","download.source","settings.page","network"]},
+    {"key":"lossless-flac","id":"audio.lossless.flac","name":"Lossless FLAC","version":"1.1.3","versionCode":5,"author":"Lossless Audio","tier":"recommended","note":"Lossless streaming and downloads, no login needed.","bundledAsset":"Lossless FLAC.zip","category":"tools","minAppVersion":"2.0.2","actions":["audio.source","download.source","trackinfo.provide","webview.page","webview.auth","settings.page","storage","notify","network"]}
   ]
 }
