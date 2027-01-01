@@ -757,8 +757,17 @@ object SourceResolver {
             // while the identical candidate sat resolved. The gate
             // above is what allows reuse; on a non-lossless
             // connection this branch never runs.
+            // Same duration slack the picker-cache re-arm used
+            // to prove this candidate exists: the narrow
+            // upgrade slack here made the re-armed hunt miss
+            // the exact row that re-armed it and re-search
+            // (429/cooldown) instead of auditioning it.
             val cached = cachedPickerCandidates(
-                getCachedUMtifyStreams(target), playing, target,
+                getCachedUMtifyStreams(
+                    target,
+                    durationSlackSec = TrackMatcher.DURATION_LIMIT_SEC,
+                ),
+                playing, target,
             )
             if (cached.isNotEmpty()) {
                 onStage?.invoke(

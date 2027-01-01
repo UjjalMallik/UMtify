@@ -337,7 +337,7 @@ class ExtensionAudioOnlyTest {
         val catalog = CuratedCatalog.parse(
             """{"format":1,"entries":[
               {"key":"qobuz","id":"io.github.you.qobuz","name":"Qobuz","version":"1.2.1","versionCode":13,"author":"You","tier":"recommended","bundledAsset":"Qobuz.zip","actions":["lyrics.provide","audio.source","download.source","settings.page","network"]},
-              {"key":"lossless-flac","id":"audio.lossless.flac","name":"Lossless FLAC","version":"1.1.5","versionCode":7,"author":"Lossless Audio","tier":"recommended","bundledAsset":"Lossless FLAC.zip","actions":["audio.source","download.source","trackinfo.provide","webview.page","webview.auth","settings.page","storage","notify","network"]}
+              {"key":"lossless-flac","id":"audio.lossless.flac","name":"Lossless FLAC","version":"1.1.6","versionCode":8,"author":"Lossless Audio","tier":"recommended","bundledAsset":"Lossless FLAC.zip","actions":["audio.source","download.source","trackinfo.provide","webview.page","webview.auth","settings.page","storage","notify","network"]}
             ]}""",
         )
         assertEquals(2, catalog.entries.size)

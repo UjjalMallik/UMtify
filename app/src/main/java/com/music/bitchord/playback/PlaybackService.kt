@@ -6264,38 +6264,64 @@ class PlaybackService : MediaLibraryService() {
             )
             return
         }
-        // A failed search re-offers itself after its backoff, not on
-        // every progress sample in between.
-        if (alreadyPending && shelved == null && !QualityUpgrade.retryDue(mediaId)) return
-        if (shelved == null && !alreadyPending &&
+        // Picker evidence first, before the retry backoff and
+        // the settled check: the format picker may have listed
+        // a lossless file for this exact track (shared picker
+        // cache) while Stage 2 was pending in backoff or
+        // already settled. A found lossless file must stream,
+        // not only sit in the sheet while lossy keeps playing
+        // (device: Qobuz 16/24-bit rows listed, lossy kept
+        // playing). Re-arm per candidate (cooldown in
+        // QualityUpgrade) and fall through to audition/swap.
+        if (shelved == null && uri != null &&
+            SourceResolver.losslessAllowedNow() &&
+            (alreadyPending ||
+                !QualityUpgrade.couldStillUpgrade(mediaId, uri))
+        ) {
+            val uriTarget = SourceResolver.targetIn(uri)
+            // Queue URIs do not always carry title/artist; the
+            // picker keyed its cache on the song metadata, so
+            // fall back to the item metadata or the cache
+            // lookup misses the row the sheet just listed.
+            val target = if (uriTarget.title.isNotBlank()) {
+                uriTarget
+            } else {
+                uriTarget.copy(
+                    title = item.mediaMetadata.title?.toString().orEmpty(),
+                    artist = item.mediaMetadata.artist?.toString()
+                        ?: uriTarget.artist,
+                )
+            }
+            val playing = StreamChoice.of(mediaId)?.format
+                ?: NerdStats.declaredFormat(mediaId)
+                ?: NerdStats.measuredFormat(mediaId)
+            val rearmed = playing?.isLossless != true &&
+                SourceResolver.cachedLosslessCandidatesNow(
+                    target, playing,
+                ).firstOrNull()?.let { candidate ->
+                    QualityUpgrade.rearmStage2ForPickerCache(
+                        mediaId, target, playing, candidate.url,
+                    )
+                } ?: false
+            if (!rearmed) {
+                // No picker evidence: the ordinary gates decide.
+                if (alreadyPending &&
+                    !QualityUpgrade.retryDue(mediaId)
+                ) return
+                if (!alreadyPending) return
+            }
+        } else if (alreadyPending && shelved == null &&
+            !QualityUpgrade.retryDue(mediaId)
+        ) {
+            // A failed search re-offers itself after its
+            // backoff, not on every progress sample between.
+            return
+        } else if (shelved == null && !alreadyPending &&
             !QualityUpgrade.couldStillUpgrade(mediaId, uri)
         ) {
-            // Settled Stage 2, but the format picker may since
-            // have listed a lossless file for this exact track
-            // (shared picker cache). A found lossless file
-            // must stream, not only sit in the sheet while
-            // lossy keeps playing: re-arm once per candidate
-            // and fall through to the audition/swap below.
-            val rearmed = uri != null &&
-                SourceResolver.losslessAllowedNow() &&
-                run {
-                    val target = SourceResolver.targetIn(uri)
-                    val playing = StreamChoice.of(mediaId)?.format
-                        ?: NerdStats.declaredFormat(mediaId)
-                        ?: NerdStats.measuredFormat(mediaId)
-                    if (playing?.isLossless == true) {
-                        false
-                    } else {
-                        SourceResolver.cachedLosslessCandidatesNow(
-                            target, playing,
-                        ).firstOrNull()?.let { candidate ->
-                            QualityUpgrade.rearmStage2ForPickerCache(
-                                mediaId, target, playing, candidate.url,
-                            )
-                        } ?: false
-                    }
-                }
-            if (!rearmed) return
+            // Settled and no picker evidence (or the lossless
+            // gate is closed): nothing to look for.
+            return
         }
         if (upgradeJob?.isActive == true) {
             // Already hunting for this track. One left over from a track the
@@ -6524,6 +6550,19 @@ class PlaybackService : MediaLibraryService() {
             lastStoppedReason = { stoppedReason = it },
         ) { candidate -> swapIn(mediaId, candidate) }
         if (swapped == null && lastFailure != null) {
+            // The cached candidate URL just failed its
+            // audition (expired signed URL is the usual
+            // cause): evict it so the retry searches afresh
+            // instead of re-auditioning the same dead URL
+            // from the picker cache every attempt.
+            uri?.let {
+                val failedTarget = SourceResolver.targetIn(it)
+                if (failedTarget.title.isNotBlank()) {
+                    SourceResolver.evictTrackFromCache(
+                        failedTarget.title, failedTarget.artist,
+                    )
+                }
+            }
             QualityUpgrade.auditionFailed(mediaId, lastFailure!!)
         } else if (swapped == null && stoppedReason != null) {
             // STOPPED used to leak awaitingAudition state and

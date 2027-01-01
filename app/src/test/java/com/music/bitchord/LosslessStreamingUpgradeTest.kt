@@ -549,6 +549,48 @@ class LosslessStreamingUpgradeTest {
     }
 
     @Test
+    fun `picker evidence re-arms a pending hunt in backoff, once per cooldown`() {
+        val mediaId = "picker-rearm-pending"
+        val target = TrackMatcher.Target(
+            title = "Timeless", artist = "The Weeknd", durationSec = 256,
+        )
+        val playing = StreamFormat(codec = "aac", kbps = 320)
+        try {
+            QualityUpgrade.registerPendingForTest(
+                mediaId,
+                CompletableDeferred<SourceStream?>().apply { complete(null) },
+                playing = playing,
+            )
+            // Pending (the backoff state the sampler used to
+            // return on before ever checking the picker cache):
+            // picker evidence re-arms immediately.
+            assertTrue(
+                QualityUpgrade.rearmStage2ForPickerCache(
+                    mediaId, target, playing, "https://x/qobuz.flac",
+                ),
+            )
+            assertTrue(QualityUpgrade.isPending(mediaId))
+            assertTrue(QualityUpgrade.retryDue(mediaId))
+            // Same URL again inside the cooldown: no re-arm
+            // on every progress sample.
+            assertFalse(
+                QualityUpgrade.rearmStage2ForPickerCache(
+                    mediaId, target, playing, "https://x/qobuz.flac",
+                ),
+            )
+            // A newly listed candidate is new evidence.
+            assertTrue(
+                QualityUpgrade.rearmStage2ForPickerCache(
+                    mediaId, target, playing, "https://x/other.flac",
+                ),
+            )
+        } finally {
+            QualityUpgrade.forget(mediaId)
+            NerdStats.clearLosslessUpgradeStatus(mediaId)
+        }
+    }
+
+    @Test
     fun `audition failure tries the next candidate, then schedules a retry`() = runBlocking {
         val first = flac("https://x/dead.flac", sourceName = "Deezer")
         val second = flac("https://x/live.flac", sourceName = "Qobuz")

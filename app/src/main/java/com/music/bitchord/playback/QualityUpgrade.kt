@@ -141,7 +141,7 @@ object QualityUpgrade {
      * file must not re-arm on every progress sample, but a
      * newly listed candidate is new evidence and may.
      */
-    private val pickerRearmedUrls = ConcurrentHashMap<String, String>()
+    private val pickerRearmedUrls = ConcurrentHashMap<String, Pair<String, Long>>()
 
     private fun stage2Start(mediaId: String): Long =
         stage2StartedAtMs.getOrPut(mediaId) { System.currentTimeMillis() }
@@ -491,6 +491,9 @@ object QualityUpgrade {
 
     const val MAX_SEARCH_ATTEMPTS = 3
 
+    /** Minimum gap between picker-evidence re-arms on one URL. */
+    internal const val PICKER_REARM_COOLDOWN_MS = 60_000L
+
     /** Backoff before search attempt [attempt] (1-based retry number). */
     internal fun retryBackoffMs(attempt: Int): Long = when (attempt) {
         // Short: retries spend from the same 20s cap as the search
@@ -741,10 +744,21 @@ object QualityUpgrade {
         playing: StreamFormat?,
         candidateUrl: String,
     ): Boolean {
-        if (mediaId in refused || pending.containsKey(mediaId)) return false
-        if (pickerRearmedUrls[mediaId] == candidateUrl) return false
+        if (mediaId in refused) return false
+        // Once per candidate URL per cooldown, not forever: a
+        // transient audition/search failure on the exact file
+        // the picker still lists must not pin the track to
+        // lossy for its whole length. A pending hunt in retry
+        // backoff is also re-armed — picker evidence outranks
+        // the backoff that was scheduled without it.
+        val lastRearm = pickerRearmedUrls[mediaId]
+        if (lastRearm != null && lastRearm.first == candidateUrl &&
+            System.currentTimeMillis() - lastRearm.second <
+            PICKER_REARM_COOLDOWN_MS
+        ) return false
         if (target.title.isBlank() || target.isVideo) return false
-        pickerRearmedUrls[mediaId] = candidateUrl
+        pickerRearmedUrls[mediaId] =
+            candidateUrl to System.currentTimeMillis()
         asked -= mediaId
         clearRetryState(mediaId)
         stage2StartedAtMs[mediaId] = System.currentTimeMillis()
@@ -1560,6 +1574,7 @@ object QualityUpgrade {
         // and an exemption that outlived its moment would let the next visit to
         // the track re-run a search that has already been answered.
         handAsked -= mediaId
+        pickerRearmedUrls.remove(mediaId)
         clearRetryState(mediaId)
         stage2StartedAtMs.remove(mediaId)
         NerdStats.onLosslessRaceEnd(mediaId)
