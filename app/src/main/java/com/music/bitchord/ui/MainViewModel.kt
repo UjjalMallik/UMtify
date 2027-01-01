@@ -229,7 +229,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * propagates normally.
      */
     private val guardedScope: kotlinx.coroutines.CoroutineScope
-        get() = viewModelScope + com.music.bitchord.CrashDiagnostics.handler("MainViewModel")
+        get() = kotlinx.coroutines.CoroutineScope(
+            viewModelScope.coroutineContext +
+                com.music.bitchord.CrashDiagnostics.handler("MainViewModel"),
+        )
 
     private val authStore = AuthStore(app)
 
