@@ -646,6 +646,30 @@ class LosslessStreamingUpgradeTest {
     }
 
     @Test
+    fun `audition order is fastest sixteen bit first, huge and hi-res last`() {
+        fun sized(url: String, depth: Int, kbps: Int, source: String) =
+            SourceStream(
+                url = url,
+                format = StreamFormat(
+                    codec = "flac", bitDepth = depth,
+                    sampleRateHz = 44_100, kbps = kbps,
+                ),
+                sourceName = source,
+            )
+        val hugeNetEase = sized("https://x/netease.flac", 16, 2890, "NetEase")
+        val deezer = sized("https://x/deezer.flac", 16, 1411, "Deezer")
+        val qobuzSmall = sized("https://x/qobuz.flac", 16, 875, "Qobuz")
+        val hiRes = sized("https://x/hires.flac", 24, 1690, "Qobuz")
+        val ordered = LosslessPolicy.auditionOrder(
+            listOf(hiRes, hugeNetEase, deezer, qobuzSmall),
+        )
+        assertEquals(
+            listOf(qobuzSmall, deezer, hugeNetEase, hiRes),
+            ordered,
+        )
+    }
+
+    @Test
     fun `both networks high never allows lossless`() {
         val wifi = AppSettings.audioQualityWifi.value
         val cellular = AppSettings.audioQualityCellular.value

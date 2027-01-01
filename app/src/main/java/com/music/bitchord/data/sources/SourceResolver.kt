@@ -1807,7 +1807,17 @@ object SourceResolver {
                             title = target.title,
                             artist = target.artist,
                             durationSec = target.durationSec,
-                            timeoutMs = timeoutMs,
+                            // Playback never waits out the mirrors
+                            // lane: it timed out at 20s on device
+                            // while Qobuz/Deezer/NetEase FLAC was
+                            // already listed. The picker keeps the
+                            // full window; playback caps at 8s and
+                            // settles on the fast lanes.
+                            timeoutMs = if (playback) {
+                                minOf(timeoutMs, 8_000L)
+                            } else {
+                                timeoutMs
+                            },
                             forDownload = !playback,
                             isrc = target.isrc,
                         )
@@ -2629,6 +2639,98 @@ object SourceResolver {
             LosslessPolicy.ProbeVerdict.INCONCLUSIVE,
             "${stream.sourceName ?: "source"} probe inconclusive",
         )
+    }
+
+    /**
+     * Parallel first-ready race over [candidates]: every lossless
+     * candidate fetches a 128KB range at the byte offset the live
+     * position maps to, all at once, capped at 3.5s. The audition
+     * itself stays serial (one forced-stream slot, one cache
+     * rendition, one decoder), but which candidate it tries first
+     * is now measured delivery speed at the swap point instead of
+     * catalogue order — a huge slow file no longer blocks a small
+     * fast one behind it. Winners keep their measured order;
+     * failures/timeouts keep fastest-first order behind them.
+     * Range bytes are discarded; the audition re-fetches through
+     * the cache exactly as before.
+     */
+    suspend fun raceCandidates(
+        candidates: List<SourceStream>,
+        positionMs: Long,
+    ): List<SourceStream> {
+        val ordered = LosslessPolicy.auditionOrder(candidates)
+        val lossless = ordered.filter { it.format.isLossless == true }
+        if (lossless.size < 2) return ordered
+        val timed = coroutineScope {
+            lossless.map { stream ->
+                async(Dispatchers.IO) {
+                    stream to rangeRaceMs(stream, positionMs)
+                }
+            }.awaitAll()
+        }
+        val ready = timed.filter { it.second != null }
+            .sortedBy { it.second }
+            .map { it.first }
+        if (ready.isEmpty()) return ordered
+        val rest = ordered.filter { it !in ready }
+        TrackLog.d(
+            TAG,
+            "lossless race: ${ready.first().sourceName ?: "source"} " +
+                "${ready.first().format.summary} ready first of " +
+                "${lossless.size} candidate(s)",
+        )
+        return ready + rest
+    }
+
+    /** Milliseconds to pull 128KB at [positionMs]'s offset, or null. */
+    private fun rangeRaceMs(stream: SourceStream, positionMs: Long): Long? {
+        val url = stream.url.trim()
+        if (!(url.startsWith("https://") || url.startsWith("http://")) ||
+            url.substringBefore('?').endsWith(".mpd", ignoreCase = true) ||
+            url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+        ) {
+            return null
+        }
+        val kbps = LosslessPolicy.effectiveKbps(stream)
+        val offset = if (kbps != Int.MAX_VALUE && positionMs > 0) {
+            kbps.toLong() * positionMs / 8L
+        } else {
+            0L
+        }
+        val startedAt = System.currentTimeMillis()
+        return runCatching {
+            val builder = okhttp3.Request.Builder().url(url)
+            withPlaybackHeaders(stream.headers).forEach { (k, v) ->
+                builder.header(k, v)
+            }
+            builder.header("Range", "bytes=$offset-${offset + 128L * 1024L - 1}")
+            builder.header("Accept", "*/*")
+            val client = com.music.bitchord.extensions.SafeNet.guardedClient(
+                com.music.bitchord.data.Http.client.newBuilder()
+                    .connectTimeout(3_500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .readTimeout(3_500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .callTimeout(3_500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .build(),
+                exemptHost = SourceRegistry::isUserConfiguredMediaHost,
+            )
+            client.newCall(builder.build()).execute().use { response ->
+                if (response.code !in 200..299) return@use null
+                val body = response.body ?: return@use null
+                val buffer = ByteArray(32 * 1024)
+                var read = 0L
+                val input = body.byteStream()
+                while (read < 128L * 1024L) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    read += count
+                }
+                if (read < 32L * 1024L) {
+                    null
+                } else {
+                    System.currentTimeMillis() - startedAt
+                }
+            }
+        }.getOrNull()
     }
 
     /**

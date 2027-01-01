@@ -6545,8 +6545,19 @@ class PlaybackService : MediaLibraryService() {
         // is re-read at swap time), never a restart to 0:00.
         var lastFailure: String? = null
         var stoppedReason: String? = null
+        // Parallel range race at the live position: the serial
+        // audition tries the measured-fastest candidate first
+        // instead of catalogue order, so a huge slow file cannot
+        // block a small fast FLAC behind it.
+        val racePositionMs = withContext(Dispatchers.Main) {
+            player?.takeIf { it.currentMediaItem?.mediaId == mediaId }
+                ?.currentPosition ?: 0L
+        }
+        val raced = withContext(Dispatchers.IO) {
+            SourceResolver.raceCandidates(candidates, racePositionMs)
+        }
         val swapped = QualityUpgrade.tryUpgradeCandidates(
-            candidates,
+            raced,
             lastFailureReason = { lastFailure = it },
             lastStoppedReason = { stoppedReason = it },
         ) { candidate -> swapIn(mediaId, candidate) }
@@ -13727,7 +13738,7 @@ class PlaybackService : MediaLibraryService() {
             com.music.bitchord.data.sources.LosslessPolicy.AUDITION_TIMEOUT_MS
 
         /** No bytes/buffer progress for this long fails the candidate. */
-        const val AUDITION_STALL_MS = 6_000L
+        const val AUDITION_STALL_MS = 3_000L
 
         /**
          * How far past the listener an upgrade has to be buffered before it is
@@ -13760,7 +13771,7 @@ class PlaybackService : MediaLibraryService() {
          * the first audio frame routinely run to hundreds of kilobytes, and a
          * range that stops short of the first frame buys nothing at all.
          */
-        const val UPGRADE_HEADER_BYTES = 1L * 1024 * 1024
+        const val UPGRADE_HEADER_BYTES = 256L * 1024
 
         /** Loaded media bytes an audition needs before its buffered position is believed. */
         const val MIN_PROVEN_LOAD_BYTES = UPGRADE_HEADER_BYTES

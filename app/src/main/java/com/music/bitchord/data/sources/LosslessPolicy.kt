@@ -828,18 +828,56 @@ object LosslessPolicy {
         }
 
     /** How many ranked candidates an audition failure may fall through. */
-    const val MAX_AUDITION_CANDIDATES = 3
+    const val MAX_AUDITION_CANDIDATES = 5
 
     /**
-     * Ranked candidates worth auditioning, exact same-source
-     * duplicates removed. Distinct providers are never collapsed
-     * for returning the identical URL: each enabled source keeps
-     * its own audition slot and its own identity in diagnostics.
+     * Effective compressed rate for speed ordering: stated kbps,
+     * else size over duration, else a PCM estimate. Unknown is
+     * last within its tier, never first on no evidence.
+     */
+    fun effectiveKbps(stream: SourceStream): Int {
+        stream.format.kbps?.takeIf { it > 0 }?.let { return it }
+        val size = stream.format.sizeBytes?.takeIf { it > 0 }
+        val duration = stream.durationSec?.takeIf { it > 0 }
+        if (size != null && duration != null) {
+            return (size * 8L / duration / 1000L).toInt().coerceAtLeast(1)
+        }
+        val depth = stream.format.bitDepth
+        val rate = stream.format.sampleRateHz
+        if (depth != null && rate != null) {
+            return (depth.toLong() * rate * 2L * 7L / 10_000L)
+                .toInt().coerceAtLeast(1)
+        }
+        return Int.MAX_VALUE
+    }
+
+    /**
+     * Fastest-first audition order. Stage 2's job is leaving
+     * lossy quickly: a small 16-bit FLAC (Qobuz 875 kbps on
+     * device) swaps in seconds, while auditioning a huge
+     * 24-bit or 2890 kbps NetEase file first serially burned
+     * the whole window and the track stayed on AAC at 1:20
+     * with three FLAC rows in the picker. So 16-bit lossless
+     * first, smallest effective rate first within a tier,
+     * 24-bit after (Stage 3 hunts it once 16-bit plays; a
+     * 24-bit-only list still auditions smallest-first), then
+     * Atmos/lossy. Exact same-source duplicates removed;
+     * distinct providers never collapsed.
      */
     fun auditionOrder(candidates: List<SourceStream>): List<SourceStream> =
         candidates.distinctBy {
             (it.sourceConfigId ?: it.sourceName ?: "") to it.url
-        }.take(MAX_AUDITION_CANDIDATES)
+        }.sortedWith(
+            compareBy<SourceStream> { stream ->
+                when {
+                    is16BitLossless(stream.format) -> 0
+                    is24BitHiRes(stream.format) -> 1
+                    stream.format.isLossless == true -> 2
+                    stream.format.isDolbyAtmos -> 3
+                    else -> 4
+                }
+            }.thenBy { effectiveKbps(it) },
+        ).take(MAX_AUDITION_CANDIDATES)
 
     /**
      * The outer upgrade-job ceiling: the phases share one hard
