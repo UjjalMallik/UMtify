@@ -1635,4 +1635,6 @@
     <string name="playlists_hub_subtitle">คัดจากศิลปินและเสียงที่คุณชอบ</string>
     <string name="mixes_hub_card">มิกซ์</string>
     <string name="mixes_hub_subtitle">มิกซ์ศิลปิน อารมณ์ และยุคตามรสนิยมของคุณ</string>
+    <string name="copy_crash_report">คัดลอกรายงานการขัดข้อง</string>
+    <string name="crash_report_copied">คัดลอกรายงานการขัดข้องแล้ว</string>
 </resources>

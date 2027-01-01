@@ -245,4 +245,6 @@
     <string name="playlists_hub_subtitle">Choisies parmi les artistes et sons que vous aimez</string>
     <string name="mixes_hub_card">Mixes</string>
     <string name="mixes_hub_subtitle">Mix d\'artistes, d\'ambiances et d\'époques selon vos goûts</string>
+    <string name="copy_crash_report">Copier le rapport de plantage</string>
+    <string name="crash_report_copied">Rapport de plantage copié</string>
 </resources>

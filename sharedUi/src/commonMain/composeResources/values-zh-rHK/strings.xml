@@ -245,4 +245,6 @@
     <string name="playlists_hub_subtitle">根據你喜歡的藝人和聲音挑選</string>
     <string name="mixes_hub_card">混音</string>
     <string name="mixes_hub_subtitle">按你的品味打造的藝人、氛圍與年代混音</string>
+    <string name="copy_crash_report">複製崩潰報告</string>
+    <string name="crash_report_copied">崩潰報告已複製</string>
 </resources>

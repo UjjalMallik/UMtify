@@ -86,6 +86,7 @@ fun DownloadFormatSheet(
     }
     var pendingProviders by remember(song.videoId) { mutableStateOf<List<String>>(emptyList()) }
     var providerDiagnostics by remember(song.videoId) { mutableStateOf<List<String>>(emptyList()) }
+    var diagnosticsExpanded by remember(song.videoId) { mutableStateOf(false) }
     var isComplete by remember(song.videoId) { mutableStateOf(cachedFormats != null) }
 
     LaunchedEffect(song.videoId) {
@@ -290,13 +291,45 @@ fun DownloadFormatSheet(
                 it.endsWith(": waiting")
             }
             if (visibleDiagnostics.isNotEmpty()) {
+                // Compact by default: one summary line per provider
+                // outcome, full exact reasons one tap away. The raw
+                // lines (lane-by-lane errors) used to wall off half
+                // the sheet above the formats themselves.
                 Column(modifier = Modifier.padding(bottom = 10.dp)) {
-                    visibleDiagnostics.forEach { line ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                diagnosticsExpanded = !diagnosticsExpanded
+                            }
+                            .padding(vertical = 2.dp),
+                    ) {
                         Text(
-                            text = line,
+                            text = compactDiagnosticSummary(visibleDiagnostics),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.more) +
+                                if (diagnosticsExpanded) " \u25b4" else " \u25be",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (diagnosticsExpanded) {
+                        visibleDiagnostics.forEach { line ->
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -936,3 +969,27 @@ internal fun downloadFormatRows(
     formats
         .distinctBy { it.id }
         .sortedBy { if (it.id in failedFormatIds) 1 else 0 }
+
+/**
+ * One-line provider outcome summary: "Lossless FLAC: 24-bit · Qobuz:
+ * 24-bit · JioSaavn: lossy". The full diagnostic lines stay available
+ * expanded; nothing is dropped, only folded.
+ */
+internal fun compactDiagnosticSummary(lines: List<String>): String =
+    lines.joinToString(" \u00b7 ") { line ->
+        val name = line.substringBefore(':').trim()
+        val rest = line.substringAfter(':', "").trim()
+        val status = when {
+            rest.startsWith("returned 24-bit") -> "24-bit"
+            rest.startsWith("returned 16-bit") -> "16-bit"
+            rest.startsWith("returned lossless") -> "lossless"
+            rest.startsWith("returned lossy") -> "lossy"
+            rest.startsWith("returned") -> "returned"
+            rest.startsWith("none") -> "none"
+            rest.contains("timeout", ignoreCase = true) -> "timeout"
+            rest.contains("error", ignoreCase = true) -> "error"
+            else -> rest.substringBefore(';').substringBefore('(').trim()
+                .take(24)
+        }
+        if (name.isBlank() || status.isBlank()) line.take(40) else "$name: $status"
+    }

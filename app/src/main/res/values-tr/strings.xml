@@ -1658,4 +1658,6 @@
     <string name="playlists_hub_subtitle">Sevdiğin sanatçı ve seslerden seçildi</string>
     <string name="mixes_hub_card">Karışımlar</string>
     <string name="mixes_hub_subtitle">Zevkine göre sanatçı, ruh hâli ve dönem karışımları</string>
+    <string name="copy_crash_report">Çökme raporunu kopyala</string>
+    <string name="crash_report_copied">Çökme raporu kopyalandı</string>
 </resources>

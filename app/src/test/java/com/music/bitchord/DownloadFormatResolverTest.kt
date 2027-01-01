@@ -528,6 +528,85 @@ class DownloadFormatResolverTest {
     }
 
     @Test
+    fun `cross extension qobuz twins collapse on measured proof`() {
+        // Gach Laage / Kesari (Licence): Lossless FLAC's Qobuz lane and
+        // the Qobuz extension listed the identical 64.4 MB / 2967 kbps
+        // 24-bit 96 kHz file, plus a generic-labelled twin.
+        val viaLossless = flac24Option(
+            "via", "Lossless FLAC \u00b7 Qobuz", 96_000,
+            kbps = 2967, sizeBytes = 64_400_000L,
+            sourceConfigId = "ext:lossless-flac", formattedSize = "64.4 MB",
+        )
+        val qobuz = flac24Option(
+            "qobuz", "Qobuz", 96_000,
+            kbps = 2967, sizeBytes = 64_400_000L,
+            sourceConfigId = "ext:qobuz", formattedSize = "64.4 MB",
+        )
+        val generic = flac24Option(
+            "generic", "FLAC \u00b7 24-bit \u00b7 96 kHz", 96_000,
+            kbps = 2967, sizeBytes = 64_400_000L,
+            sourceConfigId = null, formattedSize = "64.4 MB",
+        )
+        val deduped = DownloadFormatResolver.dedupeDownloadOptions(
+            listOf(viaLossless, qobuz, generic),
+        )
+        assertEquals(1, deduped.size)
+        assertEquals("Qobuz", deduped[0].sourceName)
+    }
+
+    @Test
+    fun `cross extension twins need measured size and same provider`() {
+        val estimatedA = flac24Option(
+            "a", "Lossless FLAC \u00b7 Qobuz", 96_000,
+            kbps = 2967, sizeBytes = 64_400_000L,
+            sourceConfigId = "ext:lossless-flac", isEstimatedSize = true,
+        )
+        val estimatedB = flac24Option(
+            "b", "Qobuz", 96_000,
+            kbps = 2967, sizeBytes = 64_400_000L,
+            sourceConfigId = "ext:qobuz", isEstimatedSize = true,
+        )
+        // Two estimates agreeing proves nothing: both are duration
+        // times declared kbps. Wait for the probe patch.
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(estimatedA, estimatedB),
+            ).size,
+        )
+        // The ~50 MB variant is not the same file.
+        val smaller = flac24Option(
+            "c", "Lossless FLAC \u00b7 Qobuz", 96_000,
+            kbps = 2967, sizeBytes = 50_000_000L,
+            sourceConfigId = "ext:lossless-flac", isEstimatedSize = true,
+        )
+        val measured = flac24Option(
+            "d", "Qobuz", 96_000,
+            kbps = 2967, sizeBytes = 64_400_000L,
+            sourceConfigId = "ext:qobuz",
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(smaller, measured),
+            ).size,
+        )
+        // Distinct named providers never collapse, identical figures
+        // or not.
+        val netEase = flac24Option(
+            "e", "Lossless FLAC \u00b7 NetEase", 96_000,
+            kbps = 2967, sizeBytes = 64_400_000L,
+            sourceConfigId = "ext:lossless-flac",
+        )
+        assertEquals(
+            2,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(netEase, measured),
+            ).size,
+        )
+    }
+
+    @Test
     fun `pcm rate twins at two sample rates collapse to compressed rate`() {
         val pcm96 = flac24Option(
             "pcm96", "Lossless FLAC · NetEase", 96_000, kbps = 4608,
@@ -823,8 +902,9 @@ class DownloadFormatResolverTest {
         assertFalse(
             DownloadFormatResolver.isCrossSourceLossyTwin(genericA, genericB),
         )
-        // Lossless rows from distinct providers never collapse,
-        // even with the same label, host and figures.
+        // Same upstream (NetEase) via two extensions with identical
+        // measured figures is one file listed twice and collapses
+        // (2027-01-01 rule); distinct named providers still never do.
         val flacA = lossyOption(
             "f1", "NetEase", "ext:one",
             "https://cdn.example.com/a.flac",
@@ -836,7 +916,7 @@ class DownloadFormatResolverTest {
             DownloadFormatResolver.isCrossSourceLossyTwin(flacA, flacB),
         )
         assertEquals(
-            2,
+            1,
             DownloadFormatResolver.dedupeDownloadOptions(
                 listOf(flacA, flacB),
             ).size,

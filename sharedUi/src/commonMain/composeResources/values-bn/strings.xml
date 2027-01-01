@@ -245,4 +245,6 @@
     <string name="playlists_hub_subtitle">আপনার পছন্দের শিল্পী ও গান থেকে বাছাই করা</string>
     <string name="mixes_hub_card">মিক্স</string>
     <string name="mixes_hub_subtitle">আপনার রুচির শিল্পী, মুড ও যুগের মিক্স</string>
+    <string name="copy_crash_report">ক্র্যাশ রিপোর্ট কপি করুন</string>
+    <string name="crash_report_copied">ক্র্যাশ রিপোর্ট কপি হয়েছে</string>
 </resources>

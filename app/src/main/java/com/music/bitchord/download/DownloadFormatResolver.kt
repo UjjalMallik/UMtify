@@ -176,9 +176,11 @@ object DownloadFormatResolver {
         val formatWords = setOf(
             "lossless", "flac", "alac", "wav", "hi", "res", "hires",
             "m4a", "aac", "mp3", "opus", "high", "quality",
-            "16", "24", "bit",
+            "16", "24", "bit", "khz", "hz",
         )
-        while (tokens.isNotEmpty() && tokens.first() in formatWords) {
+        while (tokens.isNotEmpty() &&
+            (tokens.first() in formatWords || tokens.first().all { it.isDigit() })
+        ) {
             tokens.removeAt(0)
         }
         return tokens.joinToString(" ")
@@ -274,7 +276,8 @@ object DownloadFormatResolver {
         // provider's own name, distinct from Qobuz. Only a label
         // that is purely a format description is generic.
         return c in setOf("flac", "alac", "wav", "lossless", "source") ||
-            Regex("""^(flac|alac|wav) \d+ bit$""").matches(c) ||
+            Regex("""^(flac|alac|wav) \d+ bit( \d+( \d+)? khz)?$""").matches(c) ||
+            Regex("""^(flac|alac|wav) \d+( \d+)? khz$""").matches(c) ||
             Regex("""^\d+ bit (flac|alac|wav)$""").matches(c)
     }
 
@@ -437,6 +440,67 @@ object DownloadFormatResolver {
         return true
     }
 
+    /**
+     * Cross-extension lossless twin (2027-01-01): "Lossless FLAC ·
+     * Qobuz", plain "Qobuz" and a generic "FLAC · 24-bit · 96 kHz"
+     * row can be one file listed three times by two extensions and
+     * the active stream. Collapse only on same-file proof: same
+     * upstream identity (or one generic label), same codec family,
+     * stated-equal bit depth and sample rate, kbps within tolerance
+     * and sizes within measured tolerance with at least one side
+     * measured — two estimates agreeing is a tautology (both are
+     * duration times declared kbps), so estimated pairs wait for
+     * the probe patch to re-run dedupe. Distinct named providers
+     * (NetEase vs Qobuz) never pass the identity check.
+     */
+    internal fun isCrossSourceLosslessTwin(
+        a: DownloadFormatOption,
+        b: DownloadFormatOption,
+    ): Boolean {
+        if (!a.isLossless || !b.isLossless) return false
+        if (a.isDolbyAtmos != b.isDolbyAtmos) return false
+        val family = codecFamily(a.codec)
+        if (family != codecFamily(b.codec)) return false
+        if (family !in setOf("flac", "alac", "wav")) return false
+        val genericA = isGenericFormatLabel(a.sourceName) ||
+            isGenericFormatLabel(a.displaySourceName)
+        val genericB = isGenericFormatLabel(b.sourceName) ||
+            isGenericFormatLabel(b.displaySourceName)
+        if (!sameProvider(a.displaySourceName ?: a.sourceName,
+                b.displaySourceName ?: b.sourceName) &&
+            genericA == genericB
+        ) {
+            return false
+        }
+        val depthA = a.bitDepth ?: return false
+        if (depthA <= 0 || depthA != b.bitDepth) return false
+        val rateA = a.sampleRateHz ?: return false
+        if (rateA <= 0 || rateA != b.sampleRateHz) return false
+        val kbpsA = a.bitrateKbps ?: return false
+        val kbpsB = b.bitrateKbps ?: return false
+        if (kbpsA <= 0 || kbpsB <= 0) return false
+        if (kotlin.math.abs(kbpsA - kbpsB) > maxOf(16, maxOf(kbpsA, kbpsB) / 50) &&
+            !isPcmRateTwin(a, b)
+        ) {
+            return false
+        }
+        val sizeA = a.sizeBytes ?: return false
+        val sizeB = b.sizeBytes ?: return false
+        if (sizeA <= 0L || sizeB <= 0L) return false
+        if (kotlin.math.abs(sizeA - sizeB) >
+            maxOf(104_858L, maxOf(sizeA, sizeB) / 100)
+        ) {
+            return false
+        }
+        val sameUrl = a.streamUrl.isNotBlank() && a.streamUrl == b.streamUrl
+        if (genericA != genericB) {
+            // A generic label carries no provider evidence at all:
+            // both sizes measured, or the identical URL.
+            return sameUrl || (!a.isEstimatedSize && !b.isEstimatedSize)
+        }
+        return !a.isEstimatedSize || !b.isEstimatedSize
+    }
+
     private fun exactlyOneUnstatedRate(
         a: DownloadFormatOption,
         b: DownloadFormatOption,
@@ -519,7 +583,7 @@ object DownloadFormatResolver {
         // isCrossSourceLossyTwin). Lossless distinct providers
         // still never collapse.
         val crossSourceTwin = distinctSourceIds &&
-            isCrossSourceLossyTwin(a, b)
+            (isCrossSourceLossyTwin(a, b) || isCrossSourceLosslessTwin(a, b))
         if (distinctSourceIds && !crossSourceTwin) return false
         val sameStreamUrl = a.streamUrl.isNotBlank() &&
             a.streamUrl == b.streamUrl

@@ -1701,4 +1701,6 @@
     <string name="playlists_hub_subtitle">आपके पसंदीदा कलाकारों और धुनों से चुनी गईं</string>
     <string name="mixes_hub_card">मिक्स</string>
     <string name="mixes_hub_subtitle">आपकी पसंद के कलाकार, मूड और दौर के मिक्स</string>
+    <string name="copy_crash_report">क्रैश रिपोर्ट कॉपी करें</string>
+    <string name="crash_report_copied">क्रैश रिपोर्ट कॉपी हो गई</string>
 </resources>

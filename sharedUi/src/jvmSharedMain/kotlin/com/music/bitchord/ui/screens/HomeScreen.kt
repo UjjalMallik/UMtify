@@ -187,7 +187,8 @@ private fun mergedShelf(title: String, subtitle: String, shelves: List<HomeShelf
  */
 fun mixHubShelves(shelves: List<HomeShelf>): List<HomeShelf> {
     val wanted = listOf(
-        "song mixes", "mixed for you", "your top mixes", "mood mixes",
+        "song mixes", "mixed for you", "artist mixes", "mood mixes",
+        "language mixes", "era mixes", "mix playlists", "your top mixes",
         "forgotten favorites", "archive mix",
     )
     val byTitle = shelves.associateBy { it.title.trim().lowercase(Locale.ROOT) }
@@ -221,7 +222,8 @@ internal fun isPlaylistShelfItem(item: ShelfItem): Boolean {
  */
 fun playlistHubShelves(shelves: List<HomeShelf>): List<HomeShelf> {
     val priority = listOf(
-        "recommended playlists", "featured playlists for you",
+        "recommended playlists", "artist playlists", "language playlists",
+        "featured playlists for you",
         "trending community playlists", "from the community",
         "bollywood & indian", "bollywood", "covers and remixes", "charts",
     )
@@ -229,6 +231,8 @@ fun playlistHubShelves(shelves: List<HomeShelf>): List<HomeShelf> {
         "recents", "listen again", "your favorite artists", "song mixes",
         "mixed for you", "discover", "new releases",
         "popular albums and singles", "albums for you",
+        "artist mixes", "mood mixes", "era mixes", "language mixes",
+        "mix playlists", "covers and remixes",
     )
     fun rank(title: String): Int {
         val t = title.trim().lowercase(Locale.ROOT)
@@ -553,7 +557,10 @@ fun HomeScreen(
             cachedHomeShelves = state.data
         }
     }
-    val displayShelves = (state as? UiState.Success)?.data ?: cachedHomeShelves
+    // Hub/see-all pages (preserveShelfOrder) must never fall back to the
+    // cached Home shelves: a loading hub would render Home itself.
+    val displayShelves = (state as? UiState.Success)?.data
+        ?: if (preserveShelfOrder) null else cachedHomeShelves
     // Shelf ordering is a pure function of the shelves; remember it instead
     // of recomputing inside the lazy-list builder on every recomposition.
     // (The time-of-day pick inside can go stale across an hour boundary if

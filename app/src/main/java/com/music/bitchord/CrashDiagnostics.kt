@@ -195,6 +195,22 @@ object CrashDiagnostics {
         }
     }
 
+    /**
+     * The stored diagnostics as one shareable report, or null when
+     * nothing was ever recorded. Read off the main thread. This is
+     * what Settings copies so a hang/auto-exit report carries the
+     * actual exit reason instead of restarting the guessing.
+     */
+    fun readReport(context: Context): String? = runCatching {
+        val dir = crashDir ?: File(context.applicationContext.filesDir, DIR_NAME)
+        val parts = listOf(EXIT_FILE, CRASH_FILE, CONTAINED_FILE).mapNotNull { name ->
+            File(dir, name).takeIf { it.isFile && it.length() > 0L }
+                ?.readText()?.take(MAX_REPORT_CHARS)
+                ?.let { "== $name ==\n$it" }
+        }
+        parts.takeIf { it.isNotEmpty() }?.joinToString("\n\n")
+    }.getOrNull()
+
     // ── Pure formatting / decisions (unit-tested) ─────────────────────
 
     internal fun formatCrashReport(

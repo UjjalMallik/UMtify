@@ -1642,4 +1642,6 @@
     <string name="playlists_hub_subtitle">Scelte dagli artisti e dai suoni che ami</string>
     <string name="mixes_hub_card">Mix</string>
     <string name="mixes_hub_subtitle">Mix di artisti, atmosfere ed epoche per i tuoi gusti</string>
+    <string name="copy_crash_report">Copia rapporto di arresto anomalo</string>
+    <string name="crash_report_copied">Rapporto copiato</string>
 </resources>

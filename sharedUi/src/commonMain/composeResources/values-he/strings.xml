@@ -245,4 +245,6 @@
     <string name="playlists_hub_subtitle">נבחרו מהאמנים והצלילים שאתם אוהבים</string>
     <string name="mixes_hub_card">מיקסים</string>
     <string name="mixes_hub_subtitle">מיקסי אמנים, מצב רוח ותקופה לטעם שלכם</string>
+    <string name="copy_crash_report">העתק דוח קריסה</string>
+    <string name="crash_report_copied">דוח הקריסה הועתק</string>
 </resources>

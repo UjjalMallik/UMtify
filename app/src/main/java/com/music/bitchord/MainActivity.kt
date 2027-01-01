@@ -727,7 +727,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         val appContext = applicationContext
-        lifecycleScope.launch(Dispatchers.IO) {
+        lifecycleScope.launch(Dispatchers.IO + CrashDiagnostics.handler("update-check")) {
             // Prefs read + directory listing + deletes: disk work that used
             // to run on the main thread on every resume.
             AppUpdater.cleanupOldUpdatesIfInstalled(appContext)
@@ -820,7 +820,7 @@ private fun BitChordApp(
     // Who moves the player sheet when the app does rather than M3: a tap's
     // open, the pull up from the mini player, and every close — see
     // [PlayerSheetMotion].
-    val playerSheetScope = rememberCoroutineScope()
+    val playerSheetScope = rememberCoroutineScope { CrashDiagnostics.handler("playerSheet") }
     val playerSheetMotion = remember {
         PlayerSheetMotion(
             scope = playerSheetScope,
@@ -1541,7 +1541,7 @@ private fun BitChordApp(
      * nothing to join and nothing to hold out of, so the tap says why instead
      * of starting a second of audio that [PartySync] then has to stop.
      */
-    val toggleScope = rememberCoroutineScope()
+    val toggleScope = rememberCoroutineScope { CrashDiagnostics.handler("toggle") }
     val togglePlayPause: () -> Unit = {
         val bound = controller
         if (bound != null) {
@@ -1788,7 +1788,7 @@ private fun BitChordApp(
         )
     }
 
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { CrashDiagnostics.handler("play") }
 
     // Copies tracks to the WebDAV server, leaving the local files alone.
     // A clash suspends the batch on WebDavUploads.conflict until the dialog
@@ -4231,7 +4231,13 @@ private fun BitChordApp(
                         // pushed/non-tab pages keep the fade below.
                         val tabToTab = initialState.startsWith(TAB_KEY) &&
                             targetState.startsWith(TAB_KEY)
-                        if (libraryShowAllSwap || tabToTab || reducePlayerMotion) {
+                        // Pushed page -> tab (tab tap clears detail in the
+                        // same frame): fading kept both full pages composed
+                        // over a paused, stale backdrop — the overlap
+                        // glitch. Swap outright like tab-to-tab.
+                        val pushedToTab = targetState.startsWith(TAB_KEY) &&
+                            !initialState.startsWith(TAB_KEY)
+                        if (libraryShowAllSwap || tabToTab || pushedToTab || reducePlayerMotion) {
                             EnterTransition.None togetherWith ExitTransition.None
                         } else {
                             // Pushed pages resolve in one short fade. The old
@@ -4899,7 +4905,18 @@ private fun BitChordApp(
                                         com.music.bitchord.ui.screens.mixHubShelves(hubData)
                                     }
                                 HomeScreen(
-                                    state = com.music.bitchord.data.model.UiState.Success(hubShelves),
+                                    // Never a blank page: skeleton while the
+                                    // hub lane runs, honest empty + Retry
+                                    // (hub lane, forced) when it found none.
+                                    state = when {
+                                        hubShelves.isNotEmpty() ->
+                                            com.music.bitchord.data.model.UiState.Success(hubShelves)
+                                        homeSmartShelvesLoading ->
+                                            com.music.bitchord.data.model.UiState.Loading
+                                        else -> com.music.bitchord.data.model.UiState.Error(
+                                            stringResource(R.string.auto_empty_playlists_subtitle),
+                                        )
+                                    },
                                     listState = rememberLazyListState(),
                                     currentSong = player.song,
                                     isPlaying = player.isPlaying,
@@ -4911,7 +4928,8 @@ private fun BitChordApp(
                                     onSignIn = homeOnSignIn,
                                     onItemClick = homeItemClick,
                                     onItemLongPress = homeOnItemLongPress,
-                                    onRetry = viewModel::loadHome,
+                                    onRetry = { viewModel.ensureHubShelves(force = true) },
+                                    smartShelvesLoading = homeSmartShelvesLoading,
                                     refreshing = false,
                                     onRefresh = homeOnRefresh,
                                     pullState = homePull,
@@ -4959,11 +4977,11 @@ private fun BitChordApp(
                                     onInstantMixClick = homeOnInstantMixClick,
                                     lightHome = true,
                                     onMixHubClick = {
-                                        viewModel.ensureFullSmartShelves()
+                                        viewModel.ensureHubShelves()
                                         showMixHub = true
                                     },
                                     onPlaylistsClick = {
-                                        viewModel.ensureFullSmartShelves()
+                                        viewModel.ensureHubShelves()
                                         showPlaylistsHub = true
                                     },
                                     onShelfSeeAll = { shelf -> seeAllShelf = shelf },
@@ -6465,7 +6483,14 @@ private fun BitChordApp(
                     {
                         songActions = null
                         scope.launch {
-                            val text = TrackLog.forTrack(song, NerdStats.current.value)
+                            // Stored crash/exit diagnostics ride along:
+                            // the in-memory track log dies with the
+                            // process, the exit reason does not.
+                            val crashReport = kotlinx.coroutines.withContext(
+                                kotlinx.coroutines.Dispatchers.IO,
+                            ) { CrashDiagnostics.readReport(context) }
+                            val text = TrackLog.forTrack(song, NerdStats.current.value) +
+                                (crashReport?.let { "\n\n== crash diagnostics ==\n$it" } ?: "")
                             clipboard.setText(AnnotatedString(text))
                             // The line count, not just "copied": it is the
                             // one thing the system's own paste confirmation

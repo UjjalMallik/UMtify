@@ -1733,4 +1733,6 @@
     <string name="playlists_hub_subtitle">Подобраны по любимым артистам и звукам</string>
     <string name="mixes_hub_card">Миксы</string>
     <string name="mixes_hub_subtitle">Миксы артистов, настроений и эпох под ваш вкус</string>
+    <string name="copy_crash_report">Копировать отчёт о сбое</string>
+    <string name="crash_report_copied">Отчёт о сбое скопирован</string>
 </resources>

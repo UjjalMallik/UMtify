@@ -2655,6 +2655,46 @@ fun SettingsScreen(
                             }
                         },
                     )
+                    // Crash/exit diagnostics were write-only: after a
+                    // hang or auto-exit the reason sat in filesDir with
+                    // no way to share it. Offer the copy when a report
+                    // exists so the next report proves the cause.
+                    val hasCrashReport by produceState(false, context) {
+                        value = withContext(Dispatchers.IO) {
+                            com.music.bitchord.CrashDiagnostics.readReport(context) != null
+                        }
+                    }
+                    if (hasCrashReport) {
+                        Spacer(Modifier.height(8.dp))
+                        SupportLinkButton(
+                            label = stringResource(R.string.copy_crash_report),
+                            icon = Icons.Rounded.Code,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                backupScope.launch(Dispatchers.IO) {
+                                    val report = com.music.bitchord.CrashDiagnostics
+                                        .readReport(context)
+                                    if (report != null) {
+                                        val clipboard = context.getSystemService(
+                                            android.content.ClipboardManager::class.java,
+                                        )
+                                        clipboard?.setPrimaryClip(
+                                            android.content.ClipData.newPlainText(
+                                                "UMtify crash report", report,
+                                            ),
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            Toast.makeText(
+                                                context,
+                                                R.string.crash_report_copied,
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }

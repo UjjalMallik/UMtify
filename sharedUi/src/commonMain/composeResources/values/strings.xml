@@ -245,4 +245,6 @@
     <string name="playlists_hub_subtitle">Picked from artists and sounds you love</string>
     <string name="mixes_hub_card">Mixes</string>
     <string name="mixes_hub_subtitle">Artist, mood and era mixes for your taste</string>
+    <string name="copy_crash_report">Copy crash report</string>
+    <string name="crash_report_copied">Crash report copied</string>
 </resources>

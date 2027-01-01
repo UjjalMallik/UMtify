@@ -1740,4 +1740,6 @@
     <string name="playlists_hub_subtitle">Wybrane spośród artystów i brzmień, które lubisz</string>
     <string name="mixes_hub_card">Miksy</string>
     <string name="mixes_hub_subtitle">Miksy artystów, nastrojów i epok pod Twój gust</string>
+    <string name="copy_crash_report">Kopiuj raport awarii</string>
+    <string name="crash_report_copied">Skopiowano raport awarii</string>
 </resources>

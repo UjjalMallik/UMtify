@@ -1701,4 +1701,6 @@
     <string name="playlists_hub_subtitle">Aus Künstlern und Klängen, die du liebst</string>
     <string name="mixes_hub_card">Mixes</string>
     <string name="mixes_hub_subtitle">Künstler-, Stimmungs- und Ära-Mixes für deinen Geschmack</string>
+    <string name="copy_crash_report">Absturzbericht kopieren</string>
+    <string name="crash_report_copied">Absturzbericht kopiert</string>
 </resources>

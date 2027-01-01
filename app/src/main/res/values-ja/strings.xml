@@ -1678,4 +1678,6 @@
     <string name="playlists_hub_subtitle">お気に入りのアーティストとサウンドから選曲</string>
     <string name="mixes_hub_card">ミックス</string>
     <string name="mixes_hub_subtitle">好みに合わせたアーティスト・ムード・年代ミックス</string>
+    <string name="copy_crash_report">クラッシュレポートをコピー</string>
+    <string name="crash_report_copied">クラッシュレポートをコピーしました</string>
 </resources>

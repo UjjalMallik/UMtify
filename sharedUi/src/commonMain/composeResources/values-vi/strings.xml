@@ -245,4 +245,6 @@
     <string name="playlists_hub_subtitle">Chọn từ nghệ sĩ và âm thanh bạn yêu thích</string>
     <string name="mixes_hub_card">Bản phối</string>
     <string name="mixes_hub_subtitle">Phối nghệ sĩ, tâm trạng và thời kỳ theo gu của bạn</string>
+    <string name="copy_crash_report">Sao chép báo cáo sự cố</string>
+    <string name="crash_report_copied">Đã sao chép báo cáo sự cố</string>
 </resources>

@@ -1705,4 +1705,6 @@
     <string name="playlists_hub_subtitle">Escolhidas dos artistas e sons que você ama</string>
     <string name="mixes_hub_card">Mixes</string>
     <string name="mixes_hub_subtitle">Mixes de artistas, climas e épocas para o seu gosto</string>
+    <string name="copy_crash_report">Copiar relatório de falha</string>
+    <string name="crash_report_copied">Relatório de falha copiado</string>
 </resources>

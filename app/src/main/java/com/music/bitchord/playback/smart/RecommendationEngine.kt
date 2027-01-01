@@ -1080,7 +1080,16 @@ object RecommendationEngine {
                     generateTasteShelves(context, scope)
                 }.orEmpty().filter { it.items.isNotEmpty() }
                 if (refreshed.isNotEmpty()) {
-                    cachedTasteShelves = refreshed
+                    // Hub-lane shelves publish independently; a taste
+                    // republish must not wipe the Playlists/Mixes pages.
+                    synchronized(hubLock) {
+                        val refreshedTitles = refreshed
+                            .mapTo(HashSet()) { it.title.trim().lowercase(Locale.ROOT) }
+                        cachedTasteShelves = refreshed + cachedTasteShelves.filter {
+                            val title = it.title.trim().lowercase(Locale.ROOT)
+                            title in HUB_SHELF_TITLES && title !in refreshedTitles
+                        }
+                    }
                     notifySmartShelvesUpdated()
                 }
             }
@@ -1103,6 +1112,303 @@ object RecommendationEngine {
             // CPU work that used to run on Main.
             withContext(Dispatchers.IO) {
                 onNewShelves(smart)
+            }
+        }
+    }
+
+    /**
+     * Shelves owned by the Playlists / Mixes hub lane. Taste generation
+     * must never wipe them when it republishes, and hub generation must
+     * never wipe taste shelves: the two lanes publish independently.
+     */
+    private val HUB_SHELF_TITLES = setOf(
+        "recommended playlists", "artist playlists", "language playlists",
+        "artist mixes", "mood mixes", "era mixes", "language mixes",
+        "mix playlists",
+    )
+
+    private val hubLock = Any()
+    private var hubJob: Deferred<Unit>? = null
+    @Volatile
+    private var hubGeneratedAtMs: Long = 0L
+
+    private fun publishHubShelves(shelves: List<HomeShelf>) {
+        val fresh = shelves.filter { it.items.isNotEmpty() }
+        if (fresh.isEmpty()) return
+        synchronized(hubLock) {
+            val freshTitles = fresh.mapTo(HashSet()) { it.title.trim().lowercase(Locale.ROOT) }
+            // A lane that came back empty keeps its previous shelf: a bad
+            // link must not blank a page that had content.
+            cachedTasteShelves = cachedTasteShelves.filter {
+                it.title.trim().lowercase(Locale.ROOT) !in freshTitles
+            } + fresh
+        }
+        notifySmartShelvesUpdated()
+    }
+
+    /**
+     * Dedicated Playlists/Mixes hub generation.
+     *
+     * This used to ride inside the FULL taste generation: ~40 searches
+     * behind a 4-permit semaphore and a 20s wrapper, so on LTE the
+     * wrapper fired before the playlist queries even ran, the whole
+     * taste publish was dropped, and the Playlists page rendered blank
+     * while the Mix page showed only the two HOME-scope shelves. The
+     * hub lane is small and prioritised instead: local mix shelves
+     * publish immediately with no network, then the playlist searches
+     * (about a dozen, cache-shared) publish when they land.
+     */
+    suspend fun refreshHubShelves(context: Context, force: Boolean = false) {
+        if (AppSettings.isOffline) return
+        val job = synchronized(hubLock) {
+            val active = hubJob?.takeIf { it.isActive }
+            when {
+                active != null -> active
+                !force && hubGeneratedAtMs > 0L &&
+                    SystemClock.elapsedRealtime() - hubGeneratedAtMs < SEARCH_CACHE_TTL_MS -> null
+                else -> scope.async { refreshHubShelvesOnce(context.applicationContext) }
+                    .also { hubJob = it }
+            }
+        } ?: return
+        runCatching { job.await() }
+        currentCoroutineContext().ensureActive()
+    }
+
+    private suspend fun refreshHubShelvesOnce(context: Context) {
+        UserTasteEngine.awaitProfileLoaded()
+        val topTracks = UserTasteEngine.recommendationHistorySongs(48)
+        val topArtists = UserTasteEngine.topArtists(12)
+            .map { it.label }.filter { it.isNotBlank() }
+        if (topTracks.isEmpty() && topArtists.isEmpty()) return
+        val rotatedArtists = rotateStrings(topArtists, tasteSeedRotationOffset)
+
+        // Local mix shelves first: the Mix page fills in the same frame
+        // generation starts, whatever the network does.
+        publishHubShelves(buildLocalMixShelves(rotatedArtists, topTracks))
+
+        val languages = allowedLanguageLabels()
+        val vibes = UserTasteEngine.topVibes(2)
+        val era = PLAYLIST_ERAS[tasteSeedRotationOffset % PLAYLIST_ERAS.size]
+        val tasteKeys = rotatedArtists.take(6)
+            .mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+
+        // Tagged queries; several repeat the recommended set on purpose
+        // so the search cache serves them with no extra network.
+        val recommendedQueries = buildPlaylistQueries(rotatedArtists)
+        val artistQueries = rotatedArtists.take(4).map { "$it best songs playlist" }
+        val languageQueries = buildList {
+            languages.take(2).forEach { language ->
+                add("$language ${vibes.firstOrNull() ?: "romantic"} hits playlist")
+                add("$language ${vibes.getOrNull(1) ?: "melody"} playlist")
+            }
+            languages.firstOrNull()?.let { add("$era $it playlist") }
+        }.distinct()
+        val mixQueries = buildList {
+            rotatedArtists.take(6).forEach { add("$it mix playlist") }
+            languages.take(2).forEach { language ->
+                add("$language ${vibes.firstOrNull() ?: "hits"} mix playlist")
+            }
+            historyEraLabels(topTracks).take(2).forEach { add("$it music mix playlist") }
+        }.distinct().take(8)
+
+        suspend fun playlistGroups(queries: List<String>): List<List<BrowseItem>> =
+            coroutineScope {
+                queries.map { query ->
+                    async {
+                        runCatching {
+                            searchRows(query, SearchFilter.PLAYLISTS)
+                                .filterIsInstance<SearchResult.Browse>()
+                                .map { it.item }
+                                .filter {
+                                    it.type == BrowseType.PLAYLIST ||
+                                        it.browseId.startsWith("VL") ||
+                                        it.browseId.startsWith("PL")
+                                }
+                                .take(6)
+                        }.getOrDefault(emptyList())
+                    }
+                }.awaitAll()
+            }
+
+        val recommendedGroups = playlistGroups(recommendedQueries)
+        var recommended = curatedPlaylistItems(recommendedGroups, tasteKeys, limit = 18)
+        if (recommended.size < 3) {
+            // Fallback lane: the playlists filter can answer empty for a
+            // query the mixed page answers with playlist cards.
+            val fallbackQueries = buildList {
+                rotatedArtists.take(2).forEach { add("$it playlist") }
+                languages.firstOrNull()?.let { add("$it hits playlist") }
+            }
+            val fallbackGroups = coroutineScope {
+                fallbackQueries.map { query ->
+                    async {
+                        runCatching {
+                            searchRows(query, SearchFilter.ALL)
+                                .filterIsInstance<SearchResult.Browse>()
+                                .map { it.item }
+                                .filter {
+                                    it.type == BrowseType.PLAYLIST ||
+                                        it.browseId.startsWith("VL") ||
+                                        it.browseId.startsWith("PL")
+                                }
+                                .take(6)
+                        }.getOrDefault(emptyList())
+                    }
+                }.awaitAll()
+            }
+            recommended = curatedPlaylistItems(
+                recommendedGroups + fallbackGroups, tasteKeys, limit = 18,
+            )
+        }
+        val usedIds = recommended.mapNotNullTo(HashSet()) { it.browseId }
+        fun freshItems(groups: List<List<BrowseItem>>, limit: Int): List<ShelfItem> =
+            curatedPlaylistItems(groups, tasteKeys, limit = limit + usedIds.size)
+                .filter { it.browseId !in usedIds }
+                .take(limit)
+                .also { items -> items.forEach { it.browseId?.let(usedIds::add) } }
+
+        val artistPlaylists = freshItems(playlistGroups(artistQueries), 12)
+        val languagePlaylists = freshItems(playlistGroups(languageQueries), 12)
+        val mixPlaylists = freshItems(playlistGroups(mixQueries), 12)
+
+        publishHubShelves(
+            buildList {
+                if (recommended.size >= 3) {
+                    add(HomeShelf("Recommended playlists", recommended,
+                        "Curated from your artists, languages and eras"))
+                }
+                if (artistPlaylists.size >= 3) {
+                    add(HomeShelf("Artist playlists", artistPlaylists,
+                        "Playlists billed to the artists you play most"))
+                }
+                if (languagePlaylists.size >= 3) {
+                    add(HomeShelf("Language playlists", languagePlaylists,
+                        "In the languages you listen in"))
+                }
+                if (mixPlaylists.size >= 3) {
+                    add(HomeShelf("Mix playlists", mixPlaylists,
+                        "Ready-made mixes matched to your taste"))
+                }
+            },
+        )
+        hubGeneratedAtMs = SystemClock.elapsedRealtime()
+    }
+
+    /** One smart mix card; identity fixed at build time (see resolve). */
+    private fun smartMixCard(
+        kind: String,
+        title: String,
+        subtitle: String,
+        artist: String,
+        seed: Song?,
+        cover: String? = null,
+    ) = ShelfItem(
+        title = title,
+        subtitle = subtitle,
+        thumbnailUrl = cover ?: seed?.thumbnailUrl,
+        videoId = null,
+        browseId = encodeSmartMix(
+            SmartMixIdentity(
+                kind = kind,
+                label = title,
+                artist = artist,
+                seedVideoId = seed?.videoId?.takeIf { it.isNotBlank() },
+                seedTitle = seed?.title,
+                seedArtist = seed?.artist,
+            ),
+        ),
+        seedVideoId = seed?.videoId?.takeIf { it.isNotBlank() },
+    )
+
+    /**
+     * Local, network-free mix shelves so the Mix page is a full page of
+     * personalised options, not two rows over empty space: per-artist,
+     * mood, era and language mixes seeded from actual listening.
+     */
+    private fun buildLocalMixShelves(
+        topArtistNames: List<String>,
+        seedTracks: List<Song>,
+    ): List<HomeShelf> {
+        val playable = seedTracks.filter { it.videoId.isNotBlank() }
+        if (playable.isEmpty() && topArtistNames.isEmpty()) return emptyList()
+        fun seedAt(index: Int): Song? =
+            playable.getOrNull(index % maxOf(1, playable.size)) ?: playable.firstOrNull()
+        fun seedFor(artist: String): Song? =
+            playable.firstOrNull { it.artist.contains(artist, ignoreCase = true) }
+                ?: seedAt(0)
+        val leadArtist = topArtistNames.firstOrNull().orEmpty()
+
+        val artistMixes = topArtistNames.take(8).mapIndexed { index, artist ->
+            val seed = seedFor(artist) ?: seedAt(index)
+            smartMixCard(
+                kind = "artist",
+                title = "$artist Mix",
+                subtitle = "Songs picked from your listening",
+                artist = artist,
+                seed = seed,
+                cover = ArtistAvatarCache.get(artist.lowercase(Locale.ROOT))
+                    ?: seed?.thumbnailUrl,
+            )
+        }
+        val moodLabels = (
+            UserTasteEngine.topVibes(2).map {
+                it.replaceFirstChar { c -> c.uppercase(Locale.ROOT) }
+            } + listOf("Romantic", "Sad", "Chill", "Party", "Late Night", "Workout")
+            ).distinctBy { it.lowercase(Locale.ROOT) }.take(8)
+        val moodMixes = moodLabels.mapIndexed { index, mood ->
+            smartMixCard(
+                kind = "vibe",
+                title = "$mood Mix",
+                subtitle = "A mood from your listening",
+                artist = leadArtist,
+                seed = seedAt(index + 1),
+            )
+        }
+        val eraLabels = (historyEraLabels(seedTracks) + PLAYLIST_ERAS)
+            .distinctBy { it.lowercase(Locale.ROOT) }.take(6)
+        val eraMixes = eraLabels.mapIndexed { index, era ->
+            smartMixCard(
+                kind = "decade",
+                title = "$era Mix",
+                subtitle = "Favourites and similar-era tracks",
+                artist = leadArtist,
+                seed = seedAt(index + 2),
+            )
+        }
+        val languageMixes = allowedLanguageLabels().take(2).flatMapIndexed { index, language ->
+            listOf(
+                smartMixCard(
+                    kind = "vibe",
+                    title = "$language Mix",
+                    subtitle = "In the language you listen in",
+                    artist = leadArtist,
+                    seed = seedAt(index + 3),
+                ),
+                smartMixCard(
+                    kind = "vibe",
+                    title = "$language Hits Mix",
+                    subtitle = "The biggest $language songs for you",
+                    artist = leadArtist,
+                    seed = seedAt(index + 4),
+                ),
+            )
+        }
+        return buildList {
+            if (artistMixes.size >= 3) {
+                add(HomeShelf("Artist mixes", artistMixes,
+                    "A mix for each artist you play most"))
+            }
+            if (moodMixes.size >= 3) {
+                add(HomeShelf("Mood mixes", moodMixes,
+                    "Pick the mood, UMtify picks the songs"))
+            }
+            if (eraMixes.size >= 3) {
+                add(HomeShelf("Era mixes", eraMixes,
+                    "Mixes by the years you keep coming back to"))
+            }
+            if (languageMixes.size >= 3) {
+                add(HomeShelf("Language mixes", languageMixes,
+                    "Mixes in your listening languages"))
             }
         }
     }
@@ -1193,7 +1499,7 @@ object RecommendationEngine {
             // The curated shelf was already spam-filtered when it was built;
             // its artist-billed playlists would otherwise be dropped here by
             // the same generic-title rule it deliberately makes an exception for.
-            val isCuratedPlaylistShelf = titleLower == "recommended playlists"
+            val isCuratedPlaylistShelf = titleLower in HUB_SHELF_TITLES
             val isArtistRow = titleLower == "your favorite artists" ||
                 titleLower == "your top artists" ||
                 titleLower == "top artists"
@@ -1231,7 +1537,7 @@ object RecommendationEngine {
                 // History and the listener's own artist row are exempt by
                 // construction: a track or artist they already play is itself
                 // the evidence the language filter is built from.
-                if (!languageAllows(item, allowedLanguages, isHistoryShelf || isArtistRow)) {
+                if (!languageAllows(item, allowedLanguages, isHistoryShelf || isArtistRow || isCuratedPlaylistShelf)) {
                     return@filter false
                 }
                 if (!isArtistRow && !isCuratedPlaylistShelf && isSpamOrLowQualityPlaylistItem(item)) {
@@ -1445,7 +1751,7 @@ object RecommendationEngine {
         return LanguageTrackFilter.isAllowedFor(allowed, item.title, artist, item.subtitle)
     }
 
-    private fun isSpamOrLowQualityPlaylistItem(item: ShelfItem): Boolean {
+    private fun isSpamOrLowQualityPlaylistItem(item: ShelfItem, requireVerified: Boolean = true): Boolean {
         if (!item.videoId.isNullOrBlank()) return false
         val browseId = item.browseId?.trim().orEmpty()
         if (browseId.startsWith("smart:") || browseId.startsWith("MPREb") || browseId.startsWith("OLAK5uy_") || browseId.startsWith("UC")) {
@@ -1465,7 +1771,7 @@ object RecommendationEngine {
         }
         // Playlist browse ids do not expose a verified flag. Keep only listings
         // whose byline carries official channel/label metadata.
-        if ((browseId.startsWith("VLPL") || browseId.startsWith("PL")) &&
+        if (requireVerified && (browseId.startsWith("VLPL") || browseId.startsWith("PL")) &&
             !subtitleLower.contains("youtube music") &&
             !subtitleLower.contains("spotify") &&
             !VERIFIED_CHANNEL_PATTERN.containsMatchIn(subtitleLower)
@@ -1541,36 +1847,12 @@ object RecommendationEngine {
                 }.getOrDefault(emptyList())
             }
         }
-        // Curated playlist shelf built from the same taste profile: lead
-        // artists, the languages actually listened to, a mood word and an era
-        // term. This replaces the unpersonalized "community" shelf with real
-        // matches instead of whatever user uploads YouTube happened to show.
-        val playlistQueries = if (full) buildPlaylistQueries(rotatedArtists) else emptyList()
-        val playlistsDeferred = playlistQueries.map { query ->
-            async {
-                runCatching {
-                    searchRows(query, SearchFilter.PLAYLISTS)
-                        .filterIsInstance<SearchResult.Browse>()
-                        .map { it.item }
-                        .filter { it.type == BrowseType.PLAYLIST || it.browseId.startsWith("VL") || it.browseId.startsWith("PL") }
-                        .take(4)
-                }.getOrDefault(emptyList())
-            }
-        }
-
+        // Playlist and mix-playlist searches live in the hub lane
+        // (refreshHubShelves), not here: inside this generation they
+        // queued behind ~40 searches and the 20s wrapper dropped the
+        // whole publish before they ran, blanking the Playlists page.
         val languageLabels = allowedLanguageLabels()
         val historyEras = historyEraLabels(seedTracks)
-        // Mix hub is lazy (FULL scope only), so it can afford a wider
-        // taste fan-out than Home: artist, language, mood and era mixes
-        // are always searched, not only when the local cards run short.
-        val mixQueries = if (!full) emptyList() else buildList {
-            rotatedArtists.take(6).forEach { add("$it mix playlist") }
-            val vibe = UserTasteEngine.topVibes(1).firstOrNull()
-            languageLabels.take(2).forEach { language ->
-                add("$language ${vibe ?: "hits"} mix playlist")
-            }
-            historyEras.take(2).forEach { add("$it music mix playlist") }
-        }.distinct().take(6)
         val coversQueries = if (!full) emptyList() else buildList {
             rotatedArtists.take(2).forEach { add("$it cover remix songs") }
             languageLabels.take(1).forEach { add("$it cover remix songs") }
@@ -1598,7 +1880,6 @@ object RecommendationEngine {
         }.distinct().take(4)
         val popularAlbumQueries = if (full) languageLabels.take(1).map { "$it popular albums" } else emptyList()
 
-        val mixPlaylistsDeferred = async { searchBrowseGroups(mixQueries, SearchFilter.PLAYLISTS) }
         val coverSongsDeferred = async { searchSongGroups(coversQueries) }
         val trendingSongsDeferred = async { searchSongGroups(trendingQueries) }
         val mixedSongsDeferred = async { searchSongGroups(mixedQueries) }
@@ -1686,18 +1967,8 @@ object RecommendationEngine {
             )
         }.let { diversifyByArtist(it, maxPerArtist = 2, minArtistGap = 3) }
 
-        val playlistItems = curatedPlaylistItems(
-            playlistsDeferred.awaitAll(),
-            rotatedArtists.take(6).mapTo(HashSet()) { it.lowercase(Locale.ROOT) },
-            limit = 24,
-        )
-        val songMixItems = (
-            baseSongMixItems +
-                curatedPlaylistItems(
-                    mixPlaylistsDeferred.await(),
-                    rotatedArtists.take(4).mapTo(HashSet()) { it.lowercase(Locale.ROOT) },
-                )
-            ).distinctBy { it.browseId ?: it.title.lowercase(Locale.ROOT) }
+        val songMixItems = baseSongMixItems
+            .distinctBy { it.browseId ?: it.title.lowercase(Locale.ROOT) }
             .take(12)
 
         // Discover (strict novelty: exclude history/library/favorites and top 5 artists)
@@ -1777,11 +2048,9 @@ object RecommendationEngine {
                 Triple("Discover", "Fresh tracks outside your usual rotation", discover.toShelfItems()),
                 Triple("Popular albums and singles", "Releases tailored to your taste", albumItems),
                 Triple("New releases", "Recent releases from artists you listen to", newReleaseItems),
-                Triple("Recommended playlists", "Curated from your artists, languages and eras", playlistItems),
             ).forEach { (title, subtitle, items) ->
                 if (items.size >= 3) {
-                    val cap = if (title == "Recommended playlists") 24 else 12
-                    add(HomeShelf(title, items.take(cap), subtitle))
+                    add(HomeShelf(title, items.take(12), subtitle))
                 }
             }
         }
@@ -1922,7 +2191,7 @@ object RecommendationEngine {
                 )
                 val subtitleLower = item.subtitle.lowercase(Locale.ROOT)
                 val fromTasteArtist = tasteArtistKeys.any { it.isNotBlank() && subtitleLower.contains(it) }
-                if (isSpamOrLowQualityPlaylistItem(item) && !fromTasteArtist) continue
+                if (isSpamOrLowQualityPlaylistItem(item, requireVerified = false) && !fromTasteArtist) continue
                 out += item
                 if (out.size >= limit) return out
             }
@@ -2141,7 +2410,7 @@ object RecommendationEngine {
                     )
                 }
                 val query = when (identity.kind) {
-                    "decade" -> "${identity.artist} 2010s hits"
+                    "decade" -> "${identity.artist} ${identity.label.removeSuffix(" Mix")} hits"
                     "chill" -> "${identity.artist} acoustic chill lofi"
                     "vibe" -> "${identity.artist} ${identity.label.removeSuffix(" Mix")}"
                     else -> "${identity.artist} songs"

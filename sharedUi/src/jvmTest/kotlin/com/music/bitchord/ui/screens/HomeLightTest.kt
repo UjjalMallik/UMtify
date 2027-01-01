@@ -127,4 +127,27 @@ class HomeLightTest {
         assertTrue(!isPlaylistShelfItem(item(null, "smart:mix:artist")))
         assertTrue(!isPlaylistShelfItem(item("v1", null, playlistId = "RDmix")))
     }
+
+    @Test
+    fun mixHubFillsWithLocalMixShelvesAndPlaylistHubExcludesThem() {
+        val shelves = listOf(
+            shelf("Mix playlists"), shelf("Era mixes"), shelf("Song mixes"),
+            shelf("Language mixes"), shelf("Mood mixes"), shelf("Artist mixes"),
+            shelf("Mixed for you"), shelf("Afternoon Flow"),
+            playlistShelf("Language playlists", listOf("l1")),
+            playlistShelf("Artist playlists", listOf("a1")),
+            playlistShelf("Recommended playlists", listOf("r1")),
+        )
+        assertEquals(
+            listOf(
+                "Song mixes", "Mixed for you", "Artist mixes", "Mood mixes",
+                "Language mixes", "Era mixes", "Mix playlists",
+            ),
+            mixHubShelves(shelves).map { it.title },
+        )
+        assertEquals(
+            listOf("Recommended playlists", "Artist playlists", "Language playlists"),
+            playlistHubShelves(shelves).map { it.title },
+        )
+    }
 }

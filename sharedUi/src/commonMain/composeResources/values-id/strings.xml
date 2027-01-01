@@ -245,4 +245,6 @@
     <string name="playlists_hub_subtitle">Dipilih dari artis dan suara favoritmu</string>
     <string name="mixes_hub_card">Mix</string>
     <string name="mixes_hub_subtitle">Mix artis, suasana, dan era sesuai seleramu</string>
+    <string name="copy_crash_report">Salin laporan kerusakan</string>
+    <string name="crash_report_copied">Laporan kerusakan disalin</string>
 </resources>

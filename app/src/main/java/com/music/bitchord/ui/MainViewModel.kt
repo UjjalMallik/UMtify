@@ -221,6 +221,16 @@ internal object HomeShelfPrunePolicy {
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
+    /**
+     * viewModelScope with containment: an uncaught throw in any of the
+     * ~78 launch sites (search, lyrics, play resolution) used to kill
+     * the process — tap, hang, kicked out. Contained failures are
+     * recorded to crash diagnostics instead; cancellation still
+     * propagates normally.
+     */
+    private val guardedScope: kotlinx.coroutines.CoroutineScope
+        get() = viewModelScope + com.music.bitchord.CrashDiagnostics.handler("MainViewModel")
+
     private val authStore = AuthStore(app)
 
     // Process-wide, so the playback service offers Like on the same tracks.
@@ -399,7 +409,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun onOfflineAudioPermissionGranted() {
         offlineHomeJob?.cancel()
-        offlineHomeJob = viewModelScope.launch {
+        offlineHomeJob = guardedScope.launch {
             val context = getApplication<Application>()
             withContext(Dispatchers.IO) {
                 runCatching { Downloads.reconcileIfStale(context, force = true) }
@@ -432,7 +442,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // snapshot with stale contents. Cancellation also stops the
         // superseded scan's result from being published at all.
         offlineHomeJob?.cancel()
-        offlineHomeJob = viewModelScope.launch { readOfflineHomeCached(force) }
+        offlineHomeJob = guardedScope.launch { readOfflineHomeCached(force) }
     }
 
     /**
@@ -498,7 +508,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * result cache that a later search could mistake for a network answer.
      */
     private fun publishOfflineSearch(query: String, requestId: Long) {
-        viewModelScope.launch {
+        guardedScope.launch {
             val groups = runCatching { offlineGroups(query) }.getOrDefault(emptyList())
             // Superseded by a keystroke or by going back online — either way the
             // online pipeline owns the screen now and this must not land on it.
@@ -621,7 +631,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun scheduleSmartAutoRetry(identity: String?) {
         if (RecommendationEngine.hasResolvedFavoriteArtists()) return
         if (homeSmartRetryJob?.isActive == true) return
-        homeSmartRetryJob = viewModelScope.launch(Dispatchers.IO) {
+        homeSmartRetryJob = guardedScope.launch(Dispatchers.IO) {
             for (backoffMs in listOf(6_000L, 18_000L, 45_000L)) {
                 kotlinx.coroutines.delay(backoffMs)
                 if (AppSettings.isOffline) return@launch
@@ -673,7 +683,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         homeSnapshotSaveKey = identity to generation
         homeSnapshotSaveJob?.cancel()
-        homeSnapshotSaveJob = viewModelScope.launch(Dispatchers.IO) {
+        homeSnapshotSaveJob = guardedScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(800L)
             // Never persist a smart-pending state: that is how a pruned
             // artist shelf became the next cold start's snapshot. Wait
@@ -761,7 +771,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _homeCategoryLoading.value = cachedPodcasts == null
             if (cachedPodcasts != null) return
 
-            categoryJob = viewModelScope.launch(Dispatchers.IO) {
+            categoryJob = guardedScope.launch(Dispatchers.IO) {
                 val result = YtMusicRepository.podcasts()
                 currentCoroutineContext().ensureActive()
                 val podcasts = result.getOrNull()
@@ -783,7 +793,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _homeCategorySongs.value = cachedMood.orEmpty()
         _homeCategoryLoading.value = cachedMood == null
         if (cachedMood != null) return
-        categoryJob = viewModelScope.launch(Dispatchers.Default) {
+        categoryJob = guardedScope.launch(Dispatchers.Default) {
             // Local pool first: liked + history + taste history, shown
             // instantly while online results load.
             val localPool = (liked + recentHistory +
@@ -1208,7 +1218,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         _lyricsChecked.value = false
-        lyricsJob = viewModelScope.launch {
+        lyricsJob = guardedScope.launch {
           try {
             // Stagger behind audio start: lyrics are never what the
             // first play tap is waiting on, and eight provider lanes
@@ -1298,7 +1308,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         source: LyricsSource,
     ) {
         if (manualLyricsJobs[source]?.isActive == true) return
-        manualLyricsJobs[source] = viewModelScope.launch {
+        manualLyricsJobs[source] = guardedScope.launch {
           try {
             LyricsRepository.lyrics(
                 videoId = request.videoId,
@@ -1504,7 +1514,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Reads whether the release [browseId] is saved, once; a no-op if already known. */
     fun loadReleaseLibrary(browseId: String) {
         if (browseId in _releaseLibrary.value) return
-        viewModelScope.launch {
+        guardedScope.launch {
             YtMusicRepository.releaseLibraryState(browseId).getOrNull()?.let { state ->
                 _releaseLibrary.value += (browseId to state)
             }
@@ -1514,7 +1524,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Saves the release [browseId] to the library or takes it out, as [toggleLibrary] does for a page. */
     fun toggleReleaseLibrary(browseId: String) {
         if (!requireSignIn()) return
-        viewModelScope.launch {
+        guardedScope.launch {
             val current = _releaseLibrary.value[browseId]
                 ?: YtMusicRepository.releaseLibraryState(browseId).getOrNull()
                 ?: return@launch
@@ -1581,7 +1591,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (status != LikeStatus.LIKE) dropFromLikedLists(videoId)
             return
         }
-        viewModelScope.launch {
+        guardedScope.launch {
             YtMusicRepository.rate(videoId, status).fold(
                 onSuccess = {
                     // Liked Music is now out of date either way.
@@ -1737,7 +1747,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val current = _detailStack.value.firstOrNull { it.browseId == browseId }?.library ?: return
         val target = !current.saved
         setSavedOnPage(browseId, target)
-        viewModelScope.launch {
+        guardedScope.launch {
             if (YtMusicRepository.setSaved(current.playlistId, target).isSuccess) {
                 // The Library tab's Albums/Playlists shelf is now out of date.
                 libraryStale = true
@@ -1760,7 +1770,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .firstOrNull { it.browseId == browseId }?.subscription ?: return
         val target = !current.subscribed
         setSubscribedOnPage(browseId, target)
-        viewModelScope.launch {
+        guardedScope.launch {
             if (YtMusicRepository.setSubscribed(current.channelId, target).isSuccess) {
                 // The Library tab's Subscriptions shelf is now out of date.
                 libraryStale = true
@@ -1828,7 +1838,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         songMenuJob?.cancel()
         _songMenu.value = null
         if (videoId == null || !_signedIn.value) return
-        songMenuJob = viewModelScope.launch {
+        songMenuJob = guardedScope.launch {
             val menu = YtMusicRepository.songMenu(videoId).getOrNull() ?: return@launch
             _songMenu.value = menu
             LikeState.rememberStated(videoId, menu.likeStatus)
@@ -1865,7 +1875,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         _playlistsLoading.value = true
-        viewModelScope.launch {
+        guardedScope.launch {
             YtMusicRepository.userPlaylists().onSuccess {
                 if (identity == listenerKey()) {
                     _playlists.value = it
@@ -1957,7 +1967,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         onResult: (added: Int, alreadyThere: Int, failed: Int) -> Unit = { _, _, _ -> },
     ) {
         if (!requireSignIn() || playlists.isEmpty()) return
-        viewModelScope.launch {
+        guardedScope.launch {
             val outcomes = playlists.map { addOne(it, song) }
             onResult(
                 outcomes.count { it == AddOutcome.ADDED },
@@ -1997,7 +2007,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun createPlaylist(title: String, privacy: PlaylistPrivacy, song: Song? = null) {
         if (!requireSignIn()) return
         val name = title.trim().ifBlank { text(R.string.new_playlist) }
-        viewModelScope.launch {
+        guardedScope.launch {
             YtMusicRepository.createPlaylist(
                 title = name,
                 privacy = privacy,
@@ -2054,7 +2064,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         onResult: ((browseId: String?, title: String, savedLocally: Boolean) -> Unit)? = null,
     ) {
         val name = title.trim().ifBlank { text(R.string.new_playlist) }
-        viewModelScope.launch {
+        guardedScope.launch {
             songs.forEach {
                 com.music.bitchord.data.stats.UserTasteEngine.recordExplicitEngagement(it)
             }
@@ -2133,7 +2143,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         val name = title.trim().ifBlank { text(R.string.new_playlist) }
         emitMessage(text(R.string.playlist_clone_started, name))
-        viewModelScope.launch {
+        guardedScope.launch {
             val fetched = YtMusicRepository.allSongs(browseId).getOrNull()
                 ?: (_detailStack.value.firstOrNull { it.browseId == browseId }
                     ?.songs as? UiState.Success)?.data
@@ -2177,7 +2187,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         subtitle: String,
         thumbnailUrl: String?,
     ) {
-        viewModelScope.launch {
+        guardedScope.launch {
             val fetched = YtMusicRepository.allSongs(browseId).getOrNull()
                 ?: (_detailStack.value.firstOrNull { it.browseId == browseId }
                     ?.songs as? UiState.Success)?.data
@@ -2242,7 +2252,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         if (!requireSignIn() || playlists.isEmpty() || songs.isEmpty()) return
         val wanted = com.music.bitchord.data.model.dedupeSongsForClone(songs)
-        viewModelScope.launch {
+        guardedScope.launch {
             var added = 0
             var alreadyThere = 0
             var failed = 0
@@ -2305,7 +2315,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val setVideoId = song.setVideoId ?: return
         if (!requireSignIn()) return
         val playlistId = browseId.removePrefix("VL")
-        viewModelScope.launch {
+        guardedScope.launch {
             YtMusicRepository.removeFromPlaylist(
                 playlistId,
                 listOf(setVideoId to song.videoId),
@@ -2350,7 +2360,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun addSuggestedSong(browseId: String, song: Song) {
         if (!requireSignIn()) return
         val playlistId = browseId.removePrefix("VL")
-        viewModelScope.launch {
+        guardedScope.launch {
             YtMusicRepository.addToPlaylist(playlistId, listOf(song.videoId)).fold(
                 onSuccess = { added ->
                     libraryStale = true
@@ -2425,7 +2435,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!requireSignIn()) return
         val name = title.trim()
         if (name.isBlank() || name == playlist.title) return
-        viewModelScope.launch {
+        guardedScope.launch {
             YtMusicRepository.renamePlaylist(playlist.playlistId, name).fold(
                 onSuccess = {
                     setPlaylistTitle(playlist, name)
@@ -2442,7 +2452,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun loadPlaylistEntries(playlist: UserPlaylist, onResult: (Result<List<Song>>) -> Unit) {
         if (!requireSignIn()) return onResult(Result.failure(IllegalStateException("signed out")))
-        viewModelScope.launch {
+        guardedScope.launch {
             onResult(YtMusicRepository.playlistEntries(playlist.browseId))
         }
     }
@@ -2460,7 +2470,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         onResult: (Boolean) -> Unit = {},
     ) {
         if (!requireSignIn()) return onResult(false)
-        viewModelScope.launch {
+        guardedScope.launch {
             YtMusicRepository.reorderPlaylist(
                 playlist.playlistId,
                 current = original.mapNotNull { it.setVideoId },
@@ -2484,7 +2494,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deletePlaylist(playlist: UserPlaylist) {
         if (!requireSignIn()) return
-        viewModelScope.launch {
+        guardedScope.launch {
             YtMusicRepository.deletePlaylist(playlist.playlistId).fold(
                 onSuccess = {
                     _playlists.value = _playlists.value
@@ -2561,7 +2571,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (browseId in _playlistOwned.value || browseId in ownershipInFlight) return
         if (_playlists.value.none { it.browseId == browseId }) return
         ownershipInFlight += browseId
-        viewModelScope.launch {
+        guardedScope.launch {
             YtMusicRepository.playlistOwned(browseId).onSuccess { owned ->
                 if (owned != null) setPlaylistOwned(browseId, owned)
             }
@@ -2611,7 +2621,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun scheduleDeferredExplore() {
         deferredExploreJob?.cancel()
-        deferredExploreJob = viewModelScope.launch {
+        deferredExploreJob = guardedScope.launch {
             delay(DEFERRED_EXPLORE_DELAY_MS)
             deferredExploreJob = null
             loadExplore()
@@ -2620,7 +2630,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun scheduleDeferredLibrary() {
         deferredLibraryJob?.cancel()
-        deferredLibraryJob = viewModelScope.launch {
+        deferredLibraryJob = guardedScope.launch {
             delay(DEFERRED_LIBRARY_DELAY_MS)
             deferredLibraryJob = null
             loadLibrary()
@@ -2661,7 +2671,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // lands (favorite artists first, local-only), even if the
         // caller's 20s wrapper already fired.
         RecommendationEngine.onSmartShelvesUpdated = {
-            viewModelScope.launch(Dispatchers.Default) {
+            guardedScope.launch(Dispatchers.Default) {
                 refreshHomeWithRecents()
                 scheduleHomeSnapshotSave()
             }
@@ -2670,12 +2680,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Home, so the Library head has real values on first frame
         // whenever the tab is first opened.
         com.music.bitchord.data.stats.ListeningStats.loadSnapshotAsync(getApplication())
-        viewModelScope.launch(Dispatchers.IO) {
+        guardedScope.launch(Dispatchers.IO) {
             LibraryCache.loadAsync(getApplication(), snapshotIdentity())
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { _librarySnapshotShelves.value = it }
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        guardedScope.launch(Dispatchers.IO) {
             // Publish the decoded snapshot immediately (seed first, so
             // smart shelves never vanish on the first feed publish);
             // favorite-artists generation continues behind it and
@@ -2724,7 +2734,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 scheduleSmartAutoRetry(listenerKey())
             }
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        guardedScope.launch(Dispatchers.IO) {
             combine(
                 _library,
                 com.music.bitchord.data.spotify.LocalPlaylistStore.playlists,
@@ -2774,7 +2784,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // screen, and a connection can drop under one too. Either way the page
         // has to be re-answered by whichever half owns it now: the same words
         // find the device's copies offline, and YouTube's again online.
-        viewModelScope.launch {
+        guardedScope.launch {
             combine(AppSettings.offlineModeEnabled, AppSettings.internetAvailable) { manual, live ->
                 manual || !live
             }
@@ -2806,7 +2816,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         // flap. Only a connection still up after the
                         // quiet window reloads Home.
                         reconnectJob?.cancel()
-                        reconnectJob = viewModelScope.launch {
+                        reconnectJob = guardedScope.launch {
                             delay(1_500L)
                             if (!AppSettings.isOffline) loadHome()
                         }
@@ -2841,7 +2851,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 loadPlaylists()
             }
         }
-        viewModelScope.launch {
+        guardedScope.launch {
             // Every setting that changes what Local/Offline contains:
             // scan mode and folder exclusion/removal were missing, so
             // toggling `All audio folders` or removing a folder left
@@ -2866,11 +2876,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
         }
-        viewModelScope.launch {
+        guardedScope.launch {
             // drop(1): the current value is just the count so far, not a play.
             PlaybackTracker.registeredPlays.drop(1).collect { homeStale = true }
         }
-        viewModelScope.launch {
+        guardedScope.launch {
             // The local history is the shelf's first source: it exists for
             // guests, for local files, and updates the instant a play is
             // recorded instead of waiting for the network feed.
@@ -2885,7 +2895,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        guardedScope.launch(Dispatchers.IO) {
             // Last resort, only when there is no local or remote history to
             // show: recent device audio, newest first. Permission may be
             // missing, in which case this deliberately leaves the shelf alone.
@@ -2902,19 +2912,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Default) { publishMediaStoreRecents(local) }
             }
         }
-        viewModelScope.launch {
+        guardedScope.launch {
             BoundedContextRequests.snapshot.collect { snapshot ->
                 snapshot?.let(::applyBoundedContextSnapshot)
             }
         }
-        viewModelScope.launch {
+        guardedScope.launch {
             AppSettings.filterNonMusicAudio.drop(1).collect {
                 if (_detailStack.value.any { page -> page.browseId == "local:all" }) {
                     reloadLocalDetail("local:all")
                 }
             }
         }
-        viewModelScope.launch {
+        guardedScope.launch {
             // Emptied from Settings while the folder sits open underneath.
             AudioCache.contentsChanged.drop(1).collect {
                 if (_detailStack.value.any { page -> page.browseId == CACHE_FOLDER_BROWSE_ID }) {
@@ -2922,12 +2932,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        viewModelScope.launch {
+        guardedScope.launch {
             AppSettings.webdavUrl.drop(1).collect {
                 reloadRemoteDetail(com.music.bitchord.data.webdav.WebDavConfig.BROWSE_ID)
             }
         }
-        viewModelScope.launch {
+        guardedScope.launch {
             combine(
                 AppSettings.smbHost,
                 AppSettings.smbShare,
@@ -2952,7 +2962,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * taken during it queue exactly one more debounced pass.
      */
     private fun startTasteRefreshPipeline() {
-        viewModelScope.launch(Dispatchers.IO) {
+        guardedScope.launch(Dispatchers.IO) {
             com.music.bitchord.data.stats.UserTasteEngine.tasteActionRevision
                 .debouncedTasteActions()
                 .collect {
@@ -3008,7 +3018,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Mix hub / Explore opened: generate the full taste set lazily, once. */
     fun ensureFullSmartShelves() {
         if (AppSettings.isOffline) return
-        viewModelScope.launch(Dispatchers.IO) {
+        // Hub lane first and independently: Playlists/Mixes must fill
+        // even when the full taste generation times out behind it.
+        ensureHubShelves()
+        guardedScope.launch(Dispatchers.IO) {
             smartShelvesRefreshStarted()
             try {
                 HomeRefreshPolicy.timed(HomeRefreshPolicy.SMART_SHELF_TIMEOUT_MS) {
@@ -3025,9 +3038,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Playlists/Mixes hub opened (or its Retry tapped): hub lane only. */
+    fun ensureHubShelves(force: Boolean = false) {
+        if (AppSettings.isOffline) return
+        guardedScope.launch(Dispatchers.IO) {
+            smartShelvesRefreshStarted()
+            try {
+                RecommendationEngine.refreshHubShelves(getApplication(), force = force)
+            } finally {
+                smartShelvesRefreshFinished()
+            }
+            refreshHomeWithRecents()
+            scheduleHomeSnapshotSave()
+        }
+    }
+
     private fun loadAccount() {
         val identity = listenerKey()
-        viewModelScope.launch {
+        guardedScope.launch {
             val account = YtMusicRepository.account().getOrNull()
             if (identity != listenerKey()) return@launch
             _account.value = account
@@ -3082,7 +3110,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (feed == Feed.LIBRARY && !_signedIn.value) return
         val identity = listenerKey()
-        viewModelScope.launch {
+        guardedScope.launch {
             // finally-reset: an exception/cancellation must never leave the
             // indicator spinning — the guard above would then block every
             // future refresh for the rest of the session.
@@ -3109,7 +3137,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         _explore.value = UiState.Loading
-        viewModelScope.launch { fetchExplore() }
+        guardedScope.launch { fetchExplore() }
     }
 
     private suspend fun fetchExplore() {
@@ -3137,7 +3165,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * without saturating the browse client or delaying the category list.
      */
     private fun loadMoodGenreArtwork(sections: List<MoodGenreSection>) {
-        viewModelScope.launch {
+        guardedScope.launch {
             val limiter = Semaphore(4)
             coroutineScope {
                 sections.flatMap(MoodGenreSection::items).forEach { item ->
@@ -3164,7 +3192,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun openMoodGenre(item: MoodGenre) {
         _selectedMoodGenre.value = item
         _moodGenreShelves.value = UiState.Loading
-        viewModelScope.launch {
+        guardedScope.launch {
             val isBn = java.util.Locale.getDefault().language == "bn"
             val isBengali = LanguageTrackFilter.isBengaliCategory(item.title)
             val isHindi = LanguageTrackFilter.isHindiCategory(item.title)
@@ -3427,7 +3455,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _homeRecentlyPlayedLoading.value = _signedIn.value && !hasCachedHome
         _homePendingShelves.value = 1 + YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size +
             if (_signedIn.value) 1 else 0
-        homeLoadJob = viewModelScope.launch(Dispatchers.IO) {
+        homeLoadJob = guardedScope.launch(Dispatchers.IO) {
             // Titles this generation actually produced, for the stale prune
             // at the end: a shelf absent from a completed generation is
             // dropped instead of being retained forever.
@@ -3466,7 +3494,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // supervisorScope so the finally below (prune +
                     // snapshot save) is not gated on up to 20s of
                     // smart generation.
-                    viewModelScope.launch(Dispatchers.IO) {
+                    guardedScope.launch(Dispatchers.IO) {
                         // Decide after snapshot decode+seed, not racing it:
                         // cold start gate could never pass before.
                         homeInitialSeedSettled.await()
@@ -3941,7 +3969,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _homePendingShelves.value =
             YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size + 1 +
                 if (_signedIn.value) 1 else 0
-        viewModelScope.launch(Dispatchers.IO) {
+        guardedScope.launch(Dispatchers.IO) {
             smartShelvesRefreshStarted()
             try {
                 HomeRefreshPolicy.timed(HomeRefreshPolicy.SMART_SHELF_TIMEOUT_MS) {
@@ -3956,7 +3984,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (isCurrentHomeLoad(identity, generation)) refreshHomeWithRecents()
             scheduleSmartAutoRetry(identity)
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        guardedScope.launch(Dispatchers.IO) {
             supervisorScope {
                 YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.map { browseId ->
                     async {
@@ -4047,7 +4075,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val identity = listenerKey()
         val generation = homeLoadGeneration.get()
         _homeLoadingMore.value = true
-        viewModelScope.launch(Dispatchers.IO) {
+        guardedScope.launch(Dispatchers.IO) {
             YtMusicRepository.moreHome(token).onSuccess { feed ->
                 if (isCurrentHomeLoad(identity, generation)) {
                     val existing = (_home.value as? UiState.Success)?.data ?: emptyList()
@@ -4097,7 +4125,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_library.value !is UiState.Success) {
             _library.value = UiState.Loading
         }
-        viewModelScope.launch { fetchLibrary(identity) }
+        guardedScope.launch { fetchLibrary(identity) }
     }
 
     /**
@@ -4206,7 +4234,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { shelves ->
                     _librarySnapshotShelves.value = shelves
-                    viewModelScope.launch(Dispatchers.IO) {
+                    guardedScope.launch(Dispatchers.IO) {
                         LibraryCache.save(
                             getApplication(), shelves, snapshotIdentity(),
                         )
@@ -4230,7 +4258,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun syncLikedMusic(identity: String?, token: String) {
         likedSyncJob?.cancel()
-        likedSyncJob = viewModelScope.launch {
+        likedSyncJob = guardedScope.launch {
             YtMusicRepository.syncLikedMusic(token) { next ->
                 if (identity != listenerKey()) null else YtMusicRepository.moreSongs(next).getOrNull()
             }
@@ -4253,7 +4281,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val identity = listenerKey()
         _history.value = UiState.Loading
-        viewModelScope.launch {
+        guardedScope.launch {
             val next = YtMusicRepository.history().fold(
                 onSuccess = { songs ->
                     val validSongs = songs.filterValidDuration()
@@ -4496,7 +4524,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         _addonResults.value = UiState.Loading
-        addonSearchJob = viewModelScope.launch {
+        addonSearchJob = guardedScope.launch {
             val perSource = coroutineScope {
                 val addonJobs = addons.map { addon ->
                     async {
@@ -4586,7 +4614,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * are in the next answer; the last list stays up meanwhile.
      */
     fun loadLibrarySongs() {
-        viewModelScope.launch {
+        guardedScope.launch {
             val context = getApplication<Application>()
             val hasCustom = LocalMediaRepository.hasCustomFolders()
             _librarySongs.value = if (!LocalMediaRepository.hasStoragePermission(context) && !hasCustom) {
@@ -4741,7 +4769,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * [startSuggestPipeline] for completions instead and leaves the results
      * alone.
      */
-    private fun startSearchPipeline() = viewModelScope.launch {
+    private fun startSearchPipeline() = guardedScope.launch {
         searchRequests
             .collectLatest { request ->
                 // Guard: one escaping exception must not kill the collector
@@ -4894,7 +4922,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             System.currentTimeMillis() - session.failedAtMs < 15_000L
         ) return
         _searchLoadingMore.value = true
-        continuationJob = viewModelScope.launch {
+        continuationJob = guardedScope.launch {
             val next = withTimeoutOrNull(SearchRetryBudget.USER_SEARCH_DEADLINE_MS) {
                 YtMusicRepository.searchContinuation(
                     token,
@@ -4988,7 +5016,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * is standing there as a working first row regardless.
      */
     @OptIn(FlowPreview::class)
-    private fun startSuggestPipeline() = viewModelScope.launch {
+    private fun startSuggestPipeline() = guardedScope.launch {
         // Whether a list for [input] is still wanted. False once the field has
         // moved on: typed further, or searched — which empties [_suggestions],
         // and a late answer writing to it would reopen the suggestions over
@@ -5021,7 +5049,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * with its own debounce so a fast typist doesn't saturate the network.
      */
     @OptIn(FlowPreview::class)
-    private fun startTypeaheadMediaPipeline() = viewModelScope.launch {
+    private fun startTypeaheadMediaPipeline() = guardedScope.launch {
         suggestRequests
             .debounce(TYPEAHEAD_MEDIA_DEBOUNCE_MS)
             .collectLatest { input ->
@@ -5176,7 +5204,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         } ?: return
         prefetchJob?.cancel()
-        prefetchJob = viewModelScope.launch {
+        prefetchJob = guardedScope.launch {
             runCatching {
                 val audio = song
                 // A source-backed row resolves through its own source already
@@ -5694,7 +5722,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             songs = UiState.Loading,
             type = resolved,
         )
-        viewModelScope.launch {
+        guardedScope.launch {
             var sections = emptyList<HomeShelf>()
             // Callers that open an artist from a track — the player, the
             // long-press menu — only have that track's cover art and its full
@@ -5901,7 +5929,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             songs = UiState.Loading,
             type = BrowseType.PLAYLIST,
         )
-        viewModelScope.launch {
+        guardedScope.launch {
             val playlistId = browseId.removePrefix(SPOTIFY_PAGE_PREFIX)
             fun open() = _detailStack.value.any { it.browseId == browseId }
             fun setSongs(songs: UiState<List<Song>>) {
@@ -6016,7 +6044,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun reloadLocalDetail(browseId: String) {
-        viewModelScope.launch {
+        guardedScope.launch {
             val state = localPageState(browseId) ?: return@launch
             _detailStack.value = _detailStack.value.map {
                 if (it.browseId == browseId) {
@@ -6155,7 +6183,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun fillIn(browseId: String, token: String, artworkFallback: String?) {
         fillInJobs[browseId]?.cancel()
-        fillInJobs[browseId] = viewModelScope.launch {
+        fillInJobs[browseId] = guardedScope.launch {
             // Publish and draw the first response before spending the shared
             // connection on page two. On a long playlist the continuation can
             // otherwise start in the same main-loop turn as the state update,
@@ -6327,7 +6355,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         fallbackSpec: FallbackSpec? = null,
         onResult: (Result<List<Song>>) -> Unit,
     ) {
-        viewModelScope.launch {
+        guardedScope.launch {
             val spec = fallbackSpec
                 ?: fallbackSpecFromSyntheticId(browseId, title = "", subtitle = null)
             val result = when {
@@ -6376,7 +6404,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!_signedIn.value) return
         if (_channelsLoading.value) return
         if (!force && _channels.value.isNotEmpty()) return
-        viewModelScope.launch {
+        guardedScope.launch {
             _channelsLoading.value = true
             YtMusicRepository.accountChannels()
                 .onSuccess {
@@ -6426,7 +6454,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val oldAccountId = _activeAccountId.value
         val oldProfileId = _activeProfileId.value
-        viewModelScope.launch {
+        guardedScope.launch {
             // Identity is about to change under validation: drop the
             // old listener's search cache/rows and cancel in-flight
             // search work BEFORE the candidate cookie is installed,
@@ -6680,7 +6708,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * itself.
      */
     private fun reloadForAccount() {
-        viewModelScope.launch {
+        guardedScope.launch {
             Innertube.ensureSessionScope()
             loadHome()
             loadLibrary()
