@@ -1579,6 +1579,10 @@
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
+    <string name="ext_verify">Doğrula</string>
+    <string name="ext_reverify">Yeniden doğrula</string>
+    <string name="ext_verified">Doğrulandı</string>
+    <string name="ext_verify_needed">Doğrulama gerekli</string>
     <string name="extensions_actions_unknown">Yetenekler bilinmiyor — gelecekteki bir UMtify güncellemesi gerekebilir</string>
     <string name="extensions_badge_core_works">Çekirdek çalışıyor; şunlar için gelecekteki bir UMtify güncellemesi gerekiyor: %1$s</string>
     <string name="extensions_badge_needs_update">Çalışmak için gelecekteki bir UMtify güncellemesi gerekiyor: %1$s</string>

@@ -1599,6 +1599,10 @@
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
+    <string name="ext_verify">验证</string>
+    <string name="ext_reverify">重新验证</string>
+    <string name="ext_verified">已验证</string>
+    <string name="ext_verify_needed">需要验证</string>
     <string name="extensions_actions_unknown">功能未知 — 可能需要未来的 UMtify 更新</string>
     <string name="extensions_badge_core_works">核心功能可用；以下功能需要未来的 UMtify 更新：%1$s</string>
     <string name="extensions_badge_needs_update">需要未来的 UMtify 更新才能工作：%1$s</string>

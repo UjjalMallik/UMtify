@@ -44,7 +44,13 @@ data class CuratedCatalog(
 
         fun category(): Category = Category.of(category, actionSet())
 
-        /** Audio-only + login-free policy; unknown actions fail closed. */
+        /**
+         * Audio-only policy; unknown actions fail closed. A
+         * webview.auth entry with a pressable verify button
+         * (Echo FLAC Bridge) is installable since the
+         * 2027-01-01 verification reversal; only the removed
+         * old FLAC Bridge Multi package stays refused.
+         */
         fun isAudioExtension(): Boolean =
             (Action.AUDIO_SOURCE in actionSet() ||
                 Action.DOWNLOAD_SOURCE in actionSet()) &&
@@ -62,11 +68,18 @@ data class CuratedCatalog(
          * renamed re-upload can still surface unless the audio-only
          * predicate also refuses it; installed non-audio copies are
          * removed by the audio-only migration.
+         *
+         * "solid source" was removed 2027-01-01: the bundled
+         * Solid Source port is a curated entry now. "flac
+         * bridge multi" stays: it names the removed old
+         * package (id in [Manifest.REMOVED_EXTENSION_IDS]),
+         * not the new Echo FLAC Bridge, whose name does not
+         * match it.
          */
         val COMMUNITY_DENYLIST: Set<String> = setOf(
             "melzo upgrade", "melzo — jiosaavn", "fresh home", "soundcloud",
             "melzo — spotify pro", "dj mode", "reysi music",
-            "youtube music download helper", "solid source",
+            "youtube music download helper",
             "youtube music per myspoti",
             "stream bridge", "nullbeat", "soundlink",
             "soundcloud for scadify", "flac bridge multi",

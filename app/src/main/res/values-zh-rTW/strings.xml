@@ -1599,6 +1599,10 @@
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
+    <string name="ext_verify">驗證</string>
+    <string name="ext_reverify">重新驗證</string>
+    <string name="ext_verified">已驗證</string>
+    <string name="ext_verify_needed">需要驗證</string>
     <string name="extensions_actions_unknown">功能未知 — 可能需要未來的 UMtify 更新</string>
     <string name="extensions_badge_core_works">核心功能可用；以下功能需要未來的 UMtify 更新：%1$s</string>
     <string name="extensions_badge_needs_update">需要未來的 UMtify 更新才能運作：%1$s</string>

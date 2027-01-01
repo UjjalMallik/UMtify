@@ -1661,6 +1661,10 @@
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
+    <string name="ext_verify">Zweryfikuj</string>
+    <string name="ext_reverify">Zweryfikuj ponownie</string>
+    <string name="ext_verified">Zweryfikowano</string>
+    <string name="ext_verify_needed">Wymagana weryfikacja</string>
     <string name="extensions_actions_unknown">Nieznane możliwości — może być potrzebna przyszła aktualizacja UMtify</string>
     <string name="extensions_badge_core_works">Rdzeń działa; potrzebna przyszła aktualizacja UMtify dla: %1$s</string>
     <string name="extensions_badge_needs_update">Potrzebna przyszła aktualizacja UMtify, aby działało: %1$s</string>

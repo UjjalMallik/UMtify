@@ -72,16 +72,16 @@ data class PendingExtensionInstall(
         // Patch B machinery, so hybrid audio extensions declaring
         // them are badged honestly again. Qobuz lyrics stays wired.
         // Search results, webview pages, ui.style and attestation
-        // remain genuinely unported. Website sign-in was removed
-        // 2026-12-26 (login-free providers only), so webview.auth
-        // is unported too; Lossless FLAC's optional Tidal login is
-        // badged honestly and its login-free core is unaffected.
+        // remain genuinely unported. Website sign-in (webview.auth)
+        // is ported since 2027-01-01: the verify WebView host runs
+        // the extension's own challenge and the script exchanges
+        // the grant for a session, so it is not badged unported.
         val UNPORTED_ACTIONS: Set<Action> = setOf(
             Action.PLAYBACK_EVENTS, Action.PLAYBACK_CONTROL,
             Action.HOME_SECTIONS, Action.MENU_ITEMS,
             Action.PLAYER_BUTTONS, Action.TRACKINFO_PROVIDE,
             Action.LYRICS_ROMANIZE,
-            Action.SEARCH_PROVIDE, Action.WEBVIEW_PAGE, Action.WEBVIEW_AUTH,
+            Action.SEARCH_PROVIDE, Action.WEBVIEW_PAGE,
             Action.UI_STYLE, Action.ATTEST,
         )
     }
@@ -178,7 +178,6 @@ object ExtensionManager {
     private const val KEY_UNINSTALLED_BUNDLED = "uninstalled_bundled_extensions"
     private const val KEY_BUNDLED_SEED_VERSION = "bundled_seed_version_code"
     private const val KEY_REPOSITORIES = "extension_repositories"
-    private const val KEY_AUTH_STATES = "extension_auth_states"
     private const val KEY_LOSSLESS_LEG_RESET_V1 = "lossless_flac_leg_reset_v1"
     private const val KEY_LOSSLESS_LEG_RESET_V2 = "lossless_flac_leg_reset_v2"
     private const val SECRET_PREFIX = "ext_secret:"
@@ -270,6 +269,7 @@ object ExtensionManager {
     fun init(context: Context) {
         if (::appContext.isInitialized) return
         appContext = context.applicationContext
+        ExtensionAuthHost.attach(appContext)
         rootDir = File(appContext.filesDir, "extensions").apply { mkdirs() }
         prefs = EncryptedPrefs.open(appContext, PREFS_NAME, PREFS_PLAIN)
         uninstalledBundledIds.clear()
@@ -284,9 +284,9 @@ object ExtensionManager {
             File(dir, ext.manifest.main).isFile
         }.sortedBy { it.order }
         _installed.value = valid
-        // Website sign-in was removed 2026-12-26; drop its orphaned
-        // persisted Verified state instead of leaving it behind.
-        prefs.edit().remove(KEY_AUTH_STATES).apply()
+        // Persisted verified state is kept: website verification
+        // returned 2027-01-01, so wiping it here would force a
+        // re-verify on every startup.
         removeNonAudioInstalled()
         loadCircuitBreaker()
         resetLosslessFlacLegsOnce()
@@ -294,18 +294,19 @@ object ExtensionManager {
     }
 
     /**
-     * Audio-only + login-free migration (2026-12-26, user
-     * decisions): installed extensions without an audio/download
-     * source (Fresh Home, Never Play, Last.fm, Lyrics Romanizer)
-     * and audio extensions that need website sign-in/verification
-     * (FLAC Bridge Multi) are completely uninstalled, data and
-     * sessions included. Idempotent: once gone they stay gone,
-     * and the install gate refuses them back. Login-free audio
-     * extensions (Qobuz, Lossless FLAC, Ima-flow) and their
-     * data/settings are untouched. A failure removing one must
-     * not block startup or the others.
+     * Audio-only migration (2026-12-26, user decision):
+     * installed extensions without an audio/download source
+     * (Fresh Home, Never Play, Last.fm, Lyrics Romanizer) and
+     * the removed old FLAC Bridge Multi package are completely
+     * uninstalled, data and sessions included. Idempotent:
+     * once gone they stay gone, and the install gate refuses
+     * them back. Audio extensions and their data/settings are
+     * untouched — including verification-needing ones (Echo
+     * FLAC Bridge) since the 2027-01-01 reversal, and the new
+     * Solid Source id. A failure removing one must not block
+     * startup or the others.
      */
-    /** Ids the migration removes; login-free audio hybrids stay. */
+    /** Ids the migration removes; installable audio hybrids stay. */
     internal const val LOSSLESS_FLAC_ID = "audio.lossless.flac"
     internal const val LOSSLESS_DEFAULT_PRIORITY =
         "netease,tidal,qobuz,deezer,qobuz_backup,jiosaavn,qqmusic,amazon,youtube"
@@ -330,7 +331,7 @@ object ExtensionManager {
     internal fun removableInstalledIds(
         installed: List<InstalledExtension>,
     ): List<String> = installed
-        .filterNot { it.manifest.isLoginFreeAudioExtension() }
+        .filterNot { it.manifest.isInstallableAudioExtension() }
         .map { it.id }
 
     private fun removeNonAudioInstalled() {
@@ -339,7 +340,7 @@ object ExtensionManager {
             .filter { it.id in doomed }
             .forEach { ext ->
                 runCatching { uninstallBlocking(ext.id) }
-                    .onFailure { Log.w(TAG, "login-free removal failed for ${ext.id}", it) }
+                    .onFailure { Log.w(TAG, "audio-only removal failed for ${ext.id}", it) }
             }
     }
 
@@ -452,10 +453,14 @@ object ExtensionManager {
                     "UMtify only installs audio extensions",
             )
         }
-        if (manifest.requiresWebsiteSignIn()) {
+        // Verification-needing audio extensions install since
+        // the 2027-01-01 reversal (webview.auth + a pressable
+        // verify button is the supported shape); only the
+        // removed old FLAC Bridge Multi package stays refused.
+        if (manifest.isRemovedExtension()) {
             throw ExtensionException(
-                "\"${manifest.name}\" needs website sign-in/verification; " +
-                    "UMtify only installs login-free audio extensions",
+                "\"${manifest.name}\" was removed from UMtify " +
+                    "and cannot be installed",
             )
         }
         if (manifest.apiVersion < 1 || manifest.apiVersion > API_VERSION) {
@@ -647,9 +652,13 @@ object ExtensionManager {
     /**
      * The explicit first-run seed list: exactly these bundled packages
      * auto-install — the two that reliably return lossless without
-     * login. FLAC Bridge Multi was removed 2026-12-26 (it needs
-     * website verification; login-free providers only).
-     * SoundCloud for Scadify was removed 2026-12-23: its search hook is
+     * login. The bundled Echo FLAC Bridge and Solid Source are
+     * deliberately not seeded (2027-01-01): Echo needs a web
+     * verification the user should choose to start, and neither
+     * is device-proven yet; both install in one tap from the
+     * curated list. The old FLAC Bridge Multi package was
+     * removed 2026-12-26 and stays removed. SoundCloud for
+     * Scadify was removed 2026-12-23: its search hook is
      * unported and its audio/download hooks duplicate the built-in
      * SoundCloud source. Anything else in `assets/extensions/` is
      * ignored here, and a copy already installed (seeded or by hand)

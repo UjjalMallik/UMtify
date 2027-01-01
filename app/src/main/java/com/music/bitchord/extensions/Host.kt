@@ -38,7 +38,17 @@ interface Host {
     fun refresh(extensionId: String, surface: String) {}
     fun postToPage(extensionId: String, json: String) {}
     suspend fun confirm(extensionId: String, text: String): Boolean = false
-    fun openAuth(extensionId: String, request: AuthRequest): String = throw UnsupportedOperationException("website sign-in is not supported; UMtify keeps login-free extensions only")
+    /**
+     * Website verification page (webview.auth), user-triggered
+     * only: the runtime refuses it while a script loads. Blocks
+     * the script thread until the declared callback URL arrives,
+     * the user cancels, or the page times out; the script then
+     * validates the callback and exchanges it for a session
+     * itself. See [ExtensionAuthHost] for the isolation and
+     * navigation policy.
+     */
+    fun openAuth(extensionId: String, request: AuthRequest): String =
+        ExtensionAuthHost.open(extensionId, request)
     fun whenOnline(extensionId: String) {}
     fun attestation(): Attestation? = null
     fun userAgent(extensionId: String) = "UMtify-Extension/$API_VERSION ($extensionId)"

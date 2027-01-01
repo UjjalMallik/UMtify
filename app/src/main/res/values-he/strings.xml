@@ -1626,6 +1626,10 @@
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
+    <string name="ext_verify">אמת</string>
+    <string name="ext_reverify">אמת שוב</string>
+    <string name="ext_verified">אומת</string>
+    <string name="ext_verify_needed">נדרש אימות</string>
     <string name="extensions_actions_unknown">יכולות לא ידועות — ייתכן שנדרש עדכון עתידי של UMtify</string>
     <string name="extensions_badge_core_works">הליבה עובדת; נדרש עדכון עתידי של UMtify עבור: %1$s</string>
     <string name="extensions_badge_needs_update">נדרש עדכון עתידי של UMtify כדי לעבוד: %1$s</string>

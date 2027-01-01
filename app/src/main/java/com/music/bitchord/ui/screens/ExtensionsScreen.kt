@@ -54,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -75,7 +76,9 @@ import com.music.bitchord.extensions.ExtensionHealth
 import com.music.bitchord.extensions.LyricsDiagnostic
 import com.music.bitchord.extensions.Category
 import com.music.bitchord.extensions.PackageCheck
+import com.music.bitchord.extensions.ExtensionAuthHost
 import com.music.bitchord.extensions.ExtensionManager
+import com.music.bitchord.extensions.ExtensionVerifyState
 import com.music.bitchord.extensions.ExtensionStore
 import com.music.bitchord.extensions.InstalledExtension
 import com.music.bitchord.extensions.Level
@@ -84,6 +87,7 @@ import com.music.bitchord.extensions.RepositoryState
 import com.music.bitchord.extensions.Setting
 import com.music.bitchord.extensions.Store
 import com.music.bitchord.extensions.StoreAction
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -111,6 +115,8 @@ fun ExtensionsScreen(contentPadding: PaddingValues, modifier: Modifier = Modifie
     val packageCheckFailed = stringResource(R.string.extensions_package_check_failed)
     val invalidRepositoryUrl = stringResource(R.string.extensions_invalid_repository_url)
     val scope = rememberCoroutineScope()
+    val screenContext = LocalContext.current
+    LaunchedEffect(screenContext) { ExtensionAuthHost.attach(screenContext) }
 
     var tab by remember { mutableStateOf(0) }
     var query by remember { mutableStateOf("") }
@@ -607,6 +613,17 @@ private fun StoreTab(
                     ),
                 ),
             )
+            val curatedContext = LocalContext.current
+            val curatedVerifySetting = installedCopy
+                ?.takeIf { ExtensionVerifyState.canVerify(it.manifest) }
+                ?.manifest?.verifyButtonSetting()
+            val curatedVerifyState = if (curatedVerifySetting != null) {
+                ExtensionVerifyState.read(
+                    curatedContext, installedCopy!!.id,
+                )
+            } else {
+                null
+            }
             ExtensionEntryRow(
                 name = entry.name,
                 subtitle = "v${entry.version} · ${entry.author} · " + stringResource(
@@ -654,9 +671,20 @@ private fun StoreTab(
                 trailing = null,
                 // A bundled entry gets the labelled package check;
                 // a non-bundled entry gets Install from file, so
-                // no curated row is a dead end. Installed copies
-                // need no secondary: login-free only, no Verify.
+                // no curated row is a dead end. An installed copy
+                // whose lane needs website verification gets its
+                // Verify or Re-verify press here instead.
                 secondaryLabel = when {
+                    curatedVerifySetting != null -> stringResource(
+                        if (
+                            curatedVerifyState?.overall ==
+                            ExtensionVerifyState.Overall.VERIFIED
+                        ) {
+                            R.string.ext_reverify
+                        } else {
+                            R.string.ext_verify
+                        },
+                    )
                     installedCopy == null && entry.bundledAsset != null ->
                         stringResource(R.string.extensions_check_package)
                     installedCopy == null ->
@@ -665,13 +693,31 @@ private fun StoreTab(
                 },
                 onSecondary = {
                     when {
+                        curatedVerifySetting != null &&
+                            installedCopy != null ->
+                            ExtensionManager.pressSettingButton(
+                                installedCopy, curatedVerifySetting,
+                            )
                         entry.bundledAsset != null && installedCopy == null ->
                             onCheckPackage(entry)
                         installedCopy == null -> onInstallFile()
                         else -> Unit
                     }
                 },
-                statusText = packageStatus[entry.key]?.let { packageCheckText(it) },
+                statusText = packageStatus[entry.key]
+                    ?.let { packageCheckText(it) }
+                    ?: curatedVerifyState?.let { state ->
+                        stringResource(
+                            if (
+                                state.overall ==
+                                ExtensionVerifyState.Overall.VERIFIED
+                            ) {
+                                R.string.ext_verified
+                            } else {
+                                R.string.ext_verify_needed
+                            },
+                        )
+                    },
             )
         }
         if (community.loading && community.entries.isEmpty()) {
@@ -874,6 +920,14 @@ private fun InstalledTab(
             }
         }
         items(shown, key = { it.id }) { ext ->
+            val rowContext = LocalContext.current
+            val verifyState = if (
+                ExtensionVerifyState.canVerify(ext.manifest)
+            ) {
+                ExtensionVerifyState.read(rowContext, ext.id)
+            } else {
+                null
+            }
             ExtensionEntryRow(
                 name = ext.manifest.name,
                 subtitle = "v${ext.manifest.version} · ${ext.manifest.author}",
@@ -884,6 +938,18 @@ private fun InstalledTab(
                 busy = busyId == ext.id,
                 onAction = { onUpdate(ext) },
                 onClick = { onOpenDetail(ext.id) },
+                statusText = verifyState?.let { state ->
+                    stringResource(
+                        if (
+                            state.overall ==
+                            ExtensionVerifyState.Overall.VERIFIED
+                        ) {
+                            R.string.ext_verified
+                        } else {
+                            R.string.ext_verify_needed
+                        },
+                    )
+                },
                 trailing = {
                     Switch(
                         checked = ext.enabled,
@@ -1266,6 +1332,9 @@ private fun ExtensionDetailSheet(
                 lyricsDiagnostic = lyricsDiagnostic,
                 onClearLyricsDiagnostic = onClearLyricsDiagnostic,
             )
+            if (ExtensionVerifyState.canVerify(ext.manifest)) {
+                ExtensionVerifySection(ext = ext)
+            }
             Text(
                 text = stringResource(R.string.extensions_settings),
                 style = MaterialTheme.typography.titleMedium,
@@ -1290,6 +1359,89 @@ private fun ExtensionDetailSheet(
                 )
             }
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+/**
+ * Verification state for an extension whose lossless lane needs
+ * a website challenge (webview.auth + a verify button setting).
+ * The state shown is the one the script wrote after its session
+ * exchange completed ([ExtensionVerifyState]); pressing the
+ * button presses the extension's own verify setting, which runs
+ * the whole bootstrap, challenge page and exchange in the
+ * script. Polled while the sheet is open so a completed
+ * verification flips the label without reopening the sheet.
+ */
+@Composable
+private fun ExtensionVerifySection(ext: InstalledExtension) {
+    val context = LocalContext.current
+    var state by remember(ext.id) {
+        mutableStateOf(ExtensionVerifyState.read(context, ext.id))
+    }
+    LaunchedEffect(ext.id) {
+        while (true) {
+            delay(1_000L)
+            state = ExtensionVerifyState.read(context, ext.id)
+        }
+    }
+    val verifySetting = ext.manifest.verifyButtonSetting()
+    val onVerify: () -> Unit = {
+        verifySetting?.let { setting ->
+            ExtensionManager.pressSettingButton(ext, setting)
+        }
+        Unit
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = stringResource(
+                when (state.overall) {
+                    ExtensionVerifyState.Overall.VERIFIED ->
+                        R.string.ext_verified
+                    ExtensionVerifyState.Overall.NEEDS_VERIFY,
+                    ExtensionVerifyState.Overall.UNKNOWN ->
+                        R.string.ext_verify_needed
+                },
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (
+                state.overall == ExtensionVerifyState.Overall.VERIFIED
+            ) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.error
+            },
+        )
+        state.providers.forEach { provider ->
+            Text(
+                text = provider.provider + ": " + stringResource(
+                    if (provider.verified) {
+                        R.string.ext_verified
+                    } else {
+                        R.string.ext_verify_needed
+                    },
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Button(
+            onClick = onVerify,
+            enabled = ext.enabled && verifySetting != null,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = stringResource(
+                    if (
+                        state.overall ==
+                        ExtensionVerifyState.Overall.VERIFIED
+                    ) {
+                        R.string.ext_reverify
+                    } else {
+                        R.string.ext_verify
+                    },
+                ),
+            )
         }
     }
 }

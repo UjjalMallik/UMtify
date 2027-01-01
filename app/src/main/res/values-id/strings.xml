@@ -1599,6 +1599,10 @@
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
+    <string name="ext_verify">Verifikasi</string>
+    <string name="ext_reverify">Verifikasi lagi</string>
+    <string name="ext_verified">Terverifikasi</string>
+    <string name="ext_verify_needed">Perlu verifikasi</string>
     <string name="extensions_actions_unknown">Kemampuan tidak diketahui — mungkin perlu pembaruan UMtify mendatang</string>
     <string name="extensions_badge_core_works">Inti berfungsi; perlu pembaruan UMtify mendatang untuk: %1$s</string>
     <string name="extensions_badge_needs_update">Perlu pembaruan UMtify mendatang agar berfungsi: %1$s</string>

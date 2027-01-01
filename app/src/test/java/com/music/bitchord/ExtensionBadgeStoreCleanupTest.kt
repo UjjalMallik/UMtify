@@ -35,7 +35,7 @@ class ExtensionBadgeStoreCleanupTest {
         )
         // Audio core + only optional non-audio extras (trackinfo,
         // own page, website sign-in): working as intended under
-        // the audio-only + login-free policy, no scary badge.
+        // the audio-only policy, no scary badge.
         assertEquals(ExtensionBadgeKind.CORE_WORKS_OPTIONAL_EXTRAS, core.kind)
         assertEquals(
             listOf(
@@ -137,16 +137,16 @@ class ExtensionBadgeStoreCleanupTest {
         assertEquals(ExtensionBadgeKind.CORE_WORKS_OPTIONAL_EXTRAS, badge.kind)
         assertFalse(badge.needsFutureUpdate)
         assertEquals(listOf(Action.WEBVIEW_PAGE), badge.missing)
-        // The unported set: removed Patch B hooks, removed website
-        // sign-in, plus the never-ported actions. Qobuz lyrics
-        // stays ported.
+        // The unported set: removed Patch B hooks plus the
+        // never-ported actions. Qobuz lyrics and website sign-in
+        // (webview.auth, ported 2027-01-01) stay ported.
         assertEquals(
             setOf(
                 Action.PLAYBACK_EVENTS, Action.PLAYBACK_CONTROL,
                 Action.HOME_SECTIONS, Action.MENU_ITEMS,
                 Action.PLAYER_BUTTONS, Action.TRACKINFO_PROVIDE,
                 Action.LYRICS_ROMANIZE,
-                Action.SEARCH_PROVIDE, Action.WEBVIEW_PAGE, Action.WEBVIEW_AUTH,
+                Action.SEARCH_PROVIDE, Action.WEBVIEW_PAGE,
                 Action.UI_STYLE, Action.ATTEST,
             ),
             PendingExtensionInstall.UNPORTED_ACTIONS,

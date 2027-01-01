@@ -72,25 +72,43 @@ data class Manifest(
         declares(Action.AUDIO_SOURCE) || declares(Action.DOWNLOAD_SOURCE)
 
     /**
-     * Login-free policy (2026-12-26, user decision): UMtify keeps
-     * only providers that give lossless without login/verification.
-     * An extension whose path needs a website sign-in page — it
-     * declares `webview.auth` AND a pressable verify/sign-in button
-     * setting (FLAC Bridge Multi) — is removed and cannot be
-     * installed. Merely declaring `webview.auth` is not enough:
-     * Lossless FLAC declares it for an optional Tidal login in its
-     * own unported page, has no pressable button, and works
-     * login-free, so it stays. A verify button without the auth
-     * action cannot open a page and also stays. Known removed ids
-     * are refused whatever a re-upload declares.
+     * Whether this extension's path needs a website
+     * verification/sign-in page: it declares `webview.auth`
+     * AND a pressable verify/sign-in button setting (Echo
+     * FLAC Bridge). Merely declaring `webview.auth` is not
+     * enough: Lossless FLAC declares it for an optional
+     * Tidal login in its own unported page, has no pressable
+     * button, and works login-free. A verify button without
+     * the auth action cannot open a page either.
+     *
+     * This is a factual shape test for the verify UI, not an
+     * install refusal: the 2026-12-26 login-free-only rule
+     * was reversed 2027-01-01 (user decision) — verification
+     * is allowed where it works, with a re-verify path when
+     * it expires. Only [REMOVED_EXTENSION_IDS] stay refused.
      */
     fun requiresWebsiteSignIn(): Boolean =
-        id in REMOVED_EXTENSION_IDS ||
-            (declares(Action.WEBVIEW_AUTH) && verifyButtonSetting() != null)
+        declares(Action.WEBVIEW_AUTH) && verifyButtonSetting() != null
 
-    /** Audio extension that works without any login/verification. */
-    fun isLoginFreeAudioExtension(): Boolean =
-        isAudioExtension() && !requiresWebsiteSignIn()
+    /** A package removed from UMtify; refused whatever it declares. */
+    fun isRemovedExtension(): Boolean = id in REMOVED_EXTENSION_IDS
+
+    /**
+     * Audio extension UMtify may install and keep: it streams
+     * or downloads songs and is not a removed package.
+     * Verification-needing extensions are allowed (see
+     * [requiresWebsiteSignIn]); non-audio extensions are not.
+     */
+    fun isInstallableAudioExtension(): Boolean =
+        isAudioExtension() && !isRemovedExtension()
+
+    /**
+     * Legacy name kept for callers written under the
+     * login-free-only rule; since the 2027-01-01 reversal it
+     * means exactly [isInstallableAudioExtension] — a
+     * verify-button extension passes, a removed id does not.
+     */
+    fun isLoginFreeAudioExtension(): Boolean = isInstallableAudioExtension()
 
     /** The declared verify / sign-in button setting, if any. */
     fun verifyButtonSetting(): Setting? =
@@ -270,7 +288,13 @@ data class Manifest(
         private val TAG = Regex("^[a-z0-9][a-z0-9 -]{0,23}$")
         private val LANG = Regex("^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,2}$")
 
-        /** Removed for needing verification/session (2026-12-26). */
+        /**
+         * The old FLAC Bridge Multi package, removed
+         * 2026-12-26 and still refused after the 2027-01-01
+         * verification reversal: its replacement is the new
+         * Echo FLAC Bridge id, and a re-upload of the old
+         * package must not resurface beside it.
+         */
         val REMOVED_EXTENSION_IDS: Set<String> = setOf(
             "community.spotiflacbridge",
         )

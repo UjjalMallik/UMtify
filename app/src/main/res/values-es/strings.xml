@@ -1594,6 +1594,10 @@
     <string name="extensions_community_updated">Community list updated %1$s h ago</string>
     <string name="extensions_tier_recommended">Recommended</string>
     <string name="extensions_tier_optional">Optional</string>
+    <string name="ext_verify">Verificar</string>
+    <string name="ext_reverify">Verificar de nuevo</string>
+    <string name="ext_verified">Verificado</string>
+    <string name="ext_verify_needed">Verificación necesaria</string>
     <string name="extensions_actions_unknown">Capacidades desconocidas: puede necesitar una futura actualización de UMtify</string>
     <string name="extensions_badge_core_works">El núcleo funciona; necesita una futura actualización de UMtify para: %1$s</string>
     <string name="extensions_badge_needs_update">Necesita una futura actualización de UMtify para funcionar: %1$s</string>

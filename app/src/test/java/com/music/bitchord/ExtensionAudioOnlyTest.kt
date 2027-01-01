@@ -15,12 +15,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Audio-only + login-free policy (2026-12-26): only extensions
- * that stream or download songs without login/verification stay,
- * install, or surface. Qobuz (audio + lyrics) and Lossless FLAC
- * (declares webview.auth, no pressable button, works login-free)
- * stay; Fresh Home, Never Play, Last.fm, Lyrics Romanizer and
- * FLAC Bridge Multi (website verification) are removed.
+ * Audio-only policy (2026-12-26) with the verification
+ * reversal (2027-01-01): only extensions that stream or
+ * download songs stay, install, or surface — but a
+ * verification-needing audio extension (webview.auth plus a
+ * pressable verify button, Echo FLAC Bridge) now installs
+ * and stays, with re-verify when its session expires.
+ * Qobuz (audio + lyrics), Lossless FLAC (declares
+ * webview.auth, no pressable button, works login-free),
+ * Echo FLAC Bridge and Solid Source stay; Fresh Home,
+ * Never Play, Last.fm, Lyrics Romanizer and the old FLAC
+ * Bridge Multi package are removed.
  */
 class ExtensionAudioOnlyTest {
 
@@ -74,11 +79,13 @@ class ExtensionAudioOnlyTest {
     }
 
     @Test
-    fun `install gate refuses non audio and sign-in extensions`() {
-        // Login-free audio stays: Qobuz shape, Lossless FLAC shape
+    fun `install gate refuses non audio and removed, allows verify-button auth`() {
+        // Audio stays: Qobuz shape, Lossless FLAC shape
         // (webview.auth declared, only sync/clear-cache buttons),
-        // and a verify button with no auth action (cannot open a
-        // page, so it cannot be a sign-in path).
+        // a verify button with no auth action (cannot open a
+        // page, so it cannot be a sign-in path), and the Echo
+        // FLAC Bridge shape (webview.auth + pressable verify
+        // button), allowed since the 2027-01-01 reversal.
         ExtensionManager.checkInstallable(
             manifest("io.github.you.qobuz", listOf("lyrics.provide", "audio.source")),
         )
@@ -96,6 +103,19 @@ class ExtensionAudioOnlyTest {
                 settings = listOf(button("force_verify")),
             ),
         )
+        ExtensionManager.checkInstallable(
+            manifest(
+                "io.gitlab.solidsnakeater.echoflacbridge",
+                listOf("audio.source", "download.source", "webview.auth", "storage", "network"),
+                settings = listOf(button("force_verify"), button("verify_all")),
+            ),
+        )
+        ExtensionManager.checkInstallable(
+            manifest(
+                "io.gitlab.solidsnakeater.solidsource",
+                listOf("audio.source", "download.source", "network"),
+            ),
+        )
         val nonAudio = runCatching {
             ExtensionManager.checkInstallable(
                 manifest("example.never", listOf("menu.items", "playback.control")),
@@ -106,28 +126,22 @@ class ExtensionAudioOnlyTest {
             nonAudio.exceptionOrNull()?.message
                 ?.contains("only installs audio") == true,
         )
-        // FLAC Bridge shape: webview.auth + pressable verify button.
-        val bridge = runCatching {
+        // The known removed id is refused whatever it declares,
+        // verify button or not.
+        val removedId = runCatching {
             ExtensionManager.checkInstallable(
                 manifest(
-                    "example.bridge",
+                    "community.spotiflacbridge",
                     listOf("audio.source", "download.source", "webview.auth"),
-                    settings = listOf(button("force_verify"), button("verify_all")),
+                    settings = listOf(button("force_verify")),
                 ),
             )
         }
-        assertTrue(bridge.isFailure)
-        assertTrue(
-            bridge.exceptionOrNull()?.message
-                ?.contains("login-free") == true,
-        )
-        // The known removed id is refused whatever it declares.
-        val removedId = runCatching {
-            ExtensionManager.checkInstallable(
-                manifest("community.spotiflacbridge", listOf("audio.source")),
-            )
-        }
         assertTrue(removedId.isFailure)
+        assertTrue(
+            removedId.exceptionOrNull()?.message
+                ?.contains("was removed") == true,
+        )
     }
 
     @Test
@@ -153,14 +167,26 @@ class ExtensionAudioOnlyTest {
                 settings = listOf(button("force_verify")),
             ).requiresWebsiteSignIn(),
         )
-        assertTrue(
-            manifest("community.spotiflacbridge", listOf("audio.source"))
-                .requiresWebsiteSignIn(),
+        // The removed id alone is not a sign-in shape; it is
+        // refused by identity, not by its declared actions.
+        val removed = manifest("community.spotiflacbridge", listOf("audio.source"))
+        assertFalse(removed.requiresWebsiteSignIn())
+        assertTrue(removed.isRemovedExtension())
+        assertFalse(removed.isInstallableAudioExtension())
+        // A verify-button auth extension is installable, and
+        // the legacy login-free name agrees.
+        val echo = manifest(
+            "io.gitlab.solidsnakeater.echoflacbridge",
+            listOf("audio.source", "webview.auth"),
+            settings = listOf(button("force_verify")),
         )
+        assertTrue(echo.requiresWebsiteSignIn())
+        assertTrue(echo.isInstallableAudioExtension())
+        assertTrue(echo.isLoginFreeAudioExtension())
     }
 
     @Test
-    fun `migration selector removes non audio and sign-in, keeps login-free`() {
+    fun `migration selector removes non audio and removed, keeps verify-button audio`() {
         fun installed(
             id: String,
             actions: List<String>,
@@ -179,6 +205,17 @@ class ExtensionAudioOnlyTest {
                     settings = listOf(button("btn_clear_cache")),
                 ),
                 installed("example.imaflow", listOf("audio.source", "download.source")),
+                // New ids must not be auto-uninstalled: Echo
+                // needs verification, Solid Source is plain audio.
+                installed(
+                    "io.gitlab.solidsnakeater.echoflacbridge",
+                    listOf("audio.source", "download.source", "webview.auth", "storage"),
+                    settings = listOf(button("force_verify")),
+                ),
+                installed(
+                    "io.gitlab.solidsnakeater.solidsource",
+                    listOf("audio.source", "download.source", "network"),
+                ),
                 installed(
                     "community.spotiflacbridge",
                     listOf("audio.source", "webview.auth"),
@@ -221,13 +258,17 @@ class ExtensionAudioOnlyTest {
             name = "Pack",
             extensions = listOf(
                 entry("example.audio", listOf("audio.source")),
+                entry(
+                    "io.gitlab.solidsnakeater.echoflacbridge",
+                    listOf("audio.source", "download.source", "webview.auth"),
+                ),
                 entry("community.spotiflacbridge", listOf("audio.source", "webview.auth")),
                 entry("example.stats", listOf("playback.events")),
                 entry("example.unknown", emptyList()),
             ),
         )
         assertEquals(
-            listOf("example.audio"),
+            listOf("example.audio", "io.gitlab.solidsnakeater.echoflacbridge"),
             catalog.audioOnly().extensions.map { it.id },
         )
         val merged = ExtensionStore.mergeHostEntries(
@@ -244,7 +285,7 @@ class ExtensionAudioOnlyTest {
     }
 
     @Test
-    fun `curated predicate matches the shipped two`() {
+    fun `curated predicate matches the shipped four`() {
         fun curated(key: String, actions: List<String>) = CuratedCatalog.Entry(
             key = key,
             name = key,
@@ -253,7 +294,58 @@ class ExtensionAudioOnlyTest {
         )
         assertTrue(curated("qobuz", listOf("lyrics.provide", "audio.source")).isAudioExtension())
         assertTrue(curated("lossless", listOf("audio.source", "webview.page")).isAudioExtension())
+        assertTrue(
+            curated(
+                "echo-flac-bridge",
+                listOf("audio.source", "download.source", "webview.auth", "storage", "network"),
+            ).isAudioExtension(),
+        )
+        assertTrue(
+            curated("solid-source", listOf("audio.source", "download.source", "network"))
+                .isAudioExtension(),
+        )
         assertFalse(curated("romanizer", listOf("lyrics.romanize")).isAudioExtension())
         assertFalse(curated("unknown", emptyList()).isAudioExtension())
+    }
+
+    @Test
+    fun `shipped curated catalog has four bundled entries, new ones optional`() {
+        // Mirrors assets/extensions/curated-catalog.json; the
+        // bundled zips carry the same id/version/actions.
+        val catalog = CuratedCatalog.parse(
+            """{"format":1,"entries":[
+              {"key":"qobuz","id":"io.github.you.qobuz","name":"Qobuz","version":"1.2.0","versionCode":12,"author":"You","tier":"recommended","bundledAsset":"Qobuz.zip","actions":["lyrics.provide","audio.source","download.source","settings.page","network"]},
+              {"key":"lossless-flac","id":"audio.lossless.flac","name":"Lossless FLAC","version":"1.1.4","versionCode":6,"author":"Lossless Audio","tier":"recommended","bundledAsset":"Lossless FLAC.zip","actions":["audio.source","download.source","trackinfo.provide","webview.page","webview.auth","settings.page","storage","notify","network"]},
+              {"key":"echo-flac-bridge","id":"io.gitlab.solidsnakeater.echoflacbridge","name":"Echo FLAC Bridge","version":"1.0.0","versionCode":1,"author":"solidsnakeater","tier":"optional","bundledAsset":"Echo FLAC Bridge.zip","actions":["audio.source","download.source","webview.auth","storage","network"]},
+              {"key":"solid-source","id":"io.gitlab.solidsnakeater.solidsource","name":"Solid Source","version":"1.0.0","versionCode":1,"author":"SolidSnake","tier":"optional","bundledAsset":"Solid Source.zip","actions":["audio.source","download.source","network"]}
+            ]}""",
+        )
+        assertEquals(4, catalog.entries.size)
+        assertEquals(
+            listOf(
+                "io.github.you.qobuz", "audio.lossless.flac",
+                "io.gitlab.solidsnakeater.echoflacbridge",
+                "io.gitlab.solidsnakeater.solidsource",
+            ),
+            catalog.entries.map { it.id },
+        )
+        assertTrue(catalog.entries.all { it.isAudioExtension() })
+        assertTrue(catalog.entries.all { it.bundledAsset != null })
+        assertEquals(
+            listOf("recommended", "recommended", "optional", "optional"),
+            catalog.entries.map { it.tier },
+        )
+        // Neither new entry is denylisted by name, and neither
+        // is seeded on fresh install.
+        assertFalse(CuratedCatalog.isDeniedCommunity("Echo FLAC Bridge"))
+        assertFalse(CuratedCatalog.isDeniedCommunity("Solid Source"))
+        assertFalse(
+            "io.gitlab.solidsnakeater.echoflacbridge" in
+                ExtensionManager.BUNDLED_SEED_IDS,
+        )
+        assertFalse(
+            "io.gitlab.solidsnakeater.solidsource" in
+                ExtensionManager.BUNDLED_SEED_IDS,
+        )
     }
 }

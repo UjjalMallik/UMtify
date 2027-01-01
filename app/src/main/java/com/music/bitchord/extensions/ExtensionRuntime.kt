@@ -507,11 +507,31 @@ class ExtensionRuntime(
         def("authOpen", 2) { a ->
             need(Action.WEBVIEW_AUTH)
             if (loading) throw error(
-                "auth.open: website sign-in is not supported; " +
-                    "UMtify keeps login-free extensions only",
+                "auth.open: verification pages are user-triggered " +
+                    "only and cannot open while the extension loads",
             )
             val request = try { AuthRequest(str(a, 0), str(a, 1), hidden = a.getOrNull(2) == true).checked() } catch (e: IllegalArgumentException) { throw error(e.message ?: "auth.open: refused") }
-            runCatching { host.openAuth(id, request) }.getOrElse { throw error("auth.open: ${it.message ?: it.javaClass.simpleName}") }
+            // A person completing a challenge page is not script
+            // run time: pause both the caller's wait (Pause) and
+            // this thread's instruction deadline for exactly the
+            // time the page is open, then hand the script back
+            // the budget it had. Without this the 30s setting
+            // budget killed every verification mid-page.
+            val pause = activePause
+            val beganNs = System.nanoTime()
+            pause?.begin()
+            try {
+                runCatching { host.openAuth(id, request) }
+                    .getOrElse {
+                        throw error(
+                            "auth.open: ${it.message ?: it.javaClass.simpleName}",
+                        )
+                    }
+            } finally {
+                val elapsedNs = System.nanoTime() - beganNs
+                if (deadline != Long.MAX_VALUE) deadline += elapsedNs
+                pause?.end(elapsedNs)
+            }
         }
         def("attestEnroll", 1) { a -> attestEnroll(str(a, 0)) }
         def("attestPublicKey", 0) { attest().let { at -> ExtJson.encodeToString(String.serializer().nullable, at.publicKey(id)) } }
