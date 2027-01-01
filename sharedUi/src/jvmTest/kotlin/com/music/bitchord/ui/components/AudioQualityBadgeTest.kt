@@ -15,11 +15,11 @@ class AudioQualityBadgeTest {
     @Test
     fun `hi-res only for genuine hi-res lossless`() {
         assertEquals(
-            QualityBadgeInfo("Hi-Res", "FLAC 24", QualityBadgeStyle.GOLD),
+            QualityBadgeInfo("Hi-Res", "FLAC 24", QualityBadgeStyle.GOLD, QualityBadgeKind.HI_RES),
             qualityBadgeInfo("flac", bitDepth = 24, sampleRateHz = 96_000),
         )
         assertEquals(
-            QualityBadgeInfo("Hi-Res", "FLAC 96K", QualityBadgeStyle.GOLD),
+            QualityBadgeInfo("Hi-Res", "FLAC 96K", QualityBadgeStyle.GOLD, QualityBadgeKind.HI_RES),
             qualityBadgeInfo("flac", bitDepth = 16, sampleRateHz = 96_000),
         )
         assertEquals(
@@ -45,7 +45,7 @@ class AudioQualityBadgeTest {
     @Test
     fun `download badge string parsed for exactly what it states`() {
         assertEquals(
-            QualityBadgeInfo("Hi-Res", "FLAC 24", QualityBadgeStyle.GOLD),
+            QualityBadgeInfo("Hi-Res", "FLAC 24", QualityBadgeStyle.GOLD, QualityBadgeKind.HI_RES),
             qualityBadgeFromDownloadFormat("FLAC · 24-bit · 96 kHz"),
         )
         assertEquals(
@@ -57,7 +57,12 @@ class AudioQualityBadgeTest {
             qualityBadgeFromDownloadFormat("AAC · 320 kbps"),
         )
         assertEquals(
-            QualityBadgeInfo("Dolby", "ATMOS", QualityBadgeStyle.BLACK_GOLD),
+            QualityBadgeInfo("Dolby", "ATMOS", QualityBadgeStyle.BLACK_GOLD, QualityBadgeKind.DOLBY_ATMOS),
+            qualityBadgeFromDownloadFormat("DOLBY ATMOS"),
+        )
+        // Plain Dolby wording is not proof of Atmos: no Atmos artwork.
+        assertEquals(
+            QualityBadgeInfo("Dolby", "DIGITAL+", QualityBadgeStyle.PLATINUM),
             qualityBadgeFromDownloadFormat("DOLBY"),
         )
     }
@@ -87,7 +92,7 @@ class AudioQualityBadgeTest {
             audioCodec = "flac", audioBitDepth = 24, audioSampleRateHz = 96_000,
         )
         assertEquals(
-            QualityBadgeInfo("Hi-Res", "FLAC 24", QualityBadgeStyle.GOLD),
+            QualityBadgeInfo("Hi-Res", "FLAC 24", QualityBadgeStyle.GOLD, QualityBadgeKind.HI_RES),
             song.qualityBadge(),
         )
     }
@@ -95,7 +100,7 @@ class AudioQualityBadgeTest {
     @Test
     fun `measured mime classification`() {
         assertEquals(
-            QualityBadgeInfo("Hi-Res", "FLAC 24", QualityBadgeStyle.GOLD),
+            QualityBadgeInfo("Hi-Res", "FLAC 24", QualityBadgeStyle.GOLD, QualityBadgeKind.HI_RES),
             qualityBadgeFromMeasured("audio/flac", 24, 96_000, 2898, null),
         )
         assertEquals(

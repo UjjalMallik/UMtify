@@ -1,9 +1,11 @@
 package com.music.bitchord.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -31,6 +33,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.music.bitchord.sharedui.resources.Res
+import com.music.bitchord.sharedui.resources.badge_dolby_atmos
+import com.music.bitchord.sharedui.resources.badge_hires_audio
+import org.jetbrains.compose.resources.painterResource
 import com.music.bitchord.data.model.Song
 
 /**
@@ -51,10 +57,15 @@ import com.music.bitchord.data.model.Song
  */
 enum class QualityBadgeStyle { GOLD, BLACK_GOLD, PLATINUM }
 
+/** Which artwork renders the badge: the user's glossy supplied badges for
+ * genuine Hi-Res and Dolby Atmos, Type Only for everything else. */
+enum class QualityBadgeKind { TYPE_ONLY, HI_RES, DOLBY_ATMOS }
+
 data class QualityBadgeInfo(
     val title: String,
     val subtitle: String,
     val style: QualityBadgeStyle,
+    val kind: QualityBadgeKind = QualityBadgeKind.TYPE_ONLY,
 )
 
 private val LOSSLESS_CODECS = setOf(
@@ -83,7 +94,7 @@ fun qualityBadgeInfo(
     val rateKbps = kbps?.takeIf { it in 8..20_000 }
     return when {
         c in setOf("eac3-joc", "ec3-joc", "dolby-atmos", "ac4", "ac-4", "dolby") ->
-            QualityBadgeInfo("Dolby", "ATMOS", QualityBadgeStyle.BLACK_GOLD)
+            QualityBadgeInfo("Dolby", "ATMOS", QualityBadgeStyle.BLACK_GOLD, QualityBadgeKind.DOLBY_ATMOS)
         c in setOf("dsf", "dff", "dsd") ->
             QualityBadgeInfo(
                 "DSD",
@@ -101,6 +112,7 @@ fun qualityBadgeInfo(
                         depth?.toString() ?: rate?.let(::rateLabel),
                     ).joinToString(" ").ifBlank { "AUDIO" },
                     QualityBadgeStyle.GOLD,
+                    QualityBadgeKind.HI_RES,
                 )
             } else {
                 QualityBadgeInfo(
@@ -140,7 +152,8 @@ fun qualityBadgeFromDownloadFormat(downloadFormat: String?): QualityBadgeInfo? {
     val kbps = KBPS_RE.find(text)?.groupValues?.get(1)?.toIntOrNull()
     val upper = text.uppercase()
     val codec = when {
-        "DOLBY" in upper -> "dolby"
+        "DOLBY" in upper && "ATMOS" in upper -> "dolby"
+        "DOLBY" in upper -> "eac3"
         "FLAC" in upper -> "flac"
         "ALAC" in upper -> "alac"
         "WAV" in upper -> "wav"
@@ -214,6 +227,29 @@ fun AudioQualityBadge(
     size: Dp = 40.dp,
     onArtwork: Boolean = false,
 ) {
+    if (info.kind != QualityBadgeKind.TYPE_ONLY) {
+        // Supplied glossy artwork, aspect preserved: Hi-Res is near-square,
+        // Dolby Atmos is wide, so it is sized by a shorter height to keep a
+        // similar footprint. Small on the cover, smaller in list rows.
+        val badgeHeight = when (info.kind) {
+            QualityBadgeKind.HI_RES -> if (onArtwork) size * 0.82f else size * 0.85f
+            else -> if (onArtwork) size * 0.56f else size * 0.55f
+        }
+        Image(
+            painter = painterResource(
+                if (info.kind == QualityBadgeKind.HI_RES) {
+                    Res.drawable.badge_hires_audio
+                } else {
+                    Res.drawable.badge_dolby_atmos
+                },
+            ),
+            contentDescription = "${info.title} ${info.subtitle}",
+            modifier = modifier.height(badgeHeight).aspectRatio(
+                if (info.kind == QualityBadgeKind.HI_RES) 512f / 505f else 640f / 250f,
+            ),
+        )
+        return
+    }
     val barColor = when (info.style) {
         QualityBadgeStyle.PLATINUM -> Color(0xFFCFD4DA)
         else -> Color(0xFFF3C95C)
