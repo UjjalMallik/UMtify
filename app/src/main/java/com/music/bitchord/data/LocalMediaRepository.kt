@@ -1549,7 +1549,7 @@ object LocalMediaRepository {
     }
 
 
-    private class ProbedQuality(
+    internal class ProbedQuality(
         val codec: String?,
         val bitDepth: Int?,
         val sampleRateHz: Int?,
@@ -1557,14 +1557,15 @@ object LocalMediaRepository {
     )
 
     /**
-     * Factual quality of one local file, probed from the file itself:
+     * Factual quality of one on-device file, probed from the file itself:
      * MediaExtractor track format for codec/sample-rate/bitrate, plus the
      * FLAC STREAMINFO / WAV fmt header for exact bit depth (the extractor
      * does not state it). Bounded: one extractor open and at most 256 KB
-     * of head bytes. Runs only inside the background enrichment pass and
-     * the result is persisted in the local index, so scrolling never probes.
+     * of head bytes. Runs only inside background enrichment passes (Local
+     * Music here, Downloads in Downloads) and the result is persisted, so
+     * scrolling never probes.
      */
-    private fun probeAudioQuality(context: Context, fileUri: Uri, directPath: String?): ProbedQuality? {
+    internal fun probeAudioQuality(context: Context, fileUri: Uri, directPath: String?): ProbedQuality? {
         var codec: String? = null
         var sampleRateHz: Int? = null
         var kbps: Int? = null

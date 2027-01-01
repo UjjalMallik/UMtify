@@ -45,6 +45,31 @@ class DownloadStoreTest {
         )
 
         assertNull(old.dateAddedSeconds)
+        // Records written before probed quality existed come back unprobed,
+        // which is what makes the Downloads list probe them once.
+        assertNull(old.audioCodec)
+        assertNull(old.audioBitDepth)
+        assertNull(old.audioSampleRateHz)
+        assertNull(old.audioKbps)
+    }
+
+    @Test
+    fun `probed download quality persists on the record`() {
+        val probed = SavedSongMetadata(
+            videoId = "abc",
+            title = "Song",
+            artist = "Artist",
+            uri = "content://media/external/audio/media/123",
+            downloadFormat = "OFFLINE",
+            audioCodec = "flac",
+            audioBitDepth = 24,
+            audioSampleRateHz = 96_000,
+        )
+        val restored = Json.decodeFromString<SavedSongMetadata>(
+            Json.encodeToString(SavedSongMetadata.serializer(), probed),
+        )
+
+        assertEquals(probed, restored)
     }
 
     @Test

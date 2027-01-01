@@ -98,6 +98,26 @@ class AudioQualityBadgeTest {
     }
 
     @Test
+    fun `offline download badges from probed file facts like a local file`() {
+        // Cache exports and adopted files persist only "OFFLINE" as their
+        // download format and sit behind a MediaStore uri with no
+        // extension: neither states a codec, so the badge comes from the
+        // quality probed out of the file itself.
+        val song = Song(
+            videoId = "x", title = "T", artist = "A", thumbnailUrl = null,
+            localUri = "content://media/external/audio/media/123",
+            downloadFormat = "OFFLINE",
+            audioCodec = "aac", audioSampleRateHz = 44_100, audioKbps = 256,
+        )
+        assertEquals(
+            QualityBadgeInfo("AAC", "256", QualityBadgeStyle.PLATINUM),
+            song.qualityBadge(),
+        )
+        // The negative cache is not a codec: still no badge.
+        assertNull(song.copy(audioCodec = "unknown", audioKbps = null).qualityBadge())
+    }
+
+    @Test
     fun `measured mime classification`() {
         assertEquals(
             QualityBadgeInfo("Hi-Res", "FLAC 24", QualityBadgeStyle.GOLD, QualityBadgeKind.HI_RES),

@@ -33,6 +33,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -1541,6 +1542,10 @@ object Downloads {
                     downloadFormat = downloadFormat,
                     localDateAddedSeconds = dateAddedSeconds,
                     localDateModifiedSeconds = dateModifiedSeconds,
+                    audioCodec = meta.audioCodec,
+                    audioBitDepth = meta.audioBitDepth,
+                    audioSampleRateHz = meta.audioSampleRateHz,
+                    audioKbps = meta.audioKbps,
                 )
             )
         }
@@ -1559,7 +1564,81 @@ object Downloads {
                 },
             )
         }
-        result
+        withProbedDownloadQuality(context, result)
+    }
+
+    /**
+     * Fill in factual quality for downloaded rows that have none yet, by
+     * probing the file itself — the same probe Local Music enrichment
+     * uses — and persist it on the download record, so the Downloads,
+     * Offline and collection rows draw the same quality badge Local rows
+     * do. Without this a download only ever had its [Song.downloadFormat]
+     * string, and the many records stating just "OFFLINE" (cache exports,
+     * adopted files, anything predating the badge string) or naming a
+     * provider without a codec drew no badge at all, while the identical
+     * file in Local Music did.
+     *
+     * Only rows never probed pay, four at a time on IO inside the list
+     * load that already verifies every file; the result (including the
+     * "unknown" negative cache) is persisted, so scrolling and later
+     * loads never probe. Nothing is guessed from the extension: an m4a
+     * download badges as whatever the extractor actually finds in it.
+     */
+    private suspend fun withProbedDownloadQuality(
+        context: Context,
+        songs: List<Song>,
+    ): List<Song> {
+        val unprobed = songs.filter { it.audioCodec == null && it.localUri != null }
+            .distinctBy { it.localUri }
+        if (unprobed.isEmpty()) return songs
+        val dispatcher = Dispatchers.IO.limitedParallelism(4)
+        val probedByUri = coroutineScope {
+            unprobed.map { song ->
+                async(dispatcher) {
+                    val uriString = song.localUri.orEmpty()
+                    val uri = uriString.toUri()
+                    val directPath = uri.takeIf { it.scheme == "file" }?.path
+                    uriString to try {
+                        LocalMediaRepository.probeAudioQuality(context, uri, directPath)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        null
+                    }
+                }
+            }.awaitAll().toMap()
+        }
+        record(
+            saved = { it },
+            meta = { current ->
+                current.mapValues { (_, saved) ->
+                    if (saved.audioCodec != null || saved.uri !in probedByUri) {
+                        saved
+                    } else {
+                        val probed = probedByUri[saved.uri]
+                        saved.copy(
+                            audioCodec = probed?.codec ?: "unknown",
+                            audioBitDepth = probed?.bitDepth,
+                            audioSampleRateHz = probed?.sampleRateHz,
+                            audioKbps = probed?.kbps,
+                        )
+                    }
+                }
+            },
+        )
+        return songs.map { song ->
+            if (song.audioCodec != null) {
+                song
+            } else {
+                val probed = probedByUri[song.localUri]
+                song.copy(
+                    audioCodec = probed?.codec ?: "unknown",
+                    audioBitDepth = probed?.bitDepth,
+                    audioSampleRateHz = probed?.sampleRateHz,
+                    audioKbps = probed?.kbps,
+                )
+            }
+        }
     }
 
     /**
@@ -1623,8 +1702,13 @@ object Downloads {
                     downloadFormat = meta.downloadFormat ?: legacyYoutubeDownloadBadge(context, uri),
                     localDateAddedSeconds = dateAddedSeconds,
                     localDateModifiedSeconds = dateModifiedSeconds,
+                    audioCodec = meta.audioCodec,
+                    audioBitDepth = meta.audioBitDepth,
+                    audioSampleRateHz = meta.audioSampleRateHz,
+                    audioKbps = meta.audioKbps,
                 )
             }.distinctBy { it.localUri ?: it.videoId }
+                .let { withProbedDownloadQuality(context, it) }
         }
 
     private fun String.toUri(): Uri = Uri.parse(this)
@@ -3022,6 +3106,18 @@ internal data class SavedSongMetadata(
     val downloadFormat: String? = null,
     /** Stable creation time for downloads that MediaStore does not index. */
     val dateAddedSeconds: Long? = null,
+    /**
+     * Factual quality probed from the downloaded file itself, the same
+     * fields Local Music persists in its index, so Downloads rows draw the
+     * same quality badge. Null until first probed (every record written
+     * before these existed); "unknown" is the negative cache — probed
+     * once, could not read it, do not re-probe every refresh. See
+     * [Downloads.withProbedDownloadQuality].
+     */
+    val audioCodec: String? = null,
+    val audioBitDepth: Int? = null,
+    val audioSampleRateHz: Int? = null,
+    val audioKbps: Int? = null,
 )
 
 /**
