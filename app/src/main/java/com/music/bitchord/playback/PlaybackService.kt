@@ -6905,7 +6905,7 @@ class PlaybackService : MediaLibraryService() {
         // audition must both clear the realtime headroom, or the
         // track stays on the 16-bit stream that is already playing
         // smoothly — never a swap into rebuffering.
-        if (hiResStage3 || stream.format.isLossless == true) {
+        if (hiResStage3) {
             val requiredKbps = LosslessPolicy.stage3RequiredKbps(stream.format)
             val bufferedAdvanceMs = (warmedThrough - at.position).coerceAtLeast(0L)
             // Sampled proof: the initial dip (range-open, first
@@ -7721,13 +7721,6 @@ class PlaybackService : MediaLibraryService() {
         // live position, capped at twelve past the swap point:
         // demanding a fixed 12s inside a short audition is what
         // timed healthy FLAC out on ordinary Wi-Fi.
-        val wantedThrough = minOf(
-            swapPointMs + UPGRADE_PREBUFFER_MS,
-            maxOf(
-                swapPointMs + STAGE3_PREBUFFER_MS,
-                livePositionMs + STAGE3_MIN_AHEAD_MS,
-            ),
-        )
         // The only reason to settle for less: there is no more track to buffer.
         //
         // `isLoading` was tried here as a second escape — "the loader has
@@ -7743,9 +7736,11 @@ class PlaybackService : MediaLibraryService() {
         //   upgrade to FLAC proved in 8701ms, buffered through 32496ms
         //   upgrade landing at 39889ms, past the 32496ms warmed for it
         // ```
-        if (buffered >= wantedThrough || audition.bufferedPercentage >= 100) {
-            // Measured: "buffered through 23466ms" with 2.7kB actually cached, and the swap then looped.
-            if (bytesLoaded < MIN_PROVEN_LOAD_BYTES) return Audition.Waiting(buffered)
+        if (audition.bufferedPercentage >= 100 ||
+            LosslessPolicy.auditionReady(
+                buffered, swapPointMs, livePositionMs, bytesLoaded,
+            )
+        ) {
             return Audition.Ready(buffered)
         }
         return Audition.Waiting(buffered)
@@ -13732,7 +13727,7 @@ class PlaybackService : MediaLibraryService() {
             com.music.bitchord.data.sources.LosslessPolicy.AUDITION_TIMEOUT_MS
 
         /** No bytes/buffer progress for this long fails the candidate. */
-        const val AUDITION_STALL_MS = 3_000L
+        const val AUDITION_STALL_MS = 6_000L
 
         /**
          * How far past the listener an upgrade has to be buffered before it is

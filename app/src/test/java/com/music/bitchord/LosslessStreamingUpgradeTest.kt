@@ -417,8 +417,8 @@ class LosslessStreamingUpgradeTest {
         // One hard 20s Stage 2 cap over search + probes + auditions
         // + retries: the phases no longer stack (search 10s + 25s
         // audition x3 + 15s slack held the badge past 0:29).
-        assertEquals(45_000L, LosslessPolicy.STAGE2_TOTAL_BUDGET_MS)
-        assertEquals(20_000L, LosslessPolicy.AUDITION_TIMEOUT_MS)
+        assertEquals(75_000L, LosslessPolicy.STAGE2_TOTAL_BUDGET_MS)
+        assertEquals(30_000L, LosslessPolicy.AUDITION_TIMEOUT_MS)
         assertTrue(LosslessPolicy.PROBE_TIMEOUT_MS <= 6_000L)
         assertEquals(
             LosslessPolicy.STAGE2_TOTAL_BUDGET_MS,
@@ -428,12 +428,19 @@ class LosslessStreamingUpgradeTest {
             LosslessPolicy.STAGE2_TOTAL_BUDGET_MS,
             LosslessPolicy.upgradeJobBudgetMs(15_000L, LosslessPolicy.AUDITION_TIMEOUT_MS),
         )
+        // Slow-link load proof: 2s ahead of live (or 4s from the
+        // swap point) with real bytes swaps; no 8-12s prebuffer
+        // or megabyte proof may keep lossy playing.
+        assertTrue(LosslessPolicy.auditionReady(73_000L, 60_000L, 71_000L, 300_000L))
+        assertTrue(LosslessPolicy.auditionReady(64_000L, 60_000L, 71_000L, 300_000L))
+        assertFalse(LosslessPolicy.auditionReady(73_000L, 60_000L, 71_000L, 10_000L))
+        assertFalse(LosslessPolicy.auditionReady(61_000L, 60_000L, 71_000L, 300_000L))
         // Cap arithmetic: remaining shrinks to zero, retries that
         // cannot fit inside it are refused.
-        assertEquals(45_000L, LosslessPolicy.stage2RemainingMs(1_000L, 1_000L))
-        assertEquals(0L, LosslessPolicy.stage2RemainingMs(1_000L, 47_000L))
+        assertEquals(75_000L, LosslessPolicy.stage2RemainingMs(1_000L, 1_000L))
+        assertEquals(0L, LosslessPolicy.stage2RemainingMs(1_000L, 77_000L))
         assertTrue(LosslessPolicy.retryFitsWithinCap(0L, 10_000L, 2_500L))
-        assertFalse(LosslessPolicy.retryFitsWithinCap(0L, 43_000L, 2_500L))
+        assertFalse(LosslessPolicy.retryFitsWithinCap(0L, 73_000L, 2_500L))
         // Probe never runs past the search deadline; at/past it, skipped.
         assertEquals(2_000L, LosslessPolicy.probeTimeoutMs(10_000L, 0L))
         assertEquals(500L, LosslessPolicy.probeTimeoutMs(10_000L, 9_500L))

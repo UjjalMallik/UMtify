@@ -56,7 +56,7 @@ object LosslessPolicy {
      * gets its audition inside the same cap; badge prune reads
      * this same constant, so the badge can never outlive the job.
      */
-    const val STAGE2_TOTAL_BUDGET_MS = 45_000L
+    const val STAGE2_TOTAL_BUDGET_MS = 75_000L
 
     /**
      * Per-candidate audition cap. A lossless file is allowed to
@@ -67,7 +67,7 @@ object LosslessPolicy {
      * listener's stated load window; stall detection still fails
      * a dead candidate in 3s, and the Stage 2 cap bounds the sum.
      */
-    const val AUDITION_TIMEOUT_MS = 20_000L
+    const val AUDITION_TIMEOUT_MS = 30_000L
 
     /** Per-candidate probe cap, inside the search deadline. */
     const val PROBE_TIMEOUT_MS = 2_000L
@@ -75,6 +75,30 @@ object LosslessPolicy {
     /** Milliseconds of the Stage 2 cap left, floored at zero. */
     fun stage2RemainingMs(startedAtMs: Long, nowMs: Long): Long =
         (startedAtMs + STAGE2_TOTAL_BUDGET_MS - nowMs).coerceAtLeast(0L)
+
+    /**
+     * Whether an audition has loaded enough to swap. Decoder
+     * readiness, duration, mime and depth are checked by the
+     * caller; this is only the load proof. It must not demand
+     * 8-12s of FLAC plus a megabyte inside the window: on an
+     * ordinary link every candidate then timed out or failed
+     * throughput while the picker listed FLAC and lossy kept
+     * playing (device, Natural at 1:11). Two seconds ahead of
+     * the live position, or four seconds loaded from the swap
+     * point, with real bytes delivered, is enough — the player
+     * keeps loading after the swap, and a slow link rebuffers
+     * on lossless rather than never leaving lossy, which is
+     * the listener's stated choice (10-30s upgrade window).
+     */
+    fun auditionReady(
+        bufferedToMs: Long,
+        swapPointMs: Long,
+        livePositionMs: Long,
+        bytesLoaded: Long,
+    ): Boolean =
+        bytesLoaded >= 256L * 1024L &&
+            (bufferedToMs >= livePositionMs + 2_000L ||
+                bufferedToMs >= swapPointMs + 4_000L)
 
     // ── Stage 3: 16-bit → 24-bit Hi-Res ─────────────────────────────
     //
