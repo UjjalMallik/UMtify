@@ -1123,8 +1123,9 @@ object RecommendationEngine {
      */
     private val HUB_SHELF_TITLES = setOf(
         "recommended playlists", "artist playlists", "language playlists",
+        "mix playlists", "mood playlists", "era playlists",
+        "genre playlists", "trending playlists", "community playlists",
         "artist mixes", "mood mixes", "era mixes", "language mixes",
-        "mix playlists",
     )
 
     private val hubLock = Any()
@@ -1195,11 +1196,15 @@ object RecommendationEngine {
         // Tagged queries; several repeat the recommended set on purpose
         // so the search cache serves them with no extra network.
         val recommendedQueries = buildPlaylistQueries(rotatedArtists)
-        val artistQueries = rotatedArtists.take(4).map { "$it best songs playlist" }
+        val artistQueries = buildList {
+            rotatedArtists.take(6).forEach { add("$it best songs playlist") }
+            rotatedArtists.take(3).forEach { add("$it all songs playlist") }
+        }.distinct()
         val languageQueries = buildList {
-            languages.take(2).forEach { language ->
+            languages.take(3).forEach { language ->
                 add("$language ${vibes.firstOrNull() ?: "romantic"} hits playlist")
                 add("$language ${vibes.getOrNull(1) ?: "melody"} playlist")
+                add("best $language songs playlist")
             }
             languages.firstOrNull()?.let { add("$era $it playlist") }
         }.distinct()
@@ -1209,7 +1214,45 @@ object RecommendationEngine {
                 add("$language ${vibes.firstOrNull() ?: "hits"} mix playlist")
             }
             historyEraLabels(topTracks).take(2).forEach { add("$it music mix playlist") }
+        }.distinct().take(10)
+        val moodQueries = buildList {
+            val moods = (vibes + listOf(
+                "romantic", "sad", "chill", "party", "late night", "workout",
+            )).distinct()
+            languages.take(2).forEach { language ->
+                moods.take(4).forEach { mood -> add("$language $mood playlist") }
+            }
+            moods.take(2).forEach { mood -> add("$mood hits playlist") }
+        }.distinct().take(10)
+        val eraQueries = buildList {
+            val eras = (historyEraLabels(topTracks) + PLAYLIST_ERAS).distinct()
+            languages.take(2).forEach { language ->
+                eras.take(3).forEach { label -> add("$label $language playlist") }
+            }
+            eras.take(2).forEach { label -> add("$label hits playlist") }
         }.distinct().take(8)
+        val genreQueries = buildList {
+            languages.take(3).forEach { language ->
+                genreLabelsFor(language).forEach { genre ->
+                    add("$genre playlist")
+                }
+            }
+            rotatedArtists.take(2).forEach { add("$it similar songs playlist") }
+        }.distinct().take(8)
+        val trendingQueries = buildList {
+            languages.take(3).forEach { language ->
+                add("trending $language songs playlist")
+                add("top $language charts playlist")
+            }
+            add("viral hits playlist")
+        }.distinct().take(7)
+        val communityQueries = buildList {
+            languages.take(2).forEach { language ->
+                add("$language community playlist")
+                add("$language fans playlist")
+            }
+            rotatedArtists.take(2).forEach { add("$it fans playlist") }
+        }.distinct().take(6)
 
         suspend fun playlistGroups(queries: List<String>): List<List<BrowseItem>> =
             coroutineScope {
@@ -1231,7 +1274,7 @@ object RecommendationEngine {
             }
 
         val recommendedGroups = playlistGroups(recommendedQueries)
-        var recommended = curatedPlaylistItems(recommendedGroups, tasteKeys, limit = 18)
+        var recommended = curatedPlaylistItems(recommendedGroups, tasteKeys, limit = 24)
         if (recommended.size < 3) {
             // Fallback lane: the playlists filter can answer empty for a
             // query the mixed page answers with playlist cards.
@@ -1257,7 +1300,7 @@ object RecommendationEngine {
                 }.awaitAll()
             }
             recommended = curatedPlaylistItems(
-                recommendedGroups + fallbackGroups, tasteKeys, limit = 18,
+                recommendedGroups + fallbackGroups, tasteKeys, limit = 24,
             )
         }
         val usedIds = recommended.mapNotNullTo(HashSet()) { it.browseId }
@@ -1267,10 +1310,13 @@ object RecommendationEngine {
                 .take(limit)
                 .also { items -> items.forEach { it.browseId?.let(usedIds::add) } }
 
-        val artistPlaylists = freshItems(playlistGroups(artistQueries), 12)
-        val languagePlaylists = freshItems(playlistGroups(languageQueries), 12)
-        val mixPlaylists = freshItems(playlistGroups(mixQueries), 12)
-
+        // Wave one publishes as soon as it lands so the page is full
+        // early; wave two (mood/era/genre/trending/community) follows
+        // and appends below. Mix playlists live on the Playlists page,
+        // not the Mix hub: they are playlists, not generated mixes.
+        val artistPlaylists = freshItems(playlistGroups(artistQueries), 18)
+        val mixPlaylists = freshItems(playlistGroups(mixQueries), 18)
+        val languagePlaylists = freshItems(playlistGroups(languageQueries), 18)
         publishHubShelves(
             buildList {
                 if (recommended.size >= 3) {
@@ -1281,13 +1327,42 @@ object RecommendationEngine {
                     add(HomeShelf("Artist playlists", artistPlaylists,
                         "Playlists billed to the artists you play most"))
                 }
+                if (mixPlaylists.size >= 3) {
+                    add(HomeShelf("Mix playlists", mixPlaylists,
+                        "Ready-made mixes matched to your taste"))
+                }
                 if (languagePlaylists.size >= 3) {
                     add(HomeShelf("Language playlists", languagePlaylists,
                         "In the languages you listen in"))
                 }
-                if (mixPlaylists.size >= 3) {
-                    add(HomeShelf("Mix playlists", mixPlaylists,
-                        "Ready-made mixes matched to your taste"))
+            },
+        )
+        val moodPlaylists = freshItems(playlistGroups(moodQueries), 18)
+        val eraPlaylists = freshItems(playlistGroups(eraQueries), 18)
+        val genrePlaylists = freshItems(playlistGroups(genreQueries), 18)
+        val trendingPlaylists = freshItems(playlistGroups(trendingQueries), 18)
+        val communityPlaylists = freshItems(playlistGroups(communityQueries), 18)
+        publishHubShelves(
+            buildList {
+                if (moodPlaylists.size >= 3) {
+                    add(HomeShelf("Mood playlists", moodPlaylists,
+                        "For the moods you listen in"))
+                }
+                if (eraPlaylists.size >= 3) {
+                    add(HomeShelf("Era playlists", eraPlaylists,
+                        "From the years you keep coming back to"))
+                }
+                if (genrePlaylists.size >= 3) {
+                    add(HomeShelf("Genre playlists", genrePlaylists,
+                        "Sounds around your listening"))
+                }
+                if (trendingPlaylists.size >= 3) {
+                    add(HomeShelf("Trending playlists", trendingPlaylists,
+                        "What everyone is playing right now"))
+                }
+                if (communityPlaylists.size >= 3) {
+                    add(HomeShelf("Community playlists", communityPlaylists,
+                        "Made by listeners like you"))
                 }
             },
         )
@@ -2134,6 +2209,21 @@ object RecommendationEngine {
         return true
     }
 
+    /** Genre search labels around a listening language. */
+    private fun genreLabelsFor(language: String): List<String> =
+        when (language.lowercase(Locale.ROOT)) {
+            "hindi" -> listOf("bollywood hits", "hindi romantic", "sufi hits")
+            "bengali", "bangla" -> listOf(
+                "rabindra sangeet", "bengali modern songs", "nazrul geeti",
+            )
+            "punjabi" -> listOf("punjabi pop", "punjabi romantic")
+            "english" -> listOf("pop hits", "rock classics", "acoustic covers")
+            "tamil" -> listOf("tamil melody", "kollywood hits")
+            "telugu" -> listOf("telugu melody", "tollywood hits")
+            "urdu" -> listOf("ghazal", "urdu romantic")
+            else -> listOf("$language melody", "$language evergreen hits")
+        }
+
     /**
      * Playlist searches for the listener's actual taste, spanning their lead
      * artists, the languages they listen in, a mood tag and a rotating era.
@@ -2178,7 +2268,7 @@ object RecommendationEngine {
     ): List<ShelfItem> {
         val seen = HashSet<String>()
         val out = mutableListOf<ShelfItem>()
-        for (round in 0 until 4) {
+        for (round in 0 until 6) {
             for (group in groups) {
                 val playlist = group.getOrNull(round) ?: continue
                 if (!seen.add(playlist.browseId)) continue

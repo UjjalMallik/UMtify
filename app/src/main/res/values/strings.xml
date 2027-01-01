@@ -387,10 +387,6 @@
     <string name="peq_txt_preamp_clamped">Preamp clamped to -24 dB in the .txt export; JSON export keeps the exact value</string>
     <string name="show_nerd_stats">Show stats for nerds</string>
     <string name="show_nerd_stats_subtitle">Codec, bitrate and sample rate on the player</string>
-    <string name="app_icon">App icon</string>
-    <string name="app_icon_default">Default</string>
-    <string name="app_icon_liquid_glass" translatable="false">Liquid Glass</string>
-    <string name="app_icon_liquid_glass_dark" translatable="false">Liquid Glass Dark</string>
     <string name="theme">Theme</string>
     <string name="custom_font">Custom font</string>
     <string name="custom_font_subtitle">Use a .ttf or .otf file from your storage</string>

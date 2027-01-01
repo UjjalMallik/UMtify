@@ -283,33 +283,7 @@
             </intent-filter>
         </activity-alias>
 
-        <activity-alias
-            android:name=".LauncherLiquidGlass"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_launcher_liquid_glass"
-            android:roundIcon="@mipmap/ic_launcher_liquid_glass_round"
-            android:label="@string/app_name"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
 
-        <activity-alias
-            android:name=".LauncherLiquidGlassDark"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_launcher_liquid_glass_dark"
-            android:roundIcon="@mipmap/ic_launcher_liquid_glass_dark_round"
-            android:label="@string/app_name"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
 
         <service
             android:name=".playback.PlaybackService"
@@ -347,6 +321,16 @@
                     android:scheme="wear" />
             </intent-filter>
         </service>
+
+        <!-- Repairs the launcher entry after an update that removed the
+             icon alias a device had enabled (see AppIcon). -->
+        <receiver
+            android:name=".AppIconMigrationReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name="androidx.media3.session.MediaButtonReceiver"

@@ -131,22 +131,34 @@ class HomeLightTest {
     @Test
     fun mixHubFillsWithLocalMixShelvesAndPlaylistHubExcludesThem() {
         val shelves = listOf(
-            shelf("Mix playlists"), shelf("Era mixes"), shelf("Song mixes"),
+            playlistShelf("Mix playlists", listOf("m1")),
+            shelf("Era mixes"), shelf("Song mixes"),
             shelf("Language mixes"), shelf("Mood mixes"), shelf("Artist mixes"),
             shelf("Mixed for you"), shelf("Afternoon Flow"),
+            playlistShelf("Community playlists", listOf("c1")),
+            playlistShelf("Trending playlists", listOf("t1")),
+            playlistShelf("Genre playlists", listOf("g1")),
+            playlistShelf("Era playlists", listOf("e1")),
+            playlistShelf("Mood playlists", listOf("d1")),
             playlistShelf("Language playlists", listOf("l1")),
             playlistShelf("Artist playlists", listOf("a1")),
             playlistShelf("Recommended playlists", listOf("r1")),
         )
+        // Mix playlists are playlists: they live on the Playlists page,
+        // never in the Mix hub.
         assertEquals(
             listOf(
                 "Song mixes", "Mixed for you", "Artist mixes", "Mood mixes",
-                "Language mixes", "Era mixes", "Mix playlists",
+                "Language mixes", "Era mixes",
             ),
             mixHubShelves(shelves).map { it.title },
         )
         assertEquals(
-            listOf("Recommended playlists", "Artist playlists", "Language playlists"),
+            listOf(
+                "Recommended playlists", "Artist playlists", "Mix playlists",
+                "Mood playlists", "Language playlists", "Era playlists",
+                "Genre playlists", "Trending playlists", "Community playlists",
+            ),
             playlistHubShelves(shelves).map { it.title },
         )
     }

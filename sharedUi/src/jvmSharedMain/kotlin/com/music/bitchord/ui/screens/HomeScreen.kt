@@ -188,14 +188,14 @@ private fun mergedShelf(title: String, subtitle: String, shelves: List<HomeShelf
 fun mixHubShelves(shelves: List<HomeShelf>): List<HomeShelf> {
     val wanted = listOf(
         "song mixes", "mixed for you", "artist mixes", "mood mixes",
-        "language mixes", "era mixes", "mix playlists", "your top mixes",
+        "language mixes", "era mixes", "your top mixes",
         "forgotten favorites", "archive mix",
     )
     val byTitle = shelves.associateBy { it.title.trim().lowercase(Locale.ROOT) }
     val named = wanted.mapNotNull { byTitle[it] }
     val mood = shelves.filter {
         val t = it.title.trim().lowercase(Locale.ROOT)
-        t !in wanted && !isTimeOfDayShelf(it.title) &&
+        t !in wanted && t != "mix playlists" && !isTimeOfDayShelf(it.title) &&
             (t.contains(" mix") || t.endsWith("mix") || t.contains("recap") || t.contains("replay"))
     }
     return (named + mood).distinctBy { it.title.trim().lowercase(Locale.ROOT) }
@@ -222,7 +222,9 @@ internal fun isPlaylistShelfItem(item: ShelfItem): Boolean {
  */
 fun playlistHubShelves(shelves: List<HomeShelf>): List<HomeShelf> {
     val priority = listOf(
-        "recommended playlists", "artist playlists", "language playlists",
+        "recommended playlists", "artist playlists", "mix playlists",
+        "mood playlists", "language playlists", "era playlists",
+        "genre playlists", "trending playlists", "community playlists",
         "featured playlists for you",
         "trending community playlists", "from the community",
         "bollywood & indian", "bollywood", "covers and remixes", "charts",
@@ -232,7 +234,7 @@ fun playlistHubShelves(shelves: List<HomeShelf>): List<HomeShelf> {
         "mixed for you", "discover", "new releases",
         "popular albums and singles", "albums for you",
         "artist mixes", "mood mixes", "era mixes", "language mixes",
-        "mix playlists", "covers and remixes",
+        "covers and remixes",
     )
     fun rank(title: String): Int {
         val t = title.trim().lowercase(Locale.ROOT)

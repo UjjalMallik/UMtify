@@ -1260,8 +1260,6 @@
     <string name="widget_vinyl_description">A circular cover inside crystal rings, with the track, the wave and playback controls.</string>
     <string name="dolby_atmos_fallback_subtitle">Play Dolby Atmos &amp; spatial audio tracks (uses built-in binaural spatializer on unsupported devices)</string>
     <string name="bengali">বাংলা (Bengali)</string>
-    <string name="app_icon">App icon</string>
-    <string name="app_icon_default">Default</string>
     <string name="custom_font">Custom font</string>
     <string name="custom_font_subtitle">Use a .ttf or .otf file from your storage</string>
     <string name="custom_font_active">Using %1$s</string>

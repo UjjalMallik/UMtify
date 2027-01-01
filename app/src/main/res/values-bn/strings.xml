@@ -306,8 +306,6 @@
     <string name="eq_preset_custom">কাস্টম</string>
     <string name="show_nerd_stats">nerds জন্য পরিসংখ্যান দেখান</string>
     <string name="show_nerd_stats_subtitle">প্লেয়ারে কোডেক, বিটরেট এবং নমুনা হার</string>
-    <string name="app_icon">অ্যাপ আইকন</string>
-    <string name="app_icon_default">ডিফল্ট</string>
     <string name="theme">থিম</string>
     <string name="custom_font">কাস্টম ফন্ট</string>
     <string name="custom_font_subtitle">স্টোরেজ থেকে .ttf বা .otf ফন্ট ফাইল বেছে নিন</string>

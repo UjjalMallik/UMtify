@@ -2,8 +2,10 @@ package com.music.bitchord
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -14,28 +16,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * The home-screen icon choices, in the order Settings shows them. Each is an
- * `<activity-alias>` in the manifest carrying the launcher intent filter — the
- * only place the launcher entry lives — so exactly one is enabled at a time and
- * switching is a component toggle, never a rebuild.
+ * The one launcher icon: Default, carried by its `<activity-alias>` in the
+ * manifest — the only place the launcher entry lives.
  *
- * The three variants are sliced from one sheet of wave-music-note artwork;
- * Default is the pastel one and what a fresh install gets. Its note and wave
- * band carry colour right out to the edges of the artwork, where the glass pair
- * fades to near-black and reads as empty space, so Default is drawn at 255 px on
- * the 432 px adaptive canvas — about 59% — against the pair's 300 px, and its rim
- * is dissolved into the background over the last 34 px so nothing ends in a hard
- * cut inside the mask. Older
- * aliases were removed, so a device that still has one
- * enabled ends up with every known alias disabled — [ensureValid] repairs that
- * by re-enabling Default. [previewRes] is the finished 1:1 icon, drawn to the
- * same crop the launcher shows, so the Settings cards
- * never show a different picture of the choice.
+ * The Liquid Glass and Liquid Glass Dark icon variants were removed
+ * completely (aliases, artwork, picker). A device that had one of them
+ * enabled has Default explicitly disabled in its component settings and
+ * the removed alias no longer exists, which would leave no launcher
+ * entry at all — and no way to open the app so [ensureValid] could run.
+ * [AppIconMigrationReceiver] therefore repairs on MY_PACKAGE_REPLACED,
+ * the moment the update lands, and [ensureValid] stays as the
+ * belt-and-braces check on every launch. [previewRes] is the finished
+ * 1:1 icon Recents rasterises on API 26/27.
  */
-enum class AppIcon(val alias: String, val iconRes: Int, val labelRes: Int, val previewRes: Int) {
-    Default("LauncherDefault", R.mipmap.ic_launcher, R.string.app_icon_default, R.drawable.ic_preview_default),
-    LiquidGlass("LauncherLiquidGlass", R.mipmap.ic_launcher_liquid_glass, R.string.app_icon_liquid_glass, R.drawable.ic_preview_liquid_glass),
-    LiquidGlassDark("LauncherLiquidGlassDark", R.mipmap.ic_launcher_liquid_glass_dark, R.string.app_icon_liquid_glass_dark, R.drawable.ic_preview_liquid_glass_dark);
+enum class AppIcon(val alias: String, val iconRes: Int, val previewRes: Int) {
+    Default("LauncherDefault", R.mipmap.ic_launcher, R.drawable.ic_preview_default);
 
     private fun component(context: Context) =
         ComponentName(context.packageName, "com.music.bitchord.$alias")
@@ -163,6 +158,21 @@ enum class AppIcon(val alias: String, val iconRes: Int, val labelRes: Int, val p
             drawable.setBounds(0, 0, size, size)
             drawable.draw(Canvas(bitmap))
             return bitmap
+        }
+    }
+}
+
+/**
+ * Runs the moment an update replacing this package lands, before the
+ * user next looks for the launcher entry: a device that had a removed
+ * icon alias enabled gets Default re-enabled here, so the entry never
+ * goes missing. MY_PACKAGE_REPLACED is a protected system broadcast;
+ * no other app can send it.
+ */
+class AppIconMigrationReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            AppIcon.ensureValid(context)
         }
     }
 }

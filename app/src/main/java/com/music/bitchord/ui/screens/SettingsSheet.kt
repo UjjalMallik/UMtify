@@ -32,7 +32,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -161,10 +160,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import com.music.bitchord.AppIcon
 import com.music.bitchord.data.sources.LosslessPolicy
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -2505,11 +2502,6 @@ fun SettingsScreen(
                     onClick = { AppSettings.setShowNerdStats(!nerdStats) },
                 )
             }
-            val appIconTitle = stringResource(R.string.app_icon)
-            row(appIconTitle, "icon", "launcher", "logo", "custom") {
-                SettingsRow(icon = Icons.Rounded.Apps, title = appIconTitle)
-                AppIconPicker()
-            }
         }
 
         // Read after every group above has had its turn at the query, which is
@@ -4738,59 +4730,4 @@ private fun CustomColorPickerDialog(
             }
         },
     )
-}
-
-
-/**
- * The App icon choices: the three built-in launcher aliases (Default,
- * Liquid Glass, Liquid Glass Dark). The selection is a flow, so a pick here
- * and the Recents repaint move together.
- */
-@Composable
-private fun AppIconPicker() {
-    val context = LocalContext.current
-    val selectedIcon by AppIcon.selected.collectAsStateWithLifecycle()
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        AppIcon.entries.forEach { option ->
-            val selected = option == selectedIcon
-            Column(
-                modifier = Modifier
-                    .width(84.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { AppIcon.apply(context, option) }
-                    .padding(vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // One 1:1 preview per variant, generated from the same
-                // full-bleed crop the launcher icon uses: every card shows
-                // identical scale and centring, and the rounded clip cuts
-                // only the icon's own dark corner wedges.
-                Image(
-                    painter = painterResource(option.previewRes),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(68.dp)
-                        .clip(RoundedCornerShape(22.dp)),
-                )
-                Text(
-                    text = stringResource(option.labelRes),
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (selected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-        }
-    }
 }

@@ -102,7 +102,7 @@ Moving presets keep the bass anchored in the centre. 3D Surround pauses on the p
 - **Liquid Glass everywhere** — frosted glass cards, floating mini-player and bottom navigation (Home → Library → Search, profile at the thumb), with a translucent fallback for low-RAM devices, Power Saver or Reduce dynamic blur.
 - **Full-square cover art** that stays width-first on every portrait phone, animated canvas artwork where available, a wave-ribbon visualizer, and smooth 60–120 Hz rendering with snapshot-first Home/Library (no blank or flickering first frame).
 - **Home that knows the time** — Morning, Afternoon, Evening Chill and Late Night Smart Mixes built from your top songs, favourite artists and taste profile, plus Recents, Listen Again, Covers & remixes and Trending.
-- **3 launcher icons** (Default, Liquid Glass, Liquid Glass Dark) and **3 home-screen widgets** (Now playing 2×2, Now playing 4×1, Crystal Vinyl).
+- **1 launcher icon** (Default) and **3 home-screen widgets** (Now playing 2×2, Now playing 4×1, Crystal Vinyl).
 
 ### Library, lyrics & social
 
