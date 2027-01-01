@@ -37,6 +37,17 @@ data class DownloadFormatOption(
      * dedupe keyed on the label listed it twice.
      */
     val sourceConfigId: String? = null,
+    /**
+     * True when this row is the recorded active/download
+     * candidate from an earlier resolve, injected before
+     * the provider walk — not a fresh answer from this
+     * walk. The sheet labels it, so a provider line like
+     * "Lossless FLAC: lossy" beside its 24-bit row does
+     * not read as a contradiction. A fresh twin merging
+     * with it clears the flag: the row is then proven by
+     * this walk too.
+     */
+    val isRecordedCandidate: Boolean = false,
 ) {
     /**
      * The source label as the sheet may show it, resolved from

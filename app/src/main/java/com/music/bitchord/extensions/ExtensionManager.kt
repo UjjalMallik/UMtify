@@ -1604,10 +1604,12 @@ object ExtensionManager {
                     }
                 }
                 else -> {
+                    // Detail from any outcome type: a sign-in
+                    // or rate-limited lane's exact reason is
+                    // the diagnostic, not a bare "none".
                     val named = result.out?.let { rejectionReason(it) }
                         ?: result.out?.let {
-                            (Outcome.parse(hook, it)
-                                as? Outcome.NotFound)?.detail
+                            Outcome.parse(hook, it)?.detail
                         }
                     "${lane.code}: none " +
                         LaneDiagnostics.elapsedText(result.elapsedMs) +
@@ -1630,7 +1632,9 @@ object ExtensionManager {
         runCatching {
             synchronized(realStorage) {
                 winner?.overlay?.dirtyEntries()?.forEach { (key, value) ->
-                    if (key == LaneStorageMerge.COOLDOWNS_KEY) {
+                    if (key == LaneStorageMerge.COOLDOWNS_KEY ||
+                        key == LaneStorageMerge.VERIFY_STATE_KEY
+                    ) {
                         return@forEach
                     }
                     if (value == null) {
@@ -1638,6 +1642,49 @@ object ExtensionManager {
                     } else {
                         realStorage.set(key, value)
                     }
+                }
+                // Every lane's own-provider evidence lands,
+                // winner or not: a dead session cleared in a
+                // losing lane, its diagnostic and its catalogue
+                // hit cache are exactly what the next hook and
+                // the verify UI must see. Removals win over a
+                // set of the same key in another lane.
+                val sharedSets = mutableMapOf<String, String>()
+                val sharedRemovals = mutableSetOf<String>()
+                results.forEach { result ->
+                    result.overlay?.dirtyEntries()?.forEach { (key, value) ->
+                        if (!LaneStorageMerge.isLaneSharedKey(key)) {
+                            return@forEach
+                        }
+                        if (value == null) {
+                            sharedRemovals.add(key)
+                            sharedSets.remove(key)
+                        } else if (key !in sharedRemovals) {
+                            sharedSets[key] = value
+                        }
+                    }
+                }
+                sharedSets.forEach { (key, value) ->
+                    realStorage.set(key, value)
+                }
+                sharedRemovals.forEach { key ->
+                    realStorage.remove(key)
+                }
+                val verifyState = LaneStorageMerge.mergeVerifyStates(
+                    listOf(
+                        realStorage.get(
+                            LaneStorageMerge.VERIFY_STATE_KEY,
+                        ),
+                    ) + results.map {
+                        it.overlay?.get(
+                            LaneStorageMerge.VERIFY_STATE_KEY,
+                        )
+                    },
+                )
+                if (verifyState != null) {
+                    realStorage.set(
+                        LaneStorageMerge.VERIFY_STATE_KEY, verifyState,
+                    )
                 }
                 val merged = LaneStorageMerge.mergeCooldowns(
                     listOf(realStorage.get(LaneStorageMerge.COOLDOWNS_KEY)) +

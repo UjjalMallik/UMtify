@@ -1603,6 +1603,7 @@
     <string name="ext_reverify">再認証する</string>
     <string name="ext_verified">認証済み</string>
     <string name="ext_verify_needed">認証が必要です</string>
+    <string name="download_recorded_candidate">以前の取得結果</string>
     <string name="extensions_actions_unknown">機能は不明です — 今後のUMtifyアップデートが必要な場合があります</string>
     <string name="extensions_badge_core_works">コアは動作します。次の機能には今後のUMtifyアップデートが必要です: %1$s</string>
     <string name="extensions_badge_needs_update">動作するには今後のUMtifyアップデートが必要です: %1$s</string>

@@ -1627,6 +1627,7 @@
     <string name="ext_reverify">Vérifier à nouveau</string>
     <string name="ext_verified">Vérifié</string>
     <string name="ext_verify_needed">Vérification requise</string>
+    <string name="download_recorded_candidate">Résolution précédente</string>
     <string name="extensions_actions_unknown">Capacités inconnues — une future mise à jour de UMtify peut être requise</string>
     <string name="extensions_badge_core_works">Le cœur fonctionne ; une future mise à jour de UMtify est requise pour : %1$s</string>
     <string name="extensions_badge_needs_update">Une future mise à jour de UMtify est requise pour fonctionner : %1$s</string>

@@ -1626,6 +1626,7 @@
     <string name="ext_reverify">फिर से सत्यापित करें</string>
     <string name="ext_verified">सत्यापित</string>
     <string name="ext_verify_needed">सत्यापन आवश्यक है</string>
+    <string name="download_recorded_candidate">पहले का रिज़ॉल्व</string>
     <string name="extensions_actions_unknown">क्षमताएँ अज्ञात — भविष्य के UMtify अपडेट की ज़रूरत हो सकती है</string>
     <string name="extensions_badge_core_works">मुख्य भाग काम करता है; इसके लिए भविष्य के UMtify अपडेट की ज़रूरत है: %1$s</string>
     <string name="extensions_badge_needs_update">काम करने के लिए भविष्य के UMtify अपडेट की ज़रूरत है: %1$s</string>

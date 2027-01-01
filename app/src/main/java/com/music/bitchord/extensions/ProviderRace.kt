@@ -797,6 +797,83 @@ internal class OverlayStorage(
  */
 internal object LaneStorageMerge {
     const val COOLDOWNS_KEY = "health.cooldowns"
+    const val VERIFY_STATE_KEY = "umtify.verifyState.v1"
+
+    /**
+     * Storage keys a race lane writes about its own provider
+     * whose evidence must survive losing the race: a cleared
+     * dead session, a needs-verify mark, the lane diagnostic,
+     * a catalogue hit cache for the audio hook, renewal and
+     * rate-limit bookkeeping. Each lane writes only its own
+     * provider's keys, so applying every lane's dirty entries
+     * cannot tear another lane's state; the one key every
+     * lane writes, [VERIFY_STATE_KEY], is merged per
+     * provider instead (see [mergeVerifyStates]).
+     */
+    fun isLaneSharedKey(key: String): Boolean =
+        key.endsWith("_session") ||
+            key.startsWith("diag_") ||
+            key.startsWith("hit_cache_") ||
+            key.startsWith("renew_checked_") ||
+            key.startsWith("renew_attempt_") ||
+            key == "verify_limit_until" ||
+            key == "verify_server_limit_until" ||
+            key == "qobuz_unavailable_until"
+
+    /**
+     * Per-provider union of verify-state texts: a provider
+     * any lane marked needs-verify stays needs-verify (a
+     * dead session cleared in a losing lane must not be
+     * overwritten by the winner lane's stale verified copy),
+     * otherwise the latest verifiedAt wins. Null when no
+     * text parses — the caller leaves the stored state
+     * untouched.
+     */
+    fun mergeVerifyStates(texts: List<String?>): String? {
+        val providers = mutableMapOf<String, JsonObject>()
+        var updatedAt = 0L
+        var sawAny = false
+        texts.forEach { text ->
+            if (text.isNullOrBlank()) return@forEach
+            val obj = runCatching {
+                ExtJson.parseToJsonElement(text) as? JsonObject
+            }.getOrNull() ?: return@forEach
+            val entries = obj["providers"] as? JsonObject
+                ?: return@forEach
+            sawAny = true
+            val at = (obj["updatedAt"] as? JsonPrimitive)
+                ?.content?.toLongOrNull() ?: 0L
+            if (at > updatedAt) updatedAt = at
+            entries.forEach { (key, value) ->
+                val entry = value as? JsonObject ?: return@forEach
+                val current = providers[key]
+                providers[key] = when {
+                    current == null -> entry
+                    verifyStatus(entry) == "needs-verify" &&
+                        verifyStatus(current) != "needs-verify" -> entry
+                    verifyStatus(current) == "needs-verify" &&
+                        verifyStatus(entry) != "needs-verify" -> current
+                    verifyAt(entry) >= verifyAt(current) -> entry
+                    else -> current
+                }
+            }
+        }
+        if (!sawAny || providers.isEmpty()) return null
+        return JsonObject(
+            mapOf(
+                "v" to JsonPrimitive(1),
+                "updatedAt" to JsonPrimitive(updatedAt),
+                "providers" to JsonObject(providers),
+            ),
+        ).toString()
+    }
+
+    private fun verifyStatus(entry: JsonObject): String? =
+        (entry["status"] as? JsonPrimitive)?.content
+
+    private fun verifyAt(entry: JsonObject): Long =
+        (entry["verifiedAt"] as? JsonPrimitive)
+            ?.content?.toLongOrNull() ?: 0L
 
     /**
      * Cooldown entries as scripts actually store them: an object

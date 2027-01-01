@@ -540,7 +540,20 @@ private fun FormatOptionRow(
                     if (sr % 1000 == 0) "${sr / 1000} kHz" else java.lang.String.format(java.util.Locale.US, "%.1f kHz", khzVal)
                 }
                 val kbpsPart = option.bitrateKbps?.takeIf { it > 0 }?.let { "$it kbps" }
-                val subtext = listOfNotNull(khzPart, kbpsPart, sourceLabel).joinToString(" • ")
+                // A recorded candidate from an earlier resolve
+                // is labelled as such: this walk may honestly
+                // report its provider as lossy/none (rate
+                // limited) while the earlier lossless row
+                // still lists, and the two must not read as a
+                // contradiction.
+                val recordedPart = if (option.isRecordedCandidate) {
+                    stringResource(R.string.download_recorded_candidate)
+                } else {
+                    null
+                }
+                val subtext = listOfNotNull(
+                    khzPart, kbpsPart, sourceLabel, recordedPart,
+                ).joinToString(" • ")
                 Text(
                     text = subtext,
                     style = MaterialTheme.typography.bodySmall,

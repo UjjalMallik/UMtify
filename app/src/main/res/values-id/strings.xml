@@ -1603,6 +1603,7 @@
     <string name="ext_reverify">Verifikasi lagi</string>
     <string name="ext_verified">Terverifikasi</string>
     <string name="ext_verify_needed">Perlu verifikasi</string>
+    <string name="download_recorded_candidate">Hasil sebelumnya</string>
     <string name="extensions_actions_unknown">Kemampuan tidak diketahui — mungkin perlu pembaruan UMtify mendatang</string>
     <string name="extensions_badge_core_works">Inti berfungsi; perlu pembaruan UMtify mendatang untuk: %1$s</string>
     <string name="extensions_badge_needs_update">Perlu pembaruan UMtify mendatang agar berfungsi: %1$s</string>

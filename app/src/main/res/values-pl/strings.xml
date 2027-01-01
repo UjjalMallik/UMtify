@@ -1665,6 +1665,7 @@
     <string name="ext_reverify">Zweryfikuj ponownie</string>
     <string name="ext_verified">Zweryfikowano</string>
     <string name="ext_verify_needed">Wymagana weryfikacja</string>
+    <string name="download_recorded_candidate">Wcześniejsze pobranie</string>
     <string name="extensions_actions_unknown">Nieznane możliwości — może być potrzebna przyszła aktualizacja UMtify</string>
     <string name="extensions_badge_core_works">Rdzeń działa; potrzebna przyszła aktualizacja UMtify dla: %1$s</string>
     <string name="extensions_badge_needs_update">Potrzebna przyszła aktualizacja UMtify, aby działało: %1$s</string>

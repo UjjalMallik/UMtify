@@ -1603,6 +1603,7 @@
     <string name="ext_reverify">重新驗證</string>
     <string name="ext_verified">已驗證</string>
     <string name="ext_verify_needed">需要驗證</string>
+    <string name="download_recorded_candidate">此前解析</string>
     <string name="extensions_actions_unknown">功能未知 — 可能需要未來的 UMtify 更新</string>
     <string name="extensions_badge_core_works">核心功能可用；以下功能需要未來的 UMtify 更新：%1$s</string>
     <string name="extensions_badge_needs_update">需要未來的 UMtify 更新才能運作：%1$s</string>

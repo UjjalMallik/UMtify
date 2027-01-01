@@ -1532,6 +1532,7 @@
     <string name="ext_reverify">Xác minh lại</string>
     <string name="ext_verified">Đã xác minh</string>
     <string name="ext_verify_needed">Cần xác minh</string>
+    <string name="download_recorded_candidate">Kết quả trước đó</string>
     <string name="extensions_actions_unknown">Không rõ khả năng — có thể cần bản cập nhật UMtify trong tương lai</string>
     <string name="extensions_badge_core_works">Phần lõi hoạt động; cần bản cập nhật UMtify trong tương lai cho: %1$s</string>
     <string name="extensions_badge_needs_update">Cần bản cập nhật UMtify trong tương lai để hoạt động: %1$s</string>

@@ -1421,6 +1421,7 @@
     <string name="ext_reverify">আবার যাচাই করুন</string>
     <string name="ext_verified">যাচাই করা হয়েছে</string>
     <string name="ext_verify_needed">যাচাই প্রয়োজন</string>
+    <string name="download_recorded_candidate">আগের resolve থেকে</string>
     <string name="extensions_actions_unknown">সক্ষমতা অজানা — ভবিষ্যতের UMtify আপডেট লাগতে পারে</string>
     <string name="extensions_badge_core_works">মূল অংশ কাজ করে; ভবিষ্যতের UMtify আপডেট দরকার: %1$s</string>
     <string name="extensions_badge_needs_update">কাজ করতে ভবিষ্যতের UMtify আপডেট দরকার: %1$s</string>

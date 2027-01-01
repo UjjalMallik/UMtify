@@ -1658,6 +1658,7 @@
     <string name="ext_reverify">Подтвердить снова</string>
     <string name="ext_verified">Подтверждено</string>
     <string name="ext_verify_needed">Требуется подтверждение</string>
+    <string name="download_recorded_candidate">Ранее найдено</string>
     <string name="extensions_actions_unknown">Возможности неизвестны — может понадобиться будущее обновление UMtify</string>
     <string name="extensions_badge_core_works">Ядро работает; для следующего нужно будущее обновление UMtify: %1$s</string>
     <string name="extensions_badge_needs_update">Для работы нужно будущее обновление UMtify: %1$s</string>

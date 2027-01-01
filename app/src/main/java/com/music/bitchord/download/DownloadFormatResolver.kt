@@ -692,7 +692,13 @@ object DownloadFormatResolver {
             else -> a
         }
         val twin = if (base === a) b else a
-        var merged = base
+        // A fresh twin proves the row in this walk, so the
+        // recorded-candidate label survives only when both
+        // descriptions are recorded.
+        var merged = base.copy(
+            isRecordedCandidate = a.isRecordedCandidate &&
+                b.isRecordedCandidate,
+        )
         // A sample-rate twin keeps the verified/higher rate: the
         // 96 kHz the playing header confirms, not the 48 kHz
         // default the other hook stamped on the same bytes, and
@@ -793,6 +799,19 @@ object DownloadFormatResolver {
         }
         return kept
     }
+
+    /**
+     * Diagnostic line naming a recorded-candidate row as
+     * an earlier resolve's candidate, not this walk's
+     * answer, so provider outcome lines and the row list
+     * agree. Compact summary reads it as
+     * "Recorded candidate: earlier resolve".
+     */
+    internal fun recordedCandidateDiagnostic(sourceName: String?): String =
+        "Recorded candidate: earlier resolve" +
+            (sourceName?.takeIf { it.isNotBlank() }
+                ?.let { " ($it, not this walk)" }
+                ?: " (not this walk)")
 
     /**
      * Soft-complete for one snapshot: usable formats are in and
@@ -944,12 +963,24 @@ object DownloadFormatResolver {
             ) {
                 settledEmitted = true
             }
+            // A recorded candidate row is not this walk's
+            // answer: name it in the diagnostics so a
+            // provider line ("Lossless FLAC: lossy") beside
+            // its lossless row does not contradict itself.
+            val recorded = collected.firstOrNull { it.isRecordedCandidate }
+            val diagnostics = if (recorded == null) {
+                providerDiagnostics.get()
+            } else {
+                providerDiagnostics.get() + recordedCandidateDiagnostic(
+                    recorded.displaySourceName ?: recorded.sourceName,
+                )
+            }
             return DownloadFormatProgress(
                 formats = sortOptions(collected),
                 pendingProviders = (pendingNames + unifiedPendingNames)
                     .distinct(),
                 isComplete = complete,
-                providerDiagnostics = providerDiagnostics.get(),
+                providerDiagnostics = diagnostics,
                 isSettled = settledEmitted,
             )
         }
@@ -1085,6 +1116,7 @@ object DownloadFormatResolver {
                         headers = draft.headers,
                         sourceName = draft.sourceName,
                         sourceConfigId = draft.sourceConfigId,
+                        isRecordedCandidate = draft.isRecordedCandidate,
                     )
                     val slug = providerSlug(opt.sourceName ?: providerName ?: "source")
                     // Dedup keys carry the stable source id when the
@@ -1137,7 +1169,10 @@ object DownloadFormatResolver {
         val activeStream = resolveActivePlayingStream(song)
         if (activeStream != null) {
             val srcName = activeStream.sourceName?.takeIf { it.isNotBlank() } ?: "UMtify"
-            val draft = draftFromStream("active", activeStream, srcName)
+            val draft = draftFromStream(
+                "active", activeStream, srcName,
+                isRecordedCandidate = true,
+            )
             if (draft != null) {
                 finalizeDraftsAndEmit(null, listOf(draft), markDone = false)
             }
@@ -1390,7 +1425,15 @@ object DownloadFormatResolver {
                     formats = sorted,
                     pendingProviders = emptyList(),
                     isComplete = true,
-                    providerDiagnostics = providerDiagnostics.get(),
+                    providerDiagnostics = providerDiagnostics.get() +
+                        listOfNotNull(
+                            sorted.firstOrNull { it.isRecordedCandidate }
+                                ?.let {
+                                    recordedCandidateDiagnostic(
+                                        it.displaySourceName ?: it.sourceName,
+                                    )
+                                },
+                        ),
                     isSettled = settledEmitted || sorted.isNotEmpty(),
                 ),
             )
@@ -1401,6 +1444,7 @@ object DownloadFormatResolver {
         idSuffix: String,
         stream: SourceStream,
         fallbackSourceName: String,
+        isRecordedCandidate: Boolean = false,
     ): OptionDraft? {
         val isLocalFile = Downloads.isLocalDownloadUrl(stream.url)
         if (isLocalFile && Downloads.allowedLocalFile(stream.url) == null) return null
@@ -1483,6 +1527,7 @@ object DownloadFormatResolver {
                     sourceName = srcName,
                     sourceConfigId = stream.sourceConfigId,
                     sizeBytes = stream.format.sizeBytes,
+                    isRecordedCandidate = isRecordedCandidate,
                 )
             }
             !isKnownLossyCodec &&
@@ -1548,6 +1593,7 @@ object DownloadFormatResolver {
                     sourceName = srcName,
                     sourceConfigId = stream.sourceConfigId,
                     sizeBytes = stream.format.sizeBytes,
+                    isRecordedCandidate = isRecordedCandidate,
                 )
             }
             codecLower.contains("opus") || codecLower.contains("vorbis") -> {
@@ -1571,6 +1617,7 @@ object DownloadFormatResolver {
                     sourceName = srcName,
                     sourceConfigId = stream.sourceConfigId,
                     sizeBytes = stream.format.sizeBytes,
+                    isRecordedCandidate = isRecordedCandidate,
                 )
             }
             codecLower.contains("mp3") -> {
@@ -1594,6 +1641,7 @@ object DownloadFormatResolver {
                     sourceName = srcName,
                     sourceConfigId = stream.sourceConfigId,
                     sizeBytes = stream.format.sizeBytes,
+                    isRecordedCandidate = isRecordedCandidate,
                 )
             }
             else -> {
@@ -1639,6 +1687,7 @@ object DownloadFormatResolver {
                     sourceName = srcName,
                     sourceConfigId = stream.sourceConfigId,
                     sizeBytes = stream.format.sizeBytes,
+                    isRecordedCandidate = isRecordedCandidate,
                 )
             }
         }
@@ -1775,6 +1824,8 @@ object DownloadFormatResolver {
         val sourceConfigId: String? = null,
         /** Exact stated size of this candidate's file, when known. */
         val sizeBytes: Long? = null,
+        /** Recorded active/download candidate, not a fresh walk answer. */
+        val isRecordedCandidate: Boolean = false,
     )
 
     /**

@@ -1567,6 +1567,7 @@
     <string name="ext_reverify">Verifica di nuovo</string>
     <string name="ext_verified">Verificato</string>
     <string name="ext_verify_needed">Verifica necessaria</string>
+    <string name="download_recorded_candidate">Risoluzione precedente</string>
     <string name="extensions_actions_unknown">Capacità sconosciute — potrebbe servire un futuro aggiornamento di UMtify</string>
     <string name="extensions_badge_core_works">Il nucleo funziona; serve un futuro aggiornamento di UMtify per: %1$s</string>
     <string name="extensions_badge_needs_update">Serve un futuro aggiornamento di UMtify per funzionare: %1$s</string>

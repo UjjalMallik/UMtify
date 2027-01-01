@@ -1626,6 +1626,7 @@
     <string name="ext_reverify">Erneut verifizieren</string>
     <string name="ext_verified">Verifiziert</string>
     <string name="ext_verify_needed">Verifizierung erforderlich</string>
+    <string name="download_recorded_candidate">Frühere Abfrage</string>
     <string name="extensions_actions_unknown">Fähigkeiten unbekannt — braucht evtl. ein künftiges UMtify-Update</string>
     <string name="extensions_badge_core_works">Kern funktioniert; braucht ein künftiges UMtify-Update für: %1$s</string>
     <string name="extensions_badge_needs_update">Braucht ein künftiges UMtify-Update, um zu funktionieren: %1$s</string>

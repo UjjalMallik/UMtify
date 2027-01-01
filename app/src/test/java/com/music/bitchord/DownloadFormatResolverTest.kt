@@ -1092,4 +1092,44 @@ class DownloadFormatResolverTest {
             ).size,
         )
     }
+
+    @Test
+    fun `recorded candidate label clears when a fresh twin proves the row`() {
+        // Believer shape: the recorded 24-bit candidate lists
+        // while this walk's provider answers lossy/none. The
+        // row stays labelled recorded until a fresh twin of
+        // the same file merges with it.
+        val recorded = option("recorded").copy(
+            sourceName = "Lossless FLAC \u00b7 Qobuz",
+            sourceConfigId = "ext:audio.lossless.flac",
+            isRecordedCandidate = true,
+        )
+        val fresh = option("fresh").copy(
+            sourceName = "Lossless FLAC \u00b7 Qobuz",
+            sourceConfigId = "ext:audio.lossless.flac",
+        )
+        val merged = DownloadFormatResolver.dedupeDownloadOptions(
+            listOf(recorded, fresh),
+        )
+        assertEquals(1, merged.size)
+        assertFalse(merged.single().isRecordedCandidate)
+
+        // Recorded alone keeps the label, and the diagnostic
+        // names it as an earlier resolve, not this walk.
+        val alone = DownloadFormatResolver.dedupeDownloadOptions(
+            listOf(recorded),
+        )
+        assertTrue(alone.single().isRecordedCandidate)
+        assertEquals(
+            "Recorded candidate: earlier resolve " +
+                "(Lossless FLAC \u00b7 Qobuz, not this walk)",
+            DownloadFormatResolver.recordedCandidateDiagnostic(
+                "Lossless FLAC \u00b7 Qobuz",
+            ),
+        )
+        assertEquals(
+            "Recorded candidate: earlier resolve (not this walk)",
+            DownloadFormatResolver.recordedCandidateDiagnostic(null),
+        )
+    }
 }

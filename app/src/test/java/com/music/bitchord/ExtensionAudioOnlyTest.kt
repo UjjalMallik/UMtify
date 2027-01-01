@@ -314,9 +314,9 @@ class ExtensionAudioOnlyTest {
         // bundled zips carry the same id/version/actions.
         val catalog = CuratedCatalog.parse(
             """{"format":1,"entries":[
-              {"key":"qobuz","id":"io.github.you.qobuz","name":"Qobuz","version":"1.2.0","versionCode":12,"author":"You","tier":"recommended","bundledAsset":"Qobuz.zip","actions":["lyrics.provide","audio.source","download.source","settings.page","network"]},
-              {"key":"lossless-flac","id":"audio.lossless.flac","name":"Lossless FLAC","version":"1.1.4","versionCode":6,"author":"Lossless Audio","tier":"recommended","bundledAsset":"Lossless FLAC.zip","actions":["audio.source","download.source","trackinfo.provide","webview.page","webview.auth","settings.page","storage","notify","network"]},
-              {"key":"echo-flac-bridge","id":"io.gitlab.solidsnakeater.echoflacbridge","name":"Echo FLAC Bridge","version":"1.0.0","versionCode":1,"author":"solidsnakeater","tier":"optional","bundledAsset":"Echo FLAC Bridge.zip","actions":["audio.source","download.source","webview.auth","storage","network"]},
+              {"key":"qobuz","id":"io.github.you.qobuz","name":"Qobuz","version":"1.2.1","versionCode":13,"author":"You","tier":"recommended","bundledAsset":"Qobuz.zip","actions":["lyrics.provide","audio.source","download.source","settings.page","network"]},
+              {"key":"lossless-flac","id":"audio.lossless.flac","name":"Lossless FLAC","version":"1.1.5","versionCode":7,"author":"Lossless Audio","tier":"recommended","bundledAsset":"Lossless FLAC.zip","actions":["audio.source","download.source","trackinfo.provide","webview.page","webview.auth","settings.page","storage","notify","network"]},
+              {"key":"echo-flac-bridge","id":"io.gitlab.solidsnakeater.echoflacbridge","name":"Echo FLAC Bridge","version":"1.0.1","versionCode":2,"author":"solidsnakeater","tier":"optional","bundledAsset":"Echo FLAC Bridge.zip","actions":["audio.source","download.source","webview.auth","settings.page","storage","notify","network"]},
               {"key":"solid-source","id":"io.gitlab.solidsnakeater.solidsource","name":"Solid Source","version":"1.0.0","versionCode":1,"author":"SolidSnake","tier":"optional","bundledAsset":"Solid Source.zip","actions":["audio.source","download.source","network"]}
             ]}""",
         )

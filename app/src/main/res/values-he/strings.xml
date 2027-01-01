@@ -1630,6 +1630,7 @@
     <string name="ext_reverify">אמת שוב</string>
     <string name="ext_verified">אומת</string>
     <string name="ext_verify_needed">נדרש אימות</string>
+    <string name="download_recorded_candidate">איתור קודם</string>
     <string name="extensions_actions_unknown">יכולות לא ידועות — ייתכן שנדרש עדכון עתידי של UMtify</string>
     <string name="extensions_badge_core_works">הליבה עובדת; נדרש עדכון עתידי של UMtify עבור: %1$s</string>
     <string name="extensions_badge_needs_update">נדרש עדכון עתידי של UMtify כדי לעבוד: %1$s</string>

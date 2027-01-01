@@ -478,6 +478,79 @@ class ProviderRaceTest {
     }
 
     @Test
+    fun `verify state merge keeps needs-verify from a losing lane`() {
+        // Echo shape: the qobuz lane cleared its dead session
+        // and marked needs-verify; the winning tidal lane's
+        // overlay still carries the stale all-verified copy.
+        // The merged state must keep qobuz needs-verify.
+        val stale = """{"v":1,"updatedAt":100,"providers":{
+            "tidal":{"status":"verified","verifiedAt":90},
+            "qobuz":{"status":"verified","verifiedAt":90}}}"""
+        val cleared = """{"v":1,"updatedAt":200,"providers":{
+            "tidal":{"status":"verified","verifiedAt":90},
+            "qobuz":{"status":"needs-verify","verifiedAt":null}}}"""
+        val merged = LaneStorageMerge.mergeVerifyStates(
+            listOf(stale, cleared),
+        ) ?: throw AssertionError("merged expected")
+        assertTrue(merged.contains("\"qobuz\""))
+        assertTrue(merged.contains("needs-verify"))
+        // Order does not matter: needs-verify beats verified.
+        val reversed = LaneStorageMerge.mergeVerifyStates(
+            listOf(cleared, stale),
+        ) ?: throw AssertionError("merged expected")
+        assertTrue(reversed.contains("needs-verify"))
+        assertNull(
+            LaneStorageMerge.mergeVerifyStates(listOf("not json", null)),
+        )
+        // Lane-shared keys: own-provider evidence only.
+        assertTrue(LaneStorageMerge.isLaneSharedKey("qobuz_session"))
+        assertTrue(LaneStorageMerge.isLaneSharedKey("diag_tidal"))
+        assertTrue(LaneStorageMerge.isLaneSharedKey("hit_cache_deezer"))
+        assertFalse(LaneStorageMerge.isLaneSharedKey("health.cooldowns"))
+        assertFalse(
+            LaneStorageMerge.isLaneSharedKey(
+                LaneStorageMerge.VERIFY_STATE_KEY,
+            ),
+        )
+    }
+
+    @Test
+    fun `echo shaped priority setting gets one lane per provider`() {
+        val manifest = Manifest(
+            id = "io.gitlab.solidsnakeater.echoflacbridge",
+            name = "Echo FLAC Bridge",
+            version = "1.0.1",
+            author = "test",
+            actions = listOf(
+                ActionRequest("audio.source"),
+                ActionRequest("download.source"),
+                ActionRequest("network"),
+            ),
+            settings = listOf(
+                Setting(
+                    key = "provider_priority",
+                    type = "text",
+                    label = "Provider priority",
+                    default = JsonPrimitive("tidal,qobuz,deezer,amazon"),
+                ),
+            ),
+        )
+        val lanes = ProviderLanes.lanes(manifest, null) { null }
+            ?: throw AssertionError("lanes expected")
+        assertEquals(
+            listOf("tidal", "qobuz", "deezer", "amazon"),
+            lanes.map { it.code },
+        )
+        // Each lane sees only its own code in the priority
+        // setting, which is how the script knows its lane.
+        assertEquals(
+            "\"qobuz\"",
+            lanes.first { it.code == "qobuz" }
+                .overrides["provider_priority"],
+        )
+    }
+
+    @Test
     fun `invocation keys are unique per race and shared within it`() {
         val first = InvocationKeys.next("audio.lossless.flac")
         val second = InvocationKeys.next("audio.lossless.flac")
