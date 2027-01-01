@@ -212,6 +212,10 @@
     <string name="equalizer_subtitle">Tone, 7-band EQ, PEQ, 3D Surround &amp; balance</string>
     <string name="show_nerd_stats">แสดงสถิติเชิงลึก</string>
     <string name="show_nerd_stats_subtitle">โคเดก อัตราบิต และอัตราสุ่มตัวอย่างบนหน้าเครื่องเล่น</string>
+    <string name="app_icon">ไอคอนแอป</string>
+    <string name="app_icon_default">ค่าเริ่มต้น</string>
+    <string name="app_icon_wave">คลื่น</string>
+    <string name="app_icon_changed_exit">เปลี่ยนไอคอนแล้ว UMtify จะปิดเพื่อใช้ไอคอนใหม่</string>
     <string name="theme">ธีม</string>
     <string name="reduce_animation">ลดแอนิเมชัน</string>
     <string name="reduce_animation_subtitle">หยุดเกรเดียนต์ของเครื่องเล่นหลักแทนการเคลื่อนไหว</string>

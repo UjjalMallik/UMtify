@@ -16,21 +16,28 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * The one launcher icon: Default, carried by its `<activity-alias>` in the
- * manifest — the only place the launcher entry lives.
+ * The launcher icon choices, in the order Settings shows them: Default
+ * (what a fresh install gets) and Wave (the blue music-note-and-waves
+ * logo). Each is an `<activity-alias>` in the manifest carrying the
+ * launcher intent filter — the only place the launcher entry lives — so
+ * exactly one is enabled at a time and switching is a component toggle,
+ * never a rebuild.
  *
  * The Liquid Glass and Liquid Glass Dark icon variants were removed
- * completely (aliases, artwork, picker). A device that had one of them
- * enabled has Default explicitly disabled in its component settings and
- * the removed alias no longer exists, which would leave no launcher
- * entry at all — and no way to open the app so [ensureValid] could run.
- * [AppIconMigrationReceiver] therefore repairs on MY_PACKAGE_REPLACED,
- * the moment the update lands, and [ensureValid] stays as the
- * belt-and-braces check on every launch. [previewRes] is the finished
- * 1:1 icon Recents rasterises on API 26/27.
+ * completely (aliases, artwork, picker) and stay removed. A device that
+ * had one of them enabled has Default explicitly disabled in its
+ * component settings and the removed alias no longer exists, which
+ * would leave no launcher entry at all — and no way to open the app so
+ * [ensureValid] could run. [AppIconMigrationReceiver] therefore repairs
+ * on MY_PACKAGE_REPLACED, the moment the update lands, and [ensureValid]
+ * stays as the belt-and-braces check on every launch. Both current
+ * icons are valid there: a Wave user is never reset to Default by an
+ * update or a launch. [previewRes] is the finished 1:1 icon the
+ * Settings cards show and Recents rasterises on API 26/27.
  */
-enum class AppIcon(val alias: String, val iconRes: Int, val previewRes: Int) {
-    Default("LauncherDefault", R.mipmap.ic_launcher, R.drawable.ic_preview_default);
+enum class AppIcon(val alias: String, val iconRes: Int, val labelRes: Int, val previewRes: Int) {
+    Default("LauncherDefault", R.mipmap.ic_launcher, R.string.app_icon_default, R.drawable.ic_preview_default),
+    Wave("LauncherWave", R.mipmap.ic_launcher_wave, R.string.app_icon_wave, R.drawable.ic_preview_wave);
 
     private fun component(context: Context) =
         ComponentName(context.packageName, "com.music.bitchord.$alias")
@@ -56,8 +63,9 @@ enum class AppIcon(val alias: String, val iconRes: Int, val previewRes: Int) {
          * Repairs the one state [current] cannot represent: a device that had a
          * now-removed alias enabled ends up with every known alias disabled
          * (the old choice simply no longer exists in the manifest), which would
-         * leave the user with no launcher entry at all. Called from
-         * the application before anything reads the current icon.
+         * leave the user with no launcher entry at all. Either current icon
+         * (Default or Wave) counts as valid and is left exactly as it is.
+         * Called from the application before anything reads the current icon.
          */
         fun ensureValid(context: Context) {
             if (entries.none { it.isEnabled(context) }) apply(context, Default)
@@ -111,6 +119,23 @@ enum class AppIcon(val alias: String, val iconRes: Int, val previewRes: Int) {
                 }
             }
             _selected.value = icon
+        }
+
+        /** Whether picking [picked] over [current] is a real change. */
+        fun shouldExitOnSelect(current: AppIcon, picked: AppIcon): Boolean =
+            current != picked
+
+        /**
+         * The Settings pick. Returns true only when the selection actually
+         * changed — the caller then closes the app once, because several
+         * launchers only re-read the alias icon when the process goes away,
+         * and a half-swapped home-screen icon is worse than one clean exit.
+         * Picking the already-selected icon is a no-op and never exits.
+         */
+        fun select(context: Context, icon: AppIcon): Boolean {
+            if (!shouldExitOnSelect(current(context), icon)) return false
+            apply(context, icon)
+            return true
         }
 
         /**

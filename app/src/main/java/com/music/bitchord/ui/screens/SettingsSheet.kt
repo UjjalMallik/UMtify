@@ -10,6 +10,7 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import com.music.bitchord.updater.AppUpdater
 import androidx.compose.ui.platform.LocalUriHandler
 import com.music.bitchord.ui.components.UmifyBrand
+import com.music.bitchord.AppIcon
 
 import com.music.bitchord.wear.WatchInstaller
 import android.Manifest
@@ -32,6 +33,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -160,6 +162,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import com.music.bitchord.data.sources.LosslessPolicy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -205,6 +208,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import java.util.Locale
+import kotlin.system.exitProcess
 
 /**
  * Grouped settings, in the shape phones have taught people to expect: inset
@@ -2502,6 +2506,11 @@ fun SettingsScreen(
                     onClick = { AppSettings.setShowNerdStats(!nerdStats) },
                 )
             }
+            val appIconTitle = stringResource(R.string.app_icon)
+            row(appIconTitle, "icon", "launcher", "logo", "wave") {
+                SettingsRow(icon = Icons.Rounded.Apps, title = appIconTitle)
+                AppIconPicker()
+            }
         }
 
         // Read after every group above has had its turn at the query, which is
@@ -4730,4 +4739,77 @@ private fun CustomColorPickerDialog(
             }
         },
     )
+}
+
+/**
+ * The App icon choices: the two built-in launcher aliases (Default and
+ * Wave). One tap switches. A real change closes the app once — several
+ * launchers only re-read the alias icon when the process goes away, so
+ * staying open leaves a stale home-screen icon — while tapping the
+ * already-selected icon does nothing and never exits.
+ */
+@Composable
+private fun AppIconPicker() {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val selectedIcon by AppIcon.selected.collectAsStateWithLifecycle()
+    val changedMessage = stringResource(R.string.app_icon_changed_exit)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = ROW_INSET, end = ROW_INSET, bottom = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AppIcon.entries.forEach { option ->
+            val selected = option == selectedIcon
+            Column(
+                modifier = Modifier
+                    .width(84.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    )
+                    .clickable {
+                        if (AppIcon.select(context, option)) {
+                            Toast.makeText(context, changedMessage, Toast.LENGTH_LONG).show()
+                            // Let the toast land, then close once so the
+                            // launcher picks the new alias icon up cleanly.
+                            view.postDelayed({
+                                var cur: android.content.Context? = context
+                                while (cur is android.content.ContextWrapper) {
+                                    if (cur is android.app.Activity) break
+                                    cur = cur.baseContext
+                                }
+                                (cur as? android.app.Activity)?.finishAffinity()
+                                exitProcess(0)
+                            }, 700L)
+                        }
+                    }
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Image(
+                    painter = painterResource(option.previewRes),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clip(RoundedCornerShape(22.dp)),
+                )
+                Text(
+                    text = stringResource(option.labelRes),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+    }
 }

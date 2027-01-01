@@ -220,6 +220,10 @@
     <string name="equalizer_subtitle">Tone, 7-band EQ, PEQ, 3D Surround &amp; balance</string>
     <string name="show_nerd_stats">Thống kê chi tiết</string>
     <string name="show_nerd_stats_subtitle">Codec, tốc độ bit và tần số lấy mẫu trên trình phát</string>
+    <string name="app_icon">Biểu tượng ứng dụng</string>
+    <string name="app_icon_default">Mặc định</string>
+    <string name="app_icon_wave">Sóng</string>
+    <string name="app_icon_changed_exit">Đã đổi biểu tượng. UMtify sẽ đóng để áp dụng biểu tượng mới.</string>
     <string name="theme">Giao diện</string>
     <string name="reduce_animation">Giảm hiệu ứng chuyển động</string>
     <string name="reduce_animation_subtitle">Cố định dải màu của trình phát thay vì chuyển động</string>

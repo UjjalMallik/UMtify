@@ -196,6 +196,10 @@
     <string name="equalizer_subtitle">Tone, 7-band EQ, PEQ, 3D Surround &amp; balance</string>
     <string name="show_nerd_stats">Mostrar estatísticas técnicas</string>
     <string name="show_nerd_stats_subtitle">Codec, taxa de bits e taxa de amostragem no player</string>
+    <string name="app_icon">Ícone do app</string>
+    <string name="app_icon_default">Padrão</string>
+    <string name="app_icon_wave">Onda</string>
+    <string name="app_icon_changed_exit">Ícone alterado. O UMtify será fechado para aplicar o novo ícone.</string>
     <string name="theme">Tema</string>
     <string name="reduce_animation">Reduzir animação</string>
     <string name="reduce_animation_subtitle">Congela o gradiente do player principal em vez de mover</string>

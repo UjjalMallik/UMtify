@@ -205,6 +205,10 @@
     <string name="equalizer_subtitle">Tone, 7-band EQ, PEQ, 3D Surround &amp; balance</string>
     <string name="show_nerd_stats">Показывать техническую статистику</string>
     <string name="show_nerd_stats_subtitle">Кодек, битрейт и частота дискретизации в плеере</string>
+    <string name="app_icon">Значок приложения</string>
+    <string name="app_icon_default">По умолчанию</string>
+    <string name="app_icon_wave">Волна</string>
+    <string name="app_icon_changed_exit">Значок изменён. UMtify закроется, чтобы применить новый значок.</string>
     <string name="theme">Тема</string>
     <string name="reduce_animation">Уменьшить анимацию</string>
     <string name="reduce_animation_subtitle">Останавливает градиент главного плеера вместо плавного движения</string>

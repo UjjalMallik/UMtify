@@ -190,6 +190,10 @@
     <string name="equalizer_subtitle">Tone, 7-band EQ, PEQ, 3D Surround &amp; balance</string>
     <string name="show_nerd_stats">技術情報を表示</string>
     <string name="show_nerd_stats_subtitle">プレイヤーにコーデック、ビットレート、サンプルレートを表示</string>
+    <string name="app_icon">アプリアイコン</string>
+    <string name="app_icon_default">デフォルト</string>
+    <string name="app_icon_wave">ウェーブ</string>
+    <string name="app_icon_changed_exit">アイコンを変更しました。新しいアイコンを適用するため UMtify を閉じます。</string>
     <string name="theme">テーマ</string>
     <string name="reduce_animation">アニメーションを減らす</string>
     <string name="reduce_animation_subtitle">メインプレイヤーのグラデーションを動かさず固定します</string>

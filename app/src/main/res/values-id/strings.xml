@@ -190,6 +190,10 @@
     <string name="equalizer_subtitle">Tone, 7-band EQ, PEQ, 3D Surround &amp; balance</string>
     <string name="show_nerd_stats">Tampilkan statistik teknis</string>
     <string name="show_nerd_stats_subtitle">Codec, bitrate, dan sample rate pada pemutar</string>
+    <string name="app_icon">Ikon aplikasi</string>
+    <string name="app_icon_default">Bawaan</string>
+    <string name="app_icon_wave">Gelombang</string>
+    <string name="app_icon_changed_exit">Ikon diubah. UMtify akan ditutup agar ikon baru diterapkan.</string>
     <string name="theme">Tema</string>
     <string name="reduce_animation">Kurangi animasi</string>
     <string name="reduce_animation_subtitle">Membekukan gradien pemutar utama alih-alih bergerak</string>

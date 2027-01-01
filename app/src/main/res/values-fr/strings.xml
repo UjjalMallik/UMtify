@@ -196,6 +196,10 @@
     <string name="equalizer_subtitle">Tone, 7-band EQ, PEQ, 3D Surround &amp; balance</string>
     <string name="show_nerd_stats">Afficher les statistiques techniques</string>
     <string name="show_nerd_stats_subtitle">Codec, débit et fréquence d\'échantillonnage sur le lecteur</string>
+    <string name="app_icon">Icône de l’app</string>
+    <string name="app_icon_default">Par défaut</string>
+    <string name="app_icon_wave">Vague</string>
+    <string name="app_icon_changed_exit">Icône modifiée. UMtify va se fermer pour appliquer la nouvelle icône.</string>
     <string name="theme">Thème</string>
     <string name="reduce_animation">Réduire les animations</string>
     <string name="reduce_animation_subtitle">Fige le dégradé du lecteur principal au lieu de le faire dériver</string>

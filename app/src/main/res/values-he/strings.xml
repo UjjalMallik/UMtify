@@ -195,6 +195,10 @@
     <string name="equalizer_subtitle">Tone, 7-band EQ, PEQ, 3D Surround &amp; balance</string>
     <string name="show_nerd_stats">הצגת נתונים לחנונים</string>
     <string name="show_nerd_stats_subtitle">קודק, קצב סיביות ותדר דגימה בנגן</string>
+    <string name="app_icon">סמל האפליקציה</string>
+    <string name="app_icon_default">ברירת מחדל</string>
+    <string name="app_icon_wave">גל</string>
+    <string name="app_icon_changed_exit">הסמל שונה. UMtify תיסגר כדי שהסמל החדש יופעל.</string>
     <string name="theme">ערכת נושא</string>
     <string name="reduce_animation">הפחתת אנימציה</string>
     <string name="reduce_animation_subtitle">מקפיא את הגרדיאנט של הנגן הראשי במקום לתת לו לנוע</string>

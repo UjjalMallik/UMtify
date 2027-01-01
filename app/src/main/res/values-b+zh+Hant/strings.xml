@@ -190,6 +190,10 @@
     <string name="equalizer_subtitle">Tone, 7-band EQ, PEQ, 3D Surround &amp; balance</string>
     <string name="show_nerd_stats">顯示技術統計資訊</string>
     <string name="show_nerd_stats_subtitle">在播放器上顯示編解碼器、位元率和取樣率</string>
+    <string name="app_icon">應用程式圖示</string>
+    <string name="app_icon_default">預設</string>
+    <string name="app_icon_wave">波浪</string>
+    <string name="app_icon_changed_exit">圖示已更改。UMtify 將關閉以套用新圖示。</string>
     <string name="theme">主題</string>
     <string name="reduce_animation">減少動畫</string>
     <string name="reduce_animation_subtitle">讓主播放器的漸變保持靜止，而不是流動</string>

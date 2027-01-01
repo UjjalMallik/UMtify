@@ -132,7 +132,7 @@
                   it.
 
                   Deliberately no category.LAUNCHER anywhere on this activity: the
-                  three aliases below are the only MAIN/LAUNCHER components in the
+                  two aliases below are the only MAIN/LAUNCHER components in the
                   package, which is what lets a launcher resolve the picked icon off
                   the enabled alias. This filter cannot be the reason an App Info
                   page shows the wrong icon either — it has no LAUNCHER category, so
@@ -275,6 +275,20 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
             android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherWave"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wave"
+            android:roundIcon="@mipmap/ic_launcher_wave_round"
             android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>

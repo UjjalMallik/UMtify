@@ -218,6 +218,10 @@
     <string name="equalizer_subtitle">Tone, 7-band EQ, PEQ, 3D Surround &amp; balance</string>
     <string name="show_nerd_stats">Meraklılar için istatistikleri göster</string>
     <string name="show_nerd_stats_subtitle">Oynatıcıda codec, bit hızı ve örnekleme oranı</string>
+    <string name="app_icon">Uygulama simgesi</string>
+    <string name="app_icon_default">Varsayılan</string>
+    <string name="app_icon_wave">Dalga</string>
+    <string name="app_icon_changed_exit">Simge değiştirildi. Yeni simgenin uygulanması için UMtify kapanacak.</string>
     <string name="theme">Tema</string>
     <string name="reduce_animation">Animasyonu azalt</string>
     <string name="reduce_animation_subtitle">Ana oynatıcının gradyanını kaymak yerine dondurur</string>
