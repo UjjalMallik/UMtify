@@ -447,11 +447,15 @@ object DownloadFormatResolver {
      * the active stream. Collapse only on same-file proof: same
      * upstream identity (or one generic label), same codec family,
      * stated-equal bit depth and sample rate, kbps within tolerance
-     * and sizes within measured tolerance with at least one side
-     * measured — two estimates agreeing is a tautology (both are
-     * duration times declared kbps), so estimated pairs wait for
-     * the probe patch to re-run dedupe. Distinct named providers
-     * (NetEase vs Qobuz) never pass the identity check.
+     * (or unstated on both sides) and sizes within measured
+     * tolerance. Two estimated sizes from the same upstream
+     * provider identity at identical depth/rate/size are the
+     * same catalogue file listed by two extensions (device
+     * 2027-01-01: "Lossless FLAC · Qobuz" and "Qobuz" both
+     * ~95.0 MB 24-bit/96 kHz, kbps unstated on both, listed
+     * twice because both sizes were estimates). A generic
+     * label still needs measured proof. Distinct named
+     * providers (NetEase vs Qobuz) never pass identity.
      */
     internal fun isCrossSourceLosslessTwin(
         a: DownloadFormatOption,
@@ -476,10 +480,11 @@ object DownloadFormatResolver {
         if (depthA <= 0 || depthA != b.bitDepth) return false
         val rateA = a.sampleRateHz ?: return false
         if (rateA <= 0 || rateA != b.sampleRateHz) return false
-        val kbpsA = a.bitrateKbps ?: return false
-        val kbpsB = b.bitrateKbps ?: return false
-        if (kbpsA <= 0 || kbpsB <= 0) return false
-        if (kotlin.math.abs(kbpsA - kbpsB) > maxOf(16, maxOf(kbpsA, kbpsB) / 50) &&
+        val kbpsA = a.bitrateKbps ?: 0
+        val kbpsB = b.bitrateKbps ?: 0
+        if ((kbpsA <= 0) != (kbpsB <= 0)) return false
+        if (kbpsA > 0 &&
+            kotlin.math.abs(kbpsA - kbpsB) > maxOf(16, maxOf(kbpsA, kbpsB) / 50) &&
             !isPcmRateTwin(a, b)
         ) {
             return false
@@ -498,7 +503,11 @@ object DownloadFormatResolver {
             // both sizes measured, or the identical URL.
             return sameUrl || (!a.isEstimatedSize && !b.isEstimatedSize)
         }
-        return !a.isEstimatedSize || !b.isEstimatedSize
+        // Same provider identity (checked above) with equal
+        // depth/rate/size: estimated on both sides still
+        // collapses; the survivor keeps the plain provider
+        // label via the merge ranking.
+        return true
     }
 
     private fun exactlyOneUnstatedRate(

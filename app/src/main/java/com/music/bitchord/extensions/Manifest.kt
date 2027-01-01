@@ -91,7 +91,9 @@ data class Manifest(
         declares(Action.WEBVIEW_AUTH) && verifyButtonSetting() != null
 
     /** A package removed from UMtify; refused whatever it declares. */
-    fun isRemovedExtension(): Boolean = id in REMOVED_EXTENSION_IDS
+    fun isRemovedExtension(): Boolean =
+        id in REMOVED_EXTENSION_IDS ||
+            name.trim().lowercase() in REMOVED_EXTENSION_NAMES
 
     /**
      * Audio extension UMtify may install and keep: it streams
@@ -289,14 +291,34 @@ data class Manifest(
         private val LANG = Regex("^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,2}$")
 
         /**
-         * The old FLAC Bridge Multi package, removed
-         * 2026-12-26 and still refused after the 2027-01-01
-         * verification reversal: its replacement is the new
-         * Echo FLAC Bridge id, and a re-upload of the old
-         * package must not resurface beside it.
+         * Packages removed from UMtify and refused on every
+         * surface; installed copies are purged by the
+         * migration in ExtensionManager. The old FLAC Bridge
+         * Multi (2026-12-26). Echo FLAC Bridge and Solid
+         * Source (2027-01-01 device audit): Echo's verified
+         * gateway session expired within a day and every
+         * lane errored on four tracks (Deezer 428, Tidal
+         * 401, Qobuz no match, Amazon no path) while the
+         * bundled Qobuz lane delivered; Solid Source only
+         * ever answered none for mainstream tracks (CC/PD
+         * catalogue, duplicating the built-in Internet
+         * Archive source).
          */
         val REMOVED_EXTENSION_IDS: Set<String> = setOf(
             "community.spotiflacbridge",
+            "io.gitlab.solidsnakeater.echoflacbridge",
+            "io.gitlab.solidsnakeater.solidsource",
+        )
+
+        /**
+         * Removed by display name where the package id was
+         * never bundled or catalogued: Ima-flow returned
+         * lossy-only on every audited track, duplicating
+         * the JioSaavn rows already supplied by built-in
+         * and bundled sources (2027-01-01 device audit).
+         */
+        val REMOVED_EXTENSION_NAMES: Set<String> = setOf(
+            "ima-flow",
         )
 
         private val EXCLUDED_BUTTON_TOKENS = listOf(

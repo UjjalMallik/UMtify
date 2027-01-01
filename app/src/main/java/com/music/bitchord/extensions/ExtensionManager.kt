@@ -301,9 +301,10 @@ object ExtensionManager {
      * uninstalled, data and sessions included. Idempotent:
      * once gone they stay gone, and the install gate refuses
      * them back. Audio extensions and their data/settings are
-     * untouched — including verification-needing ones (Echo
-     * FLAC Bridge) since the 2027-01-01 reversal, and the new
-     * Solid Source id. A failure removing one must not block
+     * untouched. Removed packages (Echo FLAC Bridge, Solid
+     * Source, Ima-flow since the 2027-01-01 device audit)
+     * are purged here via Manifest's removed sets. A failure
+     * removing one must not block
      * startup or the others.
      */
     /** Ids the migration removes; installable audio hybrids stay. */
@@ -453,10 +454,8 @@ object ExtensionManager {
                     "UMtify only installs audio extensions",
             )
         }
-        // Verification-needing audio extensions install since
-        // the 2027-01-01 reversal (webview.auth + a pressable
-        // verify button is the supported shape); only the
-        // removed old FLAC Bridge Multi package stays refused.
+        // Removed packages stay refused whatever they declare
+        // (Manifest.REMOVED_EXTENSION_IDS / _NAMES).
         if (manifest.isRemovedExtension()) {
             throw ExtensionException(
                 "\"${manifest.name}\" was removed from UMtify " +
@@ -652,11 +651,10 @@ object ExtensionManager {
     /**
      * The explicit first-run seed list: exactly these bundled packages
      * auto-install — the two that reliably return lossless without
-     * login. The bundled Echo FLAC Bridge and Solid Source are
-     * deliberately not seeded (2027-01-01): Echo needs a web
-     * verification the user should choose to start, and neither
-     * is device-proven yet; both install in one tap from the
-     * curated list. The old FLAC Bridge Multi package was
+     * login. Echo FLAC Bridge and Solid Source were bundled
+     * briefly and removed 2027-01-01 after the device audit
+     * (erroring / none-only); installed copies are purged by
+     * the migration above. The old FLAC Bridge Multi package was
      * removed 2026-12-26 and stays removed. SoundCloud for
      * Scadify was removed 2026-12-23: its search hook is
      * unported and its audio/download hooks duplicate the built-in

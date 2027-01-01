@@ -555,7 +555,7 @@ class DownloadFormatResolverTest {
     }
 
     @Test
-    fun `cross extension twins need measured size and same provider`() {
+    fun `cross extension estimated twins collapse only on same provider`() {
         val estimatedA = flac24Option(
             "a", "Lossless FLAC \u00b7 Qobuz", 96_000,
             kbps = 2967, sizeBytes = 64_400_000L,
@@ -566,12 +566,35 @@ class DownloadFormatResolverTest {
             kbps = 2967, sizeBytes = 64_400_000L,
             sourceConfigId = "ext:qobuz", isEstimatedSize = true,
         )
-        // Two estimates agreeing proves nothing: both are duration
-        // times declared kbps. Wait for the probe patch.
+        // Same upstream provider identity at identical
+        // depth/rate/size: one catalogue file listed by two
+        // extensions, estimated on both sides (Ji Ji Re Ji
+        // ~95.0 MB both rows, 2027-01-01).
+        val estimated = DownloadFormatResolver.dedupeDownloadOptions(
+            listOf(estimatedA, estimatedB),
+        )
+        assertEquals(1, estimated.size)
+        assertEquals("Qobuz", estimated[0].sourceName)
+        // kbps unstated on both sides (the device rows) too.
+        val unstatedA = estimatedA.copy(bitrateKbps = null)
+        val unstatedB = estimatedB.copy(bitrateKbps = null)
+        assertEquals(
+            1,
+            DownloadFormatResolver.dedupeDownloadOptions(
+                listOf(unstatedA, unstatedB),
+            ).size,
+        )
+        // A generic label with only estimates still proves
+        // nothing about the provider: kept separate.
+        val genericEstimated = flac24Option(
+            "g", "FLAC \u00b7 24-bit \u00b7 96 kHz", 96_000,
+            kbps = 2967, sizeBytes = 64_400_000L,
+            sourceConfigId = null, isEstimatedSize = true,
+        )
         assertEquals(
             2,
             DownloadFormatResolver.dedupeDownloadOptions(
-                listOf(estimatedA, estimatedB),
+                listOf(genericEstimated, estimatedB),
             ).size,
         )
         // The ~50 MB variant is not the same file.

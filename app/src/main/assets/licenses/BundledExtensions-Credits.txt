@@ -23,28 +23,3 @@ Lossless FLAC
 Author: Lossless Audio (manifest author).
 Licence: no licence text was bundled with the extension as
 received; author credit only.
-
-Echo FLAC Bridge
-----------------
-Author: solidsnakeater (SolidSnake), source
-https://gitlab.com/solidsnakeater/echo-flac-bridge
-Licence: GPL-3.0, as stated in the upstream README; the
-full licence text is in GPL-3.0.txt beside this file. The
-upstream repository also contains an LGPL-3.0 text file;
-UMtify treats the extension as GPL-3.0, which is compatible
-with UMtify's own GPL-3.0 licence either way. Corresponding
-source for the bundled build is the UMtify repository
-itself, where the extension source is kept with the app.
-
-Solid Source
-------------
-Author: SolidSnake (solidsnakeater), source
-https://gitlab.com/solidsnakeater/solid-source-bitchord
-Licence: the upstream repository publishes no licence file,
-so its licence is unknown; author credit only. The bundled
-build is a port of that module to the UMtify extension
-format, kept in the UMtify repository. The recordings it
-streams are Musopen and Internet Archive items whose own
-metadata states a Creative Commons or Public Domain
-licence; that licence belongs to each recording, not to
-this extension.

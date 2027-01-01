@@ -203,10 +203,11 @@ class ExtensionStoreTest {
         assertFalse(catalog.entries[0].needsFutureUpdate())
         assertTrue(catalog.entries[1].needsFutureUpdate())
         assertTrue(CuratedCatalog.matches(catalog.entries[1], "never", null))
-        // Denylist reversal (2027-01-01): Solid Source and Echo
-        // FLAC Bridge are curated bundled entries now.
-        assertFalse(CuratedCatalog.isDeniedCommunity("Solid Source"))
-        assertFalse(CuratedCatalog.isDeniedCommunity("Echo FLAC Bridge"))
+        // Removed 2027-01-01 device audit: erroring / none-only
+        // / lossy-duplicate extensions stay out of every list.
+        assertTrue(CuratedCatalog.isDeniedCommunity("Solid Source"))
+        assertTrue(CuratedCatalog.isDeniedCommunity("Echo FLAC Bridge"))
+        assertTrue(CuratedCatalog.isDeniedCommunity("Ima-flow"))
         assertFalse(CuratedCatalog.isDeniedCommunity("Qobuz"))
         // 2026-12-23 removals: broken/redundant extensions stay out of
         // curated, community and index lists alike.
@@ -215,9 +216,7 @@ class ExtensionStoreTest {
         assertTrue(CuratedCatalog.isDeniedCommunity("NullBeat"))
         assertTrue(CuratedCatalog.isDeniedCommunity("Soundlink"))
         assertTrue(CuratedCatalog.isDeniedCommunity("SoundCloud for Scadify"))
-        // The old FLAC Bridge Multi package stays out of every
-        // list (its id is refused at install too); that name
-        // does not match the new Echo FLAC Bridge.
+        // The old FLAC Bridge Multi package stays out too.
         assertTrue(CuratedCatalog.isDeniedCommunity("FLAC Bridge Multi"))
         assertFalse(CuratedCatalog.isDeniedCommunity("Lossless FLAC"))
         assertFalse(CuratedCatalog.isDeniedCommunity("Never Play"))
@@ -245,10 +244,8 @@ class ExtensionStoreTest {
 
     @Test
     fun `seed list is explicit and discovery is not unsolicited`() {
-        // Only the two reliably-lossless bundled extensions seed;
-        // Echo FLAC Bridge (needs user-started verification) and
-        // Solid Source (niche CC catalogue) are bundled but not
-        // seeded until device-proven. SoundCloud for Scadify was
+        // Only the two reliably-lossless bundled extensions seed
+        // (Echo/Solid were removed 2027-01-01). SoundCloud for Scadify was
         // removed (built-in SoundCloud already covers it, its
         // search hook is unported).
         assertEquals(

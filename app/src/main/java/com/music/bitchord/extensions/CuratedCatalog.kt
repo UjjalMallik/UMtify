@@ -45,11 +45,9 @@ data class CuratedCatalog(
         fun category(): Category = Category.of(category, actionSet())
 
         /**
-         * Audio-only policy; unknown actions fail closed. A
-         * webview.auth entry with a pressable verify button
-         * (Echo FLAC Bridge) is installable since the
-         * 2027-01-01 verification reversal; only the removed
-         * old FLAC Bridge Multi package stays refused.
+         * Audio-only policy; unknown actions fail closed.
+         * Removed packages (Manifest.REMOVED_EXTENSION_IDS)
+         * stay refused whatever they declare.
          */
         fun isAudioExtension(): Boolean =
             (Action.AUDIO_SOURCE in actionSet() ||
@@ -69,12 +67,12 @@ data class CuratedCatalog(
          * predicate also refuses it; installed non-audio copies are
          * removed by the audio-only migration.
          *
-         * "solid source" was removed 2027-01-01: the bundled
-         * Solid Source port is a curated entry now. "flac
-         * bridge multi" stays: it names the removed old
-         * package (id in [Manifest.REMOVED_EXTENSION_IDS]),
-         * not the new Echo FLAC Bridge, whose name does not
-         * match it.
+         * "echo flac bridge", "solid source" and "ima-flow"
+         * joined 2027-01-01 after the device audit found
+         * them erroring, none-only, or lossy-duplicate on
+         * every audited track; their ids/names are also in
+         * Manifest's removed sets so installed copies are
+         * purged and reinstall is refused.
          */
         val COMMUNITY_DENYLIST: Set<String> = setOf(
             "melzo upgrade", "melzo — jiosaavn", "fresh home", "soundcloud",
@@ -83,6 +81,7 @@ data class CuratedCatalog(
             "youtube music per myspoti",
             "stream bridge", "nullbeat", "soundlink",
             "soundcloud for scadify", "flac bridge multi",
+            "echo flac bridge", "solid source", "ima-flow",
         )
 
         fun parse(text: String): CuratedCatalog {
