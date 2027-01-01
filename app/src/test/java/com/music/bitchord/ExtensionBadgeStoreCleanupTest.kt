@@ -40,7 +40,6 @@ class ExtensionBadgeStoreCleanupTest {
         assertEquals(
             listOf(
                 Action.TRACKINFO_PROVIDE, Action.WEBVIEW_PAGE,
-                Action.WEBVIEW_AUTH,
             ),
             core.missing,
         )
@@ -82,7 +81,7 @@ class ExtensionBadgeStoreCleanupTest {
         )
         assertEquals(ExtensionBadgeKind.NEEDS_UPDATE_TO_WORK, authOnly.kind)
         assertEquals(
-            listOf(Action.WEBVIEW_AUTH, Action.UI_STYLE),
+            listOf(Action.UI_STYLE),
             authOnly.missing,
         )
 
@@ -98,7 +97,7 @@ class ExtensionBadgeStoreCleanupTest {
         assertEquals(
             listOf(
                 Action.PLAYBACK_EVENTS, Action.TRACKINFO_PROVIDE,
-                Action.WEBVIEW_PAGE, Action.WEBVIEW_AUTH,
+                Action.WEBVIEW_PAGE,
             ),
             lastFm.missing,
         )
