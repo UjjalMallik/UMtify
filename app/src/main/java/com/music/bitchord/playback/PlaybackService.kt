@@ -3000,6 +3000,7 @@ class PlaybackService : MediaLibraryService() {
         exoPlayer.addAnalyticsListener(formatListener)
 
         reportProgress()
+        watchLosslessUpgrade()
 
         val controller = createCrossfadeController()
         crossfade = controller
@@ -6867,7 +6868,10 @@ class PlaybackService : MediaLibraryService() {
                     remainingMs(),
                 ).coerceAtLeast(1L)
             } else {
-                UPGRADE_AUDITION_MS
+                // Whatever of the Stage 2 window is left, up to the
+                // full load allowance: a candidate found early gets
+                // its 10-25s to load while lossy plays.
+                minOf(UPGRADE_AUDITION_MS, remainingMs()).coerceAtLeast(1L)
             },
             hiResStage3 = hiResStage3,
         )
@@ -6901,25 +6905,36 @@ class PlaybackService : MediaLibraryService() {
         // audition must both clear the realtime headroom, or the
         // track stays on the 16-bit stream that is already playing
         // smoothly — never a swap into rebuffering.
-        if (hiResStage3) {
+        if (hiResStage3 || stream.format.isLossless == true) {
             val requiredKbps = LosslessPolicy.stage3RequiredKbps(stream.format)
             val bufferedAdvanceMs = (warmedThrough - at.position).coerceAtLeast(0L)
             // Sampled proof: the initial dip (range-open, first
             // chunk, 16-bit stream still competing) is excluded,
             // so a healthy 1841 kbps candidate is judged on the
             // rate it actually sustained.
+            val headroom = if (hiResStage3) {
+                LosslessPolicy.STAGE3_THROUGHPUT_HEADROOM
+            } else {
+                LosslessPolicy.STAGE2_THROUGHPUT_HEADROOM
+            }
             if (!LosslessPolicy.stage3ThroughputOk(
                     samples = audition.samples,
                     requiredKbps = requiredKbps,
+                    headroom = headroom,
                 )
             ) {
-                QualityUpgrade.restoreStage3Forced(mediaId)
+                if (hiResStage3) {
+                    QualityUpgrade.restoreStage3Forced(mediaId)
+                } else {
+                    QualityUpgrade.dropForced(mediaId)
+                }
                 withContext(Dispatchers.IO) {
                     AudioCache.discardRendition(Uri.parse(upgradedUri))
                 }
                 val reason = LosslessPolicy.stage3ThroughputReason(
                     samples = audition.samples,
                     requiredKbps = requiredKbps,
+                    headroom = headroom,
                 )
                 TrackLog.d("BitChord", "stage 3 refused for $mediaId: $reason", about = mediaId)
                 return QualityUpgrade.CandidateOutcome.AUDITION_FAILED to reason
@@ -7490,7 +7505,7 @@ class PlaybackService : MediaLibraryService() {
                                 ?.currentPosition ?: at.position,
                         )
                     }
-                    if (hiResStage3) {
+                    run {
                         val bufferedTo = when (verdict) {
                             is Audition.Ready -> verdict.bufferedTo
                             is Audition.Waiting -> verdict.bufferedTo
@@ -7702,17 +7717,17 @@ class PlaybackService : MediaLibraryService() {
         // the live position is the same no-rebuffer guarantee
         // (the sampled throughput proof still has to pass), and
         // a slow audition still gets the full 12s target.
-        val wantedThrough = if (hiResStage3) {
-            minOf(
-                swapPointMs + UPGRADE_PREBUFFER_MS,
-                maxOf(
-                    swapPointMs + STAGE3_PREBUFFER_MS,
-                    livePositionMs + STAGE3_MIN_AHEAD_MS,
-                ),
-            )
-        } else {
-            swapPointMs + UPGRADE_PREBUFFER_MS
-        }
+        // Eight seconds of media and at least six ahead of the
+        // live position, capped at twelve past the swap point:
+        // demanding a fixed 12s inside a short audition is what
+        // timed healthy FLAC out on ordinary Wi-Fi.
+        val wantedThrough = minOf(
+            swapPointMs + UPGRADE_PREBUFFER_MS,
+            maxOf(
+                swapPointMs + STAGE3_PREBUFFER_MS,
+                livePositionMs + STAGE3_MIN_AHEAD_MS,
+            ),
+        )
         // The only reason to settle for less: there is no more track to buffer.
         //
         // `isLoading` was tried here as a second escape — "the loader has
@@ -9330,6 +9345,36 @@ class PlaybackService : MediaLibraryService() {
           } catch (error: Exception) {
             TrackLog.w("BitChord", "current artwork bytes failed", error)
           }
+        }
+    }
+
+    /**
+     * Fast backstop for the lossless pipeline. The 15s progress
+     * sampler was the only periodic trigger, so picker evidence
+     * (FLAC listed while lossy plays) or a pending hunt could sit
+     * up to 15s before anyone looked again — most of the load
+     * window spent waiting to start. Every gate inside
+     * [lookForBetterCopy] is cheap and idempotent; 3s keeps the
+     * normal -> 16-bit -> 24-bit pipeline moving without a
+     * search storm (single-flight job + retry backoff govern).
+     */
+    private fun watchLosslessUpgrade() {
+        scope.launch {
+            while (isActive) {
+                delay(3_000L)
+                try {
+                    val current = player
+                    if (current != null && current.isPlaying &&
+                        !AppSettings.isOffline
+                    ) {
+                        lookForBetterCopy(current)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    TrackLog.w("BitChord", "lossless recheck tick failed", error)
+                }
+            }
         }
     }
 

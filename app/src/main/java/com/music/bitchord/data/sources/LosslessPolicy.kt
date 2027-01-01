@@ -56,10 +56,18 @@ object LosslessPolicy {
      * gets its audition inside the same cap; badge prune reads
      * this same constant, so the badge can never outlive the job.
      */
-    const val STAGE2_TOTAL_BUDGET_MS = 27_000L
+    const val STAGE2_TOTAL_BUDGET_MS = 45_000L
 
-    /** Per-candidate audition cap: prove it in 6s or try the next. */
-    const val AUDITION_TIMEOUT_MS = 6_000L
+    /**
+     * Per-candidate audition cap. A lossless file is allowed to
+     * load while lossy plays: 6s demanded 12s of FLAC buffered
+     * (plus a 1MB header) inside 6s, so a healthy but ordinary
+     * Wi-Fi link timed every candidate out and the picker listed
+     * FLAC while lossy kept playing. Twenty seconds is the
+     * listener's stated load window; stall detection still fails
+     * a dead candidate in 3s, and the Stage 2 cap bounds the sum.
+     */
+    const val AUDITION_TIMEOUT_MS = 20_000L
 
     /** Per-candidate probe cap, inside the search deadline. */
     const val PROBE_TIMEOUT_MS = 2_000L
@@ -98,10 +106,10 @@ object LosslessPolicy {
      * badge never lights for this check, so the longer window costs
      * the listener nothing.
      */
-    const val STAGE3_TOTAL_BUDGET_MS = 30_000L
+    const val STAGE3_TOTAL_BUDGET_MS = 45_000L
 
     /** Per-candidate probe/audition cap inside Stage 3. */
-    const val STAGE3_AUDITION_TIMEOUT_MS = 8_000L
+    const val STAGE3_AUDITION_TIMEOUT_MS = 15_000L
 
     /** Milliseconds of the Stage 3 cap left, floored at zero. */
     fun stage3RemainingMs(startedAtMs: Long, nowMs: Long): Long =
@@ -299,17 +307,19 @@ object LosslessPolicy {
         elapsedMs: Long,
         bufferedAdvanceMs: Long,
         requiredKbps: Int?,
+        headroom: Double = STAGE3_THROUGHPUT_HEADROOM,
     ): Boolean {
         if (elapsedMs <= 0L || bufferedAdvanceMs <= 0L) return false
-        if (bufferedAdvanceMs < elapsedMs * STAGE3_THROUGHPUT_HEADROOM) return false
+        if (bufferedAdvanceMs < elapsedMs * headroom) return false
         if (requiredKbps != null && requiredKbps > 0) {
-            // kbps is bits per millisecond; bytes*8/elapsedMs is
-            // exactly that.
             val deliveredKbps = bytesLoaded * 8.0 / elapsedMs
-            if (deliveredKbps < requiredKbps * STAGE3_THROUGHPUT_HEADROOM) return false
+            if (deliveredKbps < requiredKbps * headroom) return false
         }
         return true
     }
+
+    /** Stage 2 throughput bar: sustainable, not luxurious. */
+    const val STAGE2_THROUGHPUT_HEADROOM = 1.05
 
     /** One-line Audio Pipeline reason for a throughput verdict. */
     fun stage3ThroughputReason(
@@ -317,6 +327,7 @@ object LosslessPolicy {
         elapsedMs: Long,
         bufferedAdvanceMs: Long,
         requiredKbps: Int?,
+        headroom: Double = STAGE3_THROUGHPUT_HEADROOM,
     ): String {
         val deliveredKbps = if (elapsedMs > 0L) {
             (bytesLoaded * 8L / elapsedMs).toInt()
@@ -332,7 +343,7 @@ object LosslessPolicy {
             ?: "required rate unstated"
         return "24-bit throughput too slow: delivered ~$deliveredKbps kbps, " +
             "buffer grew ${ratio}x realtime ($required, " +
-            "${STAGE3_THROUGHPUT_HEADROOM}x headroom required)"
+            "${headroom}x headroom required)"
     }
 
     /** One audition progress sample: wall time, bytes delivered, media buffered. */
@@ -385,6 +396,7 @@ object LosslessPolicy {
     fun stage3ThroughputOk(
         samples: List<ThroughputSample>,
         requiredKbps: Int?,
+        headroom: Double = STAGE3_THROUGHPUT_HEADROOM,
     ): Boolean {
         val window = stage3ThroughputWindow(samples)
         if (window != null) {
@@ -408,6 +420,7 @@ object LosslessPolicy {
     fun stage3ThroughputReason(
         samples: List<ThroughputSample>,
         requiredKbps: Int?,
+        headroom: Double = STAGE3_THROUGHPUT_HEADROOM,
     ): String {
         val window = stage3ThroughputWindow(samples)
         if (window != null) {
@@ -416,6 +429,7 @@ object LosslessPolicy {
                 elapsedMs = window.second,
                 bufferedAdvanceMs = window.third,
                 requiredKbps = requiredKbps,
+                headroom = headroom,
             )
         }
         val end = samples.maxByOrNull { it.elapsedMs }
@@ -424,6 +438,7 @@ object LosslessPolicy {
             elapsedMs = end?.elapsedMs ?: 0L,
             bufferedAdvanceMs = end?.bufferedAdvanceMs ?: 0L,
             requiredKbps = requiredKbps,
+            headroom = headroom,
         )
     }
 

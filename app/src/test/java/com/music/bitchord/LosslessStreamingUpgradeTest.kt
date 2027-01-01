@@ -417,8 +417,8 @@ class LosslessStreamingUpgradeTest {
         // One hard 20s Stage 2 cap over search + probes + auditions
         // + retries: the phases no longer stack (search 10s + 25s
         // audition x3 + 15s slack held the badge past 0:29).
-        assertEquals(27_000L, LosslessPolicy.STAGE2_TOTAL_BUDGET_MS)
-        assertTrue(LosslessPolicy.AUDITION_TIMEOUT_MS <= 6_000L)
+        assertEquals(45_000L, LosslessPolicy.STAGE2_TOTAL_BUDGET_MS)
+        assertEquals(20_000L, LosslessPolicy.AUDITION_TIMEOUT_MS)
         assertTrue(LosslessPolicy.PROBE_TIMEOUT_MS <= 6_000L)
         assertEquals(
             LosslessPolicy.STAGE2_TOTAL_BUDGET_MS,
@@ -430,15 +430,32 @@ class LosslessStreamingUpgradeTest {
         )
         // Cap arithmetic: remaining shrinks to zero, retries that
         // cannot fit inside it are refused.
-        assertEquals(27_000L, LosslessPolicy.stage2RemainingMs(1_000L, 1_000L))
-        assertEquals(0L, LosslessPolicy.stage2RemainingMs(1_000L, 29_000L))
+        assertEquals(45_000L, LosslessPolicy.stage2RemainingMs(1_000L, 1_000L))
+        assertEquals(0L, LosslessPolicy.stage2RemainingMs(1_000L, 47_000L))
         assertTrue(LosslessPolicy.retryFitsWithinCap(0L, 10_000L, 2_500L))
-        assertFalse(LosslessPolicy.retryFitsWithinCap(0L, 25_000L, 2_500L))
+        assertFalse(LosslessPolicy.retryFitsWithinCap(0L, 43_000L, 2_500L))
         // Probe never runs past the search deadline; at/past it, skipped.
         assertEquals(2_000L, LosslessPolicy.probeTimeoutMs(10_000L, 0L))
         assertEquals(500L, LosslessPolicy.probeTimeoutMs(10_000L, 9_500L))
         assertEquals(0L, LosslessPolicy.probeTimeoutMs(10_000L, 10_500L))
         assertEquals(0L, LosslessPolicy.remainingMs(10_000L, 11_000L))
+        // Stage 2 load window: a link sustaining just over realtime
+        // for a 16-bit file swaps in; a sub-realtime link falls
+        // through to the next candidate instead of rebuffering.
+        assertTrue(
+            LosslessPolicy.stage3ThroughputOk(
+                bytesLoaded = 1_800_000L, elapsedMs = 8_000L,
+                bufferedAdvanceMs = 8_600L, requiredKbps = 1_411,
+                headroom = LosslessPolicy.STAGE2_THROUGHPUT_HEADROOM,
+            ),
+        )
+        assertFalse(
+            LosslessPolicy.stage3ThroughputOk(
+                bytesLoaded = 900_000L, elapsedMs = 8_000L,
+                bufferedAdvanceMs = 5_000L, requiredKbps = 1_411,
+                headroom = LosslessPolicy.STAGE2_THROUGHPUT_HEADROOM,
+            ),
+        )
     }
 
     @Test
@@ -916,9 +933,9 @@ class LosslessStreamingUpgradeTest {
                 playing = StreamFormat(codec = "aac", kbps = 326),
             )
             NerdStats.onLosslessRaceStart(mediaId)
-            // 26.5s of the 27s cap already spent (slow search/audition):
+            // 44.5s of the 45s cap already spent (slow search/audition):
             // no new search, no retry, badge out, exact reason kept.
-            QualityUpgrade.ageStage2ForTest(mediaId, 26_500L)
+            QualityUpgrade.ageStage2ForTest(mediaId, 44_500L)
             assertTrue(QualityUpgrade.lookAgainCandidates(mediaId, 300).isEmpty())
             assertEquals(0, searches)
             assertTrue(QualityUpgrade.hasAnsweredFor(mediaId))
@@ -926,7 +943,7 @@ class LosslessStreamingUpgradeTest {
             assertFalse(mediaId in NerdStats.racingLossless.value)
             assertTrue(
                 NerdStats.losslessUpgradeStatusFor(mediaId)
-                    ?.contains("27s upgrade cap") == true,
+                    ?.contains("45s upgrade cap") == true,
             )
         } finally {
             QualityUpgrade.candidateSearchForTest = null
