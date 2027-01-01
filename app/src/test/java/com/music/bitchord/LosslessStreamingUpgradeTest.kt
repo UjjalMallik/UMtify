@@ -414,9 +414,9 @@ class LosslessStreamingUpgradeTest {
 
     @Test
     fun `deadline accounting gives a late candidate its full audition`() {
-        // One hard 20s Stage 2 cap over search + probes + auditions
-        // + retries: the phases no longer stack (search 10s + 25s
-        // audition x3 + 15s slack held the badge past 0:29).
+        // One hard 75s Stage 2 cap over search + probes + auditions
+        // + retries (30s audition allowance per candidate): the
+        // phases no longer stack past the cap.
         assertEquals(75_000L, LosslessPolicy.STAGE2_TOTAL_BUDGET_MS)
         assertEquals(30_000L, LosslessPolicy.AUDITION_TIMEOUT_MS)
         assertTrue(LosslessPolicy.PROBE_TIMEOUT_MS <= 6_000L)
@@ -940,9 +940,9 @@ class LosslessStreamingUpgradeTest {
                 playing = StreamFormat(codec = "aac", kbps = 326),
             )
             NerdStats.onLosslessRaceStart(mediaId)
-            // 44.5s of the 45s cap already spent (slow search/audition):
+            // 74.5s of the 75s cap already spent (slow search/audition):
             // no new search, no retry, badge out, exact reason kept.
-            QualityUpgrade.ageStage2ForTest(mediaId, 44_500L)
+            QualityUpgrade.ageStage2ForTest(mediaId, 74_500L)
             assertTrue(QualityUpgrade.lookAgainCandidates(mediaId, 300).isEmpty())
             assertEquals(0, searches)
             assertTrue(QualityUpgrade.hasAnsweredFor(mediaId))
@@ -950,7 +950,7 @@ class LosslessStreamingUpgradeTest {
             assertFalse(mediaId in NerdStats.racingLossless.value)
             assertTrue(
                 NerdStats.losslessUpgradeStatusFor(mediaId)
-                    ?.contains("45s upgrade cap") == true,
+                    ?.contains("75s upgrade cap") == true,
             )
         } finally {
             QualityUpgrade.candidateSearchForTest = null

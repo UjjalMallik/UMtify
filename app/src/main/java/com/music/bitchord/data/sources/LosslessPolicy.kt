@@ -48,11 +48,11 @@ object LosslessPolicy {
      * (search budget + 25s audition x 3 candidates + 15s slack, then
      * backed-off retries re-lighting the badge), which is how
      * "Upgrading quality" was still on screen at 0:29 over JioSaavn
-     * AAC with the FLAC sitting in the download sheet. Twenty
+     * AAC with the FLAC sitting in the download sheet. Seventy-five
      * seconds from the badge lighting, the question is settled one
      * way or the other: swapped, or back to "High quality" with the
-     * exact reason in Audio Pipeline. Raised 20s to 27s with the
-     * 18s search floor so a slow-lane FLAC found at ~16s still
+     * exact reason in Audio Pipeline — the listener allows a
+     * 10-30s load window per candidate, so a slow-lane FLAC still
      * gets its audition inside the same cap; badge prune reads
      * this same constant, so the badge can never outlive the job.
      */
@@ -63,7 +63,7 @@ object LosslessPolicy {
      * load while lossy plays: 6s demanded 12s of FLAC buffered
      * (plus a 1MB header) inside 6s, so a healthy but ordinary
      * Wi-Fi link timed every candidate out and the picker listed
-     * FLAC while lossy kept playing. Twenty seconds is the
+     * FLAC while lossy kept playing. Thirty seconds is the
      * listener's stated load window; stall detection still fails
      * a dead candidate in 3s, and the Stage 2 cap bounds the sum.
      */

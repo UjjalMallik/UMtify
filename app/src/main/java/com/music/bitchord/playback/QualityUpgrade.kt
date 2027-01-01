@@ -496,7 +496,7 @@ object QualityUpgrade {
 
     /** Backoff before search attempt [attempt] (1-based retry number). */
     internal fun retryBackoffMs(attempt: Int): Long = when (attempt) {
-        // Short: retries spend from the same 20s cap as the search
+        // Short: retries spend from the same Stage 2 cap as the search
         // that failed, so a 6s/15s backoff left no room to retry in.
         1 -> 2_500L
         else -> 4_000L
@@ -1039,7 +1039,7 @@ object QualityUpgrade {
                 "lossless gate: active network is not Lossless (or Lossless streaming is off)"
         }
         // One cap for everything: the search gets the user's budget
-        // or whatever of the 20s Stage 2 cap is left, whichever is
+        // or whatever of the Stage 2 cap is left, whichever is
         // smaller, keeping a slice in reserve so a candidate found
         // at the deadline still gets an audition attempt. At/past
         // the cap the question settles immediately — the badge
@@ -1049,7 +1049,8 @@ object QualityUpgrade {
         if (capRemainingMs <= 1_000L) {
             scheduleRetryOrSettle(
                 mediaId, waiting,
-                diagnostic ?: "lossless upgrade exceeded the 20s cap",
+                diagnostic ?: "lossless upgrade exceeded the " +
+                    "${LosslessPolicy.STAGE2_TOTAL_BUDGET_MS / 1000}s cap",
             )
             NerdStats.onLosslessRaceEnd(mediaId)
             return emptyList()

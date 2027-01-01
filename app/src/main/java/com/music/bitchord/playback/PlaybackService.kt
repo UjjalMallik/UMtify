@@ -5283,7 +5283,7 @@ class PlaybackService : MediaLibraryService() {
             NerdStats.racingLossless.collect { racing ->
                 if (racing.isEmpty()) return@collect
                 while (true) {
-                    // The same 20s hard cap the job, retries and
+                    // The same Stage 2 hard cap the job, retries and
                     // search all spend from — not a second, longer
                     // deadline stacked behind them.
                     NerdStats.pruneExpiredLosslessRaces(
@@ -6360,7 +6360,7 @@ class PlaybackService : MediaLibraryService() {
             // (with fall-through to the next candidate), instead of
             // budget+8s stacked over everything — which killed a
             // candidate found late in the search mid-audition.
-            // Whatever of the one 20s Stage 2 cap is left — the
+            // Whatever of the one Stage 2 cap is left — the
             // clock started when the badge lit, which can predate
             // this job (resolver race, read-ahead).
             val budgetMs = minOf(
