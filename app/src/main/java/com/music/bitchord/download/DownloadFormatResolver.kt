@@ -605,14 +605,21 @@ object DownloadFormatResolver {
             // against a named row with file-identity proof: the
             // identical URL, or identical size with a PCM-rate /
             // sample-rate twin relationship. A generic label alone
-            // never collapses a distinct provider's row.
+            // never collapses a distinct provider's row. Exact
+            // size/kbps agreement is proof only when at least one
+            // side measured it: two estimates agree by construction
+            // (duration times the same kbps), the same measured-
+            // proof rule isCrossSourceLosslessTwin enforces for
+            // generic labels on the distinct-id path — a null-id
+            // generic row (the active stream) must not slip past it.
             val genericTwinProof = genericVsNamed && (
                 sameStreamUrl || isPcmRateTwin(a, b) ||
                     isSampleRateTwin(a, b) ||
                     ((a.sizeBytes ?: 0L) > 0L &&
                         a.sizeBytes == b.sizeBytes &&
                         (a.bitrateKbps ?: 0) > 0 &&
-                        a.bitrateKbps == b.bitrateKbps)
+                        a.bitrateKbps == b.bitrateKbps &&
+                        (!a.isEstimatedSize || !b.isEstimatedSize))
                 )
             if (!sameProvider(a.displaySourceName, b.displaySourceName) &&
                 !genericTwinProof
