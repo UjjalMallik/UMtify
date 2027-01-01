@@ -154,17 +154,216 @@ object ExtensionManager {
     private fun hookGate(key: String): Mutex =
         hookGates.computeIfAbsent(key) { Mutex() }
 
+    /**
+     * Bounded gate cleanup: removing a gate the moment it
+     * unlocks races a waiter already queued on that instance
+     * against a new caller minting a second gate for the same
+     * key (two concurrent asks, the amplification the gate
+     * exists to stop). Gates are only swept once the map is
+     * large, and only while unlocked.
+     */
+    private fun sweepHookGates() {
+        if (hookGates.size <= 256) return
+        hookGates.entries.removeIf { !it.value.isLocked }
+    }
+
+    /**
+     * Asks whose caller gave up (budget timeout or cancel)
+     * while the detached single-flight walk kept running.
+     * Such a walk may still cache a positive answer (proof
+     * the picker and the next attempt can use), but its
+     * negative/lossy-only outcome was truncated by a budget
+     * the caller already abandoned and must not poison the
+     * outcome cache against the next, stronger ask.
+     */
+    private val abandonedAsks = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Backstop past a caller's own budget for the cross-hook
+     * gate: the caller's budget stays the primary bound,
+     * this only stops a gate holder (slow probe tail, hung
+     * walk) from wedging every later ask for the track
+     * indefinitely. Generous on purpose — cancelling a
+     * holder mid-probe to enforce a budget the caller
+     * already enforces would truncate picker proof.
+     */
+    private const val GATE_TIMEOUT_GRACE_MS = 15_000L
+
     /** Extension id -> (bench until ms, exact provider reason). */
     private val rateLimitBench = ConcurrentHashMap<String, Pair<Long, String>>()
 
-    private fun losslessCacheKey(
+    /**
+     * Outcome-cache / hook-gate / single-flight identity:
+     * extension + quality + cleaned title/artist + duration.
+     * The track hint is deliberately absent: the picker
+     * carries the song videoId and playback the mediaId for
+     * the same recording, so keying on it split one track
+     * into two entries and a picker FLAC proof neither
+     * shared with nor cleared playback's negative entry
+     * (P0-2, 2027-01-02). Title/artist arrive already
+     * cleaned by the callers that build [TrackInfo] for the
+     * lossless hunt; only case and whitespace are folded
+     * here, never characters, so distinct titles in any
+     * script stay distinct.
+     */
+    internal fun losslessCacheKey(
         ext: InstalledExtension,
         track: TrackInfo,
         quality: String,
     ): String = listOf(
-        ext.id, quality, track.id, track.title.trim().lowercase(),
-        track.artist.trim().lowercase(), (track.durationMs / 1000).toString(),
+        ext.id, quality,
+        normalizeKeyText(track.title),
+        normalizeKeyText(track.artist),
+        (track.durationMs / 1000).toString(),
     ).joinToString("|")
+
+    private fun normalizeKeyText(text: String): String =
+        text.trim().lowercase(java.util.Locale.ROOT)
+            .replace(Regex("\\s+"), " ")
+
+    /** Codecs that state lossless without a depth claim. */
+    private val LOSSLESS_CODECS = setOf(
+        "flac", "dash-flac", "alac", "wav", "lossless",
+    )
+
+    /**
+     * Whether a stated format is lossless AND inside the
+     * tier [quality] asked for: plain Lossless (`cd`, and
+     * `small`) is stated 16-bit at CD rates only, mirroring
+     * the playback tier gate (unstated depth/rate allowed,
+     * stated past 16-bit or 48kHz refused); Hi-Res allows
+     * every lossless depth. A known-lossy codec claiming a
+     * bit depth is never lossless.
+     */
+    internal fun isTierCorrectLossless(
+        codec: String?,
+        bitDepth: Int?,
+        sampleRate: Int?,
+        quality: String,
+    ): Boolean {
+        val clean = codec?.lowercase(java.util.Locale.ROOT)
+        val lossless = clean in LOSSLESS_CODECS ||
+            (clean !in KNOWN_LOSSY_CODECS && (bitDepth ?: 0) >= 16)
+        if (!lossless) return false
+        if (quality == "hi-res") return true
+        return (bitDepth ?: 16) <= 16 &&
+            (sampleRate ?: 44_100) <= 48_000
+    }
+
+    /**
+     * Candidate preference inside one answer: 0 = the tier
+     * the listener selected (16-bit at `cd`, stated past
+     * 16-bit at `hi-res`), 1 = other lossless (the 24-bit
+     * file a `cd` ask must not settle on while a 16-bit
+     * lane exists, the 16-bit fallback at `hi-res`),
+     * 2 = lossy or unknown.
+     */
+    internal fun candidateTierRank(
+        codec: String?,
+        bitDepth: Int?,
+        sampleRate: Int?,
+        quality: String,
+    ): Int {
+        val clean = codec?.lowercase(java.util.Locale.ROOT)
+        val lossless = clean in LOSSLESS_CODECS ||
+            (clean !in KNOWN_LOSSY_CODECS && (bitDepth ?: 0) >= 16)
+        if (!lossless) return 2
+        return if (quality == "hi-res") {
+            if ((bitDepth ?: 0) > 16) 0 else 1
+        } else if (
+            (bitDepth ?: 16) <= 16 && (sampleRate ?: 44_100) <= 48_000
+        ) {
+            0
+        } else {
+            1
+        }
+    }
+
+    /** How one lossless-hunt hook ask runs its provider lanes. */
+    internal data class LosslessHookAsk(
+        val collectAllLanes: Boolean,
+        val explicitProbe: Boolean,
+    )
+
+    /**
+     * Playback Stage 2 asks extensions exactly as strongly
+     * as the picker (P0-2): the download hook collects every
+     * lane and unions every file on both paths, and both
+     * hooks probe through a dead-host circuit bench. The
+     * audio hook returns one stream, so it keeps the
+     * tier-correct verified early win on both paths and
+     * collects every lane whenever no such winner exists;
+     * collecting past a tier-correct verified FLAC would
+     * only delay the swap for fallbacks this hook cannot
+     * return. [explicitAsk] (picker/manual) is retained for
+     * cache-read semantics and call-site clarity; it no
+     * longer demotes a playback ask.
+     *
+     * Bench safety: explicit probe never pierces a 429
+     * bench — [HostCircuitBreaker] refuses the probe while
+     * an http-429 bench is open, and the rate-limit bench
+     * check in the locked asks runs before any ask on both
+     * paths. The probe lease also admits one probe
+     * invocation per host at a time, and the cross-hook
+     * single-flight plus outcome cache still bound volume:
+     * parity changes which lanes answer, not how often the
+     * catalogue is walked.
+     */
+    internal fun losslessHookAsk(
+        explicitAsk: Boolean,
+        downloadHook: Boolean,
+    ): LosslessHookAsk = LosslessHookAsk(
+        collectAllLanes = downloadHook,
+        explicitProbe = true,
+    )
+
+    /**
+     * Whether an own-hook cached outcome may be served
+     * as-is. A positive proof always serves. A negative or
+     * rate-limited entry serves a playback ask (volume
+     * guard) but never an explicit picker/manual ask: the
+     * explicit ask re-queries, which is also the only way
+     * picker proof can replace a playback-era negative.
+     * The 429 bench check still runs before that re-ask.
+     */
+    internal fun servesOwnCachedOutcome(
+        kind: LosslessQueryPolicy.Kind,
+        explicitAsk: Boolean,
+    ): Boolean =
+        kind == LosslessQueryPolicy.Kind.POSITIVE || !explicitAsk
+
+    /**
+     * A cross-hook positive proof beats an own-hook
+     * negative: picker success on one hook invalidates the
+     * other hook's cached none/lossy-only for the same
+     * track and extension instead of the negative being
+     * read first and the proof never reached.
+     */
+    internal fun crossPositiveBeatsOwn(
+        ownKind: LosslessQueryPolicy.Kind?,
+        crossKind: LosslessQueryPolicy.Kind?,
+    ): Boolean =
+        crossKind == LosslessQueryPolicy.Kind.POSITIVE &&
+            ownKind != LosslessQueryPolicy.Kind.POSITIVE
+
+    /**
+     * Whether a finished walk may write the outcome cache.
+     * A non-positive outcome never overwrites a positive
+     * proof: a detached playback walk finishing after the
+     * picker proved FLAC must not clobber that proof with
+     * its stale negative. An abandoned walk (caller gave
+     * up) caches only a positive.
+     */
+    internal fun shouldCacheOutcome(
+        existingKind: LosslessQueryPolicy.Kind?,
+        newKind: LosslessQueryPolicy.Kind,
+        abandoned: Boolean,
+    ): Boolean = when {
+        newKind == LosslessQueryPolicy.Kind.POSITIVE -> true
+        abandoned -> false
+        existingKind == LosslessQueryPolicy.Kind.POSITIVE -> false
+        else -> true
+    }
 
     private fun rateLimitReason(ext: InstalledExtension): String? {
         val (untilMs, reason) = rateLimitBench[ext.id] ?: return null
@@ -1299,6 +1498,14 @@ object ExtensionManager {
         collectAllLanes: Boolean = false,
         explicitProbe: Boolean = false,
         lateCacheKey: String? = null,
+        /**
+         * Which lane answer may end the race early. Default:
+         * any verified lossless. The audio hook narrows it
+         * to tier-correct verified lossless, so a fast
+         * 24-bit lane at the plain Lossless tier does not
+         * end the race before a 16-bit lane answers.
+         */
+        earlyWin: ((String) -> Boolean)? = null,
     ): RaceOutcome? {
         val lanes = providerLanes(ext) ?: return null
         if (RuntimeQuarantine.isQuarantined(
@@ -1488,7 +1695,9 @@ object ExtensionManager {
                 results += result
                 val out = result.out
                 if (!collectAllLanes && out != null &&
-                    classify(out) == LaneAnswerKind.VERIFIED_LOSSLESS
+                    (earlyWin?.invoke(out)
+                        ?: (classify(out) ==
+                            LaneAnswerKind.VERIFIED_LOSSLESS))
                 ) {
                     // First verified lossless may swap in at
                     // once, but the remaining enabled lanes are
@@ -1786,16 +1995,21 @@ object ExtensionManager {
         quality: String = "hi-res",
     ): Pair<AudioStream?, String?> {
         val gateKey = losslessCacheKey(ext, track, quality)
+        val gateBudgetMs = timeoutMs.coerceAtLeast(500L) +
+            GATE_TIMEOUT_GRACE_MS
         return try {
-            hookGate(gateKey).withLock {
-                queryAudioSourceOutcomeLocked(
-                    ext, track, timeoutMs, ahead, explicitProbe, quality,
-                )
-            }
+            withTimeoutOrNull(gateBudgetMs) {
+                hookGate(gateKey).withLock {
+                    queryAudioSourceOutcomeLocked(
+                        ext, track, timeoutMs, ahead, explicitProbe,
+                        quality,
+                    )
+                }
+            } ?: (null to
+                "timeout after ${gateBudgetMs}ms waiting for " +
+                "in-flight extension ask")
         } finally {
-            if (hookGates[gateKey]?.isLocked != true) {
-                hookGates.remove(gateKey)
-            }
+            sweepHookGates()
         }
     }
 
@@ -1812,24 +2026,54 @@ object ExtensionManager {
         }
         val key = losslessCacheKey(ext, track, quality)
         val nowMs = System.currentTimeMillis()
-        audioOutcomeCache.get(key, nowMs)?.let { (cached, _) ->
-            return cached.first to listOfNotNull(cached.second, "cached")
-                .joinToString("; ")
-        }
+        val own = audioOutcomeCache.get(key, nowMs)
         // Cross-hook reuse: a verified lossless download answer for
         // this track already walked this provider; deriving the
         // stream from it halves picker volume instead of re-asking
-        // the same catalogue through the audio hook.
-        downloadOutcomeCache.get(key, nowMs)?.let { (cached, kind) ->
-            if (kind != LosslessQueryPolicy.Kind.RATE_LIMITED) {
-                // Lossy-only counts too: the download hook
-                // already walked this catalogue; re-asking
-                // audio spends the same upstream budget.
-                deriveAnyAudioStream(cached.first)?.let { stream ->
+        // the same catalogue through the audio hook. The other
+        // quality's entry is read too: a picker/download proof
+        // gathered at Hi-Res lists the 16-bit file a plain
+        // Lossless playback ask must derive, and vice versa.
+        val cross = downloadOutcomeCache.get(key, nowMs)
+        val crossAltQuality = if (quality == "hi-res") "cd" else "hi-res"
+        val crossAlt = downloadOutcomeCache.get(
+            losslessCacheKey(ext, track, crossAltQuality), nowMs,
+        )
+        // Picker/download proof beats an own-hook negative:
+        // reading the negative first was how a listed FLAC
+        // never reached playback (P0-2). Tier-correct derive
+        // picks the 16-bit file at plain Lossless, not the
+        // max-depth file the tier gate then rejects.
+        for (entry in listOfNotNull(cross, crossAlt)) {
+            if (crossPositiveBeatsOwn(own?.second, entry.second)) {
+                deriveAnyAudioStream(entry.first.first, quality)
+                    ?.let { stream ->
+                        return stream.copy(providerId = ext.id) to
+                            "cached (from download hook answer)"
+                    }
+            }
+        }
+        if (own != null &&
+            servesOwnCachedOutcome(own.second, explicitProbe)
+        ) {
+            return own.first.first to
+                listOfNotNull(own.first.second, "cached")
+                    .joinToString("; ")
+        }
+        // Lossy-only download answer counts as walked too:
+        // re-asking audio spends the same upstream budget.
+        // Reached on a cache miss and on an explicit ask
+        // bypassing its own negative; a tier-wrong-only
+        // lossless list derives nothing here and the audio
+        // hook is asked instead of settling on it.
+        if (cross != null &&
+            cross.second != LosslessQueryPolicy.Kind.RATE_LIMITED
+        ) {
+            deriveAnyAudioStream(cross.first.first, quality)
+                ?.let { stream ->
                     return stream.copy(providerId = ext.id) to
                         "cached (from download hook answer)"
                 }
-            }
         }
         rateLimitReason(ext)?.let { return null to it }
         val deferred = audioInFlight.computeIfAbsent(key) {
@@ -1840,29 +2084,73 @@ object ExtensionManager {
                     )
                     noteRateLimit(ext, result.second)
                     val kind = LosslessQueryPolicy.classify(
+                        // Positive only when the stream is
+                        // inside the asked tier: a 24-bit
+                        // answer at plain Lossless cached as
+                        // proof for five minutes while every
+                        // playback attempt tier-rejected it
+                        // and never re-asked for 16-bit.
                         hasLossless = result.first?.let {
-                            it.codec?.lowercase() in
-                                setOf("flac", "alac", "wav", "lossless") ||
-                                (it.bitDepth ?: 0) >= 16
+                            isTierCorrectLossless(
+                                it.codec, it.bitDepth, it.sampleRate,
+                                quality,
+                            )
                         } == true,
                         hasAny = result.first != null,
                         reason = result.second,
                     )
-                    audioOutcomeCache.put(
-                        key, result, kind, System.currentTimeMillis(),
-                    )
+                    val putNowMs = System.currentTimeMillis()
+                    if (shouldCacheOutcome(
+                            audioOutcomeCache.get(key, putNowMs)?.second,
+                            kind,
+                            abandoned = key in abandonedAsks,
+                        )
+                    ) {
+                        audioOutcomeCache.put(
+                            key, result, kind, putNowMs,
+                        )
+                    }
                     result
                 } finally {
                     audioInFlight.remove(key)
+                    abandonedAsks.remove(key)
                 }
             }
         }
-        return deferred.await()
+        return try {
+            deferred.await()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            // Caller gave up; the detached walk keeps running
+            // and may cache a positive, never its negative.
+            abandonedAsks.add(key)
+            throw cancelled
+        }
     }
 
-    /** Best verified lossless file as a stream, for cross-hook reuse. */
-    internal fun deriveAudioStream(files: List<DownloadFile>): AudioStream? =
-        files.filter { it.lossless && !it.url.isNullOrBlank() }
+    /**
+     * Best verified lossless file as a stream, for cross-hook
+     * reuse, inside the tier [quality] asked for. Plain
+     * Lossless (`cd`) derives the stated 16-bit CD-rate file
+     * even when a 24-bit file sits in the same list — max
+     * depth derived the 24-bit file and the playback tier
+     * gate rejected it while the 16-bit file was right
+     * there (P0-2). Only tier-wrong lossless derives null,
+     * so the caller asks the audio hook instead of settling
+     * on an answer playback cannot use. Hi-Res derives the
+     * best depth/rate, 16-bit included as fallback. The
+     * default keeps the historical Hi-Res behaviour for
+     * callers that state no tier.
+     */
+    internal fun deriveAudioStream(
+        files: List<DownloadFile>,
+        quality: String = "hi-res",
+    ): AudioStream? =
+        files.filter {
+            it.lossless && !it.url.isNullOrBlank() &&
+                isTierCorrectLossless(
+                    it.format, it.bitDepth, it.sampleRate, quality,
+                )
+        }
             .maxWithOrNull(
                 compareBy<DownloadFile> { it.bitDepth ?: 0 }
                     .thenBy { it.sampleRate ?: 0 }
@@ -1887,10 +2175,20 @@ object ExtensionManager {
                 )
             }
 
-    /** Best file as a stream, lossless or lossy, for cross-hook reuse. */
-    internal fun deriveAnyAudioStream(files: List<DownloadFile>): AudioStream? =
-        deriveAudioStream(files) ?: files
-            .filter { !it.url.isNullOrBlank() }
+    /**
+     * Best file as a stream, lossless or lossy, for cross-hook
+     * reuse. The lossy fallback never re-picks a lossless
+     * file the tier filter just refused: at plain Lossless a
+     * 24-bit-only list beside a lossy file derives the lossy
+     * file, and a 24-bit-only list alone derives null so the
+     * audio hook still gets asked.
+     */
+    internal fun deriveAnyAudioStream(
+        files: List<DownloadFile>,
+        quality: String = "hi-res",
+    ): AudioStream? =
+        deriveAudioStream(files, quality) ?: files
+            .filter { !it.lossless && !it.url.isNullOrBlank() }
             .maxWithOrNull(
                 compareBy<DownloadFile> { it.bitrateKbps ?: 0 },
             )?.let { file ->
@@ -1931,6 +2229,15 @@ object ExtensionManager {
         // audio hook's cap beside the download hook) instead of
         // silently inflating it past the search deadline.
         val perExtTimeout = timeoutMs.coerceIn(500L, HookBudgets.AUDIO)
+        // Playback asks as strongly as the picker (see
+        // losslessHookAsk): explicit-probe-equivalent on
+        // both paths, 429 bench still never pierced.
+        val ask = losslessHookAsk(explicitProbe, downloadHook = false)
+        // Late-lane identity follows the outcome-cache
+        // identity (no track hint), so a picker race's late
+        // answers are found by the playback ask and the
+        // other way round.
+        val lateKey = "audio|" + losslessCacheKey(ext, track, quality)
         // Provider-priority extensions race their providers in
         // parallel lanes instead of one sequential walk.
         raceProviderLanes(
@@ -1960,8 +2267,7 @@ object ExtensionManager {
                         stream.codec?.lowercase() in
                             KNOWN_LOSSY_CODECS ->
                             LaneAnswerKind.LOSSY
-                        stream.codec?.lowercase() in
-                            setOf("flac", "alac", "wav", "lossless") ||
+                        stream.codec?.lowercase() in LOSSLESS_CODECS ||
                             (stream?.bitDepth ?: 0) >= 16 ->
                             if (verdict ==
                                 ExtensionIdentity.Verdict.ACCEPT
@@ -1982,21 +2288,47 @@ object ExtensionManager {
                         )
                     }
             },
-            explicitProbe = explicitProbe,
-            lateCacheKey = "${ext.id}|audio|${track.id}|${track.title}",
+            collectAllLanes = ask.collectAllLanes,
+            explicitProbe = ask.explicitProbe,
+            lateCacheKey = lateKey,
+            // Only a tier-correct verified lossless ends the
+            // race early: a fast 24-bit lane at plain
+            // Lossless keeps collecting so the 16-bit lane
+            // is in the candidate list, not stranded behind
+            // a winner playback must tier-reject.
+            earlyWin = { out ->
+                val stream = runCatching { AudioStream.parse(out) }
+                    .getOrNull()
+                stream != null &&
+                    ExtensionIdentity.verdict(
+                        ExtensionIdentity.claimOf(stream), track,
+                    ) == ExtensionIdentity.Verdict.ACCEPT &&
+                    isTierCorrectLossless(
+                        stream.codec, stream.bitDepth,
+                        stream.sampleRate, quality,
+                    )
+            },
         )?.let { outcome ->
             // Ranked candidates: probe-verify an identity-less
             // lossless first, fall through to the next candidate
             // (lossy fallback included) only when the gate/probe
             // refuses it. Playback identity stays strict either
-            // way — nothing unverified is returned.
+            // way — nothing unverified is returned. Tier rank
+            // leads the walk (stable inside a rank, so lane
+            // priority still decides equals): the selected
+            // tier's file is tried before a tier-wrong
+            // lossless from an earlier lane.
             var reason: String? = null
             val allCandidates = (outcome.candidates +
-                takeLateLaneOuts("${ext.id}|audio|${track.id}|${track.title}"))
+                takeLateLaneOuts(lateKey))
                 .distinct()
-            for (out in allCandidates) {
-                val parsed = runCatching { AudioStream.parse(out) }
-                    .getOrNull() ?: continue
+                .mapNotNull { out ->
+                    runCatching { AudioStream.parse(out) }.getOrNull()
+                }
+                .sortedBy {
+                    candidateTierRank(it.codec, it.bitDepth, it.sampleRate, quality)
+                }
+            for (parsed in allCandidates) {
                 val (stream, why) = verifiedAudio(parsed, track)
                 if (stream != null) {
                     return@withContext stream.copy(
@@ -2022,7 +2354,7 @@ object ExtensionManager {
             val out = runCatching {
                 rt.call(
                     Hook.AUDIO_SOURCE, queryJson, perExtTimeout,
-                    explicitProbe = explicitProbe,
+                    explicitProbe = ask.explicitProbe,
                 )
             }.getOrElse { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
@@ -2096,17 +2428,21 @@ object ExtensionManager {
         explicitAsk: Boolean = !forStreaming,
     ): Pair<List<DownloadFile>, String?> {
         val gateKey = losslessCacheKey(ext, track, quality)
+        val gateBudgetMs = timeoutMs.coerceAtLeast(500L) +
+            GATE_TIMEOUT_GRACE_MS
         return try {
-            hookGate(gateKey).withLock {
-                queryDownloadSourceOutcomeLocked(
-                    ext, track, quality, timeoutMs, forStreaming,
-                    explicitAsk,
-                )
-            }
+            withTimeoutOrNull(gateBudgetMs) {
+                hookGate(gateKey).withLock {
+                    queryDownloadSourceOutcomeLocked(
+                        ext, track, quality, timeoutMs, forStreaming,
+                        explicitAsk,
+                    )
+                }
+            } ?: (emptyList<DownloadFile>() to
+                "timeout after ${gateBudgetMs}ms waiting for " +
+                "in-flight extension ask")
         } finally {
-            if (hookGates[gateKey]?.isLocked != true) {
-                hookGates.remove(gateKey)
-            }
+            sweepHookGates()
         }
     }
 
@@ -2129,20 +2465,31 @@ object ExtensionManager {
         }
         val key = losslessCacheKey(ext, track, quality)
         val nowMs = System.currentTimeMillis()
-        downloadOutcomeCache.get(key, nowMs)?.let { (cached, _) ->
-            return cached.first to listOfNotNull(cached.second, "cached")
-                .joinToString("; ")
-        }
-        audioOutcomeCache.get(key, nowMs)?.let { (cached, kind) ->
-            // Positive only here: a lossy audio answer must
-            // not shrink the picker to one derived row when
-            // the download hook lists the full format set.
-            if (kind == LosslessQueryPolicy.Kind.POSITIVE) {
-                cached.first?.let { stream ->
-                    return listOf(deriveDownloadFile(stream)) to
-                        "cached (from audio hook answer)"
-                }
+        val own = downloadOutcomeCache.get(key, nowMs)
+        val cross = audioOutcomeCache.get(key, nowMs)
+        // Playback: an audio-hook FLAC proof beats this
+        // hook's cached negative instead of the negative
+        // being read first (P0-2). Positive only here: a
+        // lossy audio answer must not shrink the answer to
+        // one derived row when the download hook lists the
+        // full format set. An explicit picker ask skips the
+        // derived row and asks the download hook for the
+        // full union, which also replaces the negative
+        // entry with the picker's own proof.
+        if (!explicitAsk &&
+            crossPositiveBeatsOwn(own?.second, cross?.second)
+        ) {
+            cross?.first?.first?.let { stream ->
+                return listOf(deriveDownloadFile(stream)) to
+                    "cached (from audio hook answer)"
             }
+        }
+        if (own != null &&
+            servesOwnCachedOutcome(own.second, explicitAsk)
+        ) {
+            return own.first.first to
+                listOfNotNull(own.first.second, "cached")
+                    .joinToString("; ")
         }
         rateLimitReason(ext)?.let {
             return emptyList<DownloadFile>() to it
@@ -2156,20 +2503,45 @@ object ExtensionManager {
                     )
                     noteRateLimit(ext, result.second)
                     val kind = LosslessQueryPolicy.classify(
-                        hasLossless = result.first.any { it.lossless },
+                        // Positive only with a file inside
+                        // the asked tier: a 24-bit-only list
+                        // at plain Lossless is not playback
+                        // proof and must not sit in the cache
+                        // as one for five minutes.
+                        hasLossless = result.first.any {
+                            isTierCorrectLossless(
+                                it.format, it.bitDepth, it.sampleRate,
+                                quality,
+                            )
+                        },
                         hasAny = result.first.isNotEmpty(),
                         reason = result.second,
                     )
-                    downloadOutcomeCache.put(
-                        key, result, kind, System.currentTimeMillis(),
-                    )
+                    val putNowMs = System.currentTimeMillis()
+                    if (shouldCacheOutcome(
+                            downloadOutcomeCache.get(key, putNowMs)
+                                ?.second,
+                            kind,
+                            abandoned = key in abandonedAsks,
+                        )
+                    ) {
+                        downloadOutcomeCache.put(
+                            key, result, kind, putNowMs,
+                        )
+                    }
                     result
                 } finally {
                     downloadInFlight.remove(key)
+                    abandonedAsks.remove(key)
                 }
             }
         }
-        return deferred.await()
+        return try {
+            deferred.await()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            abandonedAsks.add(key)
+            throw cancelled
+        }
     }
 
     /** A verified lossless stream as a download row, for cross-hook reuse. */
@@ -2205,6 +2577,15 @@ object ExtensionManager {
         }
         val queryJson = DownloadQuery.toJson(track, quality = quality)
         val perExtTimeout = timeoutMs.coerceIn(500L, HookBudgets.DOWNLOAD)
+        // Playback Stage 2 collects every lane and unions
+        // every file exactly as the picker does, and probes
+        // through a dead-host bench on both paths (see
+        // losslessHookAsk; a 429 bench is never pierced).
+        // First-union break was how playback settled on a
+        // lossy or tier-wrong first lane while a later lane
+        // held the FLAC the picker listed.
+        val ask = losslessHookAsk(explicitAsk, downloadHook = true)
+        val lateKey = "download|" + losslessCacheKey(ext, track, quality)
         raceProviderLanes(
             ext, Hook.DOWNLOAD_SOURCE, queryJson, perExtTimeout,
             classify = { out ->
@@ -2244,21 +2625,21 @@ object ExtensionManager {
                         )
                     }
             },
-            // Picker: await every lane and list every
-            // provider's files; explicit user ask probes
-            // through an open circuit bench.
-            collectAllLanes = explicitAsk,
-            explicitProbe = explicitAsk,
-            lateCacheKey = "${ext.id}|download|${track.id}|${track.title}",
+            collectAllLanes = ask.collectAllLanes,
+            explicitProbe = ask.explicitProbe,
+            lateCacheKey = lateKey,
         )?.let { outcome ->
             // Same ranked walk as the audio hook: an
             // identity-less lossless file is probe-verified
             // before any lossy fallback is taken, and a refused
             // probe falls through instead of discarding it.
+            // Every lane's files union on both paths, so
+            // playback audition fallbacks and tier choice see
+            // the same list the picker lists.
             var reason: String? = null
             val union = mutableListOf<DownloadFile>()
             val allCandidates = (outcome.candidates +
-                takeLateLaneOuts("${ext.id}|download|${track.id}|${track.title}"))
+                takeLateLaneOuts(lateKey))
                 .distinct()
             for (out in allCandidates) {
                 val parsed = runCatching {
@@ -2271,9 +2652,6 @@ object ExtensionManager {
                     }
                 }
                 if (reason == null) reason = why
-                // Streaming takes the first verified candidate;
-                // the picker lists every lane's files.
-                if (!explicitAsk && union.isNotEmpty()) break
             }
             if (union.isNotEmpty()) {
                 return@withContext union to
@@ -2296,7 +2674,7 @@ object ExtensionManager {
             val out = runCatching {
                 rt.call(
                     Hook.DOWNLOAD_SOURCE, queryJson, perExtTimeout,
-                    explicitProbe = explicitAsk,
+                    explicitProbe = ask.explicitProbe,
                 )
             }.getOrElse { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error

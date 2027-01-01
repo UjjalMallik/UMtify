@@ -466,6 +466,229 @@ class LosslessStreamingUpgradeTest {
     }
 
     @Test
+    fun `audition stall needs first byte then ten seconds without progress`() {
+        // Slow TTFB: no first byte for 29s of the 30s window is
+        // bounded by the window, never by the stall detector.
+        assertFalse(LosslessPolicy.auditionStalled(null, 0L, 29_000L))
+        assertFalse(LosslessPolicy.auditionStalled(null, 0L, 30_000L))
+        // Bursty delivery: progress 9.999s ago keeps it alive.
+        assertFalse(
+            LosslessPolicy.auditionStalled(
+                firstByteAtMs = 1_000L,
+                lastProgressAtMs = 20_000L,
+                nowMs = 29_999L,
+            ),
+        )
+        // First byte arrived, then a full 10s of no progress.
+        assertTrue(
+            LosslessPolicy.auditionStalled(
+                firstByteAtMs = 1_000L,
+                lastProgressAtMs = 20_000L,
+                nowMs = 30_000L,
+            ),
+        )
+        assertEquals(10_000L, LosslessPolicy.AUDITION_STALL_MS)
+        // Header warm is capped outside the audition window and
+        // can never eat it: 4s of a 30s audition, a quarter of a
+        // shorter Stage 3 allowance.
+        assertEquals(4_000L, LosslessPolicy.headerWarmTimeoutMs(30_000L))
+        assertEquals(2_000L, LosslessPolicy.headerWarmTimeoutMs(8_000L))
+        assertTrue(
+            LosslessPolicy.headerWarmTimeoutMs(30_000L) <
+                LosslessPolicy.AUDITION_TIMEOUT_MS,
+        )
+        // Warm cap plus audition fits the remaining Stage 2 cap:
+        // 34s left still buys the full 30s window (+4s warm),
+        // 10s left buys 8s (+2s warm), never past the cap.
+        assertEquals(30_000L, LosslessPolicy.auditionTimeoutWithinCap(75_000L))
+        assertEquals(30_000L, LosslessPolicy.auditionTimeoutWithinCap(34_000L))
+        assertEquals(16_000L, LosslessPolicy.auditionTimeoutWithinCap(20_000L))
+        assertEquals(8_000L, LosslessPolicy.auditionTimeoutWithinCap(10_000L))
+    }
+
+    @Test
+    fun `gate closed reason names metered tier switch and validation exactly`() {
+        fun reason(
+            metered: Boolean? = false,
+            wifi: AudioQuality = AudioQuality.LOSSLESS,
+            cellular: AudioQuality = AudioQuality.HIGH,
+            effective: AudioQuality = AudioQuality.LOSSLESS,
+            streaming: Boolean = true,
+            manualOffline: Boolean = false,
+            validated: Boolean = true,
+        ) = LosslessPolicy.losslessGateClosedReason(
+            metered, wifi, cellular, effective, streaming,
+            manualOffline, validated,
+        )
+        // Gate open: no reason.
+        assertNull(reason())
+        // Metered reads the mobile tier, honestly labelled
+        // metered — never a Wi-Fi-transport bypass of the cap.
+        assertEquals(
+            "Fallback reason: network metered: mobile tier High; " +
+                "lossless bypassed",
+            reason(metered = true, effective = AudioQuality.HIGH),
+        )
+        // Unmetered reads the Wi-Fi tier.
+        assertEquals(
+            "Fallback reason: network unmetered: Wi-Fi tier High; " +
+                "lossless bypassed",
+            reason(wifi = AudioQuality.HIGH, effective = AudioQuality.HIGH),
+        )
+        // Lossless ceiling but the streaming switch off.
+        assertEquals(
+            "Fallback reason: Lossless streaming is off; lossless bypassed",
+            reason(streaming = false),
+        )
+        // Both closed facts named in one line.
+        assertEquals(
+            "Fallback reason: network metered: mobile tier High; " +
+                "Lossless streaming is off; lossless bypassed",
+            reason(
+                metered = true,
+                effective = AudioQuality.HIGH,
+                streaming = false,
+            ),
+        )
+        // Offline states: not-validated wins over the auto
+        // offline flag; manual Offline Mode names itself.
+        assertEquals(
+            "Fallback reason: network not validated " +
+                "(no INTERNET+VALIDATED); lossless bypassed",
+            reason(validated = false, manualOffline = true),
+        )
+        assertEquals(
+            "Fallback reason: Offline Mode is on; lossless bypassed",
+            reason(manualOffline = true),
+        )
+        // Temporary stream ceiling over a Lossless tier.
+        assertEquals(
+            "Fallback reason: stream ceiling capped at High; " +
+                "lossless bypassed",
+            reason(effective = AudioQuality.HIGH),
+        )
+    }
+
+    @Test
+    fun `app settings assembles the metered gate reason from live flows`() {
+        val wifi = AppSettings.audioQualityWifi.value
+        val cellular = AppSettings.audioQualityCellular.value
+        val metered = AppSettings.meteredConnection.value
+        val streaming = AppSettings.enableLosslessStreaming.value
+        val ceiling = AppSettings.streamCeilingOverride.value
+        val validated = AppSettings.internetAvailable.value
+        val manualOffline = AppSettings.isManualOfflineMode.value
+        try {
+            AppSettings.streamCeilingOverride.value = null
+            AppSettings.audioQualityWifi.value = AudioQuality.LOSSLESS
+            AppSettings.audioQualityCellular.value = AudioQuality.HIGH
+            AppSettings.enableLosslessStreaming.value = true
+            AppSettings.internetAvailable.value = true
+            AppSettings.isManualOfflineMode.value = false
+            AppSettings.meteredConnection.value = true
+            assertEquals(
+                "Fallback reason: network metered: mobile tier High; " +
+                    "lossless bypassed",
+                AppSettings.losslessGateClosedReason(),
+            )
+            AppSettings.meteredConnection.value = false
+            assertNull(AppSettings.losslessGateClosedReason())
+        } finally {
+            AppSettings.audioQualityWifi.value = wifi
+            AppSettings.audioQualityCellular.value = cellular
+            AppSettings.meteredConnection.value = metered
+            AppSettings.enableLosslessStreaming.value = streaming
+            AppSettings.streamCeilingOverride.value = ceiling
+            AppSettings.internetAvailable.value = validated
+            AppSettings.isManualOfflineMode.value = manualOffline
+        }
+    }
+
+    @Test
+    fun `source backed uri shape and forced key need no v parameter`() {
+        // bitchord://source?s=jiosaavn&t=abc123&n=... — Stage 2
+        // eligible with no v anywhere.
+        assertTrue(
+            QualityUpgrade.isUpgradeableUriShape(
+                authority = "source",
+                videoId = null,
+                sourceConfigId = "jiosaavn",
+                sourceTrackId = "abc123",
+                pickedMix = null,
+                isVideo = false,
+                handAsked = false,
+            ),
+        )
+        assertEquals(
+            "src:jiosaavn::abc123",
+            QualityUpgrade.upgradeMediaId(null, "jiosaavn", "abc123"),
+        )
+        // Watch URI still keys on v; incomplete source URI and
+        // videos are refused; a picked addon row stays strict
+        // unless the listener asked by hand.
+        assertEquals(
+            "vid123",
+            QualityUpgrade.upgradeMediaId("vid123", "jiosaavn", "abc123"),
+        )
+        assertNull(QualityUpgrade.upgradeMediaId(null, "jiosaavn", null))
+        assertFalse(
+            QualityUpgrade.isUpgradeableUriShape(
+                "source", null, "jiosaavn", null, null,
+                isVideo = false, handAsked = false,
+            ),
+        )
+        assertFalse(
+            QualityUpgrade.isUpgradeableUriShape(
+                "source", null, "jiosaavn", "abc123", pickedMix = "stereo",
+                isVideo = false, handAsked = false,
+            ),
+        )
+        assertTrue(
+            QualityUpgrade.isUpgradeableUriShape(
+                "source", null, "jiosaavn", "abc123", pickedMix = "stereo",
+                isVideo = false, handAsked = true,
+            ),
+        )
+        assertFalse(
+            QualityUpgrade.isUpgradeableUriShape(
+                "watch", "vid123", null, null, null,
+                isVideo = true, handAsked = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `source backed pending track reaches the unified hunt`() = runBlocking {
+        // The resolver trigger marks a source-backed lossy stream
+        // pending under its src: media id; the hunt that follows
+        // is the same candidate search the watch path uses, so
+        // extensions are reachable for it.
+        val mediaId = "src:jiosaavn::abc123"
+        var searches = 0
+        QualityUpgrade.candidateSearchForTest = { _, playing, servedBy ->
+            searches++
+            assertEquals(320, playing?.kbps)
+            assertEquals("jiosaavn", servedBy)
+            listOf(flac("https://x/qobuz.flac", sourceName = "Qobuz"))
+        }
+        try {
+            QualityUpgrade.registerPendingForTest(
+                mediaId,
+                CompletableDeferred<SourceStream?>().apply { complete(null) },
+                playing = StreamFormat(codec = "aac", kbps = 320),
+                servedBy = "jiosaavn",
+            )
+            val found = QualityUpgrade.lookAgainCandidates(mediaId, 200)
+            assertEquals(1, searches)
+            assertEquals("https://x/qobuz.flac", found.firstOrNull()?.url)
+        } finally {
+            QualityUpgrade.candidateSearchForTest = null
+            QualityUpgrade.forget(mediaId)
+            NerdStats.clearLosslessUpgradeStatus(mediaId)
+        }
+    }
+
+    @Test
     fun `codec spelling and inference never read flac as lossy`() {
         assertEquals(true, StreamFormat(codec = "FLAC").isLossless)
         assertEquals(true, StreamFormat(codec = "audio/flac").isLossless)
@@ -596,11 +819,18 @@ class LosslessStreamingUpgradeTest {
             assertTrue(QualityUpgrade.isPending(mediaId))
             assertTrue(QualityUpgrade.retryDue(mediaId))
             // Same URL again inside the cooldown: no re-arm
-            // on every progress sample.
+            // on every progress sample, and the refusal names
+            // itself in Audio Pipeline instead of staying silent.
             assertFalse(
                 QualityUpgrade.rearmStage2ForPickerCache(
                     mediaId, target, playing, "https://x/qobuz.flac",
                 ),
+            )
+            assertTrue(
+                NerdStats.losslessUpgradeStatusFor(mediaId)
+                    ?.contains("picker-cache re-arm refused") == true &&
+                    NerdStats.losslessUpgradeStatusFor(mediaId)
+                        ?.contains("cooldown") == true,
             )
             // A newly listed candidate is new evidence.
             assertTrue(

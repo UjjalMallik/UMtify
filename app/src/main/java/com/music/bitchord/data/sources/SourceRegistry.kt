@@ -290,8 +290,70 @@ object SourceRegistry {
      */
     fun active(): List<MusicSource> =
         enabledConfigs(configs.value)
+            // A checkValidLossless addon is admitted the moment a
+            // lossless-capable output is connected (awaitsLosslessOutput
+            // reads LosslessOutput.capable live); while none is, it is
+            // excluded here and named by [playbackExclusions] instead
+            // of vanishing silently.
             .filter { !it.awaitsLosslessOutput && it.isStreamingCapable }
             .mapNotNull { instances[it.id] }
+
+    /**
+     * Why [config] is shut out of playback right now, or null when it
+     * is admitted (or simply switched off, which needs no diagnostic:
+     * the picker excludes it too). Pure, for tests: the output answer
+     * is passed in rather than read from [LosslessOutput].
+     */
+    internal fun playbackExclusionReason(
+        config: SourceConfig,
+        losslessOutputCapable: Boolean,
+    ): String? = when {
+        !config.enabled || !config.isComplete || config.metadataOnly -> null
+        config.checkValidLossless && !losslessOutputCapable ->
+            "not asked for playback: checkValidLossless addon needs a " +
+                "lossless output (wired/USB/HDMI or LDAC-class Bluetooth) " +
+                "and none is connected; download picker only until one is"
+        else -> null
+    }
+
+    /**
+     * Enabled sources playback will not ask, each with its exact
+     * reason — the diagnostic half of [active]'s admission gate, so
+     * a provider the picker lists (Deezer FLAC) never just goes
+     * missing from the playback walk and the Audio Pipeline.
+     */
+    fun playbackExclusions(): List<Pair<SourceConfig, String>> =
+        configs.value.mapNotNull { config ->
+            playbackExclusionReason(config, LosslessOutput.capable)
+                ?.let { config to it }
+        }
+
+    /**
+     * Any enabled addon at all, whatever output is connected and
+     * whichever group toggle it carries. The lossless-mirrors lane
+     * is not the addon itself, so a checkValidLossless addon
+     * awaiting an output must not also shut the mirrors out of
+     * playback while the picker asks them.
+     */
+    fun hasEnabledAddon(): Boolean =
+        configs.value.any {
+            it.enabled && it.isComplete && !it.metadataOnly &&
+                it.kind == SourceKind.ADDON
+        }
+
+    /**
+     * Whether a cached candidate from [configId] may serve playback:
+     * enabled and complete, and not a checkValidLossless addon
+     * awaiting a lossless output. The picker may cache its FLAC;
+     * playing that cached URL through a non-lossless output would
+     * circumvent the very gate [active] enforces, so reuse waits
+     * for the same capable output that admits the addon itself.
+     */
+    fun isSourceEnabledForPlayback(configId: String): Boolean =
+        config(configId)?.let {
+            it.enabled && it.isComplete && !it.metadataOnly &&
+                !it.awaitsLosslessOutput
+        } == true
 
     /** Enabled custom addons. */
     fun activeAddonSources(): List<AddonSource> =

@@ -1100,7 +1100,16 @@ object AppSettings {
      */
     val streamCeilingOverride = MutableStateFlow<AudioQuality?>(null)
 
-    /** The ceiling that applies to a stream started right now. */
+    /**
+     * The ceiling that applies to a stream started right now.
+     *
+     * Metered decides, not the transport: a metered connection
+     * reads the mobile tier even over Wi-Fi (hotspot, VPN over
+     * cellular, a metered default network behind an unvalidated
+     * Wi-Fi association), because the tier exists to protect the
+     * data cap. [losslessGateClosedReason] says so in those
+     * words whenever this closes the lossless gate.
+     */
     val effectiveAudioQuality: AudioQuality
         get() {
             val chosen = if (meteredConnection.value == true) {
@@ -1111,6 +1120,25 @@ object AppSettings {
             val cap = streamCeilingOverride.value ?: return chosen
             return if (chosen.ordinal > cap.ordinal) cap else chosen
         }
+
+    /**
+     * Why lossless may not run on the connection in hand, as one
+     * exact Audio Pipeline line — null when the gate is open.
+     * Assembled here, where every input lives, so every caller
+     * (resolver trigger, upgrade sampler, picker re-arm) surfaces
+     * the same reason instead of a silent "High quality". See
+     * [com.music.bitchord.data.sources.LosslessPolicy.losslessGateClosedReason].
+     */
+    fun losslessGateClosedReason(): String? =
+        com.music.bitchord.data.sources.LosslessPolicy.losslessGateClosedReason(
+            metered = meteredConnection.value,
+            wifiTier = audioQualityWifi.value,
+            cellularTier = audioQualityCellular.value,
+            effectiveTier = effectiveAudioQuality,
+            losslessStreamingEnabled = enableLosslessStreaming.value,
+            manualOfflineMode = isManualOfflineMode.value,
+            internetValidated = internetAvailable.value,
+        )
 
     /**
      * Whether a download may start on the connection in hand.

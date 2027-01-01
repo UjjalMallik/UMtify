@@ -4,7 +4,9 @@ import android.net.Uri
 import android.util.Log
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.NerdStats
+import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.LosslessPolicy
+import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.StreamFormat
@@ -711,6 +713,13 @@ object QualityUpgrade {
         NerdStats.onLosslessRaceStart(mediaId)
         if (SourceResolver.losslessAllowedNow()) {
             NerdStats.setLosslessUpgradeStatus(mediaId, "Searching lossless...")
+        } else {
+            // A lossy-improvement second look may still run, but
+            // the lossless half is gate-closed and says exactly
+            // why — never a silent "High quality".
+            AppSettings.losslessGateClosedReason()?.let { reason ->
+                NerdStats.setLosslessUpgradeStatus(mediaId, reason)
+            }
         }
         TrackLog.d(
             TAG,
@@ -733,7 +742,7 @@ object QualityUpgrade {
      * during the first hunt — the "lossless আসে, stream
      * হয়না" gap: the sheet showed FLAC while lossy kept
      * playing because nothing re-triggered the swap after
-     * the 27s cap/attempts settled. Mirrors the Stage 3
+     * the Stage 2 cap/attempts settled. Mirrors the Stage 3
      * picker-cache re-arm; the re-armed hunt reuses that
      * candidate immediately and auditions/swaps at the
      * exact position. Once per candidate URL.
@@ -744,7 +753,25 @@ object QualityUpgrade {
         playing: StreamFormat?,
         candidateUrl: String,
     ): Boolean {
-        if (mediaId in refused) return false
+        // Every refusal names itself in Audio Pipeline and the
+        // log. Silent refusals (cache empty / cooldown / gate /
+        // refused) were indistinguishable on device while the
+        // picker listed FLAC and lossy kept playing.
+        fun refuse(reason: String): Boolean {
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId,
+                "Fallback reason: picker-cache re-arm refused: $reason",
+            )
+            TrackLog.d(
+                TAG,
+                "stage 2 re-arm refused for $mediaId: $reason",
+                about = mediaId,
+            )
+            return false
+        }
+        if (mediaId in refused) {
+            return refuse("upgrades refused this session (a swap broke playback)")
+        }
         // Once per candidate URL per cooldown, not forever: a
         // transient audition/search failure on the exact file
         // the picker still lists must not pin the track to
@@ -752,11 +779,25 @@ object QualityUpgrade {
         // backoff is also re-armed — picker evidence outranks
         // the backoff that was scheduled without it.
         val lastRearm = pickerRearmedUrls[mediaId]
-        if (lastRearm != null && lastRearm.first == candidateUrl &&
-            System.currentTimeMillis() - lastRearm.second <
-            PICKER_REARM_COOLDOWN_MS
-        ) return false
-        if (target.title.isBlank() || target.isVideo) return false
+        if (lastRearm != null && lastRearm.first == candidateUrl) {
+            val elapsedMs = System.currentTimeMillis() - lastRearm.second
+            if (elapsedMs < PICKER_REARM_COOLDOWN_MS) {
+                val leftSec =
+                    (PICKER_REARM_COOLDOWN_MS - elapsedMs + 999L) / 1_000L
+                return refuse(
+                    "same candidate already re-armed; ${leftSec}s cooldown left",
+                )
+            }
+        }
+        if (target.title.isBlank() || target.isVideo) {
+            return refuse(
+                if (target.isVideo) {
+                    "video track, not an audio upgrade target"
+                } else {
+                    "no title to match a lossless copy against"
+                },
+            )
+        }
         pickerRearmedUrls[mediaId] =
             candidateUrl to System.currentTimeMillis()
         asked -= mediaId
@@ -826,9 +867,65 @@ object QualityUpgrade {
      * the decoder to settle first. Everything here is a fact about the queue
      * entry and the settings; nothing here touches the network.
      */
+    /**
+     * The media id an upgrade URI's parked stream is keyed by:
+     * `v` on a watch URI, the source track key on a
+     * `bitchord://source?s=…&t=…` URI. Source-backed tracks
+     * carry no `v`, and keying [forcedStream] on `v` alone made
+     * every source-backed upgrade unservable — the audition
+     * reopened the pinned source instead of the candidate.
+     */
+    internal fun upgradeMediaId(
+        videoId: String?,
+        sourceConfigId: String?,
+        sourceTrackId: String?,
+    ): String? = videoId?.takeIf { it.isNotBlank() }
+        ?: if (!sourceConfigId.isNullOrBlank() &&
+            !sourceTrackId.isNullOrBlank()
+        ) {
+            SourceRegistry.trackKey(sourceConfigId, sourceTrackId)
+        } else {
+            null
+        }
+
+    /**
+     * Whether a queue URI's shape can carry a Stage 2 upgrade at
+     * all: a watch URI with `v`, or a source-backed URI with
+     * `s`+`t` and no `v` needed. A picked addon row (`mix=`)
+     * is strict — that row as itself, never a substitute — so
+     * it is refused unless the listener asked by hand. Videos
+     * are never audio-upgrade targets. Pure, so the
+     * source-backed trigger is testable without a framework Uri.
+     */
+    internal fun isUpgradeableUriShape(
+        authority: String?,
+        videoId: String?,
+        sourceConfigId: String?,
+        sourceTrackId: String?,
+        pickedMix: String?,
+        isVideo: Boolean,
+        handAsked: Boolean,
+    ): Boolean {
+        if (isVideo) return false
+        if (authority == "source") {
+            if (upgradeMediaId(null, sourceConfigId, sourceTrackId) == null) {
+                return false
+            }
+            return pickedMix == null || handAsked
+        }
+        return !videoId.isNullOrBlank()
+    }
+
     fun couldStillUpgrade(mediaId: String, uri: Uri?): Boolean {
-        if (uri == null || uri.getQueryParameter("v") == null ||
-            uri.getQueryParameter("m") == "1"
+        if (uri == null || !isUpgradeableUriShape(
+                authority = uri.authority,
+                videoId = uri.getQueryParameter("v"),
+                sourceConfigId = uri.getQueryParameter("s"),
+                sourceTrackId = uri.getQueryParameter("t"),
+                pickedMix = uri.getQueryParameter(SourceResolver.MIX_PARAM),
+                isVideo = uri.getQueryParameter("m") == "1",
+                handAsked = mediaId in handAsked,
+            )
         ) return false
         // Already upgraded: this *is* the better copy. Except when the listener
         // has asked by hand, where the marker is on a *reverted* item and
@@ -933,6 +1030,10 @@ object QualityUpgrade {
         NerdStats.onLosslessRaceStart(mediaId)
         if (SourceResolver.losslessAllowedNow()) {
             NerdStats.setLosslessUpgradeStatus(mediaId, "Searching lossless...")
+        } else {
+            AppSettings.losslessGateClosedReason()?.let { reason ->
+                NerdStats.setLosslessUpgradeStatus(mediaId, reason)
+            }
         }
         TrackLog.d(
             TAG,
@@ -1035,8 +1136,16 @@ object QualityUpgrade {
             NerdStats.onLosslessRaceStart(mediaId)
         } else if (waiting.playing?.isLossless != true) {
             // Lossy improvement may still run; lossless may not.
-            diagnostic =
-                "lossless gate: active network is not Lossless (or Lossless streaming is off)"
+            // The exact gate reason, not a generic shrug: metered
+            // tier, streaming switch, offline/not-validated.
+            diagnostic = AppSettings.losslessGateClosedReason()
+                ?.removePrefix("Fallback reason: ")
+                ?: "lossless gate closed"
+        }
+        // Held apart so a generic resolver diagnostic cannot
+        // overwrite the exact gate reason before the settle.
+        val gateDiagnostic = diagnostic?.takeIf {
+            !SourceResolver.losslessAllowedNow()
         }
         // One cap for everything: the search gets the user's budget
         // or whatever of the Stage 2 cap is left, whichever is
@@ -1139,7 +1248,7 @@ object QualityUpgrade {
                 // until attempts are exhausted.
                 waiting.inFlight?.cancel()
                 answered = true
-                val reason = diagnostic
+                val reason = gateDiagnostic ?: diagnostic
                     ?: "lossless search timed out after ${stageTimeoutMs}ms"
                 scheduleRetryOrSettle(mediaId, waiting, reason)
                 emptyList()
@@ -1150,7 +1259,8 @@ object QualityUpgrade {
                     scheduleRetryOrSettle(
                         mediaId,
                         waiting,
-                        diagnostic ?: "no lossless candidate from any enabled source",
+                        gateDiagnostic ?: diagnostic
+                            ?: "no lossless candidate from any enabled source",
                     )
                 } else {
                     val best = found.first()
@@ -1345,6 +1455,26 @@ object QualityUpgrade {
     fun dropForced(mediaId: String) {
         forced.remove(mediaId)
     }
+
+    /**
+     * Whose bytes the `#hifi` audition entry currently holds, by
+     * media id. A failed audition keeps its entry: fall-through
+     * to a *different* candidate discards it before writing (two
+     * files under one key is the splice corruption), while a
+     * retry of the *same* URL — stall, timeout, signed URL still
+     * valid — reuses the bytes already paid for instead of
+     * re-downloading the header and range from cold.
+     */
+    private val auditionCacheUrls = ConcurrentHashMap<String, String>()
+
+    /** Records that [mediaId]'s audition entry holds [url]'s bytes. */
+    fun noteAuditionCache(mediaId: String, url: String) {
+        auditionCacheUrls[mediaId] = url
+    }
+
+    /** The URL [mediaId]'s audition entry holds bytes for, if known. */
+    fun auditionCacheUrlFor(mediaId: String): String? =
+        auditionCacheUrls[mediaId]
 
     /**
      * The 16-bit forced stream a Stage 3 audition displaced, by
@@ -1552,11 +1682,13 @@ object QualityUpgrade {
         mediaId: String,
         inFlight: Deferred<SourceStream?>?,
         playing: StreamFormat? = null,
+        servedBy: String? = null,
     ) {
         pending[mediaId] = Pending(
             target = TrackMatcher.Target(title = "Test", artist = "Artist", durationSec = 200),
             inFlight = inFlight,
             playing = playing,
+            servedBy = servedBy,
         )
         clearRetryState(mediaId)
         stage2StartedAtMs[mediaId] = System.currentTimeMillis()
@@ -1576,6 +1708,7 @@ object QualityUpgrade {
         // the track re-run a search that has already been answered.
         handAsked -= mediaId
         pickerRearmedUrls.remove(mediaId)
+        auditionCacheUrls.remove(mediaId)
         clearRetryState(mediaId)
         stage2StartedAtMs.remove(mediaId)
         NerdStats.onLosslessRaceEnd(mediaId)
@@ -1685,6 +1818,7 @@ object QualityUpgrade {
         retryAtMs.clear()
         stage2StartedAtMs.clear()
         pickerRearmedUrls.clear()
+        auditionCacheUrls.clear()
         awaitingAudition.clear()
         stage3StartedAtMs.clear()
         stage3Running.clear()
@@ -1727,7 +1861,13 @@ object QualityUpgrade {
      */
     fun forcedStream(uri: Uri): SourceStream? {
         if (uri.getQueryParameter(MARKER)?.startsWith(UPGRADED) != true) return null
-        return uri.getQueryParameter("v")?.let(forced::get)
+        // Watch URIs key on `v`; source-backed URIs have no `v`
+        // and key on their source track key — see [upgradeMediaId].
+        return upgradeMediaId(
+            videoId = uri.getQueryParameter("v"),
+            sourceConfigId = uri.getQueryParameter("s"),
+            sourceTrackId = uri.getQueryParameter("t"),
+        )?.let(forced::get)
     }
 
     /** The same URI, marked so Media3 rebuilds it and each upgrade gets its own cache entry. */

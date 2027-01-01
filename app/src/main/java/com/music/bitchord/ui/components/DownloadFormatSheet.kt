@@ -59,9 +59,52 @@ import com.music.bitchord.R
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
+import com.music.bitchord.data.sources.SourceResolver
+import com.music.bitchord.data.sources.SourceStream
+import com.music.bitchord.data.sources.StreamFormat
 import com.music.bitchord.download.DownloadFormatOption
 import com.music.bitchord.download.DownloadFormatResolver
 import com.music.bitchord.ui.player.rememberEditedSong
+
+/**
+ * The sheet's lossless/Atmos rows as shared-cache candidates.
+ * Every progress emission (and a manifest-cache hit seeding the
+ * first frame) writes these through
+ * [SourceResolver.rememberUMtifyStreams], so playback re-arm sees
+ * the FLAC the picker lists even when the sheet closes before the
+ * provider walk ends. Lossy rows, local files and non-stream URLs
+ * never become playback candidates; an estimated size is not
+ * carried as an exact one. Duration stays unknown rather than
+ * borrowing the song's, which would make the reader's duration
+ * check tautological. Pure, for tests.
+ */
+internal fun pickerCandidatesToCache(
+    formats: List<DownloadFormatOption>,
+): List<SourceStream> = formats
+    .filter { it.isLossless || it.isDolbyAtmos }
+    .filter { option ->
+        val url = option.streamUrl.trim()
+        url.startsWith("https://", ignoreCase = true) ||
+            url.startsWith("http://", ignoreCase = true) ||
+            url.startsWith("data:application/dash+xml", ignoreCase = true)
+    }
+    .map { option ->
+        SourceStream(
+            url = option.streamUrl.trim(),
+            format = StreamFormat(
+                codec = option.codec,
+                kbps = option.bitrateKbps?.takeIf { it > 0 },
+                sampleRateHz = option.sampleRateHz,
+                bitDepth = option.bitDepth,
+                sizeBytes = option.sizeBytes?.takeIf {
+                    it > 0L && !option.isEstimatedSize
+                },
+            ),
+            headers = option.headers,
+            sourceConfigId = option.sourceConfigId,
+            sourceName = option.sourceName,
+        )
+    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,6 +139,24 @@ fun DownloadFormatSheet(
             providerDiagnostics = emptyList()
             isComplete = false
         }
+        // Cache picker evidence incrementally: a manifest-cache
+        // hit writes the shared cache before any walk (reopening
+        // the sheet used to list instant FLAC playback never saw),
+        // and each progress emission writes as rows arrive, so
+        // closing the sheet early cannot strand them. Only a
+        // changed URL set is re-written. The write is what the
+        // playback sampler's picker-cache re-arm reads.
+        var cachedCandidateUrls: Set<String> = emptySet()
+        fun cachePickerCandidates(rows: List<DownloadFormatOption>) {
+            val candidates = pickerCandidatesToCache(rows)
+            val urls = candidates.map { it.url }.toSet()
+            if (urls.isEmpty() || urls == cachedCandidateUrls) return
+            cachedCandidateUrls = urls
+            SourceResolver.rememberUMtifyStreams(
+                song.title, song.artist, candidates,
+            )
+        }
+        cachedFormats?.let(::cachePickerCandidates)
         try {
             DownloadFormatResolver.resolveFormatsFlow(song).collect { progress ->
                 // Progressive snapshots are cumulative: rows already
@@ -104,6 +165,7 @@ fun DownloadFormatSheet(
                 pendingProviders = progress.pendingProviders
                 providerDiagnostics = progress.providerDiagnostics
                 isComplete = progress.isComplete
+                cachePickerCandidates(progress.formats)
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             // Sheet dismissed (e.g. Offline Mode switched on): the

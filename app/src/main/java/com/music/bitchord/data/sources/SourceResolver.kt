@@ -71,6 +71,85 @@ object SourceResolver {
 
     private val umtifyStreamCache = java.util.concurrent.ConcurrentHashMap<String, CachedUMtifyEntry>()
 
+    /** Synthetic config id of the backup-mirrors lane; no [SourceConfig] carries it. */
+    internal const val MIRRORS_CONFIG_ID = "lossless-mirrors"
+
+    /**
+     * Candidate URLs playback proved dead (probe-rejected or audition
+     * failed), keyed track+URL with their expiry. Without this the
+     * cached-only short-circuit re-auditioned the same dead URL on
+     * every attempt, and the picker's next progress emission (or a
+     * manifest-cache hit) re-cached it the moment it was evicted.
+     * Tombstoned URLs are refused by [rememberUMtifyStreams] and by
+     * playback selection, so the next hunt is a fresh search that
+     * can only settle on a different URL.
+     */
+    private val failedCandidateUrls = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private const val FAILED_CANDIDATE_TTL_MS = 5 * 60 * 1000L
+
+    private fun failedCandidateKey(title: String, artist: String, url: String): String =
+        "${umtifyCacheKey(title, artist)}|$url"
+
+    /** Whether [url] for this track is inside its failed-candidate tombstone. */
+    internal fun isFailedCandidate(title: String, artist: String, url: String): Boolean {
+        val key = failedCandidateKey(title, artist, url)
+        val expiry = failedCandidateUrls[key] ?: return false
+        if (System.currentTimeMillis() >= expiry) {
+            failedCandidateUrls.remove(key, expiry)
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Evicts one failed candidate [url] from the shared cache and
+     * tombstones it, so the next upgrade attempt falls through to a
+     * fresh search instead of re-auditioning the dead URL. Returns
+     * whether a cached entry actually held it. PlaybackService
+     * calls this on audition failure; the probe path calls it on a
+     * definitive rejection.
+     */
+    fun evictCachedCandidate(title: String, artist: String, url: String): Boolean {
+        if (title.isBlank() || url.isBlank()) return false
+        failedCandidateUrls[failedCandidateKey(title, artist, url)] =
+            System.currentTimeMillis() + FAILED_CANDIDATE_TTL_MS
+        if (failedCandidateUrls.size > 256) {
+            val now = System.currentTimeMillis()
+            failedCandidateUrls.entries.removeIf { it.value <= now }
+        }
+        val key = umtifyCacheKey(title, artist)
+        var removed = false
+        umtifyStreamCache.computeIfPresent(key) { _, entry ->
+            val kept = entry.streams.filterNot { it.url == url }
+            removed = kept.size != entry.streams.size
+            if (kept.isEmpty()) null else entry.copy(streams = kept)
+        }
+        if (removed) {
+            TrackLog.d(TAG, "evicted failed cached candidate for '$title'; fresh search allowed")
+        }
+        return removed
+    }
+
+    /**
+     * The shared cache entry's timestamp after a merge: re-writing
+     * the identical URL set (picker progress re-emissions, a
+     * manifest-cache hit) must not extend the entry's life, or a
+     * signed URL could be kept "fresh" forever by reopening the
+     * sheet. Only a genuinely new URL earns a new timestamp. Pure,
+     * for tests.
+     */
+    internal fun mergedCacheTimestampMs(
+        previousUrls: Set<String>,
+        mergedUrls: Set<String>,
+        previousAtMs: Long?,
+        nowMs: Long,
+    ): Long = if (previousAtMs != null && mergedUrls == previousUrls) {
+        previousAtMs
+    } else {
+        nowMs
+    }
+
     private fun umtifyCacheKey(title: String, artist: String): String {
         val cleanT = LosslessAudioProvider.cleanTrackTitle(title).lowercase(java.util.Locale.ROOT).trim()
         val cleanA = LosslessAudioProvider.primaryArtistName(
@@ -90,8 +169,11 @@ object SourceResolver {
         val nowForExpiry = System.currentTimeMillis()
         val usable = streams.filter {
             // A stated expiry (extension expiresInMs) bounds reuse:
-            // an already-expired answer is never cached.
+            // an already-expired answer is never cached. A URL
+            // playback already proved dead is never re-cached
+            // either, however often the picker re-lists it.
             (it.expiresAtMs == null || it.expiresAtMs > nowForExpiry) &&
+            !isFailedCandidate(title, artist, it.url) &&
             it.url.isNotBlank() && (
                 it.format.isLossless == true ||
                     it.format.isDolbyAtmos ||
@@ -112,7 +194,17 @@ object SourceResolver {
                     }
                 }
                 .take(6)
-            CachedUMtifyEntry(streams = merged, cachedAtMs = now)
+            CachedUMtifyEntry(
+                streams = merged,
+                cachedAtMs = mergedCacheTimestampMs(
+                    previousUrls = prevFresh.map { it.url }.toSet(),
+                    mergedUrls = merged.map { it.url }.toSet(),
+                    previousAtMs = prev?.takeIf {
+                        now - it.cachedAtMs < UMTIFY_STREAM_CACHE_TTL_MS
+                    }?.cachedAtMs,
+                    nowMs = now,
+                ),
+            )
         }
         if (umtifyStreamCache.size > 160) {
             val cutoff = System.currentTimeMillis() - UMTIFY_STREAM_CACHE_TTL_MS
@@ -148,6 +240,110 @@ object SourceResolver {
         }
     }
 
+    /**
+     * Whether an extension's candidates may serve playback. The
+     * streaming toggle admits either hook; a download-hook-only
+     * extension (no audio hook, so its install-time audioEnabled
+     * defaulted off without the listener choosing anything) is
+     * admitted on its download toggle instead — excluding it made
+     * its picker FLAC invisible to playback forever. An extension
+     * with both hooks and the streaming toggle off stays excluded:
+     * that off was a choice, and [extensionExclusionReason] names
+     * it. Pure, for tests.
+     */
+    internal fun extensionAdmittedForPlayback(
+        enabled: Boolean,
+        audioEnabled: Boolean,
+        downloadEnabled: Boolean,
+        hasAudioSource: Boolean,
+        hasDownloadSource: Boolean,
+    ): Boolean = enabled && (
+        (audioEnabled && (hasAudioSource || hasDownloadSource)) ||
+            (downloadEnabled && hasDownloadSource && !hasAudioSource)
+        )
+
+    /** Why an enabled extension is shut out of playback, or null. Pure, for tests. */
+    internal fun extensionExclusionReason(
+        enabled: Boolean,
+        audioEnabled: Boolean,
+        downloadEnabled: Boolean,
+        hasAudioSource: Boolean,
+        hasDownloadSource: Boolean,
+    ): String? = when {
+        !enabled || !hasDownloadSource -> null
+        extensionAdmittedForPlayback(
+            enabled, audioEnabled, downloadEnabled, hasAudioSource, hasDownloadSource,
+        ) -> null
+        downloadEnabled ->
+            "not asked for playback: download-enabled only, streaming " +
+                "toggle is off; download picker only until it is switched on"
+        else -> null
+    }
+
+    /** The facts [cachedSourceAllowed] decides on, gathered live by the reader. */
+    internal data class CachedSourceFacts(
+        val forDownload: Boolean,
+        /** Extension admitted for the purpose, when the id names one. */
+        val extensionAdmitted: Boolean = false,
+        val configEnabledForPlayback: Boolean = false,
+        val configEnabledForDownload: Boolean = false,
+        val mirrorsAllowed: Boolean = false,
+        val anyAddonForStreaming: Boolean = false,
+        val anyAddonForDownload: Boolean = false,
+    )
+
+    /**
+     * Whether a cached candidate's source may serve the purpose.
+     * The mirrors lane's synthetic id matches no config and used to
+     * be dropped here unconditionally — picker mirrors FLAC could
+     * never feed playback. A checkValidLossless addon's cached
+     * FLAC is admitted for playback only while a lossless output
+     * is connected (the facts carry that gate), never silently
+     * around it. Pure, for tests.
+     */
+    internal fun cachedSourceAllowed(
+        sourceConfigId: String?,
+        facts: CachedSourceFacts,
+    ): Boolean = when {
+        sourceConfigId == MIRRORS_CONFIG_ID -> facts.mirrorsAllowed
+        sourceConfigId != null && sourceConfigId.startsWith("ext:") ->
+            facts.extensionAdmitted
+        sourceConfigId != null ->
+            if (facts.forDownload) {
+                facts.configEnabledForDownload
+            } else {
+                facts.configEnabledForPlayback
+            }
+        else ->
+            if (facts.forDownload) {
+                facts.anyAddonForDownload
+            } else {
+                facts.anyAddonForStreaming
+            }
+    }
+
+    /**
+     * Every provider playback will not ask right now, named with
+     * its exact reason — for the Audio Pipeline fallback line and
+     * the picker diagnostics, so an excluded Deezer or a
+     * download-only extension is a stated fact, not a silent gap.
+     */
+    fun playbackExclusionReasons(): List<String> {
+        val addons = SourceRegistry.playbackExclusions().map { (config, reason) ->
+            "${config.displayName}: $reason"
+        }
+        val extensions = ExtensionManager.installed.value.mapNotNull { ext ->
+            extensionExclusionReason(
+                enabled = ext.enabled,
+                audioEnabled = ext.audioEnabled,
+                downloadEnabled = ext.downloadEnabled,
+                hasAudioSource = ext.hasAudioSource,
+                hasDownloadSource = ext.hasDownloadSource,
+            )?.let { "${ext.manifest.name}: $it" }
+        }
+        return addons + extensions
+    }
+
     /** Returns fresh (<15m) cached UMtify / custom-addon streams only if their source is enabled. */
     fun getCachedUMtifyStreams(
         target: TrackMatcher.Target,
@@ -177,25 +373,61 @@ object SourceResolver {
             ) {
                 return@filter false
             }
+            if (isFailedCandidate(target.title, target.artist, stream.url)) {
+                return@filter false
+            }
             val cfgId = stream.sourceConfigId
-            val sourceAllowed = if (cfgId != null && cfgId.startsWith("ext:")) {
+            val extAdmitted = if (cfgId != null && cfgId.startsWith("ext:")) {
                 val extId = cfgId.removePrefix("ext:")
                 if (forDownload) {
-                    ExtensionManager.activeDownloadExtensions().any { it.id == extId }
+                    // The picker's own admission: either group
+                    // toggle, whichever hook it declares.
+                    ExtensionManager.streamingEnabledExtensions().any { it.id == extId } ||
+                        ExtensionManager.activeDownloadExtensions().any { it.id == extId }
                 } else {
                     // Streaming-enabled, not audio-hook-only: an
                     // extension whose FLAC arrives via download.source
                     // (the picker's row) is queried live by playback,
-                    // so its cached candidate must be reusable too.
-                    // activeAudioExtensions() rejected exactly that
-                    // shape and the picker FLAC never fed the upgrade.
-                    ExtensionManager.streamingEnabledExtensions().any { it.id == extId }
+                    // so its cached candidate must be reusable too —
+                    // including a download-hook-only extension, whose
+                    // audioEnabled defaulted off at install.
+                    ExtensionManager.installed.value
+                        .firstOrNull { it.id == extId }
+                        ?.let { ext ->
+                            extensionAdmittedForPlayback(
+                                enabled = ext.enabled,
+                                audioEnabled = ext.audioEnabled,
+                                downloadEnabled = ext.downloadEnabled,
+                                hasAudioSource = ext.hasAudioSource,
+                                hasDownloadSource = ext.hasDownloadSource,
+                            )
+                        } == true
                 }
-            } else if (cfgId != null) {
-                if (forDownload) SourceRegistry.isSourceEnabledForDownload(cfgId) else SourceRegistry.isSourceEnabled(cfgId)
             } else {
-                if (forDownload) SourceRegistry.isAnyAddonEnabledForDownload() else SourceRegistry.isAnyAddonEnabledForStreaming()
+                false
             }
+            val sourceAllowed = cachedSourceAllowed(
+                cfgId,
+                CachedSourceFacts(
+                    forDownload = forDownload,
+                    extensionAdmitted = extAdmitted,
+                    // Playback reuse honours the checkValidLossless
+                    // output gate; download reuse does not.
+                    configEnabledForPlayback = cfgId?.let {
+                        SourceRegistry.isSourceEnabledForPlayback(it)
+                    } == true,
+                    configEnabledForDownload = cfgId?.let {
+                        SourceRegistry.isSourceEnabledForDownload(it)
+                    } == true,
+                    mirrorsAllowed = if (forDownload) {
+                        SourceRegistry.isAnyAddonEnabledForDownload()
+                    } else {
+                        SourceRegistry.hasEnabledAddon()
+                    },
+                    anyAddonForStreaming = SourceRegistry.isAnyAddonEnabledForStreaming(),
+                    anyAddonForDownload = SourceRegistry.isAnyAddonEnabledForDownload(),
+                ),
+            )
             if (!sourceAllowed) return@filter false
             if (!allowAtmos && stream.format.isDolbyAtmos) return@filter false
             val targetDur = target.durationSec
@@ -744,7 +976,9 @@ object SourceResolver {
         if (target.title.isBlank() || target.isVideo) return emptyList()
         if (!losslessAllowedNow()) {
             onDiagnostic?.invoke(
-                "lossless gate: active network is not Lossless (or Lossless streaming is off)",
+                AppSettings.losslessGateClosedReason()
+                    ?.removePrefix("Fallback reason: ")
+                    ?: "lossless gate: active network is not Lossless (or Lossless streaming is off)",
             )
         } else {
             // The format picker's own answer, reused verbatim: same
@@ -786,6 +1020,12 @@ object SourceResolver {
                             timedOut = false, timeoutMs = 0L)
                     },
                 )
+                // Cached-only while the cache holds candidates:
+                // a candidate that fails its audition is evicted
+                // and tombstoned (evictCachedCandidate), so the
+                // next attempt's cache read misses it and falls
+                // through to the fresh search below instead of
+                // re-auditioning the dead URL every attempt.
                 return cached.map {
                     it.copy(headers = withPlaybackHeaders(it.headers))
                 }
@@ -1370,6 +1610,14 @@ object SourceResolver {
         val budgetMs: Long = 0L,
         /** Provider-race extension job allowed past the main deadline. */
         val late: Boolean = false,
+        /**
+         * Non-null for a provider playback will not ask (output
+         * gate, streaming toggle off, already serving, cooldown):
+         * the job never runs, but its exact reason rides the
+         * per-provider diagnostics instead of the provider silently
+         * vanishing from the walk the picker lists it in.
+         */
+        val excludedReason: String? = null,
         /** Last so trailing-lambda call sites bind here, not to [late]. */
         val run: suspend () -> List<SourceStream> = { emptyList() },
     )
@@ -1486,8 +1734,55 @@ object SourceResolver {
             } else {
                 SourceRegistry.downloadableAddonSources()
             }
+            if (playback) {
+                // Providers the picker asks but playback will not:
+                // named in diagnostics with the exact reason, never
+                // silently absent (Deezer awaiting a lossless
+                // output is the standing example).
+                SourceRegistry.playbackExclusions().forEach { (config, reason) ->
+                    jobs += ProviderJob(
+                        rankOf(config.id, 100), config.displayName,
+                        id = config.id, excludedReason = reason,
+                    )
+                }
+                SourceRegistry.activeAddonSources()
+                    .filter { it.configId == servedBy }
+                    .forEach { addon ->
+                        jobs += ProviderJob(
+                            rankOf(addon.configId, 100), addon.displayName,
+                            id = addon.configId,
+                            excludedReason = "not asked for playback: " +
+                                "already serving this track",
+                        )
+                    }
+                if (!includeCooldownSources) {
+                    SourceRegistry.activeAddonSources()
+                        .filter {
+                            it.configId != servedBy &&
+                                SourceHealthTracker.isInErrorCooldown(it.configId)
+                        }
+                        .forEach { addon ->
+                            jobs += ProviderJob(
+                                rankOf(addon.configId, 100), addon.displayName,
+                                id = addon.configId,
+                                excludedReason = "not asked for playback: " +
+                                    "in error cooldown",
+                            )
+                        }
+                }
+            }
             addons.forEach { addon ->
-                jobs += ProviderJob(rankOf(addon.configId, 100), addon.displayName, id = addon.configId) {
+                jobs += ProviderJob(
+                    rankOf(addon.configId, 100), addon.displayName,
+                    id = addon.configId,
+                    // Per-addon budget inside the outer cap: one
+                    // slow addon times out on its own line instead
+                    // of holding the walk (and, before incremental
+                    // caching, the cache write) hostage. The picker
+                    // gives addons the late window, playback the
+                    // search window.
+                    budgetMs = if (playback) timeoutMs else lateTimeoutMs,
+                ) {
                     val results = mutableListOf<SourceStream>()
                     if (!playback) {
                         // The picker's exact addon walk: best rendition
@@ -1598,7 +1893,11 @@ object SourceResolver {
                                 !SourceHealthTracker.isInErrorCooldown(it.configId))
                     }
                     .forEach { source ->
-                        jobs += ProviderJob(rankOf(source.configId, 200), source.displayName, id = source.configId) {
+                        jobs += ProviderJob(
+                            rankOf(source.configId, 200), source.displayName,
+                            id = source.configId,
+                            budgetMs = if (playback) timeoutMs else lateTimeoutMs,
+                        ) {
                             listOfNotNull(
                                 matchAndStream(source, target, StreamRequest.Lossless, waitForAll = true)
                                     ?.let { s ->
@@ -1614,8 +1913,42 @@ object SourceResolver {
 
             // Extensions: both hooks of every enabled extension, in
             // parallel, exactly as the download picker asks them.
+            if (playback) {
+                // Download-enabled extensions playback will not ask
+                // (both hooks, streaming toggle off): named, not
+                // silent. Download-hook-only extensions are
+                // admitted below instead of excluded.
+                ExtensionManager.installed.value.forEach { ext ->
+                    extensionExclusionReason(
+                        enabled = ext.enabled,
+                        audioEnabled = ext.audioEnabled,
+                        downloadEnabled = ext.downloadEnabled,
+                        hasAudioSource = ext.hasAudioSource,
+                        hasDownloadSource = ext.hasDownloadSource,
+                    )?.let { reason ->
+                        jobs += ProviderJob(
+                            rankOf("ext:${ext.id}", 300), ext.manifest.name,
+                            id = "ext:${ext.id}", excludedReason = reason,
+                        )
+                    }
+                }
+            }
             val extensions = if (playback) {
-                ExtensionManager.streamingEnabledExtensions()
+                // Streaming-enabled, plus download-hook-only
+                // extensions admitted on their download toggle:
+                // their audioEnabled defaulted off at install
+                // because they declare no audio hook, so the
+                // streaming list alone excluded them forever while
+                // the picker listed their FLAC.
+                ExtensionManager.installed.value.filter { ext ->
+                    extensionAdmittedForPlayback(
+                        enabled = ext.enabled,
+                        audioEnabled = ext.audioEnabled,
+                        downloadEnabled = ext.downloadEnabled,
+                        hasAudioSource = ext.hasAudioSource,
+                        hasDownloadSource = ext.hasDownloadSource,
+                    )
+                }
             } else {
                 // Every extension enabled in Sources, whichever hook it
                 // declares: a download-hook-only extension switched on
@@ -1628,7 +1961,12 @@ object SourceResolver {
             extensions.forEach { ext ->
                 val hasAudio = ext.hasAudioSource && ext.audioEnabled
                 val hasDownload = ext.hasDownloadSource && when {
-                    playback -> ext.audioEnabled
+                    // A download-hook-only extension admitted for
+                    // playback is asked through its download hook
+                    // on its download toggle (see forStreaming at
+                    // the query below).
+                    playback -> ext.audioEnabled ||
+                        (ext.downloadEnabled && !ext.hasAudioSource)
                     ext.downloadEnabled -> true
                     // Streaming-capable and switched on in Sources, with
                     // no audio hook to fall back on: its files belong
@@ -1703,7 +2041,18 @@ object SourceResolver {
                                             trackInfo,
                                             quality = downloadQuality,
                                             timeoutMs = downloadBudgetMs,
-                                            forStreaming = playback || !ext.hasAudioSource,
+                                            // Eligibility reads the
+                                            // streaming toggle only when
+                                            // that toggle admitted the
+                                            // extension; a download-
+                                            // hook-only extension admitted
+                                            // for playback reads its
+                                            // download toggle, or the
+                                            // manager refuses the hook
+                                            // as not enabled. The ask
+                                            // strength stays playback's
+                                            // via explicitAsk below.
+                                            forStreaming = playback && ext.audioEnabled,
                                             // Picker ask keeps its
                                             // probe/collect-all benefits
                                             // even for a download-only
@@ -1798,10 +2147,18 @@ object SourceResolver {
 
             // Backup mirrors for playback and the download picker,
             // under the same addon-enabled gate as before.
-            if ((playback && SourceRegistry.isAnyAddonEnabledForStreaming()) ||
+            if ((playback && SourceRegistry.hasEnabledAddon()) ||
                 (!playback && SourceRegistry.isAnyAddonEnabledForDownload())
             ) {
-                jobs += ProviderJob(order.size + 10, "Lossless mirrors") {
+                jobs += ProviderJob(
+                    order.size + 10, "Lossless mirrors",
+                    id = MIRRORS_CONFIG_ID,
+                    budgetMs = if (playback) {
+                        minOf(timeoutMs, 8_000L)
+                    } else {
+                        timeoutMs
+                    },
+                ) {
                     val lossless = runCatching {
                         LosslessAudioProvider.resolveLosslessTrack(
                             title = target.title,
@@ -1849,7 +2206,7 @@ object SourceResolver {
                                 ),
                                 durationSec = it.durationSec.takeIf { d -> d > 0 },
                                 sourceName = it.sourceName,
-                                sourceConfigId = "lossless-mirrors",
+                                sourceConfigId = MIRRORS_CONFIG_ID,
                             )
                         },
                     )
@@ -1867,7 +2224,10 @@ object SourceResolver {
                         it.configId != servedBy
                 }
                 .forEach { source ->
-                    jobs += ProviderJob(rankOf(source.configId, 400), source.displayName, id = source.configId) {
+                    jobs += ProviderJob(
+                        rankOf(source.configId, 400), source.displayName,
+                        id = source.configId, budgetMs = timeoutMs,
+                    ) {
                         listOfNotNull(
                             matchAndStream(source, target, requestForNow(), waitForAll = false)
                                 ?.let { s ->
@@ -2090,6 +2450,12 @@ object SourceResolver {
             }
             val lines = synchronized(diagLock) {
                 diagOrder.map { job ->
+                    // A provider playback did not ask says why on
+                    // its own line, in Sources order beside the
+                    // providers that were asked.
+                    job.excludedReason?.let { reason ->
+                        return@map "${job.label}: $reason"
+                    }
                     providerOutcomeText(
                         label = job.label,
                         answers = diagAnswers[job.id].orEmpty(),
@@ -2107,7 +2473,8 @@ object SourceResolver {
                 val pending = synchronized(diagLock) {
                     diagOrder
                         .filter {
-                            it.id !in diagDone && it.id !in diagTimedOut
+                            it.excludedReason == null &&
+                                it.id !in diagDone && it.id !in diagTimedOut
                         }
                         .map { it.label }
                         .distinct()
@@ -2115,7 +2482,7 @@ object SourceResolver {
                 pendingCallback(pending)
             }
         }
-        val jobs = losslessProviderJobs(
+        val allJobs = losslessProviderJobs(
             target, timeoutMs, wantsAtmos, purpose, trackIdHint, servedBy, allowLossy,
             includeCooldownSources, hiResOnly = hiResOnly,
             lateTimeoutMs = lateTimeoutMs,
@@ -2124,9 +2491,21 @@ object SourceResolver {
                 emitDiagnostics()
             },
         )
-        if (jobs.isEmpty()) return emptyList()
-        synchronized(diagLock) { diagOrder = jobs }
+        // Excluded providers never run; they exist so their exact
+        // reason rides the diagnostics. Everything below that
+        // launches, waits on or cancels jobs sees only real jobs.
+        val jobs = allJobs.filter { it.excludedReason == null }
+        val excludedReasons = allJobs.mapNotNull { job ->
+            job.excludedReason?.let { "${job.label}: $it" }
+        }
+        synchronized(diagLock) { diagOrder = allJobs }
         emitDiagnostics()
+        if (jobs.isEmpty()) {
+            if (excludedReasons.isNotEmpty()) {
+                onDiagnostic?.invoke(excludedReasons.joinToString("; "))
+            }
+            return emptyList()
+        }
         val prefersHiRes = LosslessPolicy.prefersHiRes(AppSettings.losslessQualityTier.value)
         val atmosWanted = wantsAtmos
         val startedAtMs = System.currentTimeMillis()
@@ -2138,6 +2517,14 @@ object SourceResolver {
 
         fun acceptable(stream: SourceStream): Boolean {
             if (stream.url.isBlank() || stream.url in rejectedUrls) return false
+            // A URL playback already proved dead is not auditioned
+            // again just because a fresh search re-listed it; the
+            // picker may still list the row explicitly.
+            if (purpose == LosslessPurpose.PLAYBACK &&
+                isFailedCandidate(target.title, target.artist, stream.url)
+            ) {
+                return false
+            }
             if (LosslessPolicy.durationSeverelyMismatched(stream.durationSec, target.durationSec)) {
                 return false
             }
@@ -2239,6 +2626,26 @@ object SourceResolver {
             var bestTierSinceMs = System.currentTimeMillis()
             try {
                 while (pendingJobs.isNotEmpty()) {
+                    // Per-job budgets: a provider past its own
+                    // budget times out on its own diagnostic line
+                    // and is cancelled, instead of holding the walk
+                    // until the outer deadline.
+                    val budgetNowMs = System.currentTimeMillis()
+                    val expiredJobs = pendingJobs.filter { job ->
+                        job.budgetMs > 0L &&
+                            budgetNowMs - startedAtMs >= job.budgetMs
+                    }
+                    if (expiredJobs.isNotEmpty()) {
+                        synchronized(diagLock) {
+                            expiredJobs.forEach { diagTimedOut += it.id }
+                        }
+                        expiredJobs.forEach { pendingJobs.remove(it) }
+                        jobs.zip(running).forEach { (job, deferred) ->
+                            if (job in expiredJobs) deferred.cancel()
+                        }
+                        emitDiagnostics()
+                        if (pendingJobs.isEmpty()) break
+                    }
                     val remainingMs = deadlineMs - System.currentTimeMillis()
                     if (remainingMs <= 0) break
                     // Main window closes: non-late providers time
@@ -2249,7 +2656,13 @@ object SourceResolver {
                         deadlineMs > mainDeadlineMs
                     ) {
                         mainWindowClosed = true
-                        val stale = pendingJobs.filter { !it.late }
+                        // Jobs budgeted past the main window (picker
+                        // addons/builtins on the late window, race
+                        // lanes) keep running to their own budget;
+                        // only main-window jobs time out here.
+                        val stale = pendingJobs.filter {
+                            !it.late && it.budgetMs <= timeoutMs
+                        }
                         if (stale.isNotEmpty()) {
                             synchronized(diagLock) {
                                 stale.forEach { diagTimedOut += it.id }
@@ -2284,7 +2697,22 @@ object SourceResolver {
                         }
                         minOf(remainingMs, graceLeft.coerceAtLeast(1L))
                     }
-                    val arrived = withTimeoutOrNull(wakeMs) { channel.receive() }
+                    // Wake at the earliest per-job budget expiry
+                    // too, or a short-budget job (playback mirrors)
+                    // would overrun until the next arrival.
+                    val nextJobExpiryMs = pendingJobs
+                        .filter { it.budgetMs > 0L }
+                        .minOfOrNull { startedAtMs + it.budgetMs }
+                    val wakeWithBudgetMs = if (nextJobExpiryMs == null) {
+                        wakeMs
+                    } else {
+                        minOf(
+                            wakeMs,
+                            (nextJobExpiryMs - System.currentTimeMillis())
+                                .coerceAtLeast(1L),
+                        )
+                    }
+                    val arrived = withTimeoutOrNull(wakeWithBudgetMs) { channel.receive() }
                     if (arrived != null) {
                         val (job, answers) = arrived
                         val usable = answers?.filter(::acceptable).orEmpty()
@@ -2304,6 +2732,18 @@ object SourceResolver {
                             }
                         }
                         emitDiagnostics()
+                        if (answers != null && usable.isNotEmpty()) {
+                            // Cache incrementally, on every arrival:
+                            // the shared picker cache used to be
+                            // written only at end-of-walk, so closing
+                            // the sheet early, the outer cap, or one
+                            // slow addon stranded FLAC rows that were
+                            // already on screen and playback re-arm
+                            // never saw the evidence.
+                            rememberUMtifyStreams(
+                                target.title, target.artist, usable,
+                            )
+                        }
                         if (answers == null) {
                             pendingJobs.remove(job)
                         } else usable.forEach { stream ->
@@ -2363,7 +2803,7 @@ object SourceResolver {
                             val verified = probeCandidates(
                                 candidates, atmosWanted, prefersHiRes,
                                 deadlineMs = deadlineMs, onDiagnostic = onDiagnostic,
-                                onStage = onStage,
+                                onStage = onStage, target = target,
                             )
                             if (verified.isNotEmpty()) {
                                 // Playback settles on the fast answer,
@@ -2472,7 +2912,7 @@ object SourceResolver {
                 probeCandidates(
                     candidates, atmosWanted, prefersHiRes,
                     deadlineMs = deadlineMs, onDiagnostic = onDiagnostic,
-                    onStage = onStage,
+                    onStage = onStage, target = target,
                 )
             }
             if (tierRejected > 0 &&
@@ -2481,6 +2921,18 @@ object SourceResolver {
                 onDiagnostic?.invoke(
                     "only 24-bit Hi-Res available; Lossless (16-bit) is selected",
                 )
+            }
+            // No lossless candidate and a provider was never asked:
+            // the pipeline reason names that provider and why,
+            // instead of a generic no-candidate line.
+            if (purpose == LosslessPurpose.PLAYBACK &&
+                excludedReasons.isNotEmpty() &&
+                settled.none {
+                    it.stream.format.isLossless == true ||
+                        it.stream.format.isDolbyAtmos
+                }
+            ) {
+                onDiagnostic?.invoke(excludedReasons.joinToString("; "))
             }
             settled.sortedWith { a, b ->
                 LosslessPolicy.compare(b, a, atmosWanted, prefersHiRes)
@@ -2510,6 +2962,7 @@ object SourceResolver {
         deadlineMs: Long = Long.MAX_VALUE,
         onDiagnostic: ((String) -> Unit)? = null,
         onStage: ((String) -> Unit)? = null,
+        target: TrackMatcher.Target? = null,
     ): List<LosslessPolicy.Candidate> {
         if (candidates.isEmpty()) return emptyList()
         onStage?.invoke("Probing lossless candidates...")
@@ -2538,6 +2991,15 @@ object SourceResolver {
             .filter { it.second.verdict == LosslessPolicy.ProbeVerdict.REJECTED }
             .map { it.first.stream.url }
             .toSet()
+        // A definitively dead URL leaves the shared cache and is
+        // tombstoned: the cached-only short-circuit must not hand
+        // it back on the next attempt, and a fresh search must not
+        // settle on it again.
+        if (target != null) {
+            rejected.forEach { url ->
+                evictCachedCandidate(target.title, target.artist, url)
+            }
+        }
         return sorted.filterNot { it.stream.url in rejected }
     }
 
@@ -3546,8 +4008,14 @@ object SourceResolver {
             purpose = LosslessPurpose.DOWNLOAD,
             trackIdHint = trackIdHint,
             collectAll = true,
-            onProgress = onProgress?.let { progress ->
-                { candidates -> progress(candidates.map { it.stream }) }
+            onProgress = { candidates ->
+                // Every progress snapshot lands in the shared
+                // cache as it arrives, not only the end-of-walk
+                // list below: sheet-close-early and the outer cap
+                // can no longer strand rows already shown.
+                val streams = candidates.map { it.stream }
+                rememberUMtifyStreams(target.title, target.artist, streams)
+                onProgress?.invoke(streams)
             },
             onProviderDiagnostics = onProviderDiagnostics,
             onPendingProviders = onPendingProviders,

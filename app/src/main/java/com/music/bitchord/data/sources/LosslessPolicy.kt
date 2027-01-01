@@ -64,10 +64,70 @@ object LosslessPolicy {
      * (plus a 1MB header) inside 6s, so a healthy but ordinary
      * Wi-Fi link timed every candidate out and the picker listed
      * FLAC while lossy kept playing. Thirty seconds is the
-     * listener's stated load window; stall detection still fails
-     * a dead candidate in 3s, and the Stage 2 cap bounds the sum.
+     * listener's stated load window, and the Stage 2 cap bounds
+     * the sum across candidates.
      */
     const val AUDITION_TIMEOUT_MS = 30_000L
+
+    /**
+     * No-progress allowance inside one audition, counted only
+     * after the first byte has arrived. The old 3s detector ran
+     * from audition start, so a slow time-to-first-byte, a
+     * throttled CDN or bursty delivery failed every candidate
+     * inside a stated 10-30s load window — picker FLAC, stream
+     * AAC, on every track. Before the first byte the audition
+     * window itself is the bound; after it, ten seconds with no
+     * byte/buffer progress is a dead candidate and fall-through
+     * to the next ranked candidate is worth more than waiting.
+     */
+    const val AUDITION_STALL_MS = 10_000L
+
+    /**
+     * Whether an audition has stalled: bytes started arriving
+     * ([firstByteAtMs] set) and then neither bytes nor buffered
+     * position moved for [AUDITION_STALL_MS]. Progress of either
+     * kind moves [lastProgressAtMs], so a bursty link that keeps
+     * delivering inside the window is never stalled out.
+     */
+    fun auditionStalled(
+        firstByteAtMs: Long?,
+        lastProgressAtMs: Long,
+        nowMs: Long,
+    ): Boolean =
+        firstByteAtMs != null && nowMs - lastProgressAtMs >= AUDITION_STALL_MS
+
+    /**
+     * Cap on the header warm that precedes an audition. The warm
+     * runs *outside* the audition window — it used to spend from
+     * the same allowance, so a slow 256KB header fetch ate the
+     * load window the candidate itself was promised — and it is
+     * non-fatal: a warm that times out simply hands over to the
+     * audition, which opens the same entry and proves the stream
+     * on its own bytes. Bounded well under the audition window
+     * so it can never hold the badge hostage either.
+     */
+    const val HEADER_WARM_TIMEOUT_MS = 4_000L
+
+    /** The header-warm cap for an audition of [auditionTimeoutMs]. */
+    fun headerWarmTimeoutMs(auditionTimeoutMs: Long): Long =
+        minOf(HEADER_WARM_TIMEOUT_MS, auditionTimeoutMs / 4)
+            .coerceAtLeast(1L)
+
+    /**
+     * The audition window that fits [remainingMs] of Stage 2/3
+     * cap *including* its header warm: warm cap plus audition
+     * never exceeds the cap, so the job deadline cannot cancel
+     * the audition tail the warm supposedly stopped eating.
+     * With cap to spare the candidate still gets the full
+     * [maxAuditionMs] window.
+     */
+    fun auditionTimeoutWithinCap(
+        remainingMs: Long,
+        maxAuditionMs: Long = AUDITION_TIMEOUT_MS,
+    ): Long = minOf(
+        maxAuditionMs,
+        maxOf(remainingMs - HEADER_WARM_TIMEOUT_MS, remainingMs * 4 / 5),
+    ).coerceAtLeast(1L)
 
     /** Per-candidate probe cap, inside the search deadline. */
     const val PROBE_TIMEOUT_MS = 2_000L
@@ -497,6 +557,65 @@ object LosslessPolicy {
      */
     fun losslessAllowed(effectiveQuality: AudioQuality, losslessStreamingEnabled: Boolean): Boolean =
         effectiveQuality == AudioQuality.LOSSLESS && losslessStreamingEnabled
+
+    /**
+     * The exact one-line reason the lossless gate is closed, for
+     * Audio Pipeline — or null when the gate is open. Gate-closed
+     * used to be silent: no lossless job, no badge, just "High
+     * quality", indistinguishable from a provider failure while
+     * the format picker (gate-exempt, download purpose) listed
+     * FLAC. Every closed state names itself here.
+     *
+     * The semantics are metered, not transport: a metered
+     * connection reads the mobile tier whatever radio carries it
+     * (hotspot Wi-Fi, VPN over cellular, Wi-Fi with no upstream
+     * behind a metered default network), and an unmetered one
+     * reads the Wi-Fi tier. That is deliberate — the tier
+     * protects the data cap, so the reason says "metered" /
+     * "unmetered" honestly instead of claiming Wi-Fi or mobile
+     * data the app never measured, and nothing here reopens the
+     * gate on a metered link just because Wi-Fi is associated.
+     */
+    fun losslessGateClosedReason(
+        metered: Boolean?,
+        wifiTier: AudioQuality,
+        cellularTier: AudioQuality,
+        effectiveTier: AudioQuality,
+        losslessStreamingEnabled: Boolean,
+        manualOfflineMode: Boolean,
+        internetValidated: Boolean,
+    ): String? {
+        if (!internetValidated) {
+            return "Fallback reason: network not validated " +
+                "(no INTERNET+VALIDATED); lossless bypassed"
+        }
+        if (manualOfflineMode) {
+            return "Fallback reason: Offline Mode is on; lossless bypassed"
+        }
+        if (losslessAllowed(effectiveTier, losslessStreamingEnabled)) {
+            return null
+        }
+        val chosenTier = if (metered == true) cellularTier else wifiTier
+        val parts = mutableListOf<String>()
+        when {
+            metered == true && cellularTier != AudioQuality.LOSSLESS ->
+                parts += "network metered: mobile tier ${cellularTier.label}"
+            metered != true && wifiTier != AudioQuality.LOSSLESS ->
+                parts += "network unmetered: Wi-Fi tier ${wifiTier.label}"
+            chosenTier == AudioQuality.LOSSLESS &&
+                effectiveTier != AudioQuality.LOSSLESS ->
+                // A temporary stream ceiling (watch playback) capped
+                // a Lossless tier down; name the cap, not the tier.
+                parts += "stream ceiling capped at ${effectiveTier.label}"
+        }
+        if (!losslessStreamingEnabled) {
+            parts += "Lossless streaming is off"
+        }
+        if (parts.isEmpty()) {
+            parts += "active network tier ${effectiveTier.label}"
+        }
+        return "Fallback reason: ${parts.joinToString("; ")}; lossless bypassed"
+    }
 
     /**
      * Whether the Lossless streaming toggle and Lossless quality selector
