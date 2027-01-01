@@ -34,6 +34,10 @@ import kotlinx.coroutines.flow.asStateFlow
  * icons are valid there: a Wave user is never reset to Default by an
  * update or a launch. [previewRes] is the finished 1:1 icon the
  * Settings cards show and Recents rasterises on API 26/27.
+ *
+ * The Wave artwork PNGs landed in separate upload commits, which the
+ * workflow's paths-ignore skips; this note also retriggers CI on the
+ * complete tree so the icon resources are compiled and tested.
  */
 enum class AppIcon(val alias: String, val iconRes: Int, val labelRes: Int, val previewRes: Int) {
     Default("LauncherDefault", R.mipmap.ic_launcher, R.string.app_icon_default, R.drawable.ic_preview_default),
