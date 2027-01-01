@@ -196,7 +196,6 @@ object ExtensionManager {
     }
 
     private const val QOBUZ_ID = "io.github.you.qobuz"
-    private const val LOSSLESS_FLAC_ID = "audio.lossless.flac"
     private val SHARED_UPSTREAM_SIBLINGS: Map<String, List<String>> =
         mapOf(
             QOBUZ_ID to listOf(LOSSLESS_FLAC_ID),
