@@ -6267,7 +6267,36 @@ class PlaybackService : MediaLibraryService() {
         // A failed search re-offers itself after its backoff, not on
         // every progress sample in between.
         if (alreadyPending && shelved == null && !QualityUpgrade.retryDue(mediaId)) return
-        if (shelved == null && !alreadyPending && !QualityUpgrade.couldStillUpgrade(mediaId, uri)) return
+        if (shelved == null && !alreadyPending &&
+            !QualityUpgrade.couldStillUpgrade(mediaId, uri)
+        ) {
+            // Settled Stage 2, but the format picker may since
+            // have listed a lossless file for this exact track
+            // (shared picker cache). A found lossless file
+            // must stream, not only sit in the sheet while
+            // lossy keeps playing: re-arm once per candidate
+            // and fall through to the audition/swap below.
+            val rearmed = uri != null &&
+                SourceResolver.losslessAllowedNow() &&
+                run {
+                    val target = SourceResolver.targetIn(uri)
+                    val playing = StreamChoice.of(mediaId)?.format
+                        ?: NerdStats.declaredFormat(mediaId)
+                        ?: NerdStats.measuredFormat(mediaId)
+                    if (playing?.isLossless == true) {
+                        false
+                    } else {
+                        SourceResolver.cachedLosslessCandidatesNow(
+                            target, playing,
+                        ).firstOrNull()?.let { candidate ->
+                            QualityUpgrade.rearmStage2ForPickerCache(
+                                mediaId, target, playing, candidate.url,
+                            )
+                        } ?: false
+                    }
+                }
+            if (!rearmed) return
+        }
         if (upgradeJob?.isActive == true) {
             // Already hunting for this track. One left over from a track the
             // queue has moved past is a different matter: it can only come

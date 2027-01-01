@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -138,6 +140,20 @@ object ExtensionManager {
     private val downloadInFlight =
         ConcurrentHashMap<String, Deferred<Pair<List<DownloadFile>, String?>>>()
 
+    /**
+     * One gate per extension+track+quality across BOTH hooks.
+     * The JS thread is serial anyway; without this, picker and
+     * upgrade asking audio+download concurrently both missed
+     * the cache and both walked the same catalogue upstream
+     * twice (the arcod 429 amplification). The second hook
+     * waits, rechecks the caches, and derives from the first
+     * hook's answer instead of re-asking.
+     */
+    private val hookGates = ConcurrentHashMap<String, Mutex>()
+
+    private fun hookGate(key: String): Mutex =
+        hookGates.computeIfAbsent(key) { Mutex() }
+
     /** Extension id -> (bench until ms, exact provider reason). */
     private val rateLimitBench = ConcurrentHashMap<String, Pair<Long, String>>()
 
@@ -166,12 +182,26 @@ object ExtensionManager {
         if (LosslessQueryPolicy.classify(false, false, reason) ==
             LosslessQueryPolicy.Kind.RATE_LIMITED
         ) {
-            rateLimitBench[ext.id] =
-                (System.currentTimeMillis() +
-                    LosslessQueryPolicy.RATE_LIMIT_TTL_MS) to reason
+            val bench = (System.currentTimeMillis() +
+                LosslessQueryPolicy.RATE_LIMIT_TTL_MS) to reason
+            rateLimitBench[ext.id] = bench
+            // Lossless FLAC's internal Qobuz lane and the
+            // Qobuz extension walk the same arcod.xyz
+            // upstream and share its 14-searches/min budget:
+            // a 429 through one benches the other too.
+            for (sibling in SHARED_UPSTREAM_SIBLINGS[ext.id].orEmpty()) {
+                rateLimitBench[sibling] = bench
+            }
         }
     }
 
+    private const val QOBUZ_ID = "io.github.you.qobuz"
+    private const val LOSSLESS_FLAC_ID = "audio.lossless.flac"
+    private val SHARED_UPSTREAM_SIBLINGS: Map<String, List<String>> =
+        mapOf(
+            QOBUZ_ID to listOf(LOSSLESS_FLAC_ID),
+            LOSSLESS_FLAC_ID to listOf(QOBUZ_ID),
+        )
     private const val PREFS_NAME = "umtify_extensions"
     private const val PREFS_PLAIN = "umtify_extensions_plain"
     private const val KEY_INSTALLED = "installed_extensions"
@@ -1091,12 +1121,31 @@ object ExtensionManager {
                     ?.let { storedSetting(ext, it) }
             },
         ) ?: return null
+        // Duplicate-upstream suppression: Lossless FLAC's
+        // internal qobuz lane and the separate Qobuz
+        // extension are the same arcod.xyz upstream sharing
+        // one 14-searches/min budget. When Qobuz is enabled
+        // it is asked directly; walking the same catalogue
+        // again through this lane is the amplification that
+        // tripped 429 after a few songs. With Qobuz disabled
+        // the lane runs as before.
+        val deduped = if (ext.id == LOSSLESS_FLAC_ID &&
+            lanes.size > 2 &&
+            _installed.value.any {
+                it.id == QOBUZ_ID && it.enabled &&
+                    (it.audioEnabled || it.downloadEnabled)
+            }
+        ) {
+            lanes.filterNot { it.code == "qobuz" }
+        } else {
+            lanes
+        }
         // Slow-leg tuning: GDStudio (NetEase leg) measured
         // 11.3-12.6s for the URL request on 2026-12-26 while the
         // script asks 3.4s; give that lane/host a real 16s floor
         // inside its 15-20s lane budget. Other lanes keep the
         // normal caps, so a dead leg still fails fast.
-        return lanes.map { lane ->
+        return deduped.map { lane ->
             if (lane.code == "netease") {
                 lane.copy(
                     requestFloorMs = 16_000,
@@ -1533,7 +1582,16 @@ object ExtensionManager {
                     if (outs.isNotEmpty()) {
                         // Bounded: entries nobody takes must not pile
                         // up for the process lifetime.
-                        if (lateLaneOuts.size > 64) lateLaneOuts.clear()
+                        if (lateLaneOuts.size > 64) {
+                            val cutoff = System.currentTimeMillis() -
+                                10 * 60_000L
+                            lateLaneOuts.entries.removeIf {
+                                it.value.first < cutoff
+                            }
+                            if (lateLaneOuts.size > 64) {
+                                lateLaneOuts.clear()
+                            }
+                        }
                         lateLaneOuts[lateCacheKey] =
                             System.currentTimeMillis() to outs
                     }
@@ -1728,6 +1786,28 @@ object ExtensionManager {
         explicitProbe: Boolean = false,
         quality: String = "hi-res",
     ): Pair<AudioStream?, String?> {
+        val gateKey = losslessCacheKey(ext, track, quality)
+        return try {
+            hookGate(gateKey).withLock {
+                queryAudioSourceOutcomeLocked(
+                    ext, track, timeoutMs, ahead, explicitProbe, quality,
+                )
+            }
+        } finally {
+            if (hookGates[gateKey]?.isLocked != true) {
+                hookGates.remove(gateKey)
+            }
+        }
+    }
+
+    private suspend fun queryAudioSourceOutcomeLocked(
+        ext: InstalledExtension,
+        track: TrackInfo,
+        timeoutMs: Long,
+        ahead: Boolean = false,
+        explicitProbe: Boolean = false,
+        quality: String = "hi-res",
+    ): Pair<AudioStream?, String?> {
         if (!ext.enabled || !ext.hasAudioSource || !ext.audioEnabled) {
             return null to "audio hook not enabled"
         }
@@ -1742,8 +1822,11 @@ object ExtensionManager {
         // stream from it halves picker volume instead of re-asking
         // the same catalogue through the audio hook.
         downloadOutcomeCache.get(key, nowMs)?.let { (cached, kind) ->
-            if (kind == LosslessQueryPolicy.Kind.POSITIVE) {
-                deriveAudioStream(cached.first)?.let { stream ->
+            if (kind != LosslessQueryPolicy.Kind.RATE_LIMITED) {
+                // Lossy-only counts too: the download hook
+                // already walked this catalogue; re-asking
+                // audio spends the same upstream budget.
+                deriveAnyAudioStream(cached.first)?.let { stream ->
                     return stream.copy(providerId = ext.id) to
                         "cached (from download hook answer)"
                 }
@@ -1785,6 +1868,32 @@ object ExtensionManager {
                 compareBy<DownloadFile> { it.bitDepth ?: 0 }
                     .thenBy { it.sampleRate ?: 0 }
                     .thenBy { it.bitrateKbps ?: 0 },
+            )?.let { file ->
+                AudioStream(
+                    url = file.url!!,
+                    headers = file.headers,
+                    mimeType = null,
+                    durationMs = file.durationMs,
+                    manifest = file.manifest,
+                    bitDepth = file.bitDepth,
+                    sampleRate = file.sampleRate,
+                    codec = file.format,
+                    source = file.provider,
+                    bitrateKbps = file.bitrateKbps,
+                    sizeBytes = file.sizeHint,
+                    title = file.title,
+                    artist = file.artist,
+                    isrc = file.isrc,
+                    isrcMatched = file.isrcMatched,
+                )
+            }
+
+    /** Best file as a stream, lossless or lossy, for cross-hook reuse. */
+    internal fun deriveAnyAudioStream(files: List<DownloadFile>): AudioStream? =
+        deriveAudioStream(files) ?: files
+            .filter { !it.url.isNullOrBlank() }
+            .maxWithOrNull(
+                compareBy<DownloadFile> { it.bitrateKbps ?: 0 },
             )?.let { file ->
                 AudioStream(
                     url = file.url!!,
@@ -1985,6 +2094,29 @@ object ExtensionManager {
         quality: String = "hi-res",
         timeoutMs: Long = HookBudgets.DOWNLOAD,
         forStreaming: Boolean = false,
+        explicitAsk: Boolean = !forStreaming,
+    ): Pair<List<DownloadFile>, String?> {
+        val gateKey = losslessCacheKey(ext, track, quality)
+        return try {
+            hookGate(gateKey).withLock {
+                queryDownloadSourceOutcomeLocked(
+                    ext, track, quality, timeoutMs, forStreaming,
+                    explicitAsk,
+                )
+            }
+        } finally {
+            if (hookGates[gateKey]?.isLocked != true) {
+                hookGates.remove(gateKey)
+            }
+        }
+    }
+
+    private suspend fun queryDownloadSourceOutcomeLocked(
+        ext: InstalledExtension,
+        track: TrackInfo,
+        quality: String = "hi-res",
+        timeoutMs: Long = HookBudgets.DOWNLOAD,
+        forStreaming: Boolean = false,
         // Explicit user ask (picker), independent of hook shape:
         // a download-only extension asked from the picker keeps
         // the probe-through-bench and collect-all-lanes benefits
@@ -2003,6 +2135,9 @@ object ExtensionManager {
                 .joinToString("; ")
         }
         audioOutcomeCache.get(key, nowMs)?.let { (cached, kind) ->
+            // Positive only here: a lossy audio answer must
+            // not shrink the picker to one derived row when
+            // the download hook lists the full format set.
             if (kind == LosslessQueryPolicy.Kind.POSITIVE) {
                 cached.first?.let { stream ->
                     return listOf(deriveDownloadFile(stream)) to

@@ -28,6 +28,15 @@ class LosslessQueryPolicyTest {
             LosslessQueryPolicy.Kind.NEGATIVE,
             LosslessQueryPolicy.classify(false, false, "none (no catalogue hit)"),
         )
+        // Lossless in hand beside a 429 lane note is still
+        // positive: throwing it away re-spends the budget.
+        assertEquals(
+            LosslessQueryPolicy.Kind.POSITIVE,
+            LosslessQueryPolicy.classify(
+                true, true,
+                "qobuz lane arcod.xyz 429; netease flac",
+            ),
+        )
         assertEquals(
             LosslessQueryPolicy.Kind.RATE_LIMITED,
             LosslessQueryPolicy.classify(

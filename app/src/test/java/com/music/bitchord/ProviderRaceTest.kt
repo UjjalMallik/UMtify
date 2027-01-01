@@ -418,6 +418,38 @@ class ProviderRaceTest {
     }
 
     @Test
+    fun `429 benches flat shared by host and never persists`() {
+        var now = 0L
+        val breaker = HostCircuitBreaker { now }
+        breaker.record("qobuz", "arcod.xyz", 429, null, invocationKey = "t1")
+        // One answer opens it, flat 65s (per-minute budget),
+        // not the 5min-doubling auth bench.
+        assertEquals(
+            "circuit-open 65s last http-429",
+            breaker.check("qobuz", "arcod.xyz"),
+        )
+        // Shared across extensions on the same upstream:
+        // Lossless FLAC's Qobuz lane is benched too.
+        assertEquals(
+            "circuit-open 65s last http-429",
+            breaker.check("lossless-flac", "arcod.xyz"),
+        )
+        // Explicit picker probe does not spend another
+        // search inside a real rate budget.
+        assertEquals(
+            "circuit-open 65s last http-429",
+            breaker.check(
+                "qobuz", "arcod.xyz",
+                invocationKey = "t2", explicitProbe = true,
+            ),
+        )
+        // Not persisted across restarts.
+        assertFalse(breaker.snapshot().keys.any { "arcod" in it })
+        now += 65_001L
+        assertNull(breaker.check("qobuz", "arcod.xyz"))
+    }
+
+    @Test
     fun `clearAll is the user reset`() {
         val breaker = HostCircuitBreaker { 0L }
         repeat(3) { breaker.record("ext", "tracks.monochrome.st", 429, null) }

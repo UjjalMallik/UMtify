@@ -440,6 +440,16 @@ class HostCircuitBreaker(
         // as an ordinary call rather than letting every null-key
         // caller through the bench.
         if (explicitProbe && invocationKey != null) {
+            // A 429 bench is a real per-network budget (arcod:
+            // 14 searches/min), not a stale verdict: even an
+            // explicit picker probe must not spend another
+            // search inside it, or every picker open re-trips
+            // the limit it is waiting out.
+            if (record.lastReason == "http-429" &&
+                record.openUntilMs > now
+            ) {
+                return refusal(record, record.openUntilMs - now)
+            }
             // Explicit user ask (format picker): one probe
             // invocation goes through now instead of waiting
             // out the bench; its outcome records normally.
@@ -553,6 +563,34 @@ class HostCircuitBreaker(
         // a policy refusal subclass and never counts.
         val dnsDead = failure is java.net.UnknownHostException &&
             failure !is SafeNet.LocalAddress
+        // 429 is a rate budget, not an auth gate: one answer
+        // opens a flat short bench shared by every extension
+        // hitting this host (Lossless FLAC's Qobuz lane and
+        // the Qobuz extension share arcod.xyz), never the
+        // 5min-doubling auth bench that kept lossless away
+        // for 203s after the minute window had reset. Not
+        // persisted: the budget is per minute, not per day.
+        if (status == 429) {
+            if (invocationKey != null &&
+                invocationKey in record.countedKeys
+            ) {
+                return
+            }
+            record.failures += 1
+            record.lastFailureAtMs = now
+            record.lastReason = "http-429"
+            record.authGated = false
+            record.openUntilMs = now + RATE_LIMIT_OPEN_MS
+            record.probeClaimedAtMs = 0L
+            record.probeInvocationKey = null
+            if (invocationKey != null) {
+                record.countedKeys += invocationKey
+                while (record.countedKeys.size > 16) {
+                    record.countedKeys.remove(record.countedKeys.first())
+                }
+            }
+            return
+        }
         val auth = status != null && status in COUNTED_STATUSES
         val counted = when {
             failure != null -> true
@@ -701,7 +739,7 @@ class HostCircuitBreaker(
             val authGated = parts.getOrNull(7)?.toIntOrNull() == 1 ||
                 lastReason in AUTH_REASONS
             if (!authGated) return@forEach
-            records[key] = Record(
+            records[key.substringAfterLast('|')] = Record(
                 failures = parts[0].toIntOrNull() ?: 0,
                 timeouts = parts[1].toIntOrNull() ?: 0,
                 authFailures = parts.getOrNull(5)?.toIntOrNull()
@@ -716,8 +754,13 @@ class HostCircuitBreaker(
         }
     }
 
-    private fun key(extensionId: String, host: String) =
-        "$extensionId|$host"
+    // Per host, shared across extensions: two extensions
+    // walking the same upstream (arcod.xyz via Lossless
+    // FLAC's Qobuz lane and via the Qobuz extension) share
+    // one rate budget and one bench, so one tripping 429
+    // stops the other spending searches into the same wall.
+    @Suppress("UNUSED_PARAMETER")
+    private fun key(extensionId: String, host: String) = host
 
     companion object {
         /** Transient failures (distinct tracks) before opening. */
@@ -749,9 +792,11 @@ class HostCircuitBreaker(
         const val STREAK_DECAY_MS = 10 * 60_000L
 
         const val PROBE_LEASE_MS = 60_000L
-        private val COUNTED_STATUSES = setOf(401, 403, 429)
+        private val COUNTED_STATUSES = setOf(401, 403)
+        /** Flat 429 bench: just past the per-minute budget window. */
+        const val RATE_LIMIT_OPEN_MS = 65_000L
         private val AUTH_REASONS =
-            setOf("http-401", "http-403", "http-429")
+            setOf("http-401", "http-403")
     }
 }
 

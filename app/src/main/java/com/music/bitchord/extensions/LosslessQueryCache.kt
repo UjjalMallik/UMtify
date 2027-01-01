@@ -39,9 +39,14 @@ internal object LosslessQueryPolicy {
     fun classify(hasLossless: Boolean, hasAny: Boolean, reason: String?): Kind {
         val text = reason.orEmpty().lowercase()
         return when {
+            // A lossless answer whose diagnostic mentions a
+            // 429 lane is still a positive answer: caching it
+            // as rate-limited threw away the FLAC and made
+            // the next ask spend another search. The bench
+            // (noteRateLimit) still guards future asks.
+            hasLossless -> Kind.POSITIVE
             "429" in text || "too many" in text || "rate limit" in text ||
                 "rate-limit" in text -> Kind.RATE_LIMITED
-            hasLossless -> Kind.POSITIVE
             // A timeout/error beside a lossy answer still means the
             // lossless leg never answered; caching it as a settled
             // negative would hide the retry that could succeed.

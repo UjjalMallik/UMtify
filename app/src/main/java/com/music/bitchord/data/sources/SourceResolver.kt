@@ -117,6 +117,16 @@ object SourceResolver {
         if (umtifyStreamCache.size > 160) {
             val cutoff = System.currentTimeMillis() - UMTIFY_STREAM_CACHE_TTL_MS
             umtifyStreamCache.entries.removeIf { it.value.cachedAtMs < cutoff }
+            // Hard bound: fresh entries past the cap used to
+            // grow without limit in a long session (one entry
+            // per track, each holding up to 6 streams) on a
+            // 256MB heap. Oldest drop first.
+            if (umtifyStreamCache.size > 160) {
+                umtifyStreamCache.entries
+                    .sortedBy { it.value.cachedAtMs }
+                    .take(umtifyStreamCache.size - 160)
+                    .forEach { umtifyStreamCache.remove(it.key, it.value) }
+            }
         }
     }
 
@@ -847,6 +857,26 @@ object SourceResolver {
      * that re-arms a no-candidate settle when the picker lists
      * a 24-bit row after the first hunt missed it.
      */
+    /**
+     * The picker cache's lossless candidates for [target]
+     * right now, tier-ordered against [playing] — the
+     * evidence that re-arms a settled Stage 2 when the
+     * picker lists FLAC after the first hunt gave up, so a
+     * found lossless file actually streams instead of only
+     * sitting in the sheet while lossy keeps playing.
+     */
+    fun cachedLosslessCandidatesNow(
+        target: TrackMatcher.Target,
+        playing: StreamFormat?,
+    ): List<SourceStream> = cachedPickerCandidates(
+        getCachedUMtifyStreams(
+            target,
+            durationSlackSec = TrackMatcher.DURATION_LIMIT_SEC,
+        ),
+        playing,
+        target,
+    ).filter { it.format.isLossless == true }
+
     fun cachedHiResCandidatesNow(
         target: TrackMatcher.Target,
     ): List<SourceStream> = cachedHiResCandidates(

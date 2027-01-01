@@ -135,6 +135,14 @@ object QualityUpgrade {
      */
     private val stage2StartedAtMs = ConcurrentHashMap<String, Long>()
 
+    /**
+     * Candidate URLs Stage 2 already re-armed on from picker
+     * evidence, per mediaId: a failed audition of that exact
+     * file must not re-arm on every progress sample, but a
+     * newly listed candidate is new evidence and may.
+     */
+    private val pickerRearmedUrls = ConcurrentHashMap<String, String>()
+
     private fun stage2Start(mediaId: String): Long =
         stage2StartedAtMs.getOrPut(mediaId) { System.currentTimeMillis() }
 
@@ -715,6 +723,44 @@ object QualityUpgrade {
 
     /** Whether [mediaId] is worth a second look — and hasn't already had one. */
     fun isPending(mediaId: String?) = mediaId != null && pending.containsKey(mediaId)
+
+    /**
+     * Reopens a settled Stage 2 because the shared picker
+     * cache now lists a lossless candidate it did not hold
+     * during the first hunt — the "lossless আসে, stream
+     * হয়না" gap: the sheet showed FLAC while lossy kept
+     * playing because nothing re-triggered the swap after
+     * the 27s cap/attempts settled. Mirrors the Stage 3
+     * picker-cache re-arm; the re-armed hunt reuses that
+     * candidate immediately and auditions/swaps at the
+     * exact position. Once per candidate URL.
+     */
+    fun rearmStage2ForPickerCache(
+        mediaId: String,
+        target: TrackMatcher.Target,
+        playing: StreamFormat?,
+        candidateUrl: String,
+    ): Boolean {
+        if (mediaId in refused || pending.containsKey(mediaId)) return false
+        if (pickerRearmedUrls[mediaId] == candidateUrl) return false
+        if (target.title.isBlank() || target.isVideo) return false
+        pickerRearmedUrls[mediaId] = candidateUrl
+        asked -= mediaId
+        clearRetryState(mediaId)
+        stage2StartedAtMs[mediaId] = System.currentTimeMillis()
+        pending[mediaId] = Pending(target, inFlight = null, playing = playing)
+        NerdStats.onLosslessRaceStart(mediaId)
+        NerdStats.setLosslessUpgradeStatus(
+            mediaId,
+            "Lossless found in format list; swapping it in...",
+        )
+        TrackLog.d(
+            TAG,
+            "stage 2 re-armed for $mediaId: picker cache lists lossless",
+            about = mediaId,
+        )
+        return true
+    }
 
     /**
      * Tracks whose upgrade broke the playback it was supposed to improve.
@@ -1622,6 +1668,7 @@ object QualityUpgrade {
         searchAttempts.clear()
         retryAtMs.clear()
         stage2StartedAtMs.clear()
+        pickerRearmedUrls.clear()
         awaitingAudition.clear()
         stage3StartedAtMs.clear()
         stage3Running.clear()
