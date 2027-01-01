@@ -28,7 +28,7 @@ import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.download.Downloads
-import kotlinx.coroutines.CancellationException
+import CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1153,10 +1153,19 @@ object AudioCache {
                 // URL-only warm-up it did before — YouTube resolves the track at
                 // playback time as usual.
                 val warmed = if (substitutable && target != null && !pinnedToYouTube) {
-                    runCatching { SourceResolver.prefetchSubstitute(target) }
-                        .onFailure { TrackLog.d(TAG, "warm-up substitute failed for $next: ${it.message}", about = next) }
-                        .getOrNull()
-                        ?.also { StreamChoice.remember(next, it, substituted = true) }
+                    // runCatching swallowed CancellationException here:
+                    // a cancelled warm-up kept searching JioSaavn for a
+                    // queue the listener had already left, and every skip
+                    // stacked another search storm behind the tap.
+                    try {
+                        SourceResolver.prefetchSubstitute(target)
+                            ?.also { StreamChoice.remember(next, it, substituted = true) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        TrackLog.d(TAG, "warm-up substitute failed for $next: ${e.message}", about = next)
+                        null
+                    }
                 } else {
                     null
                 }
@@ -1179,8 +1188,13 @@ object AudioCache {
                         // minting it spends a client walk to fill a cache entry
                         // that is never read.
                         if (id == next && warmed != null) continue
-                        runCatching { StreamResolver.resolve(id) }
-                            .onFailure { TrackLog.d(TAG, "queue warm-up skipped $id: ${it.message}", about = id) }
+                        try {
+                            StreamResolver.resolve(id)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            TrackLog.d(TAG, "queue warm-up skipped $id: ${e.message}", about = id)
+                        }
                         delay(QUEUE_RESOLVE_STAGGER_MS)
                     }
                 }

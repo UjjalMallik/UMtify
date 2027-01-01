@@ -228,6 +228,91 @@ object MoodFilterRules {
         }
 
     /**
+     * Curated search phrases per category, best first. A generic
+     * "<label> music songs" query defined Sleep/Focus/Commute before and
+     * returned long ambient videos or nothing the song filter kept, so
+     * those chips stood empty. Every phrase names real songs.
+     */
+    fun curatedPhrases(category: HomeMusicCategory): List<String> = when (category) {
+        HomeMusicCategory.ALL -> emptyList()
+        HomeMusicCategory.SAD -> listOf(
+            "best sad songs", "sad heartbreak emotional songs", "sad melody songs",
+        )
+        HomeMusicCategory.ROMANCE -> listOf(
+            "best romantic love songs", "romantic melody songs", "love duet songs",
+        )
+        HomeMusicCategory.FEEL_GOOD -> listOf(
+            "happy feel good songs", "uplifting sunny songs", "cheerful hits songs",
+        )
+        HomeMusicCategory.CHILL -> listOf(
+            "chill lofi acoustic songs", "relaxing unplugged songs", "soft chill songs",
+        )
+        HomeMusicCategory.PARTY -> listOf(
+            "best party dance hits", "club dance songs", "party anthem songs",
+        )
+        HomeMusicCategory.WORKOUT -> listOf(
+            "workout gym motivation songs", "high energy training songs", "pump up songs",
+        )
+        HomeMusicCategory.ENERGIZE -> listOf(
+            "energetic upbeat hits", "motivation power songs", "high voltage songs",
+        )
+        HomeMusicCategory.FOCUS -> listOf(
+            "instrumental focus piano songs", "study concentration music songs",
+            "calm instrumental songs",
+        )
+        HomeMusicCategory.COMMUTE -> listOf(
+            "road trip driving songs", "travel journey songs", "highway drive hits",
+        )
+        HomeMusicCategory.SLEEP -> listOf(
+            "calm sleep piano songs", "peaceful night lullaby songs",
+            "soft ambient sleep songs", "relaxing night melody songs",
+        )
+        HomeMusicCategory.LATE_NIGHT -> listOf(
+            "late night slowed reverb songs", "midnight lofi songs",
+            "atmospheric night songs",
+        )
+        HomeMusicCategory.PODCASTS -> listOf("best podcast episodes")
+    }
+
+    /**
+     * Two bounded query waves: wave 1 is taste + language + best curated,
+     * wave 2 only runs when wave 1 came back thin, widening with the
+     * remaining curated phrases. Never more than three searches a wave,
+     * so a chip tap is not a fan-out storm.
+     */
+    fun queryWaves(
+        category: HomeMusicCategory,
+        languageLabel: String?,
+        topArtists: List<String>,
+    ): List<List<String>> {
+        val phrases = curatedPhrases(category)
+        if (phrases.isEmpty()) return emptyList()
+        val first = phrases.first()
+        val wave1 = buildList {
+            languageLabel?.takeIf { it.isNotBlank() }?.let { add("$it $first") }
+            add(first)
+            topArtists.firstOrNull()?.takeIf { it.isNotBlank() }
+                ?.let { add("$it $first") }
+        }.distinct().take(3)
+        val wave2 = buildList {
+            phrases.drop(1).forEach { phrase ->
+                languageLabel?.takeIf { it.isNotBlank() }?.let { add("$it $phrase") }
+                add(phrase)
+            }
+        }.distinct().filter { it !in wave1 }.take(3)
+        return listOf(wave1, wave2).filter { it.isNotEmpty() }
+    }
+
+    /** Positive-keyword hits, for ranking online rows by category purity. */
+    fun positiveHits(category: HomeMusicCategory, title: String, artist: String): Int {
+        val text = buildSearchText(title, artist, null)
+        return positiveKeywords(category).count { text.contains(it) }
+    }
+
+    /** A result set worth caching; empty/thin sets must retry next tap. */
+    fun isCacheableCategoryResult(count: Int): Boolean = count >= 8
+
+    /**
      * Automatically ranks all categories so the user's preferred moods appear
      * right up front (positions 1, 2, 3, ...), while keeping [HomeMusicCategory.ALL]
      * pinned at index 0.

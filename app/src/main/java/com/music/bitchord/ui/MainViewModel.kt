@@ -794,71 +794,78 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val cachedMood = moodCategoryCache[category.id]
             ?.takeIf { System.currentTimeMillis() - it.second < 15 * 60 * 1000L }
             ?.first
+            ?.takeIf {
+                com.music.bitchord.ui.screens.MoodFilterRules
+                    .isCacheableCategoryResult(it.size)
+            }
         _homeCategorySongs.value = cachedMood.orEmpty()
         _homeCategoryLoading.value = cachedMood == null
         if (cachedMood != null) return
         categoryJob = guardedScope.launch(Dispatchers.Default) {
-            // Local pool first: liked + history + taste history, shown
-            // instantly while online results load.
             val localPool = (liked + recentHistory +
                 com.music.bitchord.data.stats.UserTasteEngine.recommendationHistorySongs(40))
                 .distinctBy { it.videoId }
             val localMatches = localPool.filter { song ->
                 com.music.bitchord.ui.screens.MoodFilterRules.matches(
-                    category = category,
-                    title = song.title,
-                    artist = song.artist,
+                    category = category, title = song.title, artist = song.artist,
                 )
             }
             currentCoroutineContext().ensureActive()
-            _homeCategorySongs.value = localMatches
-
-            // Multi-query in parallel: top artists × mood, primary-language
-            // mood, vibe — one generic query used to define the whole chip.
-            val moodPhrase = when (category) {
-                com.music.bitchord.ui.screens.HomeMusicCategory.SAD ->
-                    "sad heartbreak emotional songs"
-                com.music.bitchord.ui.screens.HomeMusicCategory.ROMANCE ->
-                    "romantic love songs"
-                else -> "${category.label} music songs"
+            if (_selectedHomeCategory.value == category && localMatches.isNotEmpty()) {
+                _homeCategorySongs.value = localMatches
             }
             val topArtists = com.music.bitchord.data.stats.UserTasteEngine.topArtistNames(2)
             val languageLabel = com.music.bitchord.data.stats.UserTasteEngine.allowedLanguages()
                 .firstOrNull { it != "global" }
                 ?.let { com.music.bitchord.data.LanguageTrackFilter.labelFor(it) }
-            val queries = buildList {
-                topArtists.forEach { add("$it $moodPhrase") }
-                languageLabel?.let { add("$it $moodPhrase") }
-                add(moodPhrase)
-            }.distinct().take(4)
-            val online: List<Song> = supervisorScope {
-                queries.map { query ->
-                    async(Dispatchers.IO) {
-                        HomeRefreshPolicy.timed(6_000) {
-                            YtMusicRepository.searchPage(query, SearchFilter.SONGS)
-                                .getOrNull()?.rows.orEmpty()
-                                .filterIsInstance<SearchResult.Track>()
-                                .map { it.song }
-                        }.orEmpty()
+            val waves = com.music.bitchord.ui.screens.MoodFilterRules.queryWaves(
+                category, languageLabel, topArtists,
+            )
+            val disliked = com.music.bitchord.data.stats.UserTasteEngine.dislikedIds()
+            var merged: List<Song> = localMatches
+            for (wave in waves) {
+                currentCoroutineContext().ensureActive()
+                val online: List<Song> = supervisorScope {
+                    wave.map { query ->
+                        async(Dispatchers.IO) {
+                            HomeRefreshPolicy.timed(8_000) {
+                                YtMusicRepository.searchPage(query, SearchFilter.SONGS)
+                                    .getOrNull()?.rows.orEmpty()
+                                    .filterIsInstance<SearchResult.Track>()
+                                    .map { it.song }
+                            }.orEmpty()
+                        }
+                    }.awaitAll().flatten()
+                }.filter { song ->
+                    com.music.bitchord.ui.screens.MoodFilterRules.passesNegativeGuardrail(
+                        category = category, title = song.title, artist = song.artist,
+                    ) && song.videoId !in disliked
+                }
+                currentCoroutineContext().ensureActive()
+                merged = (merged + online)
+                    .filter { com.music.bitchord.data.model.SongContentFilter.isAllowed(it) }
+                    .distinctBy { it.videoId }
+                    .distinctBy { it.title.trim().lowercase() }
+                    .sortedByDescending { song ->
+                        com.music.bitchord.data.stats.UserTasteEngine.affinityFor(song) +
+                            com.music.bitchord.ui.screens.MoodFilterRules.positiveHits(
+                                category, song.title, song.artist,
+                            ) * 0.75
                     }
-                }.awaitAll().flatten()
-            }.filter { song ->
-                com.music.bitchord.ui.screens.MoodFilterRules.passesNegativeGuardrail(
-                    category = category,
-                    title = song.title,
-                    artist = song.artist,
-                ) && song.videoId !in
-                    com.music.bitchord.data.stats.UserTasteEngine.dislikedIds()
+                    .take(30)
+                if (_selectedHomeCategory.value == category && merged.isNotEmpty()) {
+                    _homeCategorySongs.value = merged
+                }
+                if (merged.size >= 18) break
             }
             currentCoroutineContext().ensureActive()
-            val merged = (localMatches + online)
-                .filter { com.music.bitchord.data.model.SongContentFilter.isAllowed(it) }
-                .distinctBy { it.videoId }
-                .distinctBy { it.title.trim().lowercase() }
-                .sortedByDescending {
-                    com.music.bitchord.data.stats.UserTasteEngine.affinityFor(it)
-                }
-            moodCategoryCache[category.id] = merged to System.currentTimeMillis()
+            // Never cache an empty/thin result: one slow LTE tap used to
+            // pin Sleep empty for 15 minutes.
+            if (com.music.bitchord.ui.screens.MoodFilterRules
+                    .isCacheableCategoryResult(merged.size)
+            ) {
+                moodCategoryCache[category.id] = merged to System.currentTimeMillis()
+            }
             if (_selectedHomeCategory.value == category) {
                 _homeCategorySongs.value = merged
                 _homeCategoryLoading.value = false

@@ -503,6 +503,8 @@ object AudioOutputStatus {
         current.value = current.value.copy(mixerPinDetail = detail)
     }
 
+    @Volatile private var lastUnderrunPublishMs: Long = 0L
+
     /**
      * Direct bit-perfect sink read-back (Phase 4). Written only by the
      * audible player's routing sink; a no-op when nothing changed so the
@@ -528,6 +530,19 @@ object AudioOutputStatus {
             (sampleRateHz == null || snapshot.actualSampleRateHz == sampleRateHz) &&
             (bufferSize == null || snapshot.bufferSize == bufferSize)
         ) return
+        // Underrun count alone changing every telemetry poll copied the
+        // whole snapshot and churned every collector once a second on
+        // the playback thread; publish it at most every five seconds.
+        val underrunOnly = snapshot.directPathActive == active &&
+            snapshot.directPathVerified == (active && verified) &&
+            snapshot.directPathDetail == detail &&
+            snapshot.routedDeviceName == routedDeviceName &&
+            (encoding == null || snapshot.actualEncoding == encoding) &&
+            (sampleRateHz == null || snapshot.actualSampleRateHz == sampleRateHz) &&
+            (bufferSize == null || snapshot.bufferSize == bufferSize)
+        val nowMs = System.currentTimeMillis()
+        if (underrunOnly && nowMs - lastUnderrunPublishMs < 5_000L) return
+        if (underrunOnly) lastUnderrunPublishMs = nowMs
         val next = snapshot.copy(
             directPathActive = active,
             directPathVerified = active && verified,
@@ -623,6 +638,24 @@ object AudioOutputStatus {
             else -> snapshot.directPlaybackDetail
         }
 
+        val requested = if (snapshot.requestedTransportType == TransportType.DIRECT_USB) {
+            TransportType.AUDIO_TRACK
+        } else {
+            snapshot.requestedTransportType
+        }
+        val supported = directCapable || usbCandidate || snapshot.directPathActive
+        val actual = snapshot.directPathActive && snapshot.directPathVerified
+        if (snapshot.requestedTransportType == requested &&
+            snapshot.transportType == TransportType.AUDIO_TRACK &&
+            snapshot.directPlaybackSupported == supported &&
+            snapshot.directPlaybackSelected == snapshot.directPathActive &&
+            snapshot.directPlaybackRequested == supported &&
+            snapshot.directPlaybackActual == actual &&
+            !snapshot.directPlaybackRejected &&
+            snapshot.directPlaybackDetail == detail &&
+            snapshot.halFormat == advertisedHal &&
+            snapshot.usbEndpointFormat == usbEndpointStr
+        ) return snapshot
         return snapshot.copy(
             // Downgrade any stale/negotiated direct transport claim: the
             // writer that could honour it does not exist yet.
