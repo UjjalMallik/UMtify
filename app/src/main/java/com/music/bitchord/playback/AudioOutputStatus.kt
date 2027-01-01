@@ -433,6 +433,7 @@ object AudioOutputStatus {
     }
 
     fun publishDecoder(decoderName: String?) {
+        if (current.value.decoderName == decoderName) return
         current.value = current.value.copy(decoderName = decoderName)
     }
 
@@ -441,7 +442,12 @@ object AudioOutputStatus {
         dspFormat: String = "Float32",
         dspAvailable: Boolean = true,
     ) {
-        current.value = current.value.copy(
+        val snapshot = current.value
+        if (snapshot.decoderOutputEncoding == decoderOutputEncoding &&
+            snapshot.dspFormat == dspFormat &&
+            snapshot.dspAvailable == dspAvailable
+        ) return
+        current.value = snapshot.copy(
             decoderOutputEncoding = decoderOutputEncoding,
             dspFormat = dspFormat,
             dspAvailable = dspAvailable,
@@ -454,7 +460,9 @@ object AudioOutputStatus {
      * `PrecisionAudioSink.isAudible`.
      */
     fun publishOutputExactness(exact: Boolean, detail: String?) {
-        current.value = current.value.copy(
+        val snapshot = current.value
+        if (snapshot.outputExact == exact && snapshot.outputExactDetail == detail) return
+        current.value = snapshot.copy(
             outputExact = exact,
             outputExactDetail = detail,
         )
@@ -511,6 +519,15 @@ object AudioOutputStatus {
         bufferSize: Int? = null,
     ) {
         val snapshot = current.value
+        if (snapshot.directPathActive == active &&
+            snapshot.directPathVerified == (active && verified) &&
+            snapshot.directPathDetail == detail &&
+            snapshot.routedDeviceName == routedDeviceName &&
+            snapshot.underrunCount == underrunCount &&
+            (encoding == null || snapshot.actualEncoding == encoding) &&
+            (sampleRateHz == null || snapshot.actualSampleRateHz == sampleRateHz) &&
+            (bufferSize == null || snapshot.bufferSize == bufferSize)
+        ) return
         val next = snapshot.copy(
             directPathActive = active,
             directPathVerified = active && verified,
@@ -532,6 +549,11 @@ object AudioOutputStatus {
     }
 
     fun publishAudioTrack(encoding: Int, sampleRateHz: Int, bufferSize: Int? = null) {
+        val existing = current.value
+        if (existing.actualEncoding == encoding &&
+            existing.actualSampleRateHz == sampleRateHz &&
+            (bufferSize == null || existing.bufferSize == bufferSize)
+        ) return
         val isFloat = encoding == AudioFormat.ENCODING_PCM_FLOAT
         val baseSnapshot = current.value.copy(
             actualEncoding = encoding,

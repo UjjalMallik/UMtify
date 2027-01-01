@@ -728,6 +728,15 @@ private val GENERATED_HOME_SHELF_TITLES = setOf(
     "era mixes",
     "language mixes",
     "mix playlists",
+    // Hub-lane playlist shelves: generated too, so the snapshot seed
+    // restores them into the engine and the renderable floor applies.
+    // Missing here, Mood/Era/Genre/Trending/Community playlists were
+    // dropped on every cold start and the page reloaded from skeleton.
+    "mood playlists",
+    "era playlists",
+    "genre playlists",
+    "trending playlists",
+    "community playlists",
     "your favorite artists",
     "your top artists",
     "top artists",

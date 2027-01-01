@@ -101,15 +101,42 @@ class Phase5StartupTest {
     }
 
     @Test
-    fun `coil cap is min of heap percent and 96MB`() {
+    fun `coil cap is min of heap percent and 64MB`() {
         val mb = 1024L * 1024
-        // Small heap: percentage wins.
-        assertEquals(40 * mb, ImageCachePolicy.memoryCacheCapBytes(200 * mb, lowRamDevice = false))
+        // Small heap: percentage wins (12% / 10% low-RAM).
+        assertEquals(24 * mb, ImageCachePolicy.memoryCacheCapBytes(200 * mb, lowRamDevice = false))
         // Large heap: absolute ceiling wins.
-        assertEquals(96 * mb, ImageCachePolicy.memoryCacheCapBytes(2_048 * mb, lowRamDevice = false))
+        assertEquals(64 * mb, ImageCachePolicy.memoryCacheCapBytes(2_048 * mb, lowRamDevice = false))
         // Low-RAM percentage.
-        assertEquals(30 * mb, ImageCachePolicy.memoryCacheCapBytes(200 * mb, lowRamDevice = true))
-        assertEquals(96 * mb, ImageCachePolicy.memoryCacheCapBytes(2_048 * mb, lowRamDevice = true))
+        assertEquals(20 * mb, ImageCachePolicy.memoryCacheCapBytes(200 * mb, lowRamDevice = true))
+        assertEquals(64 * mb, ImageCachePolicy.memoryCacheCapBytes(2_048 * mb, lowRamDevice = true))
+    }
+
+    @Test
+    fun `player buffers scale with heap`() {
+        val mb = 1024L * 1024
+        // 256MB heap (the OOM report): 16MB per player, 8MB audition.
+        assertEquals(
+            16 * mb.toInt(),
+            com.music.bitchord.ui.performance.HeapBudget.playerBufferBytes(256 * mb),
+        )
+        assertEquals(
+            8 * mb.toInt(),
+            com.music.bitchord.ui.performance.HeapBudget.auditionBufferBytes(256 * mb),
+        )
+        // Large heap keeps the previous ceilings; tiny heap floors.
+        assertEquals(
+            32 * mb.toInt(),
+            com.music.bitchord.ui.performance.HeapBudget.playerBufferBytes(2_048 * mb),
+        )
+        assertEquals(
+            24 * mb.toInt(),
+            com.music.bitchord.ui.performance.HeapBudget.auditionBufferBytes(2_048 * mb),
+        )
+        assertEquals(
+            8 * mb.toInt(),
+            com.music.bitchord.ui.performance.HeapBudget.playerBufferBytes(64 * mb),
+        )
     }
 
     @Test

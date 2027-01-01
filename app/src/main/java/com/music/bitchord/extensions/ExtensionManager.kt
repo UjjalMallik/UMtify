@@ -1473,6 +1473,9 @@ object ExtensionManager {
                     val outs = late.mapNotNull { it.out }
                         .filter { classify(it) != LaneAnswerKind.NONE }
                     if (outs.isNotEmpty()) {
+                        // Bounded: entries nobody takes must not pile
+                        // up for the process lifetime.
+                        if (lateLaneOuts.size > 64) lateLaneOuts.clear()
                         lateLaneOuts[lateCacheKey] =
                             System.currentTimeMillis() to outs
                     }

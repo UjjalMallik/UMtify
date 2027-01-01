@@ -7696,7 +7696,10 @@ class PlaybackService : MediaLibraryService() {
                     /* bufferForPlaybackMs = */ START_PLAYBACK_MS,
                     /* bufferForPlaybackAfterRebufferMs = */ START_PLAYBACK_MS,
                 )
-                .setTargetBufferBytes(AUDITION_BUFFER_BYTES)
+                .setTargetBufferBytes(
+                    com.music.bitchord.ui.performance.HeapBudget
+                        .auditionBufferBytes(Runtime.getRuntime().maxMemory()),
+                )
                 .build(),
         )
         .build()
@@ -9403,7 +9406,10 @@ class PlaybackService : MediaLibraryService() {
             /* bufferForPlaybackAfterRebufferMs = */ 2_500,
         )
         .setPrioritizeTimeOverSizeThresholds(false)
-        .setTargetBufferBytes(FAR_BUFFER_BYTES)
+        .setTargetBufferBytes(
+            com.music.bitchord.ui.performance.HeapBudget
+                .playerBufferBytes(Runtime.getRuntime().maxMemory()),
+        )
         .setBackBuffer(/* backBufferDurationMs = */ BACK_BUFFER_MS, /* retainBackBufferFromKeyframe = */ true)
         .build()
 
@@ -13447,7 +13453,11 @@ class PlaybackService : MediaLibraryService() {
         /** Past any song, so the byte ceiling is what stops loading. */
         const val FAR_BUFFER_MS = 15 * 60 * 1000
 
-        /** ~27 minutes at 160kbps; enough cushion for lossless bursts and stalls. */
+        /**
+         * Ceiling for the per-player buffer; the actual target is
+         * heap-derived (HeapBudget) so two players plus artwork
+         * caches cannot claim most of a 256MB heap.
+         */
         const val FAR_BUFFER_BYTES = 32 * 1024 * 1024
 
         /**

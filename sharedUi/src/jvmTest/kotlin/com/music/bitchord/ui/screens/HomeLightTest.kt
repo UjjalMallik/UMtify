@@ -4,6 +4,7 @@ import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.ShelfItem
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class HomeLightTest {
@@ -160,6 +161,41 @@ class HomeLightTest {
                 "Genre playlists", "Trending playlists", "Community playlists",
             ),
             playlistHubShelves(shelves).map { it.title },
+        )
+    }
+
+    @Test
+    fun smartSkeletonsNeverRenderOnHubPages() {
+        val hubShelves = listOf(shelf("Recommended playlists"), shelf("Mood mixes"))
+        // Hub page: loaded shelves, generation still running — no grey rows.
+        assertFalse(
+            shouldShowSmartSkeletons(
+                smartShelvesLoading = true,
+                preserveShelfOrder = true,
+                shelves = hubShelves,
+            ),
+        )
+        // Home: skeletons hold the favorite-artists slot while it loads.
+        assertTrue(
+            shouldShowSmartSkeletons(
+                smartShelvesLoading = true,
+                preserveShelfOrder = false,
+                shelves = hubShelves,
+            ),
+        )
+        assertFalse(
+            shouldShowSmartSkeletons(
+                smartShelvesLoading = true,
+                preserveShelfOrder = false,
+                shelves = hubShelves + shelf("Your favorite artists"),
+            ),
+        )
+        assertFalse(
+            shouldShowSmartSkeletons(
+                smartShelvesLoading = false,
+                preserveShelfOrder = false,
+                shelves = hubShelves,
+            ),
         )
     }
 }

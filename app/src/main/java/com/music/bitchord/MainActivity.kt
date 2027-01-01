@@ -737,10 +737,14 @@ class MainActivity : AppCompatActivity() {
         if (now - lastBackgroundSyncTime > 30_000L) {
             lastBackgroundSyncTime = now
             lifecycleScope.launch(Dispatchers.IO) {
-                delay(1200L)
+                // Cold start fires onResume too: a full MediaStore scan
+                // 1.2s in competed with Home's first load. Wait longer
+                // and scan only when the dataset is actually stale
+                // (Downloads.init already reconciles at startup).
+                delay(5_000L)
                 runCatching {
                     Downloads.reconcileIfStale(appContext)
-                    LocalMediaRepository.refreshLocalMusic(appContext)
+                    LocalMediaRepository.refreshLocalMusic(appContext, onlyIfStale = true)
                 }
             }
         }
@@ -4929,7 +4933,12 @@ private fun BitChordApp(
                                     onItemClick = homeItemClick,
                                     onItemLongPress = homeOnItemLongPress,
                                     onRetry = { viewModel.ensureHubShelves(force = true) },
-                                    smartShelvesLoading = homeSmartShelvesLoading,
+                                    // Hub pages never show the Home smart
+                                    // skeletons: those hold the favorite-
+                                    // artists slot, which hub pages do not
+                                    // have, so they rendered as two grey
+                                    // rows over already-loaded shelves.
+                                    smartShelvesLoading = false,
                                     refreshing = false,
                                     onRefresh = homeOnRefresh,
                                     pullState = homePull,

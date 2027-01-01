@@ -149,6 +149,70 @@ object RecommendationEngine {
         return out.take(limit)
     }
 
+    /**
+     * Identity of a cover image, independent of the size it was asked
+     * at: the same artwork served as `=w120-h120`, `=w544-h544` or a
+     * ytimg variant is one cover. Null for blank/absent artwork.
+     */
+    internal fun coverArtworkKey(url: String?): String? {
+        val trimmed = url?.trim().orEmpty()
+        if (trimmed.isBlank()) return null
+        val ytimg = Regex("""i\.ytimg\.com/vi/([^/]+)/""").find(trimmed)
+        if (ytimg != null) return "ytimg:${ytimg.groupValues[1]}"
+        return trimmed.substringBefore('?')
+            .replace(Regex("""=w\d+-h\d+.*$"""), "")
+            .replace(Regex("""-\d+x\d+(?=\.\w+$)"""), "")
+            .lowercase(Locale.ROOT)
+    }
+
+    /**
+     * Hands out seed tracks for mix cards so no two cards on a page
+     * share a seed track or a cover. The old `seedAt(index)` cycling
+     * (mood +1, era +2, language +3 over the same pool) deterministically
+     * put one song's cover on Sad Mix, 2020s Mix and more. Preferred
+     * candidates are honoured first (an artist mix seeded by that
+     * artist), then the pool in order; a track/cover already handed
+     * out is skipped. Only when the whole pool is exhausted does it
+     * fall back to reuse, so a card is never left coverless.
+     */
+    internal class SeedAllocator(pool: List<Song>) {
+        private val candidates = pool.filter { it.videoId.isNotBlank() }
+            .distinctBy { it.videoId }
+        private val usedTrackIds = HashSet<String>()
+        private val usedCoverKeys = HashSet<String>()
+        private var cursor = 0
+
+        private fun claim(song: Song): Song {
+            usedTrackIds += song.videoId
+            coverArtworkKey(song.thumbnailUrl)?.let { usedCoverKeys += it }
+            return song
+        }
+
+        private fun isFree(song: Song): Boolean =
+            song.videoId !in usedTrackIds &&
+                coverArtworkKey(song.thumbnailUrl)?.let { it !in usedCoverKeys } != false
+
+        /** Next distinct seed, preferring [preferred] when it is free. */
+        fun next(preferred: Song? = null): Song? {
+            if (preferred != null && preferred.videoId.isNotBlank() && isFree(preferred)) {
+                return claim(preferred)
+            }
+            if (candidates.isEmpty()) return preferred?.takeIf { it.videoId.isNotBlank() }
+            repeat(candidates.size) {
+                val song = candidates[cursor % candidates.size]
+                cursor++
+                if (isFree(song)) return claim(song)
+            }
+            // Pool exhausted: reuse is better than a coverless card.
+            return preferred?.takeIf { it.videoId.isNotBlank() } ?: candidates.first()
+        }
+
+        /** Registers a cover used outside the allocator (artist avatar). */
+        fun reserveCover(url: String?) {
+            coverArtworkKey(url)?.let { usedCoverKeys += it }
+        }
+    }
+
     private const val SKIP_EXPIRY_MS = 24 * 60 * 60 * 1000L // 24 hours
     private val recentSkips = ConcurrentHashMap<String, Long>()
 
@@ -174,8 +238,37 @@ object RecommendationEngine {
         return hit.rows.takeIf { SystemClock.elapsedRealtime() - hit.atMs < ttl }
     }
 
+    /**
+     * In-flight searches by cache key. Hub waves and taste generation
+     * ask overlapping questions at the same moment; without this each
+     * twin fired its own network request and queued for the semaphore
+     * separately, doubling the fan-out the cache was meant to cut.
+     */
+    private val searchInFlight = ConcurrentHashMap<String, Deferred<List<SearchResult>>>()
+
     private suspend fun searchRows(query: String, filter: SearchFilter): List<SearchResult> {
         val key = "${filter.name}|${query.trim().lowercase(Locale.ROOT)}"
+        cachedSearch(key)?.let { return it }
+        // Join a twin already on the wire instead of asking again. The
+        // shared run lives in the engine scope: one caller timing out
+        // must not cancel the answer for everyone joined to it.
+        val deferred = searchInFlight.computeIfAbsent(key) {
+            scope.async {
+                try {
+                    searchRowsUncached(query, filter, key)
+                } finally {
+                    searchInFlight.remove(key)
+                }
+            }
+        }
+        return deferred.await()
+    }
+
+    private suspend fun searchRowsUncached(
+        query: String,
+        filter: SearchFilter,
+        key: String,
+    ): List<SearchResult> {
         cachedSearch(key)?.let { return it }
         // The timeout covers queue wait as well as the request: with the
         // wait outside, ~14 sequential rounds hid inside a 20s budget
@@ -1147,6 +1240,12 @@ object RecommendationEngine {
         notifySmartShelvesUpdated()
     }
 
+    /** Hub shelves already in memory (snapshot seed or generated). */
+    fun hasHubShelves(): Boolean = cachedTasteShelves.any {
+        it.title.trim().lowercase(Locale.ROOT) in HUB_SHELF_TITLES &&
+            it.items.isNotEmpty()
+    }
+
     /**
      * Dedicated Playlists/Mixes hub generation.
      *
@@ -1197,11 +1296,11 @@ object RecommendationEngine {
         // so the search cache serves them with no extra network.
         val recommendedQueries = buildPlaylistQueries(rotatedArtists)
         val artistQueries = buildList {
-            rotatedArtists.take(6).forEach { add("$it best songs playlist") }
-            rotatedArtists.take(3).forEach { add("$it all songs playlist") }
+            rotatedArtists.take(4).forEach { add("$it best songs playlist") }
+            rotatedArtists.take(2).forEach { add("$it all songs playlist") }
         }.distinct()
         val languageQueries = buildList {
-            languages.take(3).forEach { language ->
+            languages.take(2).forEach { language ->
                 add("$language ${vibes.firstOrNull() ?: "romantic"} hits playlist")
                 add("$language ${vibes.getOrNull(1) ?: "melody"} playlist")
                 add("best $language songs playlist")
@@ -1214,7 +1313,7 @@ object RecommendationEngine {
                 add("$language ${vibes.firstOrNull() ?: "hits"} mix playlist")
             }
             historyEraLabels(topTracks).take(2).forEach { add("$it music mix playlist") }
-        }.distinct().take(10)
+        }.distinct().take(8)
         val moodQueries = buildList {
             val moods = (vibes + listOf(
                 "romantic", "sad", "chill", "party", "late night", "workout",
@@ -1223,14 +1322,14 @@ object RecommendationEngine {
                 moods.take(4).forEach { mood -> add("$language $mood playlist") }
             }
             moods.take(2).forEach { mood -> add("$mood hits playlist") }
-        }.distinct().take(10)
+        }.distinct().take(8)
         val eraQueries = buildList {
             val eras = (historyEraLabels(topTracks) + PLAYLIST_ERAS).distinct()
             languages.take(2).forEach { language ->
                 eras.take(3).forEach { label -> add("$label $language playlist") }
             }
             eras.take(2).forEach { label -> add("$label hits playlist") }
-        }.distinct().take(8)
+        }.distinct().take(6)
         val genreQueries = buildList {
             languages.take(3).forEach { language ->
                 genreLabelsFor(language).forEach { genre ->
@@ -1238,21 +1337,21 @@ object RecommendationEngine {
                 }
             }
             rotatedArtists.take(2).forEach { add("$it similar songs playlist") }
-        }.distinct().take(8)
+        }.distinct().take(6)
         val trendingQueries = buildList {
             languages.take(3).forEach { language ->
                 add("trending $language songs playlist")
                 add("top $language charts playlist")
             }
             add("viral hits playlist")
-        }.distinct().take(7)
+        }.distinct().take(5)
         val communityQueries = buildList {
             languages.take(2).forEach { language ->
                 add("$language community playlist")
                 add("$language fans playlist")
             }
             rotatedArtists.take(2).forEach { add("$it fans playlist") }
-        }.distinct().take(6)
+        }.distinct().take(4)
 
         suspend fun playlistGroups(queries: List<String>): List<List<BrowseItem>> =
             coroutineScope {
@@ -1304,68 +1403,71 @@ object RecommendationEngine {
             )
         }
         val usedIds = recommended.mapNotNullTo(HashSet()) { it.browseId }
+        // One playlist, one cover per page: a card whose artwork is
+        // already on the page is skipped for the next distinct one.
+        val usedCoverKeys = recommended.mapNotNullTo(HashSet()) {
+            coverArtworkKey(it.thumbnailUrl)
+        }
+        val usedLock = Any()
         fun freshItems(groups: List<List<BrowseItem>>, limit: Int): List<ShelfItem> =
-            curatedPlaylistItems(groups, tasteKeys, limit = limit + usedIds.size)
-                .filter { it.browseId !in usedIds }
-                .take(limit)
-                .also { items -> items.forEach { it.browseId?.let(usedIds::add) } }
+            synchronized(usedLock) {
+                curatedPlaylistItems(groups, tasteKeys, limit = limit + usedIds.size)
+                    .filter { item ->
+                        item.browseId !in usedIds &&
+                            coverArtworkKey(item.thumbnailUrl)?.let { it !in usedCoverKeys } != false
+                    }
+                    .take(limit)
+                    .also { items ->
+                        items.forEach { item ->
+                            item.browseId?.let(usedIds::add)
+                            coverArtworkKey(item.thumbnailUrl)?.let(usedCoverKeys::add)
+                        }
+                    }
+            }
+        fun publishPlaylistShelf(title: String, subtitle: String, items: List<ShelfItem>) {
+            if (items.size >= 3) {
+                publishHubShelves(listOf(HomeShelf(title, items, subtitle)))
+            }
+        }
 
-        // Wave one publishes as soon as it lands so the page is full
-        // early; wave two (mood/era/genre/trending/community) follows
-        // and appends below. Mix playlists live on the Playlists page,
-        // not the Mix hub: they are playlists, not generated mixes.
-        val artistPlaylists = freshItems(playlistGroups(artistQueries), 18)
-        val mixPlaylists = freshItems(playlistGroups(mixQueries), 18)
-        val languagePlaylists = freshItems(playlistGroups(languageQueries), 18)
-        publishHubShelves(
-            buildList {
-                if (recommended.size >= 3) {
-                    add(HomeShelf("Recommended playlists", recommended,
-                        "Curated from your artists, languages and eras"))
-                }
-                if (artistPlaylists.size >= 3) {
-                    add(HomeShelf("Artist playlists", artistPlaylists,
-                        "Playlists billed to the artists you play most"))
-                }
-                if (mixPlaylists.size >= 3) {
-                    add(HomeShelf("Mix playlists", mixPlaylists,
-                        "Ready-made mixes matched to your taste"))
-                }
-                if (languagePlaylists.size >= 3) {
-                    add(HomeShelf("Language playlists", languagePlaylists,
-                        "In the languages you listen in"))
-                }
-            },
+        // Recommended publishes the moment it lands; the rest of wave
+        // one runs concurrently and each shelf publishes as it
+        // completes instead of waiting for its slowest sibling. The
+        // groups used to run strictly one after another, so the page
+        // filled shelf by shelf over tens of seconds on LTE. Page
+        // order is a pure function of shelf titles, so completion
+        // order cannot reorder the page. Mix playlists live on the
+        // Playlists page, not the Mix hub: they are playlists, not
+        // generated mixes.
+        publishPlaylistShelf(
+            "Recommended playlists",
+            "Curated from your artists, languages and eras",
+            recommended,
         )
-        val moodPlaylists = freshItems(playlistGroups(moodQueries), 18)
-        val eraPlaylists = freshItems(playlistGroups(eraQueries), 18)
-        val genrePlaylists = freshItems(playlistGroups(genreQueries), 18)
-        val trendingPlaylists = freshItems(playlistGroups(trendingQueries), 18)
-        val communityPlaylists = freshItems(playlistGroups(communityQueries), 18)
-        publishHubShelves(
-            buildList {
-                if (moodPlaylists.size >= 3) {
-                    add(HomeShelf("Mood playlists", moodPlaylists,
-                        "For the moods you listen in"))
+        supervisorScope {
+            listOf(
+                Triple("Artist playlists", "Playlists billed to the artists you play most", artistQueries),
+                Triple("Mix playlists", "Ready-made mixes matched to your taste", mixQueries),
+                Triple("Language playlists", "In the languages you listen in", languageQueries),
+            ).map { (title, subtitle, queries) ->
+                async {
+                    publishPlaylistShelf(title, subtitle, freshItems(playlistGroups(queries), 18))
                 }
-                if (eraPlaylists.size >= 3) {
-                    add(HomeShelf("Era playlists", eraPlaylists,
-                        "From the years you keep coming back to"))
+            }.awaitAll()
+        }
+        supervisorScope {
+            listOf(
+                Triple("Mood playlists", "For the moods you listen in", moodQueries),
+                Triple("Era playlists", "From the years you keep coming back to", eraQueries),
+                Triple("Genre playlists", "Sounds around your listening", genreQueries),
+                Triple("Trending playlists", "What everyone is playing right now", trendingQueries),
+                Triple("Community playlists", "Made by listeners like you", communityQueries),
+            ).map { (title, subtitle, queries) ->
+                async {
+                    publishPlaylistShelf(title, subtitle, freshItems(playlistGroups(queries), 18))
                 }
-                if (genrePlaylists.size >= 3) {
-                    add(HomeShelf("Genre playlists", genrePlaylists,
-                        "Sounds around your listening"))
-                }
-                if (trendingPlaylists.size >= 3) {
-                    add(HomeShelf("Trending playlists", trendingPlaylists,
-                        "What everyone is playing right now"))
-                }
-                if (communityPlaylists.size >= 3) {
-                    add(HomeShelf("Community playlists", communityPlaylists,
-                        "Made by listeners like you"))
-                }
-            },
-        )
+            }.awaitAll()
+        }
         hubGeneratedAtMs = SystemClock.elapsedRealtime()
     }
 
@@ -1406,23 +1508,26 @@ object RecommendationEngine {
     ): List<HomeShelf> {
         val playable = seedTracks.filter { it.videoId.isNotBlank() }
         if (playable.isEmpty() && topArtistNames.isEmpty()) return emptyList()
-        fun seedAt(index: Int): Song? =
-            playable.getOrNull(index % maxOf(1, playable.size)) ?: playable.firstOrNull()
+        // One seed track and one cover per card across every local mix
+        // shelf: the old offset cycling (mood +1, era +2, language +3
+        // over one pool) put the same cover on Sad, 2020s, Chill and
+        // Hindi mixes at once.
+        val seeds = SeedAllocator(playable)
         fun seedFor(artist: String): Song? =
             playable.firstOrNull { it.artist.contains(artist, ignoreCase = true) }
-                ?: seedAt(0)
         val leadArtist = topArtistNames.firstOrNull().orEmpty()
 
-        val artistMixes = topArtistNames.take(8).mapIndexed { index, artist ->
-            val seed = seedFor(artist) ?: seedAt(index)
+        val artistMixes = topArtistNames.take(8).map { artist ->
+            val avatar = ArtistAvatarCache.get(artist.lowercase(Locale.ROOT))
+            val seed = seeds.next(seedFor(artist))
+            if (avatar != null) seeds.reserveCover(avatar)
             smartMixCard(
                 kind = "artist",
                 title = "$artist Mix",
                 subtitle = "Songs picked from your listening",
                 artist = artist,
                 seed = seed,
-                cover = ArtistAvatarCache.get(artist.lowercase(Locale.ROOT))
-                    ?: seed?.thumbnailUrl,
+                cover = avatar ?: seed?.thumbnailUrl,
             )
         }
         val moodLabels = (
@@ -1430,41 +1535,41 @@ object RecommendationEngine {
                 it.replaceFirstChar { c -> c.uppercase(Locale.ROOT) }
             } + listOf("Romantic", "Sad", "Chill", "Party", "Late Night", "Workout")
             ).distinctBy { it.lowercase(Locale.ROOT) }.take(8)
-        val moodMixes = moodLabels.mapIndexed { index, mood ->
+        val moodMixes = moodLabels.map { mood ->
             smartMixCard(
                 kind = "vibe",
                 title = "$mood Mix",
                 subtitle = "A mood from your listening",
                 artist = leadArtist,
-                seed = seedAt(index + 1),
+                seed = seeds.next(),
             )
         }
         val eraLabels = (historyEraLabels(seedTracks) + PLAYLIST_ERAS)
             .distinctBy { it.lowercase(Locale.ROOT) }.take(6)
-        val eraMixes = eraLabels.mapIndexed { index, era ->
+        val eraMixes = eraLabels.map { era ->
             smartMixCard(
                 kind = "decade",
                 title = "$era Mix",
                 subtitle = "Favourites and similar-era tracks",
                 artist = leadArtist,
-                seed = seedAt(index + 2),
+                seed = seeds.next(),
             )
         }
-        val languageMixes = allowedLanguageLabels().take(2).flatMapIndexed { index, language ->
+        val languageMixes = allowedLanguageLabels().take(2).flatMap { language ->
             listOf(
                 smartMixCard(
                     kind = "vibe",
                     title = "$language Mix",
                     subtitle = "In the language you listen in",
                     artist = leadArtist,
-                    seed = seedAt(index + 3),
+                    seed = seeds.next(),
                 ),
                 smartMixCard(
                     kind = "vibe",
                     title = "$language Hits Mix",
                     subtitle = "The biggest $language songs for you",
                     artist = leadArtist,
-                    seed = seedAt(index + 4),
+                    seed = seeds.next(),
                 ),
             )
         }
@@ -1539,6 +1644,10 @@ object RecommendationEngine {
         val seenTrackIds = HashSet<String>()
         val seenTrackSignatures = HashSet<String>()
         val seenBrowseIds = HashSet<String>()
+        // Covers already on the page. Generated/hub shelves only:
+        // history and the artist row are the listener's own rows and
+        // keep their artwork even when a generated shelf used it.
+        val seenCoverKeys = HashSet<String>()
         val seenShelfTitles = HashSet<String>()
         val homeArtistCounts = HashMap<String, Int>()
 
@@ -1594,6 +1703,13 @@ object RecommendationEngine {
             // register, so later generated shelves dedupe against them.
             val shelfSeenIds = HashSet<String>()
             val shelfSeenSignatures = HashSet<String>()
+            val coverDedupeShelf = !isHistoryShelf && !isArtistRow &&
+                (rawShelf.isGeneratedHomeShelf || titleLower in HUB_SHELF_TITLES)
+            fun claimCover(item: ShelfItem): Boolean {
+                if (!coverDedupeShelf) return true
+                val key = coverArtworkKey(item.thumbnailUrl) ?: return true
+                return seenCoverKeys.add(key)
+            }
 
             val filteredItems = rawShelf.items.filter { item ->
                 // Time-of-Day mixes are online streaming only: a local,
@@ -1664,7 +1780,7 @@ object RecommendationEngine {
                     if (!isArtistRow && !isHistoryShelf && !isPopulationShelf &&
                         !reserveArtistSlot(item, homeArtistCounts)
                     ) return@filter false
-                    true
+                    claimCover(item)
                 } else if (isArtistRow && item.title.isNotBlank()) {
                     // Favorite-artist rows are built from listening
                     // evidence and may carry no channel id at all; the
@@ -1692,7 +1808,7 @@ object RecommendationEngine {
                     if (!isArtistRow && !isHistoryShelf && !isPopulationShelf &&
                         !reserveArtistSlot(item, homeArtistCounts)
                     ) return@filter false
-                    true
+                    claimCover(item)
                 } else {
                     false
                 }
@@ -2296,11 +2412,11 @@ object RecommendationEngine {
         if (topArtistNames.isEmpty() && seedTracks.isEmpty()) return emptyList()
         val mixes = mutableListOf<ShelfItem>()
         // Each card's seed is a specific track: its cover is the
-        // card cover and it heads the queue on tap.
-        fun seedAt(index: Int): Song? =
-            seedTracks.filter { it.videoId.isNotBlank() }
-                .getOrNull(index)
-                ?: seedTracks.firstOrNull { it.videoId.isNotBlank() }
+        // card cover and it heads the queue on tap. The allocator
+        // keeps seeds and covers distinct across cards: the old
+        // index/first-track fallbacks repeated one cover whenever
+        // the pool was shorter than the card count.
+        val seeds = SeedAllocator(seedTracks)
         fun mixCard(
             kind: String,
             title: String,
@@ -2328,9 +2444,9 @@ object RecommendationEngine {
 
         if (topArtistNames.isNotEmpty()) {
             val artist = topArtistNames.first()
-            val seed = seedTracks.firstOrNull {
+            val seed = seeds.next(seedTracks.firstOrNull {
                 it.artist.contains(artist, ignoreCase = true) && it.videoId.isNotBlank()
-            } ?: seedAt(0)
+            })
             val artistSubtitle = topArtistNames.take(3).joinToString(", ") +
                 if (topArtistNames.size > 3) " and more" else ""
             mixes.add(
@@ -2354,7 +2470,7 @@ object RecommendationEngine {
             "sad" -> "Melancholy & Unplugged Mix"
             else -> "Indie & Acoustic Mix"
         }
-        val vibeSeed = seedAt(1)
+        val vibeSeed = seeds.next()
         mixes.add(
             mixCard(
                 kind = "vibe",
@@ -2366,7 +2482,7 @@ object RecommendationEngine {
             ),
         )
 
-        val decadeSeed = seedAt(2)
+        val decadeSeed = seeds.next()
         mixes.add(
             mixCard(
                 kind = "decade",
@@ -2378,7 +2494,7 @@ object RecommendationEngine {
             ),
         )
 
-        val chillSeed = seedTracks.lastOrNull { it.videoId.isNotBlank() } ?: seedAt(0)
+        val chillSeed = seeds.next(seedTracks.lastOrNull { it.videoId.isNotBlank() })
         mixes.add(
             mixCard(
                 kind = "chill",
@@ -2395,7 +2511,7 @@ object RecommendationEngine {
             .firstOrNull { !it.equals("global", ignoreCase = true) }
             ?.let { LanguageTrackFilter.labelFor(it) }
         if (!languageLabel.isNullOrBlank()) {
-            val seed = seedAt(3)
+            val seed = seeds.next()
             mixes.add(
                 mixCard(
                     kind = "vibe",
@@ -2409,7 +2525,7 @@ object RecommendationEngine {
         }
         val secondVibe = UserTasteEngine.topVibes(2).getOrNull(1)
         if (secondVibe != null && secondVibe != topVibe) {
-            val seed = seedAt(4)
+            val seed = seeds.next()
             mixes.add(
                 mixCard(
                     kind = "vibe",
@@ -2422,9 +2538,9 @@ object RecommendationEngine {
             )
         }
         topArtistNames.drop(1).take(7).forEach { artist ->
-            val seed = seedTracks.firstOrNull {
+            val seed = seeds.next(seedTracks.firstOrNull {
                 it.artist.contains(artist, ignoreCase = true) && it.videoId.isNotBlank()
-            } ?: seedAt(0)
+            })
             mixes.add(
                 mixCard(
                     kind = "artist",

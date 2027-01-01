@@ -14,14 +14,18 @@ import android.content.ComponentCallbacks2
 object ImageCachePolicy {
 
     /** Absolute ceiling for the artwork memory cache, whatever the heap. */
-    const val MAX_MEMORY_CACHE_BYTES: Long = 96L * 1024 * 1024
+    const val MAX_MEMORY_CACHE_BYTES: Long = 64L * 1024 * 1024
 
     /**
-     * `min(percent of heap, 96 MB)` — 20% normally, 15% on low-RAM devices
-     * (the percentages Coil was already configured with).
+     * `min(percent of heap, 64 MB)` — 12% normally, 10% on low-RAM
+     * devices. The old 20%/96MB share, added to two players' buffers
+     * and the local artwork LRU, claimed ~186MB of a 256MB heap
+     * before queue/UI/QuickJS: GC thrash and an ExoPlayer-thread OOM
+     * (2027-01-01 crash log). Artwork, buffers and the local LRU now
+     * split one heap-derived budget (see [HeapBudget]).
      */
     fun memoryCacheCapBytes(maxHeapBytes: Long, lowRamDevice: Boolean): Long {
-        val percent = if (lowRamDevice) 0.15 else 0.20
+        val percent = if (lowRamDevice) 0.10 else 0.12
         val byPercent = (maxHeapBytes * percent).toLong()
         return minOf(byPercent, MAX_MEMORY_CACHE_BYTES).coerceAtLeast(0L)
     }
@@ -51,4 +55,23 @@ object ImageCachePolicy {
     /** Target size in bytes after trimming at [level], or null for no trim. */
     fun trimTargetBytes(level: Int, maxSizeBytes: Long): Long? =
         retainedFraction(level)?.let { (maxSizeBytes * it).toLong() }
+}
+
+/**
+ * One heap-derived budget shared by the playback buffers, so their
+ * ceilings scale with the device instead of claiming fixed megabytes
+ * a 256MB heap does not have. On 256MB: 16MB per player (main +
+ * crossfade spare) and 8MB for the throwaway audition player; large
+ * heaps keep the previous 32MB/24MB ceilings.
+ */
+object HeapBudget {
+    private const val MB: Long = 1024L * 1024
+
+    /** Per-player target buffer bytes (main and spare each). */
+    fun playerBufferBytes(maxHeapBytes: Long): Int =
+        (maxHeapBytes / 16).coerceIn(8 * MB, 32 * MB).toInt()
+
+    /** Throwaway upgrade-audition player target buffer bytes. */
+    fun auditionBufferBytes(maxHeapBytes: Long): Int =
+        (maxHeapBytes / 32).coerceIn(6 * MB, 24 * MB).toInt()
 }

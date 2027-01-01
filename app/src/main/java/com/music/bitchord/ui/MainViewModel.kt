@@ -2735,6 +2735,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 smartShelvesRefreshFinished()
                 finishHomeInitialSeed()
                 scheduleSmartAutoRetry(listenerKey())
+                scheduleHubPreload()
             }
         }
         guardedScope.launch(Dispatchers.IO) {
@@ -3041,18 +3042,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Playlists/Mixes hub opened (or its Retry tapped): hub lane only. */
-    fun ensureHubShelves(force: Boolean = false) {
+    /**
+     * Playlists/Mixes hub opened (or its Retry tapped): hub lane only.
+     * [silent] preloads run without the smart-loading flag, so Home
+     * never shows skeletons for background hub work.
+     */
+    fun ensureHubShelves(force: Boolean = false, silent: Boolean = false) {
         if (AppSettings.isOffline) return
         guardedScope.launch(Dispatchers.IO) {
-            smartShelvesRefreshStarted()
+            if (!silent) smartShelvesRefreshStarted()
             try {
                 RecommendationEngine.refreshHubShelves(getApplication(), force = force)
             } finally {
-                smartShelvesRefreshFinished()
+                if (!silent) smartShelvesRefreshFinished()
             }
             refreshHomeWithRecents()
             scheduleHomeSnapshotSave()
+        }
+    }
+
+    private var hubPreloadJob: Job? = null
+
+    /**
+     * Preloads the Playlists/Mix hub shortly after the snapshot seed,
+     * so opening either page finds real shelves instead of starting
+     * generation behind skeletons. Bounded and silent: one delayed
+     * run, skipped offline and skipped when a fresh snapshot already
+     * carries hub shelves; the hub lane itself is single-flight and
+     * freshness-gated, and its searches share the global budget, so
+     * it cannot compete with first paint or playback.
+     */
+    private fun scheduleHubPreload() {
+        if (hubPreloadJob?.isActive == true) return
+        hubPreloadJob = guardedScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(2_500L)
+            if (AppSettings.isOffline) return@launch
+            if (HomeCache.isSnapshotFresh(HOME_FRESH_SNAPSHOT_MS) &&
+                RecommendationEngine.hasHubShelves()
+            ) {
+                return@launch
+            }
+            ensureHubShelves(silent = true)
         }
     }
 

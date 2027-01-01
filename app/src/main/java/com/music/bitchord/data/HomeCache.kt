@@ -75,7 +75,17 @@ object HomeCache {
 
     private const val FILE_NAME = "umtify_cached_home_feed.json"
     private const val CACHE_MAX_AGE_MS = 30 * 60 * 1000L // 30 minutes
-    private const val MAX_ITEMS_PER_SHELF = 30
+    private const val MAX_ITEMS_PER_SHELF = 20
+
+    /**
+     * Shelf cap for the snapshot. The old 16 cut the ordered tail —
+     * exactly where the Playlists/Mix hub shelves sit — so those pages
+     * cold-started empty and reloaded behind skeletons even though the
+     * shelves had been generated and saved the session before. 40
+     * covers Home + taste + hub with headroom; the per-shelf item cap
+     * above keeps the decode bounded.
+     */
+    private const val MAX_SHELVES = 40
 
     @Volatile
     private var inMemory: Snapshot? = null
@@ -182,7 +192,7 @@ object HomeCache {
     ) = withContext(Dispatchers.IO) {
         val startGeneration = generation
         val validShelves = shelves.filter { it.title.isNotBlank() && it.items.isNotEmpty() }
-            .take(16)
+            .take(MAX_SHELVES)
             .map { it.copy(items = it.items.take(MAX_ITEMS_PER_SHELF)) }
         if (validShelves.isEmpty()) return@withContext
         val snapshot = Snapshot(

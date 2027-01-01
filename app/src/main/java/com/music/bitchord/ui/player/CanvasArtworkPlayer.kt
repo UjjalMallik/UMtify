@@ -47,6 +47,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import com.music.bitchord.ui.rememberIsForeground
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -195,6 +196,15 @@ internal fun AndroidCanvasArtworkPlayer(
             // it would for a clip played once.
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(CanvasCache.dataSourceFactory(OkHttpDataSource.Factory(Http.client))),
+            )
+            // A looping sleeve clip needs seconds, not the video
+            // default's buffer: uncapped, this third player stacked
+            // its allocator on the two audio players' heap claim.
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(2_000, 10_000, 1_000, 2_000)
+                    .setTargetBufferBytes(8 * 1024 * 1024)
+                    .build(),
             )
             .build()
             .apply {

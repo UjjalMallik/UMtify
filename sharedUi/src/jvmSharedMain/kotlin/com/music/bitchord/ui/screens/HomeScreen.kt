@@ -180,6 +180,22 @@ private fun mergedShelf(title: String, subtitle: String, shelves: List<HomeShelf
 }
 
 /**
+ * Whether the smart-shelf skeleton rows may render. They hold the
+ * favorite-artists slot on Home only: on a hub page (preserveShelfOrder)
+ * that shelf never arrives, so the skeletons sat as grey rows over
+ * already-loaded Playlists/Mix shelves for the whole generation.
+ */
+internal fun shouldShowSmartSkeletons(
+    smartShelvesLoading: Boolean,
+    preserveShelfOrder: Boolean,
+    shelves: List<HomeShelf>,
+): Boolean = smartShelvesLoading && !preserveShelfOrder && shelves.none {
+    it.title.equals("Your favorite artists", ignoreCase = true) ||
+        it.title.equals("Your Top Artists", ignoreCase = true) ||
+        it.title.equals("Top Artists", ignoreCase = true)
+}
+
+/**
  * Shelves that live in the Mix hub instead of the light Home page. The
  * current Time-of-Day shelf (Afternoon Flow and friends) is deliberately
  * excluded: it already leads Home, and repeating it at the top of the hub
@@ -767,6 +783,7 @@ fun HomeScreen(
                             onRecentsViewTypeToggle = onRecentsViewTypeToggle,
                             showTimeOfDayMixes = showTimeOfDayMixes,
                             smartShelvesLoading = smartShelvesLoading,
+                            preserveShelfOrder = preserveShelfOrder,
                             onShelfSeeAll = seeAllFor,
                         )
                         if (lightHome && (onMixHubClick != null || onPlaylistsClick != null)) {
@@ -797,6 +814,7 @@ fun HomeScreen(
                             onRecentsViewTypeToggle = onRecentsViewTypeToggle,
                             showTimeOfDayMixes = showTimeOfDayMixes,
                             smartShelvesLoading = smartShelvesLoading,
+                            preserveShelfOrder = preserveShelfOrder,
                             onShelfSeeAll = seeAllFor,
                         )
                         if (loadingMore) feedMoreSkeleton()
@@ -879,6 +897,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     onRecentsViewTypeToggle: () -> Unit,
     showTimeOfDayMixes: Boolean = true,
     smartShelvesLoading: Boolean = false,
+    preserveShelfOrder: Boolean = false,
     onShelfSeeAll: ((String) -> Unit)? = null,
 ) {
     // [shelves] arrive already ordered by the caller, remembered there;
@@ -891,12 +910,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     // showing (Discover, Popular albums) must not suppress the
     // placeholder: that left the artists row to pop in and push the
     // page down after several refreshes (2026-12-28 screenshots).
-    val showSmartSkeletons = smartShelvesLoading &&
-        shelves.none {
-            it.title.equals("Your favorite artists", ignoreCase = true) ||
-                it.title.equals("Your Top Artists", ignoreCase = true) ||
-                it.title.equals("Top Artists", ignoreCase = true)
-        }
+    val showSmartSkeletons = shouldShowSmartSkeletons(
+        smartShelvesLoading = smartShelvesLoading,
+        preserveShelfOrder = preserveShelfOrder,
+        shelves = shelves,
+    )
     var smartSkeletonsEmitted = false
     fun emitSmartSkeletons() {
         if (showSmartSkeletons && !smartSkeletonsEmitted) {

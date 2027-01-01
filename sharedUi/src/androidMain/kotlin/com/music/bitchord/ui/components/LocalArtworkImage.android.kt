@@ -285,7 +285,10 @@ fun decodeSampledBitmap(context: Context, source: String, maxSizePx: Int): Bitma
 
 object LocalArtworkCache {
     private val maxMemory = (Runtime.getRuntime().maxMemory() / 1024).toInt()
-    private val cacheSize = (maxMemory / 6).coerceIn(32 * 1024, 96 * 1024) // in KB (32MB - 96MB for 500+ thumbnails)
+    // in KB. Heap/16 capped at 24MB: this LRU sits beside Coil's
+    // memory cache in the same heap, and the old heap/6 (up to 96MB)
+    // double-counted artwork against playback buffers.
+    private val cacheSize = (maxMemory / 16).coerceIn(8 * 1024, 24 * 1024)
 
     private val lruCache = object : LruCache<String, ImageBitmap>(cacheSize) {
         override fun sizeOf(key: String, value: ImageBitmap): Int {

@@ -13,6 +13,16 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -26,8 +36,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import javax.crypto.Cipher
-import javax.crypto.spec.SecretKeySpec
 
 object LenientStringSerializer : KSerializer<String> {
     override val descriptor: SerialDescriptor =
@@ -159,6 +167,52 @@ data class RawSongsResponse(
 internal fun prioritizeExplicit(songs: List<RawSongItem>): List<RawSongItem> =
     songs.sortedByDescending { it.isExplicit }
 
+/**
+ * Small bounded TTL cache. Empty/negative answers expire sooner, so a
+ * struggling link does not re-ask the same question on every track,
+ * and a recovered one is not stuck with the empty answer for long.
+ */
+internal class TtlCache<K, V>(
+    private val maxEntries: Int,
+    private val ttlMs: Long,
+    private val negativeTtlMs: Long,
+    private val isNegative: (V) -> Boolean,
+) {
+    private data class Entry<V>(val value: V, val atMs: Long)
+    private val entries = ConcurrentHashMap<K, Entry<V>>()
+
+    fun get(key: K, nowMs: Long = System.currentTimeMillis()): V? {
+        val entry = entries[key] ?: return null
+        val ttl = if (isNegative(entry.value)) negativeTtlMs else ttlMs
+        if (nowMs - entry.atMs >= ttl) {
+            entries.remove(key, entry)
+            return null
+        }
+        return entry.value
+    }
+
+    /** True when a fresh entry exists, even a negative (null) one. */
+    fun containsFresh(key: K, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val entry = entries[key] ?: return false
+        val ttl = if (isNegative(entry.value)) negativeTtlMs else ttlMs
+        if (nowMs - entry.atMs >= ttl) {
+            entries.remove(key, entry)
+            return false
+        }
+        return true
+    }
+
+    fun put(key: K, value: V, nowMs: Long = System.currentTimeMillis()) {
+        if (entries.size >= maxEntries) {
+            entries.entries.removeIf { nowMs - it.value.atMs >= ttlMs }
+            if (entries.size >= maxEntries) {
+                entries.keys.take(maxEntries / 4).forEach { entries.remove(it) }
+            }
+        }
+        entries[key] = Entry(value, nowMs)
+    }
+}
+
 object JioSaavnService {
     private const val TAG = "BitChord"
     
@@ -170,6 +224,29 @@ object JioSaavnService {
         ignoreUnknownKeys = true
         explicitNulls = false
     }
+
+    /**
+     * Search/stream caches with in-flight dedupe. The same title was
+     * searched repeatedly within seconds (warm-up, substitute and
+     * upgrade lanes racing), each a fresh network request, and
+     * duplicate album variants each fetched their own stream URL.
+     * Identical concurrent asks now share one request; answers are
+     * reused for minutes. The shared run lives in [cacheScope], so
+     * one caller being cancelled does not cancel it for the others.
+     */
+    private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val searchCache = TtlCache<String, List<RawSongItem>>(
+        maxEntries = 128, ttlMs = 10 * 60_000L, negativeTtlMs = 60_000L,
+        isNegative = { it.isEmpty() },
+    )
+    private val streamCache = TtlCache<String, SaavnStream?>(
+        maxEntries = 256, ttlMs = 10 * 60_000L, negativeTtlMs = 60_000L,
+        isNegative = { it == null },
+    )
+    private val searchInFlight =
+        ConcurrentHashMap<String, Deferred<List<RawSongItem>>>()
+    private val streamInFlight =
+        ConcurrentHashMap<String, Deferred<SaavnStream?>>()
 
     // Note: UMtify uses OkHttp engine for ktor
     private val client by lazy {
@@ -227,7 +304,22 @@ object JioSaavnService {
         return selectBestSaavnStream(decryptedUrl, supports320)
     }
 
-    suspend fun searchSongs(query: String): List<RawSongItem> = runCatching {
+    suspend fun searchSongs(query: String): List<RawSongItem> {
+        val key = query.trim().lowercase(Locale.ROOT)
+        searchCache.get(key)?.let { return it }
+        val deferred = searchInFlight.computeIfAbsent(key) {
+            cacheScope.async {
+                try {
+                    searchSongsUncached(query).also { searchCache.put(key, it) }
+                } finally {
+                    searchInFlight.remove(key)
+                }
+            }
+        }
+        return deferred.await()
+    }
+
+    private suspend fun searchSongsUncached(query: String): List<RawSongItem> = runCatching {
         val response = client.get("") {
             parameter("__call", "search.getResults")
             parameter("_format", "json")
@@ -254,11 +346,32 @@ object JioSaavnService {
         val body = json.decodeFromString<RawSearchResponse>(jsonText)
         body.results
     }.getOrElse {
+        // Cancellation is not an empty answer: swallowing it made
+        // cancelled lanes look like genuine no-results and kept
+        // re-searching the same title.
+        if (it is CancellationException) throw it
         TrackLog.w(TAG, "Saavn search error: ${it.message}")
         emptyList()
     }
 
     suspend fun getStreamUrl(saavnSongId: String): SaavnStream? {
+        if (streamCache.containsFresh(saavnSongId)) {
+            return streamCache.get(saavnSongId)
+        }
+        val deferred = streamInFlight.computeIfAbsent(saavnSongId) {
+            cacheScope.async {
+                try {
+                    getStreamUrlUncached(saavnSongId)
+                        .also { streamCache.put(saavnSongId, it) }
+                } finally {
+                    streamInFlight.remove(saavnSongId)
+                }
+            }
+        }
+        return deferred.await()
+    }
+
+    private suspend fun getStreamUrlUncached(saavnSongId: String): SaavnStream? {
         val result = runCatching {
             val response = client.get("") {
                 parameter("__call", "song.getDetails")
@@ -301,6 +414,9 @@ object JioSaavnService {
 
             bestStream(rawSong.moreInfo.encryptedMediaUrl, rawSong.moreInfo.supports320)
         }
-        return result.onFailure { TrackLog.w(TAG, "Saavn getDetails error: ${it.message}") }.getOrNull()
+        return result.onFailure {
+            if (it is CancellationException) throw it
+            TrackLog.w(TAG, "Saavn getDetails error: ${it.message}")
+        }.getOrNull()
     }
 }
