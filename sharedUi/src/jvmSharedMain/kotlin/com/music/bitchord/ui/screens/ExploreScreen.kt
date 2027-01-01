@@ -83,6 +83,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.unit.sp
 import com.music.bitchord.ui.icons.BitChordIcons
+import com.music.bitchord.data.ExploreCategoryFilter
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.MoodGenre
 import com.music.bitchord.data.model.MoodGenreSection
@@ -129,54 +130,49 @@ fun ExploreScreen(
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val columns = moodColumns(maxWidth)
             val allSections = (state as? UiState.Success)?.data ?: emptyList()
+            // Each chip leg shows only its own cards: moods under
+            // Moods & Moments, genre/language cards under Genres,
+            // chart cards under Charts & Trending. The old keyword
+            // fallback showed the whole grid under a chip whenever no
+            // section title matched, so every leg looked like All
+            // Vibes. An empty leg stays empty rather than misfiled.
             val filteredSections = remember(allSections, selectedFilter) {
+                fun sectionsOfKinds(
+                    kinds: Set<ExploreCategoryFilter.Kind>,
+                ): List<MoodGenreSection> = allSections.mapNotNull { section ->
+                    val items = section.items.filter { item ->
+                        ExploreCategoryFilter.kindOf(item.title, section.title) in kinds
+                    }
+                    if (items.isEmpty()) null else section.copy(items = items)
+                }
                 when (selectedFilter) {
-                    "Moods & Moments" -> {
-                        val moodSections = allSections.filter { sec ->
-                            sec.title.contains("mood", ignoreCase = true) ||
-                                sec.title.contains("moment", ignoreCase = true)
-                        }
-                        if (moodSections.isNotEmpty()) {
-                            moodSections
-                        } else {
-                            val moodKeywords = setOf("chill", "commute", "energy", "focus", "party", "romance", "sleep", "workout", "feel good", "relax", "sad")
-                            val items = allSections.flatMap { it.items }.filter { item ->
-                                moodKeywords.any { kw -> item.title.contains(kw, ignoreCase = true) }
-                            }
-                            if (items.isNotEmpty()) listOf(MoodGenreSection("Moods & Moments", items)) else allSections
-                        }
-                    }
-                    "Genres" -> {
-                        val genreSections = allSections.filter { sec ->
-                            sec.title.contains("genre", ignoreCase = true)
-                        }
-                        if (genreSections.isNotEmpty()) {
-                            genreSections
-                        } else {
-                            val genreKeywords = setOf("pop", "rock", "hip-hop", "rap", "r&b", "electronic", "dance", "indie", "metal", "classical", "jazz", "country", "folk", "latin", "k-pop", "j-pop")
-                            val items = allSections.flatMap { it.items }.filter { item ->
-                                genreKeywords.any { kw -> item.title.contains(kw, ignoreCase = true) }
-                            }
-                            if (items.isNotEmpty()) listOf(MoodGenreSection("Genres", items)) else allSections
-                        }
-                    }
-                    "Charts & Trending" -> {
-                        val chartSections = allSections.filter { sec ->
-                            sec.title.contains("chart", ignoreCase = true) ||
-                                sec.title.contains("trend", ignoreCase = true) ||
-                                sec.title.contains("top", ignoreCase = true)
-                        }
-                        if (chartSections.isNotEmpty()) {
-                            chartSections
-                        } else {
-                            val chartKeywords = setOf("chart", "top", "trending", "hits", "hot", "viral")
-                            val items = allSections.flatMap { it.items }.filter { item ->
-                                chartKeywords.any { kw -> item.title.contains(kw, ignoreCase = true) }
-                            }
-                            if (items.isNotEmpty()) listOf(MoodGenreSection("Charts & Trending", items)) else allSections
-                        }
-                    }
+                    "Moods & Moments" -> sectionsOfKinds(
+                        setOf(ExploreCategoryFilter.Kind.MOOD),
+                    )
+                    "Genres" -> sectionsOfKinds(
+                        setOf(
+                            ExploreCategoryFilter.Kind.GENRE,
+                            ExploreCategoryFilter.Kind.LANGUAGE,
+                        ),
+                    )
+                    "Charts & Trending" -> sectionsOfKinds(
+                        setOf(ExploreCategoryFilter.Kind.CHARTS),
+                    )
                     else -> allSections
+                }
+            }
+
+            // Discovery shelves belong to All Vibes; the Charts shelf
+            // also belongs to Charts & Trending. They never ride along
+            // under Moods/Genres, where they are not what the chip says.
+            val visibleExtraShelves = remember(extraShelves, selectedFilter) {
+                when (selectedFilter) {
+                    "All Vibes" -> extraShelves
+                    "Charts & Trending" -> extraShelves.filter { shelf ->
+                        shelf.title.contains("chart", ignoreCase = true) ||
+                            shelf.title.contains("trend", ignoreCase = true)
+                    }
+                    else -> emptyList()
                 }
             }
 
@@ -402,8 +398,8 @@ fun ExploreScreen(
                     }
                 }
 
-                if (extraShelves.isNotEmpty() && onShelfItemClick != null) {
-                    items(extraShelves, key = { "explore-shelf-" + it.title.lowercase() }, contentType = { "explore_shelf" }) { shelf ->
+                if (visibleExtraShelves.isNotEmpty() && onShelfItemClick != null) {
+                    items(visibleExtraShelves, key = { "explore-shelf-" + it.title.lowercase() }, contentType = { "explore_shelf" }) { shelf ->
                         Shelf(
                             shelf = shelf,
                             onItemClick = { item -> onShelfItemClick(item, shelf.title) },
@@ -417,6 +413,17 @@ fun ExploreScreen(
                         MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
                     }
                     is UiState.Success -> {
+                        if (rows.isEmpty() && visibleExtraShelves.isEmpty()) {
+                            item(key = "explore-empty-leg", contentType = "explore_empty") {
+                                MessageState(
+                                    if (isBn) {
+                                        "এই বিভাগে এখন কিছু নেই"
+                                    } else {
+                                        "Nothing in this section right now"
+                                    },
+                                )
+                            }
+                        }
                         itemsIndexed(
                             rows,
                             key = { rowIndex, _ -> "explore_row_$rowIndex" },

@@ -269,8 +269,9 @@ object YtMusicRepository {
 
     /**
      * The playlist shelves behind one mood/genre category. This result also
-     * supplies its tile artwork, so caching it avoids a second request when a
-     * user taps a category whose cover has already appeared.
+     * supplies its tile artwork (filtered to rows matching the category by
+     * the caller), so caching it avoids a second request when a user taps a
+     * category whose cover has already appeared.
      */
     suspend fun moodGenreShelves(browseId: String, params: String?): Result<List<HomeShelf>> {
         val key = "$browseId:${params.orEmpty()}"
@@ -279,14 +280,6 @@ object YtMusicRepository {
             InnertubeParser.parseHome(Innertube.browse(browseId, params))
         }.also { result -> result.getOrNull()?.let { moodGenreShelfCache.putIfAbsent(key, it) } }
     }
-
-    /** A category card borrows the first real cover from the playlists it opens. */
-    suspend fun moodGenreArtwork(browseId: String, params: String?): Result<String?> =
-        moodGenreShelves(browseId, params).map { shelves ->
-            shelves.asSequence().flatMap { it.items.asSequence() }
-                .mapNotNull(ShelfItem::thumbnailUrl)
-                .firstOrNull()
-        }
 
     /**
      * One page of a search response, with the token for its next page if

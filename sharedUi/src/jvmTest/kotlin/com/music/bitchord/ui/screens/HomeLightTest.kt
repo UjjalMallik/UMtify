@@ -62,8 +62,10 @@ class HomeLightTest {
             listOf("Song mixes", "Mixed for you"),
             mixHubShelves(shelves).map { it.title },
         )
+        // Recommended playlists lives on the Playlists page only;
+        // Explore never renders it.
         assertEquals(
-            listOf("Bollywood & Indian", "Covers and remixes", "From the community", "Recommended playlists"),
+            listOf("Bollywood & Indian", "Covers and remixes", "From the community"),
             exploreShelves(shelves).map { it.title },
         )
     }
@@ -197,5 +199,54 @@ class HomeLightTest {
                 shelves = hubShelves,
             ),
         )
+    }
+
+    @Test
+    fun exploreShelvesKeepOnlyRowsMatchingTheirLabel() {
+        fun row(title: String, subtitle: String, id: String) = ShelfItem(
+            title = title,
+            subtitle = subtitle,
+            thumbnailUrl = null,
+            videoId = id,
+            browseId = null,
+        )
+        val shelves = listOf(
+            HomeShelf(
+                "Recommended playlists",
+                listOf(row("Honey Singh old Songs", "Vineet Kanwar Singh", "r1")),
+            ),
+            HomeShelf(
+                "Bollywood & Indian",
+                listOf(
+                    row("Tum Hi Ho", "Arijit Singh", "b1"),
+                    row("আমি তোমায় ভালোবাসি", "Unknown", "b2"),
+                    row("Believer", "Imagine Dragons", "b3"),
+                ),
+            ),
+            HomeShelf(
+                "Covers and remixes",
+                listOf(
+                    row("De Taali Remix", "Yo Yo Honey Singh", "c1"),
+                    row("Tum Hi Ho", "Arijit Singh", "c2"),
+                    row("Aashiqui 2 Mashup", "Various", "c3"),
+                ),
+            ),
+            HomeShelf(
+                "Charts",
+                listOf(row("Top Hits", "Various", "h1")),
+            ),
+        )
+        val explore = exploreShelves(shelves)
+        assertEquals(
+            listOf("Bollywood & Indian", "Covers and remixes", "Charts"),
+            explore.map { it.title },
+        )
+        assertEquals(listOf("b1"), explore[0].items.map { it.videoId })
+        assertEquals(listOf("c1", "c3"), explore[1].items.map { it.videoId })
+        // Playlists page keeps its Recommended playlists shelf.
+        val hub = playlistHubShelves(
+            listOf(playlistShelf("Recommended playlists", listOf("r1"))),
+        )
+        assertEquals(listOf("Recommended playlists"), hub.map { it.title })
     }
 }

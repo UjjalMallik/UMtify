@@ -116,6 +116,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import com.music.bitchord.ui.components.DefaultCoverTile
 import com.music.bitchord.ui.components.FailedArtworkCache
+import com.music.bitchord.data.ExploreCategoryFilter
 import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.HEADER_ART_PX
@@ -273,21 +274,51 @@ fun playlistHubShelves(shelves: List<HomeShelf>): List<HomeShelf> {
         .distinctBy { it.title.trim().lowercase(Locale.ROOT) }
 }
 
-/** Discovery shelves moved off light Home onto Explore. */
+private val COVER_REMIX_ITEM = Regex(
+    """\b(?:covers?|remix(?:e[sd])?|rework(?:ed)?|mashups?)\b""",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * Discovery shelves moved off light Home onto Explore. Recommended
+ * playlists is deliberately absent: it lives on the Playlists page
+ * only, and Explore must not render or trigger it. Each shelf keeps
+ * only rows that match its label — Bollywood rows must read as Hindi
+ * (provenance from the feed shelf, never a positively other-language
+ * row), Covers rows must actually be a cover/remix/mashup.
+ */
 fun exploreShelves(shelves: List<HomeShelf>): List<HomeShelf> {
     val wanted = listOf(
         "bollywood & indian", "bollywood", "covers and remixes",
-        "from the community", "recommended playlists", "charts",
+        "from the community", "charts",
     )
     val byTitle = shelves.associateBy { it.title.trim().lowercase(Locale.ROOT) }
     val named = wanted.mapNotNull { byTitle[it] }
     val rest = shelves.filter {
         val t = it.title.trim().lowercase(Locale.ROOT)
-        t !in wanted && (t.contains("bollywood") || t.contains("community") || t.contains("covers"))
+        t !in wanted && t != "recommended playlists" &&
+            (t.contains("bollywood") || t.contains("community") || t.contains("covers"))
     }
     return (named + rest).distinctBy { it.title.trim().lowercase(Locale.ROOT) }
-        .filter { it.items.isNotEmpty() }
-        .map { it.copy(items = it.items.take(HOME_LIGHT_ROW_LIMIT)) }
+        .mapNotNull { shelf ->
+            val t = shelf.title.trim().lowercase(Locale.ROOT)
+            val items = when {
+                t.contains("bollywood") -> shelf.items.filter { item ->
+                    ExploreCategoryFilter.matches(
+                        "Bollywood", item.title, item.subtitle, provenance = true,
+                    )
+                }
+                t.contains("covers") -> shelf.items.filter { item ->
+                    COVER_REMIX_ITEM.containsMatchIn(item.title)
+                }
+                else -> shelf.items
+            }
+            if (items.isEmpty()) {
+                null
+            } else {
+                shelf.copy(items = items.take(HOME_LIGHT_ROW_LIMIT))
+            }
+        }
 }
 
 /** Full (uncapped) shelf behind a light-Home row's Show all. */
@@ -421,9 +452,10 @@ fun orderHomeShelvesStrictly(
     if (lightHome) {
         // Light Home: Afternoon Flow / Recents / Favorite artists exactly as
         // before, then one merged New releases row and one merged Discover
-        // row (cap 12 each). Mix, Listen again, Bollywood, Covers, Community,
-        // Recommended playlists and every other shelf live in the Mix hub /
-        // Explore / Show all, so they never render or pop in here.
+        // row (cap 12 each). Mix, Listen again, Bollywood, Covers, Community
+        // and every other shelf live in the Mix hub / Explore / Show all
+        // (Recommended playlists on the Playlists page only), so they never
+        // render or pop in here.
         val mergedNew = mergedShelf(
             "New releases", "Recent releases from artists you listen to",
             newReleases + popularAlbums + albumsForYou, HOME_LIGHT_ROW_LIMIT,

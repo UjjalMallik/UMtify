@@ -18,6 +18,7 @@ import com.music.bitchord.auth.sessionId
 import com.music.bitchord.auth.adjacentProfile
 import com.music.bitchord.data.HomeCache
 import com.music.bitchord.data.LibraryCache
+import com.music.bitchord.data.ExploreCategoryFilter
 import com.music.bitchord.data.LanguageTrackFilter
 import com.music.bitchord.data.LocalGroup
 import com.music.bitchord.data.LocalMediaRepository
@@ -2642,7 +2643,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Call when the explore tab becomes visible. */
     fun onExploreShown() {
-        ensureFullSmartShelves()
+        ensureExploreShelves()
         if (deferredExploreJob == null) return
         deferredExploreJob?.cancel()
         deferredExploreJob = null
@@ -3019,12 +3020,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_home.value is UiState.Success) refresh(Feed.HOME, rotateSeeds = false)
     }
 
-    /** Mix hub / Explore opened: generate the full taste set lazily, once. */
-    fun ensureFullSmartShelves() {
+    /**
+     * Explore opened: generate the full taste set lazily (Covers and
+     * remixes is a FULL-scope shelf). The hub lane is deliberately not
+     * triggered here any more: Recommended playlists and the other
+     * hub playlist shelves live on the Playlists/Mix pages, which load
+     * the hub lane on open (plus the silent preload), so opening
+     * Explore no longer pays for ~40 playlist searches it never shows.
+     */
+    fun ensureExploreShelves() {
         if (AppSettings.isOffline) return
-        // Hub lane first and independently: Playlists/Mixes must fill
-        // even when the full taste generation times out behind it.
-        ensureHubShelves()
         guardedScope.launch(Dispatchers.IO) {
             smartShelvesRefreshStarted()
             try {
@@ -3236,7 +3241,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 sections.flatMap(MoodGenreSection::items).forEach { item ->
                     launch {
                         val artwork = limiter.withPermit {
-                            YtMusicRepository.moodGenreArtwork(item.browseId, item.params).getOrNull()
+                            val shelves = YtMusicRepository
+                                .moodGenreShelves(item.browseId, item.params)
+                                .getOrNull()
+                                .orEmpty()
+                            // The cover is part of the card's promise:
+                            // only a row matching the category may lend
+                            // its artwork, never the first row whatever
+                            // it is. No matching row, no cover.
+                            ExploreCategoryFilter.coverUrl(item.title, shelves)
                         } ?: return@launch
                         val current = (_explore.value as? UiState.Success)?.data ?: return@launch
                         _explore.value = UiState.Success(current.map { section ->
@@ -3258,226 +3271,249 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _selectedMoodGenre.value = item
         _moodGenreShelves.value = UiState.Loading
         guardedScope.launch {
-            val isBn = java.util.Locale.getDefault().language == "bn"
-            val isBengali = LanguageTrackFilter.isBengaliCategory(item.title)
-            val isHindi = LanguageTrackFilter.isHindiCategory(item.title)
-
-            // If not a language category, try the normal moodGenreShelves first
-            if (!isBengali && !isHindi) {
-                val primaryResult = runCatching {
-                    YtMusicRepository.moodGenreShelves(item.browseId, item.params).getOrNull()
-                }.getOrNull()
-
-                val primaryFiltered = primaryResult?.filterValidDurationShelves()
-                if (!primaryFiltered.isNullOrEmpty()) {
-                    _moodGenreShelves.value = UiState.Success(primaryFiltered)
-                    return@launch
-                }
-            }
-
             try {
-                val fallbackShelves = mutableListOf<HomeShelf>()
-
-                if (isBengali) {
-                    val (bengaliHits, bandSongs, rabindraSongs, bengaliPlaylists) = kotlinx.coroutines.coroutineScope {
-                        val hitsDef = async {
-                            runCatching {
-                                YtMusicRepository.searchPage("বাংলা গান Bangla New Hit Songs", SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
-                        val bandDef = async {
-                            runCatching {
-                                YtMusicRepository.searchPage("Kolkata Bangla Movie & Modern Songs SVF", SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
-                        val rabindraDef = async {
-                            runCatching {
-                                YtMusicRepository.searchPage("Bangladesh Band & Indie Bangla Songs", SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
-                        val playlistsDef = async {
-                            runCatching {
-                                YtMusicRepository.searchPage("রবীন্দ্রসংগীত Rabindra Sangeet Bangla", SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
-                        listOf(hitsDef.await(), bandDef.await(), rabindraDef.await(), playlistsDef.await())
-                    }
-
-                    fun List<SearchResult>.toCleanShelfItems(): List<ShelfItem> = this.mapNotNull { sr ->
-                        when (sr) {
-                            is SearchResult.Track -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                            is SearchResult.TopTrack -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                            is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId, type = sr.item.type)
-                        }
-                    }.filter { LanguageTrackFilter.isBengali(it.title, it.subtitle) }
-
-                    val hits = bengaliHits.toCleanShelfItems()
-                    if (hits.isNotEmpty()) {
-                        fallbackShelves += HomeShelf(
-                            title = if (isBn) "সেরা বাংলা গান" else "Top Bangla Songs & Essentials",
-                            subtitle = if (isBn) "জনপ্রিয় গান ও চার্ট টপার" else "Popular tracks & essentials",
-                            items = hits,
-                        )
-                    }
-                    val bands = bandSongs.toCleanShelfItems()
-                    if (bands.isNotEmpty()) {
-                        fallbackShelves += HomeShelf(
-                            title = if (isBn) "বাংলা ব্যান্ড ও আধুনিক গান" else "Bengali Modern & Band Songs",
-                            subtitle = if (isBn) "ফসিলস, ক্যাকটাস ও অনুপম রায়" else "Rock, Indie & Modern melodies",
-                            items = bands,
-                        )
-                    }
-                    val rabindra = rabindraSongs.toCleanShelfItems()
-                    if (rabindra.isNotEmpty()) {
-                        fallbackShelves += HomeShelf(
-                            title = if (isBn) "রবীন্দ্র সংগীত ও চিরসবুজ গান" else "Rabindra Sangeet & Bengali Classics",
-                            subtitle = if (isBn) "শান্ত সুর ও শাস্ত্রীয় ধারা" else "Soulful & Classical heritage",
-                            items = rabindra,
-                        )
-                    }
-                    val playlists = bengaliPlaylists.toCleanShelfItems()
-                    if (playlists.isNotEmpty()) {
-                        fallbackShelves += HomeShelf(
-                            title = if (isBn) "বাছাইকৃত বাংলা প্লেলিস্ট" else "Featured Bangla Playlists",
-                            subtitle = if (isBn) "স্পেশাল অ্যালবাম ও মিক্স" else "Curated collections & mixes",
-                            items = playlists,
-                        )
-                    }
-                } else if (isHindi) {
-                    val (hindiHits, romanticSongs, indiePop, hindiPlaylists) = kotlinx.coroutines.coroutineScope {
-                        val hitsDef = async {
-                            runCatching {
-                                YtMusicRepository.searchPage("Bollywood Hindi Top Hit Songs", SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
-                        val romanticDef = async {
-                            runCatching {
-                                YtMusicRepository.searchPage("Hindi Romantic Songs Arijit Shreya", SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
-                        val indieDef = async {
-                            runCatching {
-                                YtMusicRepository.searchPage("Hindi Pop Indie Melodies", SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
-                        val playlistsDef = async {
-                            runCatching {
-                                YtMusicRepository.searchPage("Bollywood Hindi Playlist Hits", SearchFilter.PLAYLISTS).getOrNull()?.rows.orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
-                        listOf(hitsDef.await(), romanticDef.await(), indieDef.await(), playlistsDef.await())
-                    }
-
-                    fun List<SearchResult>.toCleanShelfItems(): List<ShelfItem> = this.mapNotNull { sr ->
-                        when (sr) {
-                            is SearchResult.Track -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                            is SearchResult.TopTrack -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                            is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId, type = sr.item.type)
-                        }
-                    }.filter { LanguageTrackFilter.isHindi(it.title, it.subtitle) }
-
-                    val hits = hindiHits.toCleanShelfItems()
-                    if (hits.isNotEmpty()) {
-                        fallbackShelves += HomeShelf(
-                            title = if (isBn) "বলিউড ব্লকবাস্টার হিট" else "Bollywood Blockbuster Hits",
-                            subtitle = if (isBn) "শীর্ষ জনপ্রিয় হিন্দি গান" else "Chartbusters & essentials",
-                            items = hits,
-                        )
-                    }
-                    val romantic = romanticSongs.toCleanShelfItems()
-                    if (romantic.isNotEmpty()) {
-                        fallbackShelves += HomeShelf(
-                            title = if (isBn) "রোমান্টিক হিন্দি মেলোডি" else "Romantic Hindi Melodies",
-                            subtitle = if (isBn) "অরিজিৎ সিং ও শ্রেয়া ঘোষাল" else "Love ballads & duets",
-                            items = romantic,
-                        )
-                    }
-                    val indie = indiePop.toCleanShelfItems()
-                    if (indie.isNotEmpty()) {
-                        fallbackShelves += HomeShelf(
-                            title = if (isBn) "হিন্দি পপ ও ইন্ডি ভাইব" else "Hindi Pop & Indie Hits",
-                            subtitle = if (isBn) "আধুনিক রিফ্রেশিং সুর" else "Refreshing indie sounds",
-                            items = indie,
-                        )
-                    }
-                    val playlists = hindiPlaylists.toCleanShelfItems()
-                    if (playlists.isNotEmpty()) {
-                        fallbackShelves += HomeShelf(
-                            title = if (isBn) "বাছাইকৃত হিন্দি প্লেলিস্ট" else "Featured Hindi Playlists",
-                            subtitle = if (isBn) "হিট কালেকশন ও মিক্স" else "Curated collections & mixes",
-                            items = playlists,
-                        )
-                    }
+                val shelves = exploreCategoryShelves(item)
+                    .filterValidDurationShelves()
+                _moodGenreShelves.value = if (shelves.isEmpty()) {
+                    UiState.Error(text(R.string.nothing_to_explore))
                 } else {
-                    val (songs, playlists, albums) = kotlinx.coroutines.coroutineScope {
-                        val songsDef = async {
-                            runCatching {
-                                YtMusicRepository.searchPage("${item.title} songs", SearchFilter.SONGS).getOrNull()?.rows.orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
-                        val playlistsDef = async {
-                            runCatching {
-                                YtMusicRepository.searchPage("${item.title} playlist", SearchFilter.PLAYLISTS).getOrNull()?.rows.orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
-                        val albumsDef = async {
-                            runCatching {
-                                YtMusicRepository.searchPage(item.title, SearchFilter.ALBUMS).getOrNull()?.rows.orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
-                        Triple(songsDef.await(), playlistsDef.await(), albumsDef.await())
-                    }
-
-                    if (songs.isNotEmpty()) {
-                        fallbackShelves += HomeShelf(
-                            title = "Top ${item.title} Songs",
-                            subtitle = "Popular tracks & essentials",
-                            items = songs.mapNotNull { sr ->
-                                when (sr) {
-                                    is SearchResult.Track -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                                    is SearchResult.TopTrack -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                                    is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId, type = sr.item.type)
-                                }
-                            }
-                        )
-                    }
-                    if (playlists.isNotEmpty()) {
-                        fallbackShelves += HomeShelf(
-                            title = "Featured ${item.title} Playlists",
-                            subtitle = "Curated collections & mixes",
-                            items = playlists.mapNotNull { sr ->
-                                when (sr) {
-                                    is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId, type = sr.item.type)
-                                    is SearchResult.Track -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                                    is SearchResult.TopTrack -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                                }
-                            }
-                        )
-                    }
-                    if (albums.isNotEmpty()) {
-                        fallbackShelves += HomeShelf(
-                            title = "Popular ${item.title} Releases",
-                            subtitle = "Albums, EPs & Singles",
-                            items = albums.mapNotNull { sr ->
-                                when (sr) {
-                                    is SearchResult.Browse -> ShelfItem(sr.item.title, sr.item.subtitle, sr.item.thumbnailUrl, null, sr.item.browseId, type = sr.item.type)
-                                    is SearchResult.Track -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                                    is SearchResult.TopTrack -> ShelfItem(sr.song.title, sr.song.artist, sr.song.thumbnailUrl, sr.song.videoId, null)
-                                }
-                            }
-                        )
-                    }
+                    UiState.Success(shelves)
                 }
-
-                val filteredFallback = fallbackShelves.filterValidDurationShelves()
-                if (filteredFallback.isNotEmpty()) {
-                    _moodGenreShelves.value = UiState.Success(filteredFallback)
-                } else {
-                    _moodGenreShelves.value = UiState.Error(text(R.string.nothing_to_explore))
-                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 _moodGenreShelves.value = UiState.Error(e.friendly())
             }
+        }
+    }
+
+    /**
+     * Shelves behind one Explore card, filtered to the card's promise
+     * by [ExploreCategoryFilter]. Bengali/Hindi are built from
+     * language-specific searches (the browse page for those cards is
+     * the polluted one); every other card starts from its own browse
+     * page and widens with category-specific searches only when the
+     * filtered page is thin. A thin card shows fewer songs; it is
+     * never backfilled with mismatched tracks.
+     */
+    private suspend fun exploreCategoryShelves(item: MoodGenre): List<HomeShelf> {
+        val isBn = java.util.Locale.getDefault().language == "bn"
+        return when {
+            LanguageTrackFilter.isBengaliCategory(item.title) ->
+                bengaliCategoryShelves(isBn)
+            LanguageTrackFilter.isHindiCategory(item.title) ->
+                hindiCategoryShelves(isBn)
+            else -> {
+                val primary = runCatching {
+                    YtMusicRepository.moodGenreShelves(item.browseId, item.params)
+                        .getOrNull()
+                }.getOrNull()
+                    ?.let { ExploreCategoryFilter.filterShelves(item.title, it) }
+                    .orEmpty()
+                if (primary.sumOf { it.items.size } >= EXPLORE_CATEGORY_MIN_ITEMS) {
+                    primary
+                } else {
+                    dedupeExploreShelves(primary + fallbackCategoryShelves(item))
+                }
+            }
+        }
+    }
+
+    private suspend fun bengaliCategoryShelves(isBn: Boolean): List<HomeShelf> {
+        // Each leg's label names its own query. The old mapping was
+        // rotated: the band/indie query fed the Rabindra shelf and the
+        // Rabindra query fed a "Featured Bangla Playlists" shelf of
+        // songs, so the page broke its own labels.
+        val legs = listOf(
+            Triple(
+                "বাংলা গান Bangla New Hit Songs",
+                if (isBn) "সেরা বাংলা গান" else "Top Bangla Songs & Essentials",
+                if (isBn) "জনপ্রিয় গান ও চার্ট টপার" else "Popular tracks & essentials",
+            ),
+            Triple(
+                "Kolkata Bangla Movie & Modern Songs SVF",
+                if (isBn) "বাংলা আধুনিক ও সিনেমার গান" else "Bengali Modern & Movie Songs",
+                if (isBn) "অনুপম রায়, অরিজিৎ সিং ও এসভিএফ" else "Anupam Roy, Arijit Singh Bangla & SVF",
+            ),
+            Triple(
+                "Bangladesh Band & Indie Bangla Songs",
+                if (isBn) "বাংলা ব্যান্ড ও ইন্ডি" else "Bangla Band & Indie",
+                if (isBn) "ফসিলস, ওয়ারফেজ ও আর্টসেল" else "Fossils, Warfaze, Artcell & more",
+            ),
+            Triple(
+                "রবীন্দ্রসংগীত Rabindra Sangeet Bangla",
+                if (isBn) "রবীন্দ্র সংগীত ও চিরসবুজ গান" else "Rabindra Sangeet & Bengali Classics",
+                if (isBn) "শান্ত সুর ও শাস্ত্রীয় ধারা" else "Soulful & classical heritage",
+            ),
+        )
+        return languageCategoryShelves("Bengali", legs)
+    }
+
+    private suspend fun hindiCategoryShelves(isBn: Boolean): List<HomeShelf> {
+        val legs = listOf(
+            Triple(
+                "Bollywood Hindi Top Hit Songs",
+                if (isBn) "বলিউড ব্লকবাস্টার হিট" else "Bollywood Blockbuster Hits",
+                if (isBn) "শীর্ষ জনপ্রিয় হিন্দি গান" else "Chartbusters & essentials",
+            ),
+            Triple(
+                "Hindi Romantic Songs Arijit Shreya",
+                if (isBn) "রোমান্টিক হিন্দি মেলোডি" else "Romantic Hindi Melodies",
+                if (isBn) "অরিজিৎ সিং ও শ্রেয়া ঘোষাল" else "Love ballads & duets",
+            ),
+            Triple(
+                "Hindi Pop Indie Melodies",
+                if (isBn) "হিন্দি পপ ও ইন্ডি ভাইব" else "Hindi Pop & Indie Hits",
+                if (isBn) "আধুনিক রিফ্রেশিং সুর" else "Refreshing indie sounds",
+            ),
+        )
+        val (songShelves, playlistRows) = coroutineScope {
+            val shelvesDef = async { languageCategoryShelves("Hindi", legs) }
+            val playlistsDef = async {
+                searchExploreItems(
+                    "Bollywood Hindi Playlist Hits",
+                    SearchFilter.PLAYLISTS,
+                )
+            }
+            shelvesDef.await() to playlistsDef.await()
+        }
+        val shelves = songShelves.toMutableList()
+        val playlists = playlistRows.filter {
+            ExploreCategoryFilter.matches("Hindi", it.title, it.subtitle, provenance = true)
+        }
+        if (playlists.isNotEmpty()) {
+            shelves += HomeShelf(
+                title = if (isBn) "বাছাইকৃত হিন্দি প্লেলিস্ট" else "Featured Hindi Playlists",
+                subtitle = if (isBn) "হিট কালেকশন ও মিক্স" else "Curated collections & mixes",
+                items = playlists,
+            )
+        }
+        return dedupeExploreShelves(shelves)
+    }
+
+    /** Parallel language-search legs, each filtered to the language. */
+    private suspend fun languageCategoryShelves(
+        categoryTitle: String,
+        legs: List<Triple<String, String, String>>,
+    ): List<HomeShelf> {
+        val results = coroutineScope {
+            legs.map { (query, _, _) ->
+                async { searchExploreItems(query, SearchFilter.SONGS) }
+            }.map { it.await() }
+        }
+        val shelves = legs.zip(results).mapNotNull { (leg, rows) ->
+            val items = rows.filter {
+                ExploreCategoryFilter.matches(
+                    categoryTitle, it.title, it.subtitle, provenance = true,
+                )
+            }
+            if (items.isEmpty()) {
+                null
+            } else {
+                HomeShelf(title = leg.second, subtitle = leg.third, items = items)
+            }
+        }
+        return dedupeExploreShelves(shelves)
+    }
+
+    /**
+     * Category-specific searches used to widen a thin category page.
+     * Every leg is filtered to the category on provenance; the second
+     * song query runs only when the first left the card thin.
+     */
+    private suspend fun fallbackCategoryShelves(item: MoodGenre): List<HomeShelf> {
+        val queries = ExploreCategoryFilter.fallbackSongQueries(item.title)
+        val (songs, playlists, albums) = coroutineScope {
+            val songsDef = async {
+                searchExploreItems(queries.first(), SearchFilter.SONGS)
+            }
+            val playlistsDef = async {
+                searchExploreItems("${item.title} playlist", SearchFilter.PLAYLISTS)
+            }
+            val albumsDef = async {
+                searchExploreItems(item.title, SearchFilter.ALBUMS)
+            }
+            Triple(songsDef.await(), playlistsDef.await(), albumsDef.await())
+        }
+        fun matching(rows: List<ShelfItem>): List<ShelfItem> = rows.filter {
+            ExploreCategoryFilter.matches(item.title, it.title, it.subtitle, provenance = true)
+        }
+        var songItems = matching(songs)
+        if (songItems.size < 3 && queries.size > 1) {
+            val widened = matching(searchExploreItems(queries[1], SearchFilter.SONGS))
+            val seen = songItems.mapTo(HashSet()) { exploreItemIdentity(it) }
+            songItems = songItems + widened.filter { seen.add(exploreItemIdentity(it)) }
+        }
+        return buildList {
+            if (songItems.isNotEmpty()) {
+                add(
+                    HomeShelf(
+                        title = "Top ${item.title} Songs",
+                        subtitle = "Popular tracks & essentials",
+                        items = songItems,
+                    ),
+                )
+            }
+            val playlistItems = matching(playlists)
+            if (playlistItems.isNotEmpty()) {
+                add(
+                    HomeShelf(
+                        title = "Featured ${item.title} Playlists",
+                        subtitle = "Curated collections & mixes",
+                        items = playlistItems,
+                    ),
+                )
+            }
+            val albumItems = matching(albums)
+            if (albumItems.isNotEmpty()) {
+                add(
+                    HomeShelf(
+                        title = "Popular ${item.title} Releases",
+                        subtitle = "Albums, EPs & Singles",
+                        items = albumItems,
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun searchExploreItems(
+        query: String,
+        filter: SearchFilter,
+    ): List<ShelfItem> = runCatching {
+        YtMusicRepository.searchPage(query, filter).getOrNull()?.rows.orEmpty()
+    }.getOrDefault(emptyList()).mapNotNull { row ->
+        when (row) {
+            is SearchResult.Track -> ShelfItem(
+                row.song.title, row.song.artist, row.song.thumbnailUrl,
+                row.song.videoId, null,
+            )
+            is SearchResult.TopTrack -> ShelfItem(
+                row.song.title, row.song.artist, row.song.thumbnailUrl,
+                row.song.videoId, null,
+            )
+            is SearchResult.Browse -> ShelfItem(
+                row.item.title, row.item.subtitle, row.item.thumbnailUrl,
+                null, row.item.browseId, type = row.item.type,
+            )
+        }
+    }
+
+    private fun exploreItemIdentity(item: ShelfItem): String =
+        item.videoId ?: item.browseId
+            ?: "${item.title.lowercase()}|${item.subtitle.lowercase()}"
+
+    /**
+     * One row, one place on the category page: the same track returned
+     * by two legs keeps its first shelf. Identity is the video/browse
+     * id, so distinct songs that merely share a title (common in the
+     * Bangla catalogue) never collapse into each other.
+     */
+    private fun dedupeExploreShelves(shelves: List<HomeShelf>): List<HomeShelf> {
+        val seen = HashSet<String>()
+        return shelves.mapNotNull { shelf ->
+            val items = shelf.items.filter { seen.add(exploreItemIdentity(it)) }
+            if (items.isEmpty()) null else shelf.copy(items = items)
         }
     }
 
@@ -5310,6 +5346,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         /** Lyrics start this long after the track does; see the lyrics job. */
         private const val LYRICS_START_DELAY_MS = 350L
         private const val DEFERRED_EXPLORE_DELAY_MS = 1_600L
+
+        /**
+         * Below this many matching rows an Explore category page widens
+         * with category-specific searches instead of standing thin.
+         */
+        private const val EXPLORE_CATEGORY_MIN_ITEMS = 6
 
         private const val HOME_FRESH_SNAPSHOT_MS = 5 * 60 * 1000L
 

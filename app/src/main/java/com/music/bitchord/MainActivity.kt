@@ -5011,24 +5011,51 @@ private fun BitChordApp(
                                 state = moodGenreShelves,
                                 listState = moodGenreListState,
                                 onItemClick = { item ->
-                                    item.videoId?.let { videoId ->
-                                        playRadio(
-                                            Song(
-                                                videoId = videoId,
-                                                title = item.title,
-                                                artist = InnertubeParser.artistFromSubtitle(item.subtitle),
-                                                thumbnailUrl = item.thumbnailUrl,
-                                                playbackSource = category.title,
-                                                playbackSourceType = PlaybackSourceType.EXPLORE,
-                                                playbackSourceId = category.browseId,
-                                            ),
-                                            QueueSource(
-                                                category.title,
-                                                PlaybackSourceType.EXPLORE,
-                                                category.browseId,
-                                            ),
-                                        )
-                                    } ?: openShelfEntity(item)
+                                    val videoId = item.videoId
+                                    if (videoId == null) {
+                                        openShelfEntity(item)
+                                    } else {
+                                        // The queue is the filtered category
+                                        // page itself, bounded: radio
+                                        // continuation used to drift out of
+                                        // the genre/language the card
+                                        // promised within a few tracks.
+                                        val pageSongs = (
+                                            moodGenreShelves as?
+                                                com.music.bitchord.data.model.UiState.Success
+                                            )?.data.orEmpty()
+                                            .flatMap { it.items }
+                                            .filter { !it.videoId.isNullOrBlank() }
+                                            .distinctBy { it.videoId }
+                                            .map { row ->
+                                                Song(
+                                                    videoId = row.videoId.orEmpty(),
+                                                    title = row.title,
+                                                    artist = InnertubeParser
+                                                        .artistFromSubtitle(row.subtitle),
+                                                    thumbnailUrl = row.thumbnailUrl,
+                                                    playbackSource = category.title,
+                                                    playbackSourceType =
+                                                        PlaybackSourceType.EXPLORE,
+                                                    playbackSourceId = category.browseId,
+                                                )
+                                            }
+                                        val index = pageSongs.indexOfFirst {
+                                            it.videoId == videoId
+                                        }
+                                        if (index >= 0) {
+                                            playFrom(
+                                                pageSongs,
+                                                index,
+                                                QueueSource(
+                                                    category.title,
+                                                    PlaybackSourceType.EXPLORE,
+                                                    category.browseId,
+                                                ),
+                                                boundedContext = true,
+                                            )
+                                        }
+                                    }
                                 },
                                 onRetry = { viewModel.openMoodGenre(category) },
                                 contentPadding = listPadding,
