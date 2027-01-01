@@ -1699,4 +1699,9 @@
     <string name="songs_added_to_playlist_count">נוספו %1$d שירים אל %2$s</string>
     <string name="songs_added_partial">נוספו %1$d שירים, %2$d נכשלו</string>
     <string name="local_playlist_songs">פלייליסט מקומי · %1$d שירים</string>
+    <string name="mix_hub">מיקס</string>
+    <string name="mix_hub_title">כל המיקסים שלך</string>
+    <string name="mix_hub_subtitle">מיקסים לפי שעה, שירים ומיקסים אישיים במקום אחד</string>
+    <string name="explore_more">לגלות עוד</string>
+    <string name="explore_more_subtitle">בוליווד, קאברים, פלייליסטים של הקהילה ומצעדים</string>
 </resources>

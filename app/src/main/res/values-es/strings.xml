@@ -1667,4 +1667,9 @@
     <string name="songs_added_to_playlist_count">%1$d canciones añadidas a %2$s</string>
     <string name="songs_added_partial">%1$d canciones añadidas, %2$d fallaron</string>
     <string name="local_playlist_songs">Lista local · %1$d canciones</string>
+    <string name="mix_hub">Mix</string>
+    <string name="mix_hub_title">Todas tus mezclas</string>
+    <string name="mix_hub_subtitle">Mezclas por hora, de canciones y para ti en un solo lugar</string>
+    <string name="explore_more">Explorar más</string>
+    <string name="explore_more_subtitle">Bollywood, versiones, listas de la comunidad y éxitos</string>
 </resources>

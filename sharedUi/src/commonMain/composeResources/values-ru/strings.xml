@@ -239,4 +239,9 @@
     <string name="most_played_shuffle">Перемешать</string>
     <string name="most_played_empty">Треки появятся здесь после двух засчитанных прослушиваний.</string>
     <string name="most_played_rank">%1$d</string>
+    <string name="mix_hub">Микс</string>
+    <string name="mix_hub_title">Все ваши миксы</string>
+    <string name="mix_hub_subtitle">Миксы по времени дня, песен и для вас в одном месте</string>
+    <string name="explore_more">Исследовать ещё</string>
+    <string name="explore_more_subtitle">Болливуд, каверы, плейлисты сообщества и чарты</string>
 </resources>

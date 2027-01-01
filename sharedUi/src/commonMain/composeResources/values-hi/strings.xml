@@ -239,4 +239,9 @@
     <string name="most_played_shuffle">शफ़ल</string>
     <string name="most_played_empty">दो योग्य प्ले के बाद गाने यहाँ दिखेंगे।</string>
     <string name="most_played_rank">%1$d</string>
+    <string name="mix_hub">मिक्स</string>
+    <string name="mix_hub_title">आपके सभी मिक्स</string>
+    <string name="mix_hub_subtitle">समय, गानों और आपके लिए बने मिक्स एक ही जगह</string>
+    <string name="explore_more">और खोजें</string>
+    <string name="explore_more_subtitle">बॉलीवुड, कवर, कम्युनिटी प्लेलिस्ट और चार्ट</string>
 </resources>

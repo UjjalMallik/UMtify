@@ -1672,4 +1672,9 @@
     <string name="songs_added_to_playlist_count">已將 %1$d 首歌曲新增到 %2$s</string>
     <string name="songs_added_partial">已新增 %1$d 首歌曲，%2$d 首失敗</string>
     <string name="local_playlist_songs">本機播放列表 · %1$d 首歌曲</string>
+    <string name="mix_hub">混音</string>
+    <string name="mix_hub_title">你的全部混音</string>
+    <string name="mix_hub_subtitle">時段混音、歌曲混音和為你推薦都在一處</string>
+    <string name="explore_more">探索更多</string>
+    <string name="explore_more_subtitle">寶萊塢、翻唱、社區歌單和排行榜</string>
 </resources>

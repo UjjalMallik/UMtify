@@ -69,6 +69,8 @@ import kotlin.math.min
  *    ("This Is"), Your top mixes, Recommended for today, Recommended stations,
  *    Popular albums and singles, and strict-novelty Discover.
  */
+enum class SmartShelfScope { HOME, FULL }
+
 object RecommendationEngine {
 
     const val SMART_THIS_IS_PREFIX = "smart:thisis:"
@@ -947,11 +949,14 @@ object RecommendationEngine {
     private var smartRefreshJob: Deferred<Unit>? = null
     private var smartRefreshJobRotates = false
     private var smartRefreshFollowUpRotates = false
+    private var smartRefreshJobScope = SmartShelfScope.HOME
+    private var smartRefreshFollowUpScope = SmartShelfScope.HOME
 
     suspend fun refreshSmartShelves(
         context: Context,
         rotateSeeds: Boolean = false,
         coalesce: Boolean = true,
+        scope: SmartShelfScope = SmartShelfScope.HOME,
     ) {
         val appContext = context.applicationContext
         var joiningFollowUp = false
@@ -961,20 +966,30 @@ object RecommendationEngine {
                 when {
                     active == null -> {
                         val rotates = rotateSeeds || smartRefreshFollowUpRotates
+                        val runScope = if (scope == SmartShelfScope.FULL ||
+                            smartRefreshFollowUpScope == SmartShelfScope.FULL
+                        ) SmartShelfScope.FULL else SmartShelfScope.HOME
                         smartRefreshFollowUpRotates = false
-                        val started = scope.async {
-                            refreshSmartShelvesOnce(appContext, rotates)
+                        smartRefreshFollowUpScope = SmartShelfScope.HOME
+                        val started = this@RecommendationEngine.scope.async {
+                            refreshSmartShelvesOnce(appContext, rotates, runScope)
                         }
                         smartRefreshJob = started
                         smartRefreshJobRotates = rotates
+                        smartRefreshJobScope = runScope
                         started to true
                     }
                     joiningFollowUp ||
-                        (coalesce && (!rotateSeeds || smartRefreshJobRotates)) ->
+                        (coalesce && (!rotateSeeds || smartRefreshJobRotates) &&
+                            (scope == SmartShelfScope.HOME ||
+                                smartRefreshJobScope == SmartShelfScope.FULL)) ->
                         active to true
                     else -> {
                         smartRefreshFollowUpRotates =
                             smartRefreshFollowUpRotates || rotateSeeds
+                        if (scope == SmartShelfScope.FULL) {
+                            smartRefreshFollowUpScope = SmartShelfScope.FULL
+                        }
                         active to false
                     }
                 }
@@ -1008,6 +1023,7 @@ object RecommendationEngine {
     private suspend fun refreshSmartShelvesOnce(
         context: Context,
         rotateSeeds: Boolean,
+        scope: SmartShelfScope = SmartShelfScope.HOME,
     ) = withContext(Dispatchers.IO) {
         if (rotateSeeds) {
             timeOfDayRotationOffset++
@@ -1061,7 +1077,7 @@ object RecommendationEngine {
             }
             val taste = async {
                 val refreshed = withTimeoutOrNull(20_000) {
-                    generateTasteShelves(context)
+                    generateTasteShelves(context, scope)
                 }.orEmpty().filter { it.items.isNotEmpty() }
                 if (refreshed.isNotEmpty()) {
                     cachedTasteShelves = refreshed
@@ -1077,10 +1093,11 @@ object RecommendationEngine {
     fun refreshSmartShelvesAsync(
         context: Context,
         rotateSeeds: Boolean = false,
+        shelfScope: SmartShelfScope = SmartShelfScope.HOME,
         onNewShelves: (List<HomeShelf>) -> Unit,
     ) {
         scope.launch {
-            refreshSmartShelves(context, rotateSeeds = rotateSeeds)
+            refreshSmartShelves(context, rotateSeeds = rotateSeeds, scope = shelfScope)
             val smart = getSmartShelves()
             // Callback on IO: the Home re-inject/dedupe it triggers is
             // CPU work that used to run on Main.
@@ -1461,7 +1478,7 @@ object RecommendationEngine {
     /**
      * Generates all Spotify-inspired personalized Home shelves from [UserTasteEngine].
      */
-    private suspend fun generateTasteShelves(context: Context): List<HomeShelf> = coroutineScope {
+    private suspend fun generateTasteShelves(context: Context, scope: SmartShelfScope = SmartShelfScope.HOME): List<HomeShelf> = coroutineScope {
         // Cold start: downloaded/cached/local music is taste evidence even
         // with no account history.
         if (UserTasteEngine.topArtists(1).isEmpty()) {
@@ -1478,7 +1495,7 @@ object RecommendationEngine {
         // The taste pool combines actual recents, most-played, liked and saved
         // tracks, interleaved by artist before network results are added.
         val seedTracks = topTracks.toMutableList()
-        if (seedTracks.size < 6 && topArtistNames.isNotEmpty() && !AppSettings.isOffline) {
+        if (scope == SmartShelfScope.FULL && seedTracks.size < 6 && topArtistNames.isNotEmpty() && !AppSettings.isOffline) {
             val artistSearchTracks = topArtistNames.take(4).map { artist ->
                 async {
                     runCatching {
@@ -1505,14 +1522,15 @@ object RecommendationEngine {
 
         // Balance seeds across ALL top artists for Discover & Popular albums and singles
         val diversifiedSeeds = diversifyByArtist(seedTracks, maxPerArtist = 1)
+        val full = scope == SmartShelfScope.FULL
         val rotatedSeeds = rotateSongs(diversifiedSeeds, tasteSeedRotationOffset)
-        val radioSeeds = rotatedSeeds.take(4).mapNotNull { youtubeSeedFor(it) }.distinct()
+        val radioSeeds = rotatedSeeds.take(if (full) 4 else 2).mapNotNull { youtubeSeedFor(it) }.distinct()
         val radioDeferred = radioSeeds.map { seedId ->
             async { runCatching { cachedRadio(seedId) }.getOrDefault(emptyList()) }
         }
         val rotatedArtists = rotateStrings(tasteArtistNames, tasteSeedRotationOffset)
         val baseSongMixItems = buildTopMixItems(rotatedArtists, seedTracks)
-        val albumsDeferred = rotatedArtists.take(3).map { artist ->
+        val albumsDeferred = if (!full) emptyList() else rotatedArtists.take(3).map { artist ->
             async {
                 runCatching {
                     searchRows(artist, SearchFilter.ALBUMS)
@@ -1527,7 +1545,7 @@ object RecommendationEngine {
         // artists, the languages actually listened to, a mood word and an era
         // term. This replaces the unpersonalized "community" shelf with real
         // matches instead of whatever user uploads YouTube happened to show.
-        val playlistQueries = buildPlaylistQueries(rotatedArtists)
+        val playlistQueries = if (full) buildPlaylistQueries(rotatedArtists) else emptyList()
         val playlistsDeferred = playlistQueries.map { query ->
             async {
                 runCatching {
@@ -1542,14 +1560,14 @@ object RecommendationEngine {
 
         val languageLabels = allowedLanguageLabels()
         val historyEras = historyEraLabels(seedTracks)
-        val mixQueries = buildList {
+        val mixQueries = if (!full) emptyList() else buildList {
             if (baseSongMixItems.size < 8) {
                 rotatedArtists.take(6).forEach { add("$it mix playlist") }
                 languageLabels.take(2).forEach { add("$it music mix playlist") }
                 historyEras.take(2).forEach { add("$it music mix playlist") }
             }
         }.distinct().take(4)
-        val coversQueries = buildList {
+        val coversQueries = if (!full) emptyList() else buildList {
             rotatedArtists.take(2).forEach { add("$it cover remix songs") }
             languageLabels.take(1).forEach { add("$it cover remix songs") }
         }.distinct().take(3)
@@ -1557,7 +1575,7 @@ object RecommendationEngine {
             rotatedArtists.take(2).forEach { add("$it popular songs") }
             languageLabels.take(1).forEach { add("$it trending songs") }
         }.distinct().take(3)
-        val mixedQueries = buildList {
+        val mixedQueries = if (!full) emptyList() else buildList {
             rotatedArtists.take(6).forEach { add("$it songs") }
             val vibe = UserTasteEngine.topVibes(1).firstOrNull() ?: "hits"
             languageLabels.take(2).forEach { add("$it $vibe songs") }
@@ -1574,7 +1592,7 @@ object RecommendationEngine {
                 add("new release $CURRENT_RELEASE_YEAR $language")
             }
         }.distinct().take(4)
-        val popularAlbumQueries = languageLabels.take(1).map { "$it popular albums" }
+        val popularAlbumQueries = if (full) languageLabels.take(1).map { "$it popular albums" } else emptyList()
 
         val mixPlaylistsDeferred = async { searchBrowseGroups(mixQueries, SearchFilter.PLAYLISTS) }
         val coverSongsDeferred = async { searchSongGroups(coversQueries) }
@@ -1584,9 +1602,7 @@ object RecommendationEngine {
         val newReleaseSearchDeferred = async {
             searchBrowseGroups(newReleaseQueries, SearchFilter.ALBUMS)
         }
-        val officialNewReleasesDeferred = async {
-            YtMusicRepository.newReleases().getOrNull().orEmpty()
-        }
+        val officialNewReleasesDeferred = async { cachedNewReleases() }
         val popularAlbumsDeferred = async { searchBrowseGroups(popularAlbumQueries, SearchFilter.ALBUMS) }
 
         // Secondary artist seeds for Discover, with language-specific fallbacks.

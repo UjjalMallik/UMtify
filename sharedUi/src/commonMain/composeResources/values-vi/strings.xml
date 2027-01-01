@@ -239,4 +239,9 @@
     <string name="most_played_shuffle">Trộn bài</string>
     <string name="most_played_empty">Bài hát xuất hiện tại đây sau hai lượt phát đủ điều kiện.</string>
     <string name="most_played_rank">%1$d</string>
+    <string name="mix_hub">Mix</string>
+    <string name="mix_hub_title">Tất cả mix của bạn</string>
+    <string name="mix_hub_subtitle">Mix theo thời gian, bài hát và dành cho bạn tại một nơi</string>
+    <string name="explore_more">Khám phá thêm</string>
+    <string name="explore_more_subtitle">Bollywood, bản cover, danh sách cộng đồng và bảng xếp hạng</string>
 </resources>

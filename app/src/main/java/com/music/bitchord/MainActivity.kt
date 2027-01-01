@@ -873,6 +873,8 @@ private fun BitChordApp(
     // opened from the page and the share sheet from either, and closing one
     // has to reveal what it was opened from.
     var showReplay by rememberSaveable { mutableStateOf(false) }
+    var showMixHub by rememberSaveable { mutableStateOf(false) }
+    var seeAllShelf by remember { mutableStateOf<com.music.bitchord.data.model.HomeShelf?>(null) }
     // Library cards use the same Replay page as every other entry point, but
     // category cards ask it to start at their matching ranked section.
     var replayLandingPage by rememberSaveable { mutableStateOf(ReplayStoryPage.INTRO) }
@@ -3708,6 +3710,8 @@ private fun BitChordApp(
         // leaves the tab bar and mini player in place.
         // Replay's three layers unwind in the order they were opened. Ahead of
         // every other handler because they are drawn over everything else.
+        BackHandler(enabled = seeAllShelf != null) { seeAllShelf = null }
+        BackHandler(enabled = showMixHub && seeAllShelf == null) { showMixHub = false }
         BackHandler(enabled = showReplayShare) { showReplayShare = false }
         BackHandler(enabled = replayStory != null && !showReplayShare) { replayStory = null }
         BackHandler(
@@ -4883,6 +4887,31 @@ private fun BitChordApp(
                                     onDismissRecoveryNotice =
                                         viewModel::dismissOfflineRecoveryNotice,
                                 )
+                            } else if (showMixHub || seeAllShelf != null) {
+                                val hubShelves = seeAllShelf?.let { listOf(it) }
+                                    ?: com.music.bitchord.ui.screens.mixHubShelves(
+                                        (homeState as? com.music.bitchord.data.model.UiState.Success)?.data.orEmpty(),
+                                    )
+                                HomeScreen(
+                                    state = com.music.bitchord.data.model.UiState.Success(hubShelves),
+                                    listState = rememberLazyListState(),
+                                    currentSong = player.song,
+                                    isPlaying = player.isPlaying,
+                                    title = seeAllShelf?.title ?: stringResource(R.string.mix_hub_title),
+                                    wordmark = homeWordmark,
+                                    signedIn = signedIn,
+                                    onSignIn = homeOnSignIn,
+                                    onItemClick = homeItemClick,
+                                    onItemLongPress = homeOnItemLongPress,
+                                    onRetry = viewModel::loadHome,
+                                    refreshing = false,
+                                    onRefresh = homeOnRefresh,
+                                    pullState = homePull,
+                                    contentPadding = homeListPadding,
+                                    categories = emptyList(),
+                                    showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.collectAsStateWithLifecycle().value,
+                                    onInstantMixClick = homeOnInstantMixClick,
+                                )
                             } else {
                                 HomeScreen(
                                     state = homeState,
@@ -4900,7 +4929,7 @@ private fun BitChordApp(
                                     onRefresh = homeOnRefresh,
                                     pullState = homePull,
                                     contentPadding = homeListPadding,
-                                    onLoadMore = viewModel::loadMoreHome,
+                                    onLoadMore = null,
                                     loadingMore = homeLoadingMore,
                                     recentlyPlayedLoading = homeRecentlyPlayedLoading,
                                     smartShelvesLoading = homeSmartShelvesLoading,
@@ -4919,12 +4948,20 @@ private fun BitChordApp(
                                     categoryLoading = viewModel.homeCategoryLoading.collectAsStateWithLifecycle().value,
                                     onPlayCategorySongs = homeOnPlayCategorySongs,
                                     onInstantMixClick = homeOnInstantMixClick,
+                                    lightHome = true,
+                                    onMixHubClick = {
+                                        viewModel.ensureFullSmartShelves()
+                                        showMixHub = true
+                                    },
+                                    onExploreClick = { onTabSelected(TAB_EXPLORE) },
+                                    onShelfSeeAll = { shelf -> seeAllShelf = shelf },
                                 )
                             }
                         }
                         TAB_EXPLORE -> {
                             val exploreState by viewModel.explore
                                 .collectAsStateWithLifecycle()
+                            val exploreHomeState by viewModel.home.collectAsStateWithLifecycle()
                             val moodGenreShelves by viewModel.moodGenreShelves
                                 .collectAsStateWithLifecycle()
                             val exploreOrder by AppSettings.exploreCardOrder
@@ -4969,6 +5006,10 @@ private fun BitChordApp(
                             customOrder = exploreOrder,
                             onReorder = AppSettings::setExploreCardOrder,
                             onSearchClick = { onTabSelected(TAB_SEARCH) },
+                            extraShelves = com.music.bitchord.ui.screens.exploreShelves(
+                                (exploreHomeState as? com.music.bitchord.data.model.UiState.Success)?.data.orEmpty(),
+                            ),
+                            onShelfItemClick = homeItemClick,
                         )
                         }
                         TAB_SEARCH -> {

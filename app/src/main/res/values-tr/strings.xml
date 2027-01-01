@@ -1652,4 +1652,9 @@
     <string name="songs_added_to_playlist_count">%2$s listesine %1$d şarkı eklendi</string>
     <string name="songs_added_partial">%1$d şarkı eklendi, %2$d başarısız oldu</string>
     <string name="local_playlist_songs">Yerel çalma listesi · %1$d şarkı</string>
+    <string name="mix_hub">Mix</string>
+    <string name="mix_hub_title">Tüm mixlerin</string>
+    <string name="mix_hub_subtitle">Günün saati, şarkı ve sana özel mixler tek yerde</string>
+    <string name="explore_more">Daha fazlasını keşfet</string>
+    <string name="explore_more_subtitle">Bollywood, coverlar, topluluk listeleri ve listeler</string>
 </resources>

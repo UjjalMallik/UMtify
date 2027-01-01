@@ -239,4 +239,9 @@
     <string name="most_played_shuffle">Acak</string>
     <string name="most_played_empty">Lagu muncul di sini setelah dua pemutaran yang memenuhi syarat.</string>
     <string name="most_played_rank">%1$d</string>
+    <string name="mix_hub">Mix</string>
+    <string name="mix_hub_title">Semua mix kamu</string>
+    <string name="mix_hub_subtitle">Mix waktu, lagu, dan untukmu dalam satu tempat</string>
+    <string name="explore_more">Jelajahi lagi</string>
+    <string name="explore_more_subtitle">Bollywood, cover, playlist komunitas, dan tangga lagu</string>
 </resources>

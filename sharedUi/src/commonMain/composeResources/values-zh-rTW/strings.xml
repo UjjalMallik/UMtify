@@ -239,4 +239,9 @@
     <string name="most_played_shuffle">隨機播放</string>
     <string name="most_played_empty">歌曲在兩次有效播放後會顯示在這裡。</string>
     <string name="most_played_rank">%1$d</string>
+    <string name="mix_hub">混音</string>
+    <string name="mix_hub_title">你的全部混音</string>
+    <string name="mix_hub_subtitle">時段混音、歌曲混音和為你推薦都在一處</string>
+    <string name="explore_more">探索更多</string>
+    <string name="explore_more_subtitle">寶萊塢、翻唱、社區歌單和排行榜</string>
 </resources>

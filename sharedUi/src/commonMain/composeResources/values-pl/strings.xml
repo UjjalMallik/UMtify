@@ -239,4 +239,9 @@
     <string name="most_played_shuffle">Losowo</string>
     <string name="most_played_empty">Utwory pojawią się tutaj po dwóch kwalifikujących się odtworzeniach.</string>
     <string name="most_played_rank">%1$d</string>
+    <string name="mix_hub">Mix</string>
+    <string name="mix_hub_title">Wszystkie Twoje miksy</string>
+    <string name="mix_hub_subtitle">Miksy pory dnia, utworów i dla Ciebie w jednym miejscu</string>
+    <string name="explore_more">Odkrywaj więcej</string>
+    <string name="explore_more_subtitle">Bollywood, covery, playlisty społeczności i listy przebojów</string>
 </resources>

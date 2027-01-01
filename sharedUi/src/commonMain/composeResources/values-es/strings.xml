@@ -239,4 +239,9 @@
     <string name="most_played_shuffle">Aleatorio</string>
     <string name="most_played_empty">Las canciones aparecen aquí tras dos reproducciones válidas.</string>
     <string name="most_played_rank">%1$d</string>
+    <string name="mix_hub">Mix</string>
+    <string name="mix_hub_title">Todas tus mezclas</string>
+    <string name="mix_hub_subtitle">Mezclas por hora, de canciones y para ti en un solo lugar</string>
+    <string name="explore_more">Explorar más</string>
+    <string name="explore_more_subtitle">Bollywood, versiones, listas de la comunidad y éxitos</string>
 </resources>

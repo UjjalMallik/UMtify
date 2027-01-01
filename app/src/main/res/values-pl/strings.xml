@@ -1734,4 +1734,9 @@
     <string name="songs_added_to_playlist_count">Dodano %1$d utworów do %2$s</string>
     <string name="songs_added_partial">Dodano %1$d utworów, %2$d nie powiodło się</string>
     <string name="local_playlist_songs">Lokalna playlista · %1$d utworów</string>
+    <string name="mix_hub">Mix</string>
+    <string name="mix_hub_title">Wszystkie Twoje miksy</string>
+    <string name="mix_hub_subtitle">Miksy pory dnia, utworów i dla Ciebie w jednym miejscu</string>
+    <string name="explore_more">Odkrywaj więcej</string>
+    <string name="explore_more_subtitle">Bollywood, covery, playlisty społeczności i listy przebojów</string>
 </resources>

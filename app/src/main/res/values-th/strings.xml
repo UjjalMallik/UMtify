@@ -1629,4 +1629,9 @@
     <string name="songs_added_to_playlist_count">เพิ่ม %1$d เพลงไปยัง %2$s แล้ว</string>
     <string name="songs_added_partial">เพิ่ม %1$d เพลงแล้ว, %2$d เพลงล้มเหลว</string>
     <string name="local_playlist_songs">เพลย์ลิสต์ในเครื่อง · %1$d เพลง</string>
+    <string name="mix_hub">มิกซ์</string>
+    <string name="mix_hub_title">มิกซ์ทั้งหมดของคุณ</string>
+    <string name="mix_hub_subtitle">มิกซ์ตามช่วงเวลา เพลง และสำหรับคุณในที่เดียว</string>
+    <string name="explore_more">สำรวจเพิ่มเติม</string>
+    <string name="explore_more_subtitle">บอลลีวูด เพลงคัฟเวอร์ เพลย์ลิสต์ชุมชน และชาร์ต</string>
 </resources>

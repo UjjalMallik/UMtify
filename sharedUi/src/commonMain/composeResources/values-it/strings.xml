@@ -239,4 +239,9 @@
     <string name="most_played_shuffle">Casuale</string>
     <string name="most_played_empty">I brani compaiono qui dopo due ascolti validi.</string>
     <string name="most_played_rank">%1$d</string>
+    <string name="mix_hub">Mix</string>
+    <string name="mix_hub_title">Tutti i tuoi mix</string>
+    <string name="mix_hub_subtitle">Mix per orario, di brani e per te in un unico posto</string>
+    <string name="explore_more">Esplora altro</string>
+    <string name="explore_more_subtitle">Bollywood, cover, playlist della community e classifiche</string>
 </resources>

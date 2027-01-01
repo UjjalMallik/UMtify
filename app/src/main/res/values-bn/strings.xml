@@ -1490,4 +1490,9 @@
     <string name="songs_added_to_playlist_count">%2$s-এ %1$dটি গান যোগ হয়েছে</string>
     <string name="songs_added_partial">%1$dটি গান যোগ হয়েছে, %2$dটি ব্যর্থ হয়েছে</string>
     <string name="local_playlist_songs">লোকাল প্লেলিস্ট · %1$dটি গান</string>
+    <string name="mix_hub">মিক্স</string>
+    <string name="mix_hub_title">সব মিক্স এক জায়গায়</string>
+    <string name="mix_hub_subtitle">সময় অনুযায়ী মিক্স, গানের মিক্স, আপনার জন্য মিক্সসহ আরও অনেক কিছু</string>
+    <string name="explore_more">আরও ঘুরে দেখুন</string>
+    <string name="explore_more_subtitle">বলিউড, কভার, কমিউনিটি প্লেলিস্ট ও চার্ট</string>
 </resources>

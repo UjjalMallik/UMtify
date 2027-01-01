@@ -112,6 +112,8 @@ fun ExploreScreen(
     customOrder: List<String> = emptyList(),
     onReorder: ((List<String>) -> Unit)? = null,
     onSearchClick: (() -> Unit)? = null,
+    extraShelves: List<HomeShelf> = emptyList(),
+    onShelfItemClick: ((ShelfItem, String) -> Unit)? = null,
 ) {
     var selectedFilter by remember { mutableStateOf("All Vibes") }
     val filterOptions = remember {
@@ -397,6 +399,15 @@ fun ExploreScreen(
                                 )
                             }
                         }
+                    }
+                }
+
+                if (extraShelves.isNotEmpty() && onShelfItemClick != null) {
+                    items(extraShelves, key = { "explore-shelf-" + it.title.lowercase() }, contentType = { "explore_shelf" }) { shelf ->
+                        Shelf(
+                            shelf = shelf,
+                            onItemClick = { item -> onShelfItemClick(item, shelf.title) },
+                        )
                     }
                 }
 

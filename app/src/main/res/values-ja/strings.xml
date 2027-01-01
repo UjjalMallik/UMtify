@@ -1672,4 +1672,9 @@
     <string name="songs_added_to_playlist_count">%1$d 曲を %2$s に追加しました</string>
     <string name="songs_added_partial">%1$d 曲を追加、%2$d 曲が失敗しました</string>
     <string name="local_playlist_songs">ローカルプレイリスト · %1$d 曲</string>
+    <string name="mix_hub">ミックス</string>
+    <string name="mix_hub_title">すべてのミックス</string>
+    <string name="mix_hub_subtitle">時間帯・曲・あなた向けミックスをひとつの場所に</string>
+    <string name="explore_more">もっと探す</string>
+    <string name="explore_more_subtitle">ボリウッド、カバー、コミュニティのプレイリスト、チャート</string>
 </resources>

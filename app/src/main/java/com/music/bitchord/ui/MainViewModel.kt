@@ -2629,6 +2629,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Call when the explore tab becomes visible. */
     fun onExploreShown() {
+        ensureFullSmartShelves()
         if (deferredExploreJob == null) return
         deferredExploreJob?.cancel()
         deferredExploreJob = null
@@ -2998,8 +2999,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun onHomeShown() {
         if (!homeStale) return
         homeStale = false
-        // A first load already in flight will pick the new play up by itself.
-        if (_home.value is UiState.Success) refresh(Feed.HOME)
+        // Returning after a play refreshes Recents/feed only: seed rotation
+        // is reserved for an explicit pull-to-refresh, so a routine tab
+        // return no longer costs a full regeneration.
+        if (_home.value is UiState.Success) refresh(Feed.HOME, rotateSeeds = false)
+    }
+
+    /** Mix hub / Explore opened: generate the full taste set lazily, once. */
+    fun ensureFullSmartShelves() {
+        if (AppSettings.isOffline) return
+        viewModelScope.launch(Dispatchers.IO) {
+            smartShelvesRefreshStarted()
+            try {
+                HomeRefreshPolicy.timed(HomeRefreshPolicy.SMART_SHELF_TIMEOUT_MS) {
+                    RecommendationEngine.refreshSmartShelves(
+                        getApplication(),
+                        scope = com.music.bitchord.playback.smart.SmartShelfScope.FULL,
+                    )
+                }
+            } finally {
+                smartShelvesRefreshFinished()
+            }
+            refreshHomeWithRecents()
+            scheduleHomeSnapshotSave()
+        }
     }
 
     private fun loadAccount() {
@@ -3049,7 +3072,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * state — a refresh that swapped the page for a spinner would be a worse
      * experience than the stale content it replaces.
      */
-    fun refresh(feed: Feed) {
+    fun refresh(feed: Feed, rotateSeeds: Boolean = true) {
         if (feed in _refreshing.value) return
         if (AppSettings.isOffline) {
             if (feed == Feed.HOME) {
@@ -3070,7 +3093,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 },
             ) {
                 when (feed) {
-                    Feed.HOME -> refreshHome(identity)
+                    Feed.HOME -> refreshHome(identity, rotateSeeds = rotateSeeds)
                     Feed.EXPLORE -> fetchExplore()
                     Feed.LIBRARY -> fetchLibrary(identity)
                 }
@@ -3899,7 +3922,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    private suspend fun refreshHome(identity: String?) {
+    private suspend fun refreshHome(identity: String?, rotateSeeds: Boolean = true) {
         // Cached shelves stay on screen throughout. Feed + Recents run in
         // parallel with a strict per-request budget and publish as they
         // land; smart shelves and supplements refresh in the background and
@@ -3924,7 +3947,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 HomeRefreshPolicy.timed(HomeRefreshPolicy.SMART_SHELF_TIMEOUT_MS) {
                     RecommendationEngine.refreshSmartShelves(
                         context = getApplication(),
-                        rotateSeeds = true,
+                        rotateSeeds = rotateSeeds,
                     )
                 }
             } finally {

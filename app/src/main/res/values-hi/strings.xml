@@ -1695,4 +1695,9 @@
     <string name="songs_added_to_playlist_count">%2$s में %1$d गाने जोड़े गए</string>
     <string name="songs_added_partial">%1$d गाने जोड़े गए, %2$d विफल रहे</string>
     <string name="local_playlist_songs">लोकल प्लेलिस्ट · %1$d गाने</string>
+    <string name="mix_hub">मिक्स</string>
+    <string name="mix_hub_title">आपके सभी मिक्स</string>
+    <string name="mix_hub_subtitle">समय, गानों और आपके लिए बने मिक्स एक ही जगह</string>
+    <string name="explore_more">और खोजें</string>
+    <string name="explore_more_subtitle">बॉलीवुड, कवर, कम्युनिटी प्लेलिस्ट और चार्ट</string>
 </resources>

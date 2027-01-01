@@ -239,4 +239,9 @@
     <string name="most_played_shuffle">ערבוב</string>
     <string name="most_played_empty">שירים מופיעים כאן אחרי שתי השמעות מזכות.</string>
     <string name="most_played_rank">%1$d</string>
+    <string name="mix_hub">מיקס</string>
+    <string name="mix_hub_title">כל המיקסים שלך</string>
+    <string name="mix_hub_subtitle">מיקסים לפי שעה, שירים ומיקסים אישיים במקום אחד</string>
+    <string name="explore_more">לגלות עוד</string>
+    <string name="explore_more_subtitle">בוליווד, קאברים, פלייליסטים של הקהילה ומצעדים</string>
 </resources>

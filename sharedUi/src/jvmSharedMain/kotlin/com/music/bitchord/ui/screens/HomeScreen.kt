@@ -161,6 +161,78 @@ private const val RECENTS_TITLE = "Recents"
 private const val RECENT_TRACKS_PER_COLUMN = 3
 /** Recents and Listen again each draw at most 18 rows, keeping the 3-row grid full. */
 internal const val HOME_HISTORY_LIMIT = 18
+internal const val HOME_LIGHT_ROW_LIMIT = 12
+
+private fun shelfItemIdentity(item: ShelfItem): String =
+    item.videoId?.takeIf { it.isNotBlank() }?.let { "video:$it" }
+        ?: item.browseId?.takeIf { it.isNotBlank() }?.let { "browse:$it" }
+        ?: item.playlistId?.takeIf { it.isNotBlank() }?.let { "playlist:$it" }
+        ?: "title:${item.title.trim().lowercase(Locale.ROOT)}|${item.subtitle.trim().lowercase(Locale.ROOT)}"
+
+private fun mergeShelfItems(shelves: List<HomeShelf>): List<ShelfItem> =
+    shelves.flatMap { it.items }.distinctBy(::shelfItemIdentity)
+
+private fun mergedShelf(title: String, subtitle: String, shelves: List<HomeShelf>, limit: Int?): HomeShelf? {
+    val items = mergeShelfItems(shelves)
+    if (items.isEmpty()) return null
+    return HomeShelf(title = title, subtitle = subtitle, items = if (limit == null) items else items.take(limit))
+}
+
+/** Shelves that live in the Mix hub instead of the light Home page. */
+fun mixHubShelves(shelves: List<HomeShelf>): List<HomeShelf> {
+    val wanted = listOf(
+        "song mixes", "mixed for you", "your top mixes", "mood mixes",
+        "forgotten favorites", "archive mix",
+    )
+    val byTitle = shelves.associateBy { it.title.trim().lowercase(Locale.ROOT) }
+    val timeOfDay = shelves.filter { isTimeOfDayShelf(it.title) }
+    val named = wanted.mapNotNull { byTitle[it] }
+    val mood = shelves.filter {
+        val t = it.title.trim().lowercase(Locale.ROOT)
+        t !in wanted && !isTimeOfDayShelf(it.title) &&
+            (t.contains(" mix") || t.endsWith("mix") || t.contains("recap") || t.contains("replay"))
+    }
+    return (timeOfDay + named + mood).distinctBy { it.title.trim().lowercase(Locale.ROOT) }
+        .filter { it.items.isNotEmpty() }
+}
+
+/** Discovery shelves moved off light Home onto Explore. */
+fun exploreShelves(shelves: List<HomeShelf>): List<HomeShelf> {
+    val wanted = listOf(
+        "bollywood & indian", "bollywood", "covers and remixes",
+        "from the community", "recommended playlists", "charts",
+    )
+    val byTitle = shelves.associateBy { it.title.trim().lowercase(Locale.ROOT) }
+    val named = wanted.mapNotNull { byTitle[it] }
+    val rest = shelves.filter {
+        val t = it.title.trim().lowercase(Locale.ROOT)
+        t !in wanted && (t.contains("bollywood") || t.contains("community") || t.contains("covers"))
+    }
+    return (named + rest).distinctBy { it.title.trim().lowercase(Locale.ROOT) }
+        .filter { it.items.isNotEmpty() }
+        .map { it.copy(items = it.items.take(HOME_LIGHT_ROW_LIMIT)) }
+}
+
+/** Full (uncapped) shelf behind a light-Home row's Show all. */
+fun homeSeeAllShelf(shelves: List<HomeShelf>, title: String): HomeShelf? {
+    val t = title.trim().lowercase(Locale.ROOT)
+    fun named(vararg names: String) = shelves.filter {
+        it.title.trim().lowercase(Locale.ROOT) in names
+    }
+    return when (t) {
+        "recents" -> mergedShelf("Recents", "", named("recents", "listen again"), null)
+        "new releases" -> mergedShelf(
+            "New releases", "Recent releases from artists you listen to",
+            named("new releases", "popular albums and singles", "albums & singles",
+                "new albums & singles", "albums for you"), null,
+        )
+        "discover" -> mergedShelf(
+            "Discover", "Fresh tracks outside your usual rotation",
+            named("discover", "trending songs for you", "trending"), null,
+        )
+        else -> shelves.firstOrNull { it.title.equals(title, ignoreCase = true) }
+    }
+}
 
 /**
  * Strict top-to-bottom Home ordering, independent of network arrival:
@@ -181,6 +253,7 @@ internal const val HOME_HISTORY_LIMIT = 18
 fun orderHomeShelvesStrictly(
     shelves: List<HomeShelf>,
     showTimeOfDayMixes: Boolean = true,
+    lightHome: Boolean = false,
 ): List<HomeShelf> {
     val timeOfDay = mutableListOf<HomeShelf>()
     val recents = mutableListOf<HomeShelf>()
@@ -190,6 +263,8 @@ fun orderHomeShelvesStrictly(
     val discover = mutableListOf<HomeShelf>()
     val newReleases = mutableListOf<HomeShelf>()
     val recommendedPlaylists = mutableListOf<HomeShelf>()
+    val albumsForYou = mutableListOf<HomeShelf>()
+    val trending = mutableListOf<HomeShelf>()
     val others = mutableListOf<HomeShelf>()
     val seen = HashSet<String>()
 
@@ -229,6 +304,8 @@ fun orderHomeShelvesStrictly(
             titleLower == "discover" -> discover.add(shelf)
             titleLower == "new releases" -> newReleases.add(shelf)
             titleLower == "recommended playlists" -> recommendedPlaylists.add(shelf)
+            titleLower == "albums for you" -> albumsForYou.add(shelf)
+            titleLower == "trending songs for you" || titleLower == "trending" -> trending.add(shelf)
             else -> others.add(shelf)
         }
     }
@@ -264,6 +341,23 @@ fun orderHomeShelvesStrictly(
             .thenBy { it.title.lowercase(Locale.ROOT) }
             .thenBy { it.title },
     )
+    if (lightHome) {
+        // Light Home: Afternoon Flow / Recents / Favorite artists exactly as
+        // before, then one merged New releases row and one merged Discover
+        // row (cap 12 each). Mix, Listen again, Bollywood, Covers, Community,
+        // Recommended playlists and every other shelf live in the Mix hub /
+        // Explore / Show all, so they never render or pop in here.
+        val mergedNew = mergedShelf(
+            "New releases", "Recent releases from artists you listen to",
+            newReleases + popularAlbums + albumsForYou, HOME_LIGHT_ROW_LIMIT,
+        )
+        val mergedDiscover = mergedShelf(
+            "Discover", "Fresh tracks outside your usual rotation",
+            discover + trending, HOME_LIGHT_ROW_LIMIT,
+        )
+        return singleTimeOfDay + recents.byTitle() + favoriteArtists.byTitle() +
+            listOfNotNull(mergedNew, mergedDiscover)
+    }
     return singleTimeOfDay +
         recents.byTitle() +
         favoriteArtists.byTitle() +
@@ -272,6 +366,8 @@ fun orderHomeShelvesStrictly(
         newReleases.byTitle() +
         recommendedPlaylists.byTitle() +
         listenAgain.byTitle() +
+        albumsForYou.byTitle() +
+        trending.byTitle() +
         orderedOthers
 }
 
@@ -384,6 +480,10 @@ fun HomeScreen(
     categoryLoading: Boolean = false,
     onPlayCategorySongs: ((List<Song>, Int, String) -> Unit)? = null,
     onInstantMixClick: (() -> Unit)? = null,
+    lightHome: Boolean = false,
+    onMixHubClick: (() -> Unit)? = null,
+    onExploreClick: (() -> Unit)? = null,
+    onShelfSeeAll: ((HomeShelf) -> Unit)? = null,
     /** Title of a tapped card still resolving over the network, if any. */
     pendingTapTitle: String? = null,
 ) {
@@ -401,8 +501,15 @@ fun HomeScreen(
     // of recomputing inside the lazy-list builder on every recomposition.
     // (The time-of-day pick inside can go stale across an hour boundary if
     // the shelf list itself never changes; a refresh replaces the list.)
-    val orderedShelves = remember(displayShelves, showTimeOfDayMixes) {
-        displayShelves?.let { orderHomeShelvesStrictly(it, showTimeOfDayMixes) }
+    val orderedShelves = remember(displayShelves, showTimeOfDayMixes, lightHome) {
+        displayShelves?.let { orderHomeShelvesStrictly(it, showTimeOfDayMixes, lightHome) }
+    }
+    val seeAllFor: ((String) -> Unit)? = if (onShelfSeeAll == null) {
+        null
+    } else {
+        { title: String ->
+            displayShelves?.let { homeSeeAllShelf(it, title) }?.let(onShelfSeeAll)
+        }
     }
     val validCategorySongs = remember(categorySongs, selectedCategory) {
         categorySongs.filter {
@@ -488,6 +595,7 @@ fun HomeScreen(
                         selectedCategory = selectedCategory,
                         onCategorySelected = onCategorySelected,
                         onCategoryOrderChanged = onCategoryOrderChanged,
+                        onMixClick = onMixHubClick,
                     )
                 }
             }
@@ -587,7 +695,13 @@ fun HomeScreen(
                             onRecentsViewTypeToggle = onRecentsViewTypeToggle,
                             showTimeOfDayMixes = showTimeOfDayMixes,
                             smartShelvesLoading = smartShelvesLoading,
+                            onShelfSeeAll = seeAllFor,
                         )
+                        if (lightHome && (onMixHubClick != null || onExploreClick != null)) {
+                            item(key = "home-light-hubs", contentType = "hub-cards") {
+                                HomeHubCards(onMixHubClick = onMixHubClick, onExploreClick = onExploreClick)
+                            }
+                        }
                         if (loadingMore) feedMoreSkeleton()
                     }
                     state is UiState.Loading -> {
@@ -611,6 +725,7 @@ fun HomeScreen(
                             onRecentsViewTypeToggle = onRecentsViewTypeToggle,
                             showTimeOfDayMixes = showTimeOfDayMixes,
                             smartShelvesLoading = smartShelvesLoading,
+                            onShelfSeeAll = seeAllFor,
                         )
                         if (loadingMore) feedMoreSkeleton()
                     }
@@ -692,6 +807,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     onRecentsViewTypeToggle: () -> Unit,
     showTimeOfDayMixes: Boolean = true,
     smartShelvesLoading: Boolean = false,
+    onShelfSeeAll: ((String) -> Unit)? = null,
 ) {
     // [shelves] arrive already ordered by the caller, remembered there;
     // this builder runs inside the lazy list and cannot remember anything.
@@ -797,6 +913,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                 shelfKind == "shelf-recents" -> {
                     RecentShelf(
                         shelf = shelf,
+                        onShowAll = onShelfSeeAll?.let { seeAll -> { seeAll(shelf.title) } },
                         onItemClick = openItem,
                         onItemLongPress = onItemLongPress,
                         currentSong = currentSong,
@@ -846,6 +963,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                     }
                     Shelf(
                         shelf = shelf,
+                        onShowAll = onShelfSeeAll?.let { seeAll -> { seeAll(shelf.title) } },
                         onItemClick = openItem,
                         onItemLongPress = onItemLongPress,
                         currentSong = currentSong,
@@ -1284,6 +1402,7 @@ fun recentHistoryItems(items: List<ShelfItem>, limit: Int = HOME_HISTORY_LIMIT):
 @Composable
 private fun RecentShelf(
     shelf: HomeShelf,
+    onShowAll: (() -> Unit)? = null,
     onItemClick: (ShelfItem) -> Unit,
     onItemLongPress: ((ShelfItem) -> Unit)?,
     currentSong: Song?,
@@ -1297,6 +1416,7 @@ private fun RecentShelf(
             subtitle = shelf.subtitle,
             viewType = viewType,
             onViewTypeToggle = onViewTypeToggle,
+            onShowAll = onShowAll,
         )
         val isCurrentItem = remember(shelf.items, currentSong?.videoId, currentSong?.title, currentSong?.artist) {
             shelf.items.playingItemMatcher(currentSong)
@@ -1375,6 +1495,7 @@ private fun RecentSectionHeader(
     subtitle: String,
     viewType: LibraryViewType,
     onViewTypeToggle: () -> Unit,
+    onShowAll: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -1399,6 +1520,16 @@ private fun RecentSectionHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (onShowAll != null) {
+            Text(
+                text = stringResource(Res.string.show_all),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clickable(onClick = onShowAll)
+                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+            )
         }
         Spacer(Modifier.width(8.dp))
         Box(
@@ -2797,6 +2928,7 @@ private fun HeroCard(
 @Composable
 internal fun Shelf(
     shelf: HomeShelf,
+    onShowAll: (() -> Unit)? = null,
     onItemClick: (ShelfItem) -> Unit,
     onItemLongPress: ((ShelfItem) -> Unit)? = null,
     leadingCard: (@Composable () -> Unit)? = null,
@@ -2810,6 +2942,7 @@ internal fun Shelf(
         SectionHeader(
             title = shelf.title,
             subtitle = shelf.subtitle,
+            onShowAll = onShowAll,
             onRefresh = onRefresh,
             isRefreshing = isRefreshing,
         )
@@ -3369,11 +3502,76 @@ internal fun ShelfCard(
 }
 
 @Composable
+private fun HomeHubCards(
+    onMixHubClick: (() -> Unit)?,
+    onExploreClick: (() -> Unit)?,
+) {
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    Column(
+        modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (onMixHubClick != null) {
+            HomeHubCard(
+                title = stringResource(Res.string.mix_hub_title),
+                subtitle = stringResource(Res.string.mix_hub_subtitle),
+                isLight = isLight,
+                onClick = onMixHubClick,
+            )
+        }
+        if (onExploreClick != null) {
+            HomeHubCard(
+                title = stringResource(Res.string.explore_more),
+                subtitle = stringResource(Res.string.explore_more_subtitle),
+                isLight = isLight,
+                onClick = onExploreClick,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeHubCard(title: String, subtitle: String, isLight: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(20.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlassCard(shape = shape, isLight = isLight)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = ">",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+@Composable
 private fun HomeCategoryChipStrip(
     categories: List<HomeMusicCategory>,
     selectedCategory: HomeMusicCategory,
     onCategorySelected: (HomeMusicCategory) -> Unit,
     onCategoryOrderChanged: ((List<HomeMusicCategory>) -> Unit)? = null,
+    onMixClick: (() -> Unit)? = null,
 ) {
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val liveCategories = remember(categories) {
@@ -3390,6 +3588,27 @@ private fun HomeCategoryChipStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
+        if (onMixClick != null) {
+            item(key = "home-cat-mix", contentType = "home-category-chip") {
+                val shape = RoundedCornerShape(percent = 50)
+                Box(
+                    modifier = Modifier
+                        .clip(shape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                        .border(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), shape)
+                        .clickable(onClick = onMixClick)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(Res.string.mix_hub),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
         itemsIndexed(
             items = liveCategories,
             key = { _, cat -> "home-cat-${cat.id}" },
