@@ -1632,6 +1632,7 @@
     <string name="mix_hub">มิกซ์</string>
     <string name="mix_hub_title">มิกซ์ทั้งหมดของคุณ</string>
     <string name="mix_hub_subtitle">มิกซ์ตามช่วงเวลา เพลง และสำหรับคุณในที่เดียว</string>
-    <string name="explore_more">สำรวจเพิ่มเติม</string>
-    <string name="explore_more_subtitle">บอลลีวูด เพลงคัฟเวอร์ เพลย์ลิสต์ชุมชน และชาร์ต</string>
+    <string name="playlists_hub_subtitle">คัดจากศิลปินและเสียงที่คุณชอบ</string>
+    <string name="mixes_hub_card">มิกซ์</string>
+    <string name="mixes_hub_subtitle">มิกซ์ศิลปิน อารมณ์ และยุคตามรสนิยมของคุณ</string>
 </resources>

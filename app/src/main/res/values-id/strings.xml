@@ -1675,6 +1675,7 @@
     <string name="mix_hub">Mix</string>
     <string name="mix_hub_title">Semua mix kamu</string>
     <string name="mix_hub_subtitle">Mix waktu, lagu, dan untukmu dalam satu tempat</string>
-    <string name="explore_more">Jelajahi lagi</string>
-    <string name="explore_more_subtitle">Bollywood, cover, playlist komunitas, dan tangga lagu</string>
+    <string name="playlists_hub_subtitle">Dipilih dari artis dan suara favoritmu</string>
+    <string name="mixes_hub_card">Mix</string>
+    <string name="mixes_hub_subtitle">Mix artis, suasana, dan era sesuai seleramu</string>
 </resources>

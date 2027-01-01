@@ -56,8 +56,9 @@ class HomeLightTest {
             shelf("Covers and remixes"), shelf("From the community"),
             shelf("Recommended playlists"),
         )
+        // Afternoon Flow leads Home only; it must not repeat in the hub.
         assertEquals(
-            listOf("Afternoon Flow", "Song mixes", "Mixed for you"),
+            listOf("Song mixes", "Mixed for you"),
             mixHubShelves(shelves).map { it.title },
         )
         assertEquals(
@@ -77,5 +78,53 @@ class HomeLightTest {
         assertEquals(18, homeSeeAllShelf(shelves, "Recents")!!.items.size)
         assertEquals(20, homeSeeAllShelf(shelves, "New releases")!!.items.size)
         assertTrue(homeSeeAllShelf(shelves, "Discover") == null)
+    }
+
+    private fun playlistShelf(title: String, ids: List<String>) = HomeShelf(
+        title = title,
+        items = ids.map { id ->
+            ShelfItem(
+                title = "Playlist $id",
+                subtitle = "Creator • 10K views",
+                thumbnailUrl = null,
+                videoId = null,
+                browseId = "VL$id",
+            )
+        },
+    )
+
+    @Test
+    fun playlistHubOnlyPlaylistsTasteFirstAndDeduped() {
+        val shelves = listOf(
+            shelf("Recents"),
+            playlistShelf("From the community", listOf("c1", "shared")),
+            shelf("Song mixes"),
+            playlistShelf("Recommended playlists", listOf("r1", "shared")),
+            // A song shelf whose cards are tracks, not playlists.
+            shelf("Bollywood & Indian"),
+            playlistShelf("Afternoon Flow", listOf("a1")),
+        )
+        val hub = playlistHubShelves(shelves)
+        assertEquals(
+            listOf("Recommended playlists", "From the community"),
+            hub.map { it.title },
+        )
+        assertEquals(listOf("VLr1", "VLshared"), hub[0].items.map { it.browseId })
+        assertEquals(listOf("VLc1"), hub[1].items.map { it.browseId })
+        assertTrue(hub.flatMap { it.items }.all { isPlaylistShelfItem(it) })
+    }
+
+    @Test
+    fun playlistItemGateRejectsSongsAlbumsAndMixes() {
+        fun item(videoId: String?, browseId: String?, playlistId: String? = null) = ShelfItem(
+            title = "Card", subtitle = "Artist", thumbnailUrl = null,
+            videoId = videoId, browseId = browseId, playlistId = playlistId,
+        )
+        assertTrue(isPlaylistShelfItem(item(null, "VLPL123")))
+        assertTrue(isPlaylistShelfItem(item(null, "PL123")))
+        assertTrue(!isPlaylistShelfItem(item("v1", null)))
+        assertTrue(!isPlaylistShelfItem(item(null, "MPREb_album")))
+        assertTrue(!isPlaylistShelfItem(item(null, "smart:mix:artist")))
+        assertTrue(!isPlaylistShelfItem(item("v1", null, playlistId = "RDmix")))
     }
 }

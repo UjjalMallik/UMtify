@@ -1675,6 +1675,7 @@
     <string name="mix_hub">混音</string>
     <string name="mix_hub_title">你的全部混音</string>
     <string name="mix_hub_subtitle">时段混音、歌曲混音和为你推荐都在一处</string>
-    <string name="explore_more">探索更多</string>
-    <string name="explore_more_subtitle">宝莱坞、翻唱、社区歌单和排行榜</string>
+    <string name="playlists_hub_subtitle">根据你喜欢的艺人和声音挑选</string>
+    <string name="mixes_hub_card">混音</string>
+    <string name="mixes_hub_subtitle">按你的品味打造的艺人、氛围与年代混音</string>
 </resources>

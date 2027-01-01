@@ -242,6 +242,7 @@
     <string name="mix_hub">ミックス</string>
     <string name="mix_hub_title">すべてのミックス</string>
     <string name="mix_hub_subtitle">時間帯・曲・あなた向けミックスをひとつの場所に</string>
-    <string name="explore_more">もっと探す</string>
-    <string name="explore_more_subtitle">ボリウッド、カバー、コミュニティのプレイリスト、チャート</string>
+    <string name="playlists_hub_subtitle">お気に入りのアーティストとサウンドから選曲</string>
+    <string name="mixes_hub_card">ミックス</string>
+    <string name="mixes_hub_subtitle">好みに合わせたアーティスト・ムード・年代ミックス</string>
 </resources>

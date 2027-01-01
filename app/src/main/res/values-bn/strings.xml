@@ -1493,6 +1493,7 @@
     <string name="mix_hub">মিক্স</string>
     <string name="mix_hub_title">সব মিক্স এক জায়গায়</string>
     <string name="mix_hub_subtitle">সময় অনুযায়ী মিক্স, গানের মিক্স, আপনার জন্য মিক্সসহ আরও অনেক কিছু</string>
-    <string name="explore_more">আরও ঘুরে দেখুন</string>
-    <string name="explore_more_subtitle">বলিউড, কভার, কমিউনিটি প্লেলিস্ট ও চার্ট</string>
+    <string name="playlists_hub_subtitle">আপনার পছন্দের শিল্পী ও গান থেকে বাছাই করা</string>
+    <string name="mixes_hub_card">মিক্স</string>
+    <string name="mixes_hub_subtitle">আপনার রুচির শিল্পী, মুড ও যুগের মিক্স</string>
 </resources>

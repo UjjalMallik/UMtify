@@ -1702,6 +1702,7 @@
     <string name="mix_hub">מיקס</string>
     <string name="mix_hub_title">כל המיקסים שלך</string>
     <string name="mix_hub_subtitle">מיקסים לפי שעה, שירים ומיקסים אישיים במקום אחד</string>
-    <string name="explore_more">לגלות עוד</string>
-    <string name="explore_more_subtitle">בוליווד, קאברים, פלייליסטים של הקהילה ומצעדים</string>
+    <string name="playlists_hub_subtitle">נבחרו מהאמנים והצלילים שאתם אוהבים</string>
+    <string name="mixes_hub_card">מיקסים</string>
+    <string name="mixes_hub_subtitle">מיקסי אמנים, מצב רוח ותקופה לטעם שלכם</string>
 </resources>

@@ -1604,6 +1604,7 @@
     <string name="mix_hub">Mix</string>
     <string name="mix_hub_title">Tất cả mix của bạn</string>
     <string name="mix_hub_subtitle">Mix theo thời gian, bài hát và dành cho bạn tại một nơi</string>
-    <string name="explore_more">Khám phá thêm</string>
-    <string name="explore_more_subtitle">Bollywood, bản cover, danh sách cộng đồng và bảng xếp hạng</string>
+    <string name="playlists_hub_subtitle">Chọn từ nghệ sĩ và âm thanh bạn yêu thích</string>
+    <string name="mixes_hub_card">Bản phối</string>
+    <string name="mixes_hub_subtitle">Phối nghệ sĩ, tâm trạng và thời kỳ theo gu của bạn</string>
 </resources>

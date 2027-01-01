@@ -242,6 +242,7 @@
     <string name="mix_hub">मिक्स</string>
     <string name="mix_hub_title">आपके सभी मिक्स</string>
     <string name="mix_hub_subtitle">समय, गानों और आपके लिए बने मिक्स एक ही जगह</string>
-    <string name="explore_more">और खोजें</string>
-    <string name="explore_more_subtitle">बॉलीवुड, कवर, कम्युनिटी प्लेलिस्ट और चार्ट</string>
+    <string name="playlists_hub_subtitle">आपके पसंदीदा कलाकारों और धुनों से चुनी गईं</string>
+    <string name="mixes_hub_card">मिक्स</string>
+    <string name="mixes_hub_subtitle">आपकी पसंद के कलाकार, मूड और दौर के मिक्स</string>
 </resources>

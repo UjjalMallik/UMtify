@@ -242,6 +242,7 @@
     <string name="mix_hub">Mix</string>
     <string name="mix_hub_title">Tüm mixlerin</string>
     <string name="mix_hub_subtitle">Günün saati, şarkı ve sana özel mixler tek yerde</string>
-    <string name="explore_more">Daha fazlasını keşfet</string>
-    <string name="explore_more_subtitle">Bollywood, coverlar, topluluk listeleri ve listeler</string>
+    <string name="playlists_hub_subtitle">Sevdiğin sanatçı ve seslerden seçildi</string>
+    <string name="mixes_hub_card">Karışımlar</string>
+    <string name="mixes_hub_subtitle">Zevkine göre sanatçı, ruh hâli ve dönem karışımları</string>
 </resources>

@@ -1564,6 +1564,7 @@
     <string name="mix_hub">Mix</string>
     <string name="mix_hub_title">All your mixes</string>
     <string name="mix_hub_subtitle">Time-of-Day, Song mixes, Mixed for you and more in one place</string>
-    <string name="explore_more">Explore more</string>
-    <string name="explore_more_subtitle">Bollywood, covers, community playlists and charts</string>
+    <string name="playlists_hub_subtitle">Picked from artists and sounds you love</string>
+    <string name="mixes_hub_card">Mixes</string>
+    <string name="mixes_hub_subtitle">Artist, mood and era mixes for your taste</string>
 </resources>

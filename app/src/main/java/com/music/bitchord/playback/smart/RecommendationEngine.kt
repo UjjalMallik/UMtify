@@ -1553,20 +1553,24 @@ object RecommendationEngine {
                         .filterIsInstance<SearchResult.Browse>()
                         .map { it.item }
                         .filter { it.type == BrowseType.PLAYLIST || it.browseId.startsWith("VL") || it.browseId.startsWith("PL") }
-                        .take(3)
+                        .take(4)
                 }.getOrDefault(emptyList())
             }
         }
 
         val languageLabels = allowedLanguageLabels()
         val historyEras = historyEraLabels(seedTracks)
+        // Mix hub is lazy (FULL scope only), so it can afford a wider
+        // taste fan-out than Home: artist, language, mood and era mixes
+        // are always searched, not only when the local cards run short.
         val mixQueries = if (!full) emptyList() else buildList {
-            if (baseSongMixItems.size < 8) {
-                rotatedArtists.take(6).forEach { add("$it mix playlist") }
-                languageLabels.take(2).forEach { add("$it music mix playlist") }
-                historyEras.take(2).forEach { add("$it music mix playlist") }
+            rotatedArtists.take(6).forEach { add("$it mix playlist") }
+            val vibe = UserTasteEngine.topVibes(1).firstOrNull()
+            languageLabels.take(2).forEach { language ->
+                add("$language ${vibe ?: "hits"} mix playlist")
             }
-        }.distinct().take(4)
+            historyEras.take(2).forEach { add("$it music mix playlist") }
+        }.distinct().take(6)
         val coversQueries = if (!full) emptyList() else buildList {
             rotatedArtists.take(2).forEach { add("$it cover remix songs") }
             languageLabels.take(1).forEach { add("$it cover remix songs") }
@@ -1580,7 +1584,7 @@ object RecommendationEngine {
             val vibe = UserTasteEngine.topVibes(1).firstOrNull() ?: "hits"
             languageLabels.take(2).forEach { add("$it $vibe songs") }
             historyEras.take(2).forEach { add("$it songs") }
-        }.distinct().take(4)
+        }.distinct().take(6)
         val latestAlbumQueries = buildList {
             rotatedArtists.take(3).forEach { add("$it latest albums") }
             languageLabels.take(1).forEach { add("$it new albums") }
@@ -1684,7 +1688,8 @@ object RecommendationEngine {
 
         val playlistItems = curatedPlaylistItems(
             playlistsDeferred.awaitAll(),
-            rotatedArtists.take(4).mapTo(HashSet()) { it.lowercase(Locale.ROOT) },
+            rotatedArtists.take(6).mapTo(HashSet()) { it.lowercase(Locale.ROOT) },
+            limit = 24,
         )
         val songMixItems = (
             baseSongMixItems +
@@ -1775,7 +1780,8 @@ object RecommendationEngine {
                 Triple("Recommended playlists", "Curated from your artists, languages and eras", playlistItems),
             ).forEach { (title, subtitle, items) ->
                 if (items.size >= 3) {
-                    add(HomeShelf(title, items.take(12), subtitle))
+                    val cap = if (title == "Recommended playlists") 24 else 12
+                    add(HomeShelf(title, items.take(cap), subtitle))
                 }
             }
         }
@@ -1864,17 +1870,27 @@ object RecommendationEngine {
      * artists, the languages they listen in, a mood tag and a rotating era.
      */
     private fun buildPlaylistQueries(topArtistNames: List<String>): List<String> {
-        val languages = UserTasteEngine.allowedLanguages().take(2)
-        val vibe = UserTasteEngine.topVibes(1).firstOrNull()
+        val languages = UserTasteEngine.allowedLanguages()
+            .filterNot { it.equals("global", ignoreCase = true) }
+            .take(2)
+        val vibes = UserTasteEngine.topVibes(2)
+        val vibe = vibes.firstOrNull()
         val era = PLAYLIST_ERAS[tasteSeedRotationOffset % PLAYLIST_ERAS.size]
-        val languageQueries = languages.map { language ->
-            "${LanguageTrackFilter.labelFor(language)} ${vibe ?: "romantic"} hits playlist"
-        }
         return buildList<String> {
-            topArtistNames.take(4).forEach { artist -> add("$artist best songs") }
-            languageQueries.forEach { add(it) }
+            // Lead artists first: playlists billed to the artists the user
+            // actually plays are the strongest taste signal available.
+            topArtistNames.take(4).forEach { artist -> add("$artist best songs playlist") }
+            topArtistNames.drop(4).take(2).forEach { artist -> add("$artist hits playlist") }
+            languages.forEach { language ->
+                val label = LanguageTrackFilter.labelFor(language)
+                add("$label ${vibe ?: "romantic"} hits playlist")
+                vibes.getOrNull(1)?.let { second -> add("$label $second playlist") }
+            }
+            languages.firstOrNull()?.let { language ->
+                add("$era ${LanguageTrackFilter.labelFor(language)} playlist")
+            }
             add("$era ${vibe ?: "melody"} playlist")
-        }.distinct().take(6)
+        }.distinct().take(8)
     }
 
     /**
@@ -1889,10 +1905,11 @@ object RecommendationEngine {
     private fun curatedPlaylistItems(
         groups: List<List<BrowseItem>>,
         tasteArtistKeys: Set<String>,
+        limit: Int = 12,
     ): List<ShelfItem> {
         val seen = HashSet<String>()
         val out = mutableListOf<ShelfItem>()
-        for (round in 0 until 3) {
+        for (round in 0 until 4) {
             for (group in groups) {
                 val playlist = group.getOrNull(round) ?: continue
                 if (!seen.add(playlist.browseId)) continue
@@ -1907,7 +1924,7 @@ object RecommendationEngine {
                 val fromTasteArtist = tasteArtistKeys.any { it.isNotBlank() && subtitleLower.contains(it) }
                 if (isSpamOrLowQualityPlaylistItem(item) && !fromTasteArtist) continue
                 out += item
-                if (out.size >= 12) return out
+                if (out.size >= limit) return out
             }
         }
         return out
@@ -2013,6 +2030,38 @@ object RecommendationEngine {
                 cover = chillSeed?.thumbnailUrl,
             ),
         )
+        // Language and second-mood mixes: the hub should reflect how the
+        // user actually listens, not only who they listen to.
+        val languageLabel = UserTasteEngine.allowedLanguages()
+            .firstOrNull { !it.equals("global", ignoreCase = true) }
+            ?.let { LanguageTrackFilter.labelFor(it) }
+        if (!languageLabel.isNullOrBlank()) {
+            val seed = seedAt(3)
+            mixes.add(
+                mixCard(
+                    kind = "vibe",
+                    title = "$languageLabel Mix",
+                    subtitle = "In the language you listen in most",
+                    artist = seed?.artist ?: topArtistNames.firstOrNull().orEmpty(),
+                    seed = seed,
+                    cover = seed?.thumbnailUrl,
+                ),
+            )
+        }
+        val secondVibe = UserTasteEngine.topVibes(2).getOrNull(1)
+        if (secondVibe != null && secondVibe != topVibe) {
+            val seed = seedAt(4)
+            mixes.add(
+                mixCard(
+                    kind = "vibe",
+                    title = secondVibe.replaceFirstChar { it.uppercase(Locale.ROOT) } + " Mix",
+                    subtitle = "Another mood from your listening",
+                    artist = seed?.artist ?: topArtistNames.firstOrNull().orEmpty(),
+                    seed = seed,
+                    cover = seed?.thumbnailUrl,
+                ),
+            )
+        }
         topArtistNames.drop(1).take(7).forEach { artist ->
             val seed = seedTracks.firstOrNull {
                 it.artist.contains(artist, ignoreCase = true) && it.videoId.isNotBlank()

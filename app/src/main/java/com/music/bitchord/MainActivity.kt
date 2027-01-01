@@ -874,6 +874,7 @@ private fun BitChordApp(
     // has to reveal what it was opened from.
     var showReplay by rememberSaveable { mutableStateOf(false) }
     var showMixHub by rememberSaveable { mutableStateOf(false) }
+    var showPlaylistsHub by rememberSaveable { mutableStateOf(false) }
     var seeAllShelf by remember { mutableStateOf<com.music.bitchord.data.model.HomeShelf?>(null) }
     // Library cards use the same Replay page as every other entry point, but
     // category cards ask it to start at their matching ranked section.
@@ -3712,6 +3713,7 @@ private fun BitChordApp(
         // every other handler because they are drawn over everything else.
         BackHandler(enabled = seeAllShelf != null) { seeAllShelf = null }
         BackHandler(enabled = showMixHub && seeAllShelf == null) { showMixHub = false }
+        BackHandler(enabled = showPlaylistsHub && seeAllShelf == null) { showPlaylistsHub = false }
         BackHandler(enabled = showReplayShare) { showReplayShare = false }
         BackHandler(enabled = replayStory != null && !showReplayShare) { replayStory = null }
         BackHandler(
@@ -4887,17 +4889,23 @@ private fun BitChordApp(
                                     onDismissRecoveryNotice =
                                         viewModel::dismissOfflineRecoveryNotice,
                                 )
-                            } else if (showMixHub || seeAllShelf != null) {
+                            } else if (showMixHub || showPlaylistsHub || seeAllShelf != null) {
+                                val hubData = (homeState as? com.music.bitchord.data.model.UiState.Success)
+                                    ?.data.orEmpty()
                                 val hubShelves = seeAllShelf?.let { listOf(it) }
-                                    ?: com.music.bitchord.ui.screens.mixHubShelves(
-                                        (homeState as? com.music.bitchord.data.model.UiState.Success)?.data.orEmpty(),
-                                    )
+                                    ?: if (showPlaylistsHub) {
+                                        com.music.bitchord.ui.screens.playlistHubShelves(hubData)
+                                    } else {
+                                        com.music.bitchord.ui.screens.mixHubShelves(hubData)
+                                    }
                                 HomeScreen(
                                     state = com.music.bitchord.data.model.UiState.Success(hubShelves),
                                     listState = rememberLazyListState(),
                                     currentSong = player.song,
                                     isPlaying = player.isPlaying,
-                                    title = seeAllShelf?.title ?: stringResource(R.string.mix_hub_title),
+                                    title = seeAllShelf?.title ?: stringResource(
+                                        if (showPlaylistsHub) R.string.playlists else R.string.mix_hub_title,
+                                    ),
                                     wordmark = homeWordmark,
                                     signedIn = signedIn,
                                     onSignIn = homeOnSignIn,
@@ -4909,7 +4917,8 @@ private fun BitChordApp(
                                     pullState = homePull,
                                     contentPadding = homeListPadding,
                                     categories = emptyList(),
-                                    showTimeOfDayMixes = AppSettings.showTimeOfDayMixes.collectAsStateWithLifecycle().value,
+                                    preserveShelfOrder = true,
+                                    showTimeOfDayMixes = false,
                                     onInstantMixClick = homeOnInstantMixClick,
                                 )
                             } else {
@@ -4953,7 +4962,10 @@ private fun BitChordApp(
                                         viewModel.ensureFullSmartShelves()
                                         showMixHub = true
                                     },
-                                    onExploreClick = { onTabSelected(TAB_EXPLORE) },
+                                    onPlaylistsClick = {
+                                        viewModel.ensureFullSmartShelves()
+                                        showPlaylistsHub = true
+                                    },
                                     onShelfSeeAll = { shelf -> seeAllShelf = shelf },
                                 )
                             }

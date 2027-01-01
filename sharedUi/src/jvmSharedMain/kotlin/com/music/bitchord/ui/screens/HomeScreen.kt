@@ -117,6 +117,7 @@ import androidx.compose.ui.unit.sp
 import com.music.bitchord.ui.components.DefaultCoverTile
 import com.music.bitchord.ui.components.FailedArtworkCache
 import com.music.bitchord.data.model.CARD_ART_PX
+import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.HEADER_ART_PX
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.isGeneratedHomeShelf
@@ -178,22 +179,76 @@ private fun mergedShelf(title: String, subtitle: String, shelves: List<HomeShelf
     return HomeShelf(title = title, subtitle = subtitle, items = if (limit == null) items else items.take(limit))
 }
 
-/** Shelves that live in the Mix hub instead of the light Home page. */
+/**
+ * Shelves that live in the Mix hub instead of the light Home page. The
+ * current Time-of-Day shelf (Afternoon Flow and friends) is deliberately
+ * excluded: it already leads Home, and repeating it at the top of the hub
+ * was the duplicate the user reported.
+ */
 fun mixHubShelves(shelves: List<HomeShelf>): List<HomeShelf> {
     val wanted = listOf(
         "song mixes", "mixed for you", "your top mixes", "mood mixes",
         "forgotten favorites", "archive mix",
     )
     val byTitle = shelves.associateBy { it.title.trim().lowercase(Locale.ROOT) }
-    val timeOfDay = shelves.filter { isTimeOfDayShelf(it.title) }
     val named = wanted.mapNotNull { byTitle[it] }
     val mood = shelves.filter {
         val t = it.title.trim().lowercase(Locale.ROOT)
         t !in wanted && !isTimeOfDayShelf(it.title) &&
             (t.contains(" mix") || t.endsWith("mix") || t.contains("recap") || t.contains("replay"))
     }
-    return (timeOfDay + named + mood).distinctBy { it.title.trim().lowercase(Locale.ROOT) }
-        .filter { it.items.isNotEmpty() }
+    return (named + mood).distinctBy { it.title.trim().lowercase(Locale.ROOT) }
+        .filter { it.items.isNotEmpty() && !isTimeOfDayShelf(it.title) }
+}
+
+/** A card that points at a playlist itself — never a song, album or mix. */
+internal fun isPlaylistShelfItem(item: ShelfItem): Boolean {
+    if (item.type == BrowseType.PLAYLIST) return true
+    val browseId = item.browseId?.trim().orEmpty()
+    if (browseId.startsWith("smart:", ignoreCase = true)) return false
+    if (browseId.startsWith("VL") || browseId.startsWith("PL")) return true
+    val playlistId = item.playlistId?.trim().orEmpty()
+    return item.videoId.isNullOrBlank() &&
+        (playlistId.startsWith("VL") || playlistId.startsWith("PL"))
+}
+
+/**
+ * The dedicated Playlists page: only playlist cards, taste-led first. The
+ * generated "Recommended playlists" shelf (built from the listener's top
+ * artists, languages, mood and eras) leads, then featured/community and
+ * other playlist-bearing shelves, each filtered down to playlist items so
+ * no song or album card can leak in. Items are deduped across shelves.
+ */
+fun playlistHubShelves(shelves: List<HomeShelf>): List<HomeShelf> {
+    val priority = listOf(
+        "recommended playlists", "featured playlists for you",
+        "trending community playlists", "from the community",
+        "bollywood & indian", "bollywood", "covers and remixes", "charts",
+    )
+    val excluded = setOf(
+        "recents", "listen again", "your favorite artists", "song mixes",
+        "mixed for you", "discover", "new releases",
+        "popular albums and singles", "albums for you",
+    )
+    fun rank(title: String): Int {
+        val t = title.trim().lowercase(Locale.ROOT)
+        val index = priority.indexOf(t)
+        return if (index >= 0) index else priority.size
+    }
+    val seenItems = HashSet<String>()
+    return shelves
+        .filter {
+            val t = it.title.trim().lowercase(Locale.ROOT)
+            t !in excluded && !isTimeOfDayShelf(it.title)
+        }
+        .sortedWith(compareBy<HomeShelf> { rank(it.title) }.thenBy { it.title.lowercase(Locale.ROOT) })
+        .mapNotNull { shelf ->
+            val items = shelf.items.filter { item ->
+                isPlaylistShelfItem(item) && seenItems.add(shelfItemIdentity(item))
+            }
+            if (items.isEmpty()) null else shelf.copy(items = items)
+        }
+        .distinctBy { it.title.trim().lowercase(Locale.ROOT) }
 }
 
 /** Discovery shelves moved off light Home onto Explore. */
@@ -482,7 +537,9 @@ fun HomeScreen(
     onInstantMixClick: (() -> Unit)? = null,
     lightHome: Boolean = false,
     onMixHubClick: (() -> Unit)? = null,
-    onExploreClick: (() -> Unit)? = null,
+    onPlaylistsClick: (() -> Unit)? = null,
+    /** Hub pages arrive already curated/ordered; keep that exact order. */
+    preserveShelfOrder: Boolean = false,
     onShelfSeeAll: ((HomeShelf) -> Unit)? = null,
     /** Title of a tapped card still resolving over the network, if any. */
     pendingTapTitle: String? = null,
@@ -501,8 +558,14 @@ fun HomeScreen(
     // of recomputing inside the lazy-list builder on every recomposition.
     // (The time-of-day pick inside can go stale across an hour boundary if
     // the shelf list itself never changes; a refresh replaces the list.)
-    val orderedShelves = remember(displayShelves, showTimeOfDayMixes, lightHome) {
-        displayShelves?.let { orderHomeShelvesStrictly(it, showTimeOfDayMixes, lightHome) }
+    val orderedShelves = remember(displayShelves, showTimeOfDayMixes, lightHome, preserveShelfOrder) {
+        displayShelves?.let { shelves ->
+            if (preserveShelfOrder) {
+                shelves.filter { it.items.isNotEmpty() && !isTimeOfDayShelf(it.title) }
+            } else {
+                orderHomeShelvesStrictly(shelves, showTimeOfDayMixes, lightHome)
+            }
+        }
     }
     val seeAllFor: ((String) -> Unit)? = if (onShelfSeeAll == null) {
         null
@@ -697,9 +760,9 @@ fun HomeScreen(
                             smartShelvesLoading = smartShelvesLoading,
                             onShelfSeeAll = seeAllFor,
                         )
-                        if (lightHome && (onMixHubClick != null || onExploreClick != null)) {
+                        if (lightHome && (onMixHubClick != null || onPlaylistsClick != null)) {
                             item(key = "home-light-hubs", contentType = "hub-cards") {
-                                HomeHubCards(onMixHubClick = onMixHubClick, onExploreClick = onExploreClick)
+                                HomeHubCards(onMixHubClick = onMixHubClick, onPlaylistsClick = onPlaylistsClick)
                             }
                         }
                         if (loadingMore) feedMoreSkeleton()
@@ -3504,44 +3567,97 @@ internal fun ShelfCard(
 @Composable
 private fun HomeHubCards(
     onMixHubClick: (() -> Unit)?,
-    onExploreClick: (() -> Unit)?,
+    onPlaylistsClick: (() -> Unit)?,
 ) {
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    Column(
-        modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    // Playlists and Mixes side by side: two equal doors into the two
+    // taste-built collections, instead of stacked full-width rows.
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (onMixHubClick != null) {
+        if (onPlaylistsClick != null) {
             HomeHubCard(
-                title = stringResource(Res.string.mix_hub_title),
-                subtitle = stringResource(Res.string.mix_hub_subtitle),
+                title = stringResource(Res.string.playlists),
+                subtitle = stringResource(Res.string.playlists_hub_subtitle),
+                icon = Icons.Rounded.LibraryMusic,
                 isLight = isLight,
-                onClick = onMixHubClick,
+                onClick = onPlaylistsClick,
+                modifier = Modifier.weight(1f),
             )
         }
-        if (onExploreClick != null) {
+        if (onMixHubClick != null) {
             HomeHubCard(
-                title = stringResource(Res.string.explore_more),
-                subtitle = stringResource(Res.string.explore_more_subtitle),
+                title = stringResource(Res.string.mixes_hub_card),
+                subtitle = stringResource(Res.string.mixes_hub_subtitle),
+                icon = Icons.Rounded.Shuffle,
                 isLight = isLight,
-                onClick = onExploreClick,
+                onClick = onMixHubClick,
+                modifier = Modifier.weight(1f),
             )
         }
     }
 }
 
 @Composable
-private fun HomeHubCard(title: String, subtitle: String, isLight: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(20.dp)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
+private fun HomeHubCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    isLight: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(22.dp)
+    val primary = MaterialTheme.colorScheme.primary
+    Column(
+        modifier = modifier
+            .height(132.dp)
             .liquidGlassCard(shape = shape, isLight = isLight)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        primary.copy(alpha = 0.20f),
+                        Color.Transparent,
+                        primary.copy(alpha = 0.08f),
+                    ),
+                ),
+                shape,
+            )
+            .border(0.8.dp, primary.copy(alpha = 0.35f), shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(16.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(Modifier.weight(1f)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(primary.copy(alpha = 0.22f))
+                    .border(0.8.dp, primary.copy(alpha = 0.45f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = primary,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+            Text(
+                text = ">",
+                style = MaterialTheme.typography.titleLarge,
+                color = primary,
+            )
+        }
+        Column {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
@@ -3551,17 +3667,12 @@ private fun HomeHubCard(title: String, subtitle: String, isLight: Boolean, onCli
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            text = ">",
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.primary,
-        )
     }
 }
 

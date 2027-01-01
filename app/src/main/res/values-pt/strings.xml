@@ -1702,6 +1702,7 @@
     <string name="mix_hub">Mix</string>
     <string name="mix_hub_title">Todos os seus mixes</string>
     <string name="mix_hub_subtitle">Mixes por horário, de músicas e para você em um só lugar</string>
-    <string name="explore_more">Explorar mais</string>
-    <string name="explore_more_subtitle">Bollywood, covers, playlists da comunidade e paradas</string>
+    <string name="playlists_hub_subtitle">Escolhidas dos artistas e sons que você ama</string>
+    <string name="mixes_hub_card">Mixes</string>
+    <string name="mixes_hub_subtitle">Mixes de artistas, climas e épocas para o seu gosto</string>
 </resources>

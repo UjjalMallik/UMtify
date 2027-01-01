@@ -242,6 +242,7 @@
     <string name="mix_hub">Mix</string>
     <string name="mix_hub_title">Tous vos mix</string>
     <string name="mix_hub_subtitle">Mix par moment, de chansons et pour vous au même endroit</string>
-    <string name="explore_more">Explorer plus</string>
-    <string name="explore_more_subtitle">Bollywood, reprises, playlists de la communauté et classements</string>
+    <string name="playlists_hub_subtitle">Choisies parmi les artistes et sons que vous aimez</string>
+    <string name="mixes_hub_card">Mixes</string>
+    <string name="mixes_hub_subtitle">Mix d'artistes, d'ambiances et d'époques selon vos goûts</string>
 </resources>

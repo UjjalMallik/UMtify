@@ -242,6 +242,7 @@
     <string name="mix_hub">Микс</string>
     <string name="mix_hub_title">Все ваши миксы</string>
     <string name="mix_hub_subtitle">Миксы по времени дня, песен и для вас в одном месте</string>
-    <string name="explore_more">Исследовать ещё</string>
-    <string name="explore_more_subtitle">Болливуд, каверы, плейлисты сообщества и чарты</string>
+    <string name="playlists_hub_subtitle">Подобраны по любимым артистам и звукам</string>
+    <string name="mixes_hub_card">Миксы</string>
+    <string name="mixes_hub_subtitle">Миксы артистов, настроений и эпох под ваш вкус</string>
 </resources>
