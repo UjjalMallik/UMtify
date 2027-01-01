@@ -138,4 +138,46 @@ class HubLoadingDedupeTest {
         assertNull(cache.get("miss", nowMs = 120_000L))
         assertTrue(cache.containsFresh("hit", nowMs = 120_000L))
     }
+
+    @Test
+    fun seedAllocatorMatchingNeverFallsBackToWrongPoolTrack() {
+        val pool = listOf(
+            Song("bn", "Aamar Gaan", "Bhoomi", thumbnailUrl = "https://i.ytimg.com/vi/bn/hqdefault.jpg"),
+            Song("en", "When You Believe", "Whitney Houston", thumbnailUrl = "https://i.ytimg.com/vi/en/hqdefault.jpg"),
+        )
+        val allocator = RecommendationEngine.SeedAllocator(pool)
+        assertEquals(
+            "en",
+            allocator.nextMatching { it.artist == "Whitney Houston" }?.videoId,
+        )
+        // No second Whitney track: null, never the Bangla pool track.
+        assertNull(allocator.nextMatching { it.artist == "Whitney Houston" })
+        assertNull(allocator.nextMatching { it.artist == "Mariah Carey" })
+    }
+
+    @Test
+    fun dedupePassDropsSecondSameTitleMixCard() {
+        fun card(title: String, seed: String) = ShelfItem(
+            title = title,
+            subtitle = "mix",
+            thumbnailUrl = "https://i.ytimg.com/vi/$seed/hqdefault.jpg",
+            videoId = null,
+            browseId = "smart:mix:v2:vibe:$seed::seed$seed::",
+            seedVideoId = "seed$seed",
+        )
+        val out = RecommendationEngine.deduplicateAndFilterHomeShelves(
+            listOf(
+                HomeShelf(
+                    "Song mixes",
+                    listOf(card("Chill Mix", "a"), card("Romantic Mix", "b"), card("Sad Mix", "c")),
+                ),
+                HomeShelf(
+                    "Mood mixes",
+                    listOf(card("Chill Mix", "d"), card("Party Mix", "e"), card("Workout Mix", "f")),
+                ),
+            ),
+        )
+        val titles = out.flatMap { it.items }.map { it.title }
+        assertEquals(1, titles.count { it == "Chill Mix" })
+    }
 }

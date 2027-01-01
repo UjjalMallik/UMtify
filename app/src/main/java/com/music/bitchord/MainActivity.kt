@@ -4939,8 +4939,8 @@ private fun BitChordApp(
                                     // have, so they rendered as two grey
                                     // rows over already-loaded shelves.
                                     smartShelvesLoading = false,
-                                    refreshing = false,
-                                    onRefresh = homeOnRefresh,
+                                    refreshing = MainViewModel.Feed.HOME in refreshing,
+                                    onRefresh = { viewModel.refreshHub() },
                                     pullState = homePull,
                                     contentPadding = homeListPadding,
                                     categories = emptyList(),

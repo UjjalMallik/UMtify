@@ -207,6 +207,30 @@ object RecommendationEngine {
             return preferred?.takeIf { it.videoId.isNotBlank() } ?: candidates.first()
         }
 
+        /**
+         * Next distinct seed that also satisfies [predicate] (the
+         * card's language/artist/mood), or null when the pool holds
+         * none. Unlike [next] there is no reuse fallback and no
+         * arbitrary-pool fallback: a language/artist card seeded by
+         * a track outside its language/artist is a wrong card
+         * (English Mix wearing an "Aamar Gaan" cover, Mariah Carey
+         * Mix wearing EETHA), so the caller drops the card instead.
+         */
+        fun nextMatching(
+            preferred: Song? = null,
+            predicate: (Song) -> Boolean,
+        ): Song? {
+            if (preferred != null && preferred.videoId.isNotBlank() &&
+                isFree(preferred) && predicate(preferred)
+            ) {
+                return claim(preferred)
+            }
+            for (song in candidates) {
+                if (isFree(song) && predicate(song)) return claim(song)
+            }
+            return null
+        }
+
         /** Registers a cover used outside the allocator (artist avatar). */
         fun reserveCover(url: String?) {
             coverArtworkKey(url)?.let { usedCoverKeys += it }
@@ -1497,6 +1521,25 @@ object RecommendationEngine {
         seedVideoId = seed?.videoId?.takeIf { it.isNotBlank() },
     )
 
+    /** Strict named-language membership for a seed/candidate track. */
+    private fun songMatchesLanguage(
+        languageLabel: String,
+        song: Song,
+        allowUnattributedLatin: Boolean = false,
+    ): Boolean = LanguageTrackFilter.matchesLanguage(
+        languageLabel, song.title, song.artist, song.albumName,
+        allowUnattributedLatin = allowUnattributedLatin,
+    )
+
+    /** Whether [song] is actually by [artist] (lead or featured credit). */
+    private fun songByArtist(song: Song, artist: String): Boolean {
+        val wanted = UserTasteEngine.normalizePrimaryArtist(artist)
+        if (wanted.isBlank()) return false
+        if (UserTasteEngine.normalizePrimaryArtist(song.artist) == wanted) return true
+        return song.artist.split(',', '&')
+            .any { UserTasteEngine.normalizePrimaryArtist(it) == wanted }
+    }
+
     /**
      * Local, network-free mix shelves so the Mix page is a full page of
      * personalised options, not two rows over empty space: per-artist,
@@ -1513,13 +1556,18 @@ object RecommendationEngine {
         // over one pool) put the same cover on Sad, 2020s, Chill and
         // Hindi mixes at once.
         val seeds = SeedAllocator(playable)
-        fun seedFor(artist: String): Song? =
-            playable.firstOrNull { it.artist.contains(artist, ignoreCase = true) }
         val leadArtist = topArtistNames.firstOrNull().orEmpty()
 
-        val artistMixes = topArtistNames.take(8).map { artist ->
+        // Purity: a card's seed (its cover and queue head) must belong
+        // to the card. Artist cards seed only from that artist (or
+        // their avatar with no seed); language cards only from that
+        // language; mood/era cards from the listener's allowed
+        // languages. No matching seed -> no card, never an arbitrary
+        // pool track wearing the wrong cover.
+        val artistMixes = topArtistNames.take(8).mapNotNull { artist ->
             val avatar = ArtistAvatarCache.get(artist.lowercase(Locale.ROOT))
-            val seed = seeds.next(seedFor(artist))
+            val seed = seeds.nextMatching { songByArtist(it, artist) }
+            if (seed == null && avatar == null) return@mapNotNull null
             if (avatar != null) seeds.reserveCover(avatar)
             smartMixCard(
                 kind = "artist",
@@ -1530,6 +1578,15 @@ object RecommendationEngine {
                 cover = avatar ?: seed?.thumbnailUrl,
             )
         }
+        val allowedLabels = allowedLanguageLabels()
+        fun seedInAllowedLanguages(): Song? =
+            if (allowedLabels.isEmpty()) {
+                seeds.next()
+            } else {
+                seeds.nextMatching { song ->
+                    allowedLabels.any { songMatchesLanguage(it, song) }
+                } ?: seeds.next()
+            }
         val moodLabels = (
             UserTasteEngine.topVibes(2).map {
                 it.replaceFirstChar { c -> c.uppercase(Locale.ROOT) }
@@ -1541,7 +1598,7 @@ object RecommendationEngine {
                 title = "$mood Mix",
                 subtitle = "A mood from your listening",
                 artist = leadArtist,
-                seed = seeds.next(),
+                seed = seedInAllowedLanguages(),
             )
         }
         val eraLabels = (historyEraLabels(seedTracks) + PLAYLIST_ERAS)
@@ -1552,25 +1609,31 @@ object RecommendationEngine {
                 title = "$era Mix",
                 subtitle = "Favourites and similar-era tracks",
                 artist = leadArtist,
-                seed = seeds.next(),
+                seed = seedInAllowedLanguages(),
             )
         }
-        val languageMixes = allowedLanguageLabels().take(2).flatMap { language ->
-            listOf(
-                smartMixCard(
-                    kind = "vibe",
-                    title = "$language Mix",
-                    subtitle = "In the language you listen in",
-                    artist = leadArtist,
-                    seed = seeds.next(),
-                ),
-                smartMixCard(
-                    kind = "vibe",
-                    title = "$language Hits Mix",
-                    subtitle = "The biggest $language songs for you",
-                    artist = leadArtist,
-                    seed = seeds.next(),
-                ),
+        val languageMixes = allowedLabels.take(2).flatMap { language ->
+            listOfNotNull(
+                seeds.nextMatching { songMatchesLanguage(language, it) }
+                    ?.let { seed ->
+                        smartMixCard(
+                            kind = "language",
+                            title = "$language Mix",
+                            subtitle = "In the language you listen in",
+                            artist = language,
+                            seed = seed,
+                        )
+                    },
+                seeds.nextMatching { songMatchesLanguage(language, it) }
+                    ?.let { seed ->
+                        smartMixCard(
+                            kind = "language",
+                            title = "$language Hits Mix",
+                            subtitle = "The biggest $language songs for you",
+                            artist = language,
+                            seed = seed,
+                        )
+                    },
             )
         }
         return buildList {
@@ -1586,7 +1649,7 @@ object RecommendationEngine {
                 add(HomeShelf("Era mixes", eraMixes,
                     "Mixes by the years you keep coming back to"))
             }
-            if (languageMixes.size >= 3) {
+            if (languageMixes.size >= 2) {
                 add(HomeShelf("Language mixes", languageMixes,
                     "Mixes in your listening languages"))
             }
@@ -1649,6 +1712,11 @@ object RecommendationEngine {
         // keep their artwork even when a generated shelf used it.
         val seenCoverKeys = HashSet<String>()
         val seenShelfTitles = HashSet<String>()
+        // One smart-mix card per title per page: Song mixes and the
+        // local Mood/Language shelves are built by separate lanes
+        // with separate seed allocators, so "Chill Mix" and
+        // "English Mix" each appeared twice on the Mix page.
+        val seenMixCardTitles = HashSet<String>()
         val homeArtistCounts = HashMap<String, Int>()
 
         val result = mutableListOf<HomeShelf>()
@@ -1793,6 +1861,11 @@ object RecommendationEngine {
                     if (!seenBrowseIds.add(dedupeKey)) return@filter false
                     true
                 } else if (browseId.isNotBlank()) {
+                    if (browseId.startsWith(SMART_MIX_PREFIX) &&
+                        !seenMixCardTitles.add(
+                            item.title.trim().lowercase(Locale.ROOT),
+                        )
+                    ) return@filter false
                     // Deduplicate non-track cards (albums, playlists, artists, mixes)
                     val dedupeKey = if (isArtistRow) {
                         "artist:${item.title.lowercase(Locale.ROOT).trim()}"
@@ -2444,9 +2517,10 @@ object RecommendationEngine {
 
         if (topArtistNames.isNotEmpty()) {
             val artist = topArtistNames.first()
-            val seed = seeds.next(seedTracks.firstOrNull {
-                it.artist.contains(artist, ignoreCase = true) && it.videoId.isNotBlank()
-            })
+            // Seed only from this artist; an arbitrary pool track as
+            // cover/head made "Mariah Carey Mix" wear a Hindi film
+            // cover. Avatar-only is honest when no seed exists.
+            val seed = seeds.nextMatching { songByArtist(it, artist) }
             val artistSubtitle = topArtistNames.take(3).joinToString(", ") +
                 if (topArtistNames.size > 3) " and more" else ""
             mixes.add(
@@ -2511,17 +2585,24 @@ object RecommendationEngine {
             .firstOrNull { !it.equals("global", ignoreCase = true) }
             ?.let { LanguageTrackFilter.labelFor(it) }
         if (!languageLabel.isNullOrBlank()) {
-            val seed = seeds.next()
-            mixes.add(
-                mixCard(
-                    kind = "vibe",
-                    title = "$languageLabel Mix",
-                    subtitle = "In the language you listen in most",
-                    artist = seed?.artist ?: topArtistNames.firstOrNull().orEmpty(),
-                    seed = seed,
-                    cover = seed?.thumbnailUrl,
-                ),
-            )
+            // Only a seed actually in that language; no seed, no
+            // card — an English Mix headed by a Bangla track is the
+            // reported bug, not a fallback.
+            val seed = seeds.nextMatching {
+                songMatchesLanguage(languageLabel, it)
+            }
+            if (seed != null) {
+                mixes.add(
+                    mixCard(
+                        kind = "language",
+                        title = "$languageLabel Mix",
+                        subtitle = "In the language you listen in most",
+                        artist = languageLabel,
+                        seed = seed,
+                        cover = seed.thumbnailUrl,
+                    ),
+                )
+            }
         }
         val secondVibe = UserTasteEngine.topVibes(2).getOrNull(1)
         if (secondVibe != null && secondVibe != topVibe) {
@@ -2538,9 +2619,12 @@ object RecommendationEngine {
             )
         }
         topArtistNames.drop(1).take(7).forEach { artist ->
-            val seed = seeds.next(seedTracks.firstOrNull {
-                it.artist.contains(artist, ignoreCase = true) && it.videoId.isNotBlank()
-            })
+            val seed = seeds.nextMatching { songByArtist(it, artist) }
+            if (seed == null &&
+                ArtistAvatarCache.get(artist.lowercase(Locale.ROOT)) == null
+            ) {
+                return@forEach
+            }
             mixes.add(
                 mixCard(
                     kind = "artist",
@@ -2615,10 +2699,29 @@ object RecommendationEngine {
                         thumbnailUrl = null,
                     )
                 }
-                val query = when (identity.kind) {
-                    "decade" -> "${identity.artist} ${identity.label.removeSuffix(" Mix")} hits"
-                    "chill" -> "${identity.artist} acoustic chill lofi"
-                    "vibe" -> "${identity.artist} ${identity.label.removeSuffix(" Mix")}"
+                // Named-language mix: kind "language" (artist field
+                // carries the language), or a legacy snapshot card
+                // whose label names one ("English Mix" as kind vibe).
+                // Either way the queue is filtered to that language;
+                // a wrong-language seed from an old snapshot is
+                // dropped as head rather than played first.
+                val mixLanguage = when {
+                    identity.kind == "language" ->
+                        LanguageTrackFilter.keyForLabel(identity.artist)
+                            ?.let { LanguageTrackFilter.labelFor(it) }
+                    else -> LanguageTrackFilter.keyForLabel(
+                        identity.label.removeSuffix(" Hits Mix")
+                            .removeSuffix(" Mix"),
+                    )?.let { LanguageTrackFilter.labelFor(it) }
+                }
+                val query = when {
+                    mixLanguage != null -> "$mixLanguage hits songs"
+                    identity.kind == "decade" ->
+                        "${identity.artist} ${identity.label.removeSuffix(" Mix")} hits"
+                    identity.kind == "chill" ->
+                        "${identity.artist} acoustic chill lofi"
+                    identity.kind == "vibe" ->
+                        "${identity.artist} ${identity.label.removeSuffix(" Mix")}"
                     else -> "${identity.artist} songs"
                 }.trim()
                 // Radio and search are independent; running them in
@@ -2640,17 +2743,54 @@ object RecommendationEngine {
                     }
                     radio.await() to search.await()
                 }
-                val candidates = deduplicateSongs(
+                val baseCandidates = deduplicateSongs(
                     (radioTracks + searchTracks).filter {
                         SongContentFilter.isAllowed(it) &&
                             !isAiSlop(it.title, it.artist, it.albumName) &&
                             UserTasteEngine.isLanguageAllowed(it)
                     },
                 )
+                val candidates = when {
+                    mixLanguage != null -> baseCandidates.filter { song ->
+                        // Search rows carry query provenance; radio
+                        // rows do not, so they must attribute
+                        // strictly. Positively other-language rows
+                        // never join either way.
+                        songMatchesLanguage(
+                            mixLanguage, song,
+                            allowUnattributedLatin = song in searchTracks,
+                        )
+                    }
+                    identity.kind == "artist" -> {
+                        // The artist's own tracks first; similar
+                        // artists only fill a thin queue behind them.
+                        val (own, similar) = baseCandidates.partition {
+                            songByArtist(it, identity.artist)
+                        }
+                        if (own.size >= 10) own else own + similar
+                    }
+                    else -> baseCandidates
+                }
                 // Prefer the resolved copy of the seed (real title/art)
-                // as head when the search/radio returned it.
-                val head = identity.seedVideoId?.let { seedId ->
-                    candidates.firstOrNull { it.videoId == seedId } ?: seedSong
+                // as head when the search/radio returned it. A seed
+                // outside the card's language/artist (old snapshot)
+                // is not headed.
+                val seedFitsCard = when {
+                    mixLanguage != null -> seedSong?.let {
+                        songMatchesLanguage(mixLanguage, it)
+                    } ?: false
+                    identity.kind == "artist" -> seedSong?.let {
+                        songByArtist(it, identity.artist)
+                    } ?: false
+                    else -> true
+                }
+                val head = if (!seedFitsCard) {
+                    candidates.firstOrNull()
+                } else {
+                    identity.seedVideoId?.let { seedId ->
+                        candidates.firstOrNull { it.videoId == seedId }
+                            ?: seedSong
+                    } ?: candidates.firstOrNull()
                 }
                 identity.label to mixQueue(head, candidates)
             }

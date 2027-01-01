@@ -1,6 +1,8 @@
 package com.music.bitchord.ui
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -34,6 +36,40 @@ object HomeRefreshPolicy {
         } catch (_: Throwable) {
             null
         }
+
+    /**
+     * Hard cap on how long the pull indicator may stay up. Content
+     * legs publish progressively and keep running past it; only the
+     * indicator is bounded. A leg stuck in non-cooperative blocking
+     * IO ignores its per-request timeout cancellation, and the
+     * indicator used to wait for exactly that leg — spinning at the
+     * top for tens of seconds, then clearing "later" on its own.
+     */
+    const val INDICATOR_BUDGET_MS = 4_000L
+
+    /**
+     * [runRefreshing] with the indicator released after
+     * [INDICATOR_BUDGET_MS] even when [block] is still running.
+     * The block runs in [scope] (not as a child of the wait), so
+     * past the budget it keeps going and its progressive publishes
+     * still land; only the indicator stops waiting. Cancelling
+     * instead would kill a slow-but-alive feed leg at 4s and the
+     * refresh would silently do nothing on a struggling link.
+     */
+    suspend fun runRefreshingBounded(
+        scope: CoroutineScope,
+        setRefreshing: (Boolean) -> Unit,
+        budgetMs: Long = INDICATOR_BUDGET_MS,
+        block: suspend () -> Unit,
+    ) {
+        setRefreshing(true)
+        try {
+            val job = scope.async { block() }
+            withTimeoutOrNull(budgetMs) { job.await() }
+        } finally {
+            setRefreshing(false)
+        }
+    }
 
     /** Runs [block] with the refreshing flag held, always released. */
     suspend fun runRefreshing(setRefreshing: (Boolean) -> Unit, block: suspend () -> Unit) {

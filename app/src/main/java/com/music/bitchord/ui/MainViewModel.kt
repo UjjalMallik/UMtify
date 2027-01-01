@@ -3061,6 +3061,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Pull-to-refresh on the Playlists/Mix hub: hub lane only,
+     * forced, indicator bounded like Home. The hub used to reuse
+     * the full Home refresh (feed + smart generation) with the
+     * indicator hardcoded off, so a pull felt like a hang and
+     * refreshed everything except what was on screen first.
+     */
+    fun refreshHub() {
+        if (Feed.HOME in _refreshing.value) return
+        if (AppSettings.isOffline) return
+        guardedScope.launch {
+            HomeRefreshPolicy.runRefreshingBounded(
+                scope = guardedScope,
+                setRefreshing = { active ->
+                    _refreshing.value =
+                        if (active) _refreshing.value + Feed.HOME
+                        else _refreshing.value - Feed.HOME
+                },
+            ) {
+                RecommendationEngine.refreshHubShelves(
+                    getApplication(), force = true,
+                )
+                refreshHomeWithRecents()
+                scheduleHomeSnapshotSave()
+            }
+        }
+    }
+
     private var hubPreloadJob: Job? = null
 
     /**
@@ -3147,7 +3175,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // finally-reset: an exception/cancellation must never leave the
             // indicator spinning — the guard above would then block every
             // future refresh for the rest of the session.
-            HomeRefreshPolicy.runRefreshing(
+            // Indicator hard-bounded: legs publish progressively
+            // and keep running past the budget, but a leg stuck in
+            // blocking IO must not hold the spinner at the top.
+            HomeRefreshPolicy.runRefreshingBounded(
+                scope = guardedScope,
                 setRefreshing = { active ->
                     _refreshing.value =
                         if (active) _refreshing.value + feed else _refreshing.value - feed

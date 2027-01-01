@@ -184,6 +184,24 @@ object LanguageTrackFilter {
         "selena gomez", "ariana grande", "eminem", "drake", "post malone",
         "linkin park", "alan walker", "marshmello", "sia", "rihanna",
         "beyonce", "lady gaga", "katy perry", "miley cyrus", "harry styles",
+        "mariah carey", "whitney houston", "celine dion", "madonna",
+        "michael jackson", "elton john", "queen", "abba", "backstreet boys",
+        "westlife", "shakira", "enrique iglesias", "charlie puth",
+        "sam smith", "lana del rey", "arctic monkeys", "the chainsmokers",
+    )
+
+    /**
+     * English function words: two or more in a Latin title is positive
+     * English evidence ("When You Believe"), while a lone romanized
+     * regional word ("Monpura", "Laavan") carries none and must not be
+     * claimed for an English mix.
+     */
+    private val ENGLISH_FUNCTION_WORDS = setOf(
+        "the", "you", "your", "when", "what", "with", "without", "all",
+        "my", "me", "i", "of", "to", "and", "in", "on", "for", "is",
+        "are", "be", "believe", "know", "like", "just", "only", "more",
+        "than", "this", "that", "it", "we", "us", "go", "come", "back",
+        "over", "under", "again", "still", "now", "then", "here", "there",
     )
     private val ENGLISH_TITLE_WORDS = setOf(
         "love", "night", "heart", "dream", "dreams", "baby", "dance",
@@ -297,6 +315,63 @@ object LanguageTrackFilter {
         val language = detectLanguage(title, artist, subtitle) ?: return true
         if (language == ENGLISH && "global" in allowedLanguages) return true
         return language in allowedLanguages
+    }
+
+    /** Canonical key for a display label ("English" -> [ENGLISH]), or null. */
+    fun keyForLabel(label: String): String? = when (label.trim().lowercase()) {
+        "bengali", "bangla" -> BENGALI
+        "hindi" -> HINDI
+        "punjabi" -> PUNJABI
+        "english" -> ENGLISH
+        "tamil" -> TAMIL
+        "telugu" -> TELUGU
+        "kannada" -> KANNADA
+        "malayalam" -> MALAYALAM
+        "marathi" -> MARATHI
+        "bhojpuri" -> BHOJPURI
+        "gujarati" -> GUJARATI
+        "odia" -> ODIA
+        "urdu" -> URDU
+        else -> null
+    }
+
+    /**
+     * Strict membership for a named-language mix: the track must read
+     * as [language], not merely fail to read as something else. This
+     * is the opposite default from [isAllowedFor] (unknown = global):
+     * an English Mix seeded/filled from unknown-Latin rows is how
+     * "Aamar Gaan" and "Monpura" landed on English/Hindi cards.
+     *
+     * [allowUnattributedLatin] is provenance evidence, for rows a
+     * language-specific search ("Hindi hits songs") returned: an
+     * unattributed Latin row from that query may join, but a row
+     * positively attributed to another language never does. English
+     * never takes unattributed rows on provenance alone — every
+     * regional catalogue is romanized Latin, so that door is exactly
+     * the leak; English needs positive evidence (known act, English
+     * title words, or two function words).
+     */
+    fun matchesLanguage(
+        language: String,
+        title: String,
+        artist: String? = null,
+        subtitle: String? = null,
+        allowUnattributedLatin: Boolean = false,
+    ): Boolean {
+        val key = keyForLabel(language) ?: language.trim().lowercase()
+        val detected = detectLanguage(title, artist, subtitle)
+        if (detected != null) return detected == key
+        // Unattributed from here on.
+        return when (key) {
+            BENGALI -> isBengali(title, artist, subtitle)
+            ENGLISH -> {
+                val tokens = title.lowercase()
+                    .split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+                tokens.count { it in ENGLISH_FUNCTION_WORDS } >= 2
+            }
+            else -> allowUnattributedLatin &&
+                LATIN_SCRIPT.containsMatchIn("$title ${artist.orEmpty()}")
+        }
     }
 
     fun labelFor(language: String): String = when (language.lowercase()) {

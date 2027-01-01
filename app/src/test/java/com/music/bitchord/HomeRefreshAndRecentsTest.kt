@@ -8,6 +8,8 @@ import com.music.bitchord.ui.screens.recentHistoryItems
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -105,5 +107,25 @@ class HomeRefreshAndRecentsTest {
             // expected
         }
         assertEquals(listOf(true, false), states)
+    }
+
+    @Test
+    fun boundedRefreshingReleasesIndicatorWhileWorkContinues() = runTest {
+        val states = mutableListOf<Boolean>()
+        var finished = false
+        HomeRefreshPolicy.runRefreshingBounded(
+            scope = backgroundScope,
+            setRefreshing = states::add,
+            budgetMs = 1_000,
+        ) {
+            delay(10_000)
+            finished = true
+        }
+        // Indicator released at the budget, work not cancelled.
+        assertEquals(listOf(true, false), states)
+        assertEquals(false, finished)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(true, finished)
     }
 }

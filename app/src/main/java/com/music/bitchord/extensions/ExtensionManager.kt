@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -118,6 +119,56 @@ object ExtensionManager {
             entry.second
         } else {
             emptyList()
+        }
+    }
+
+    /**
+     * Per-track lossless outcome caches (see [LosslessQueryPolicy]):
+     * picker, stream start and upgrade for one track share one ask
+     * per extension instead of re-walking every provider per hook
+     * per open — the volume that tripped the Qobuz proxy's
+     * 14-searches/min per-network limit after a few songs.
+     */
+    private val audioOutcomeCache =
+        LosslessQueryPolicy.Store<Pair<AudioStream?, String?>>()
+    private val downloadOutcomeCache =
+        LosslessQueryPolicy.Store<Pair<List<DownloadFile>, String?>>()
+    private val audioInFlight =
+        ConcurrentHashMap<String, Deferred<Pair<AudioStream?, String?>>>()
+    private val downloadInFlight =
+        ConcurrentHashMap<String, Deferred<Pair<List<DownloadFile>, String?>>>()
+
+    /** Extension id -> (bench until ms, exact provider reason). */
+    private val rateLimitBench = ConcurrentHashMap<String, Pair<Long, String>>()
+
+    private fun losslessCacheKey(
+        ext: InstalledExtension,
+        track: TrackInfo,
+        quality: String,
+    ): String = listOf(
+        ext.id, quality, track.id, track.title.trim().lowercase(),
+        track.artist.trim().lowercase(), (track.durationMs / 1000).toString(),
+    ).joinToString("|")
+
+    private fun rateLimitReason(ext: InstalledExtension): String? {
+        val (untilMs, reason) = rateLimitBench[ext.id] ?: return null
+        val leftMs = untilMs - System.currentTimeMillis()
+        if (leftMs <= 0) {
+            rateLimitBench.remove(ext.id)
+            return null
+        }
+        return "none (rate limited by provider, retry in " +
+            "${(leftMs + 999) / 1000}s: $reason)"
+    }
+
+    private fun noteRateLimit(ext: InstalledExtension, reason: String?) {
+        if (reason == null) return
+        if (LosslessQueryPolicy.classify(false, false, reason) ==
+            LosslessQueryPolicy.Kind.RATE_LIMITED
+        ) {
+            rateLimitBench[ext.id] =
+                (System.currentTimeMillis() +
+                    LosslessQueryPolicy.RATE_LIMIT_TTL_MS) to reason
         }
     }
 
@@ -1622,6 +1673,91 @@ object ExtensionManager {
         ahead: Boolean = false,
         explicitProbe: Boolean = false,
         quality: String = "hi-res",
+    ): Pair<AudioStream?, String?> {
+        if (!ext.enabled || !ext.hasAudioSource || !ext.audioEnabled) {
+            return null to "audio hook not enabled"
+        }
+        val key = losslessCacheKey(ext, track, quality)
+        val nowMs = System.currentTimeMillis()
+        audioOutcomeCache.get(key, nowMs)?.let { (cached, _) ->
+            return cached.first to listOfNotNull(cached.second, "cached")
+                .joinToString("; ")
+        }
+        // Cross-hook reuse: a verified lossless download answer for
+        // this track already walked this provider; deriving the
+        // stream from it halves picker volume instead of re-asking
+        // the same catalogue through the audio hook.
+        downloadOutcomeCache.get(key, nowMs)?.let { (cached, kind) ->
+            if (kind == LosslessQueryPolicy.Kind.POSITIVE) {
+                deriveAudioStream(cached.first)?.let { stream ->
+                    return stream.copy(providerId = ext.id) to
+                        "cached (from download hook answer)"
+                }
+            }
+        }
+        rateLimitReason(ext)?.let { return null to it }
+        val deferred = audioInFlight.computeIfAbsent(key) {
+            scope.async {
+                try {
+                    val result = queryAudioSourceOutcomeUncached(
+                        ext, track, timeoutMs, ahead, explicitProbe, quality,
+                    )
+                    noteRateLimit(ext, result.second)
+                    val kind = LosslessQueryPolicy.classify(
+                        hasLossless = result.first?.let {
+                            it.codec?.lowercase() in
+                                setOf("flac", "alac", "wav", "lossless") ||
+                                (it.bitDepth ?: 0) >= 16
+                        } == true,
+                        hasAny = result.first != null,
+                        reason = result.second,
+                    )
+                    audioOutcomeCache.put(
+                        key, result, kind, System.currentTimeMillis(),
+                    )
+                    result
+                } finally {
+                    audioInFlight.remove(key)
+                }
+            }
+        }
+        return deferred.await()
+    }
+
+    /** Best verified lossless file as a stream, for cross-hook reuse. */
+    internal fun deriveAudioStream(files: List<DownloadFile>): AudioStream? =
+        files.filter { it.lossless && !it.url.isNullOrBlank() }
+            .maxWithOrNull(
+                compareBy<DownloadFile> { it.bitDepth ?: 0 }
+                    .thenBy { it.sampleRate ?: 0 }
+                    .thenBy { it.bitrateKbps ?: 0 },
+            )?.let { file ->
+                AudioStream(
+                    url = file.url!!,
+                    headers = file.headers,
+                    mimeType = null,
+                    durationMs = file.durationMs,
+                    manifest = file.manifest,
+                    bitDepth = file.bitDepth,
+                    sampleRate = file.sampleRate,
+                    codec = file.format,
+                    source = file.provider,
+                    bitrateKbps = file.bitrateKbps,
+                    sizeBytes = file.sizeHint,
+                    title = file.title,
+                    artist = file.artist,
+                    isrc = file.isrc,
+                    isrcMatched = file.isrcMatched,
+                )
+            }
+
+    private suspend fun queryAudioSourceOutcomeUncached(
+        ext: InstalledExtension,
+        track: TrackInfo,
+        timeoutMs: Long,
+        ahead: Boolean = false,
+        explicitProbe: Boolean = false,
+        quality: String = "hi-res",
     ): Pair<AudioStream?, String?> = withContext(Dispatchers.IO) {
         if (!ext.enabled || !ext.hasAudioSource || !ext.audioEnabled) {
             return@withContext null to "audio hook not enabled"
@@ -1799,6 +1935,80 @@ object ExtensionManager {
         // a download-only extension asked from the picker keeps
         // the probe-through-bench and collect-all-lanes benefits
         // even though eligibility reads the streaming toggle.
+        explicitAsk: Boolean = !forStreaming,
+    ): Pair<List<DownloadFile>, String?> {
+        val enabled = ext.enabled &&
+            if (forStreaming) ext.audioEnabled else ext.downloadEnabled
+        if (!ext.hasDownloadSource || !enabled) {
+            return emptyList<DownloadFile>() to "download hook not enabled"
+        }
+        val key = losslessCacheKey(ext, track, quality)
+        val nowMs = System.currentTimeMillis()
+        downloadOutcomeCache.get(key, nowMs)?.let { (cached, _) ->
+            return cached.first to listOfNotNull(cached.second, "cached")
+                .joinToString("; ")
+        }
+        audioOutcomeCache.get(key, nowMs)?.let { (cached, kind) ->
+            if (kind == LosslessQueryPolicy.Kind.POSITIVE) {
+                cached.first?.let { stream ->
+                    return listOf(deriveDownloadFile(stream)) to
+                        "cached (from audio hook answer)"
+                }
+            }
+        }
+        rateLimitReason(ext)?.let {
+            return emptyList<DownloadFile>() to it
+        }
+        val deferred = downloadInFlight.computeIfAbsent(key) {
+            scope.async {
+                try {
+                    val result = queryDownloadSourceOutcomeUncached(
+                        ext, track, quality, timeoutMs, forStreaming,
+                        explicitAsk,
+                    )
+                    noteRateLimit(ext, result.second)
+                    val kind = LosslessQueryPolicy.classify(
+                        hasLossless = result.first.any { it.lossless },
+                        hasAny = result.first.isNotEmpty(),
+                        reason = result.second,
+                    )
+                    downloadOutcomeCache.put(
+                        key, result, kind, System.currentTimeMillis(),
+                    )
+                    result
+                } finally {
+                    downloadInFlight.remove(key)
+                }
+            }
+        }
+        return deferred.await()
+    }
+
+    /** A verified lossless stream as a download row, for cross-hook reuse. */
+    internal fun deriveDownloadFile(stream: AudioStream): DownloadFile =
+        DownloadFile(
+            url = stream.url,
+            manifest = stream.manifest,
+            headers = stream.headers,
+            format = stream.codec?.lowercase() ?: "flac",
+            bitDepth = stream.bitDepth,
+            sampleRate = stream.sampleRate,
+            sizeHint = stream.sizeBytes,
+            provider = stream.source,
+            isrcMatched = stream.isrcMatched,
+            bitrateKbps = stream.bitrateKbps,
+            title = stream.title,
+            artist = stream.artist,
+            isrc = stream.isrc,
+            durationMs = stream.durationMs,
+        )
+
+    private suspend fun queryDownloadSourceOutcomeUncached(
+        ext: InstalledExtension,
+        track: TrackInfo,
+        quality: String = "hi-res",
+        timeoutMs: Long = HookBudgets.DOWNLOAD,
+        forStreaming: Boolean = false,
         explicitAsk: Boolean = !forStreaming,
     ): Pair<List<DownloadFile>, String?> = withContext(Dispatchers.IO) {
         val enabled = ext.enabled && if (forStreaming) ext.audioEnabled else ext.downloadEnabled

@@ -61,4 +61,46 @@ class LanguageTrackFilterTest {
             ),
         )
     }
+
+    @Test
+    fun namedLanguageMixMembershipIsStrict() {
+        // Reported leaks: Bangla seed on English Mix, Bangla cover
+        // on Hindi Mix, unattributed romanized rows claimed English.
+        assertFalse(LanguageTrackFilter.matchesLanguage("English", "Aamar Gaan", "Bhoomi"))
+        assertFalse(LanguageTrackFilter.matchesLanguage("English", "Monpura", "Unknown"))
+        assertFalse(LanguageTrackFilter.matchesLanguage("Hindi", "Monpura", "Unknown"))
+        assertFalse(LanguageTrackFilter.matchesLanguage("Hindi", "Aamar Gaan", "Bhoomi"))
+        assertFalse(LanguageTrackFilter.matchesLanguage("English", "Tum Hi Ho", "Arijit Singh"))
+        assertTrue(LanguageTrackFilter.matchesLanguage("English", "When You Believe", "Whitney Houston"))
+        assertTrue(LanguageTrackFilter.matchesLanguage("English", "Believer", "Imagine Dragons"))
+        assertTrue(LanguageTrackFilter.matchesLanguage("Hindi", "Tum Hi Ho", "Arijit Singh"))
+        assertTrue(LanguageTrackFilter.matchesLanguage("Bengali", "Aamar Gaan", "Bhoomi"))
+        assertTrue(LanguageTrackFilter.matchesLanguage("Bengali", "আমি তোমায় ভালোবাসি"))
+    }
+
+    @Test
+    fun unattributedLatinJoinsOnlyOnSearchProvenance() {
+        assertFalse(LanguageTrackFilter.matchesLanguage("Hindi", "Kesariya", "Unknown"))
+        assertTrue(
+            LanguageTrackFilter.matchesLanguage(
+                "Hindi", "Kesariya", "Unknown",
+                allowUnattributedLatin = true,
+            ),
+        )
+        // English never takes unattributed rows, provenance or not:
+        // every regional catalogue is romanized Latin.
+        assertFalse(
+            LanguageTrackFilter.matchesLanguage(
+                "English", "Kesariya", "Unknown",
+                allowUnattributedLatin = true,
+            ),
+        )
+        // Positively other-language never joins on provenance.
+        assertFalse(
+            LanguageTrackFilter.matchesLanguage(
+                "Hindi", "Aamar Gaan", "Bhoomi",
+                allowUnattributedLatin = true,
+            ),
+        )
+    }
 }
