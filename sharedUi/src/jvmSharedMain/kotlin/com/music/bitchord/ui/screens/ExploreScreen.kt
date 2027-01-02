@@ -95,6 +95,7 @@ import com.music.bitchord.ui.components.PullToRefresh
 import com.music.bitchord.ui.components.ShimmerBox
 import com.music.bitchord.ui.components.feedSkeleton
 import com.music.bitchord.ui.components.liquidGlassCard
+import com.music.bitchord.ui.components.stableOccurrenceKeys
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -191,6 +192,24 @@ fun ExploreScreen(
                 }
             }
 
+            // Every card, unfiltered, in the order the saved custom order
+            // (or the feed) puts them. A drag under a filter chip reorders
+            // only the visible subset; committing that subset as the whole
+            // saved order used to wipe the positions of every hidden card.
+            val fullItems = remember(allSections, customOrder) {
+                val items = allSections.flatMap(MoodGenreSection::items)
+                    .distinctBy { it.browseId to it.params }
+                if (customOrder.isEmpty()) {
+                    items
+                } else {
+                    val orderMap = customOrder.withIndex().associate { it.value to it.index }
+                    items.withIndex()
+                        .sortedBy { (index, item) -> orderMap[item.title] ?: (10000 + index) }
+                        .map { it.value }
+                }
+            }
+            val fullItemsState = rememberUpdatedState(fullItems)
+
             val isBn = remember { java.util.Locale.getDefault().language == "bn" }
             // Holders rather than delegated vars, so the drag callbacks below
             // can be remembered once and stay identical for every card: a
@@ -258,7 +277,12 @@ fun ExploreScreen(
                         liveItemsState.value = liveItemsState.value.toMutableList().apply {
                             add(target, removeAt(initial))
                         }
-                        onReorderState.value?.invoke(liveItemsState.value.map { it.title })
+                        onReorderState.value?.invoke(
+                            mergeExploreReorder(
+                                fullTitles = fullItemsState.value.map { it.title },
+                                visibleTitles = liveItemsState.value.map { it.title },
+                            ),
+                        )
                     }
                     draggedKeyState.value = null
                     dragInitialIndexState.intValue = -1
@@ -399,7 +423,14 @@ fun ExploreScreen(
                 }
 
                 if (visibleExtraShelves.isNotEmpty() && onShelfItemClick != null) {
-                    items(visibleExtraShelves, key = { "explore-shelf-" + it.title.lowercase() }, contentType = { "explore_shelf" }) { shelf ->
+                    val extraShelfKeys = stableOccurrenceKeys(visibleExtraShelves) {
+                        "explore-shelf-" + it.title.lowercase()
+                    }
+                    itemsIndexed(
+                        visibleExtraShelves,
+                        key = { index, _ -> extraShelfKeys[index] },
+                        contentType = { _, _ -> "explore_shelf" },
+                    ) { _, shelf ->
                         Shelf(
                             shelf = shelf,
                             onItemClick = { item -> onShelfItemClick(item, shelf.title) },
@@ -1086,7 +1117,14 @@ fun MoodGenrePlaylistsScreen(
                         color = Color.White.copy(alpha = 0.75f),
                     )
                     if (state is UiState.Success && state.data.isNotEmpty()) {
-                        val firstItem = state.data.firstOrNull()?.items?.firstOrNull()
+                        // Play All plays: the first actual track, not the
+                        // first card — a playlist/album card opened that
+                        // collection instead of playing anything. With no
+                        // track on the page there is nothing to play, so
+                        // the button is not drawn.
+                        val firstItem = state.data.firstNotNullOfOrNull { shelf ->
+                            shelf.items.firstOrNull { !it.videoId.isNullOrBlank() }
+                        }
                         if (firstItem != null) {
                             Spacer(Modifier.height(4.dp))
                             Box(
@@ -1126,9 +1164,37 @@ fun MoodGenrePlaylistsScreen(
             is UiState.Error -> item {
                 MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
             }
-            is UiState.Success -> items(state.data, key = { it.title }, contentType = { "mood_shelf" }) { shelf ->
-                Shelf(shelf = shelf, onItemClick = onItemClick)
+            is UiState.Success -> {
+                // Shelf titles repeat across legs (two "Top Bangla Songs"
+                // shelves crashed the lazy list on duplicate keys).
+                val shelfKeys = stableOccurrenceKeys(state.data) { it.title }
+                itemsIndexed(
+                    state.data,
+                    key = { index, _ -> shelfKeys[index] },
+                    contentType = { _, _ -> "mood_shelf" },
+                ) { _, shelf ->
+                    Shelf(shelf = shelf, onItemClick = onItemClick)
+                }
             }
         }
     }
+}
+
+/**
+ * Splices a reorder of the visible (possibly filter-chip subset) cards
+ * back into the full saved order: positions held by visible cards take
+ * the new visible sequence, hidden cards keep their places. Committing
+ * the subset alone destroyed the hidden cards' order on every drag
+ * under a chip. Titles absent from [fullTitles] (new since the order
+ * was saved) append at the end in visible order.
+ */
+fun mergeExploreReorder(fullTitles: List<String>, visibleTitles: List<String>): List<String> {
+    if (visibleTitles.isEmpty()) return fullTitles
+    val visible = visibleTitles.toSet()
+    val queue = ArrayDeque(visibleTitles)
+    val merged = fullTitles.map { title ->
+        if (title in visible && queue.isNotEmpty()) queue.removeFirst() else title
+    }.toMutableList()
+    while (queue.isNotEmpty()) merged += queue.removeFirst()
+    return merged
 }

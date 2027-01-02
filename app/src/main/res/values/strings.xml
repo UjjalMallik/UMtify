@@ -55,6 +55,7 @@
     <string name="auto_empty_quick_picks_title">No suggestions</string>
     <string name="auto_empty_quick_picks_subtitle">Check your connection and try again</string>
     <string name="auto_empty_playlists_title">No playlists available</string>
+    <string name="auto_empty_mixes_title">No mixes available yet</string>
     <string name="auto_empty_playlists_subtitle">Check your connection and try again</string>
     <string name="auto_empty_liked_title">No liked songs</string>
     <string name="auto_empty_liked_subtitle">Tap the heart on a song to save it here</string>

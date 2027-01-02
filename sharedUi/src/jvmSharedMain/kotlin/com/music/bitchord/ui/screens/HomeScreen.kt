@@ -526,7 +526,7 @@ private fun rememberItemLongPress(
     onItemLongPress?.let { longPress -> { longPress(item) } }
 }
 
-private var cachedHomeShelves: List<HomeShelf>? = null
+private val cachedHomeShelves = IdentityKeyedCache<List<HomeShelf>>()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -597,20 +597,26 @@ fun HomeScreen(
     onShelfSeeAll: ((HomeShelf) -> Unit)? = null,
     /** Title of a tapped card still resolving over the network, if any. */
     pendingTapTitle: String? = null,
+    /**
+     * Whose shelves these are (account + profile, or signed-out). The
+     * stale-while-revalidate slot below is keyed by it, so switching
+     * accounts can never render the previous account's feed.
+     */
+    cacheIdentity: String = "",
 ) {
     val recentsViewType by AppUi.host.homeRecentsViewType.collectAsStateWithLifecycle()
     // Written from an effect, not during composition: the top-level cache
     // outlives this composition (tab switches), but mutating it mid-compose
     // made the value a function of composition order.
-    LaunchedEffect(state) {
+    LaunchedEffect(state, cacheIdentity) {
         if (state is UiState.Success && state.data.isNotEmpty()) {
-            cachedHomeShelves = state.data
+            cachedHomeShelves.put(cacheIdentity, state.data)
         }
     }
     // Hub/see-all pages (preserveShelfOrder) must never fall back to the
     // cached Home shelves: a loading hub would render Home itself.
     val displayShelves = (state as? UiState.Success)?.data
-        ?: if (preserveShelfOrder) null else cachedHomeShelves
+        ?: if (preserveShelfOrder) null else cachedHomeShelves.get(cacheIdentity)
     // Shelf ordering is a pure function of the shelves; remember it instead
     // of recomputing inside the lazy-list builder on every recomposition.
     // (The time-of-day pick inside can go stale across an hour boundary if
@@ -641,13 +647,13 @@ fun HomeScreen(
         stableOccurrenceKeys(validCategorySongs) { "cat-${selectedCategory.id}-${it.videoId}" }
     }
 
-    var visible by remember { mutableStateOf(cachedHomeShelves != null) }
+    var visible by remember { mutableStateOf(cachedHomeShelves.get(cacheIdentity) != null) }
     LaunchedEffect(Unit) {
         visible = true
     }
     val entranceAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(durationMillis = if (cachedHomeShelves != null) 0 else 220, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = if (cachedHomeShelves.get(cacheIdentity) != null) 0 else 220, easing = FastOutSlowInEasing),
         label = "homeEntranceFade",
     )
 
@@ -804,8 +810,11 @@ fun HomeScreen(
             } else {
                 when {
                     displayShelves != null && displayShelves.isNotEmpty() -> {
+                        val shelves = orderedShelves.orEmpty()
+                        val showHubCards = lightHome && (onMixHubClick != null || onPlaylistsClick != null)
+                        val hubInsert = if (showHubCards) homeHubCardInsertIndex(shelves) else shelves.size
                         itemsIndexedShelves(
-                            shelves = orderedShelves.orEmpty(),
+                            shelves = shelves.subList(0, hubInsert),
                             onItemClick = onItemClick,
                             onItemLongPress = onItemLongPress,
                             currentSong = currentSong,
@@ -818,10 +827,26 @@ fun HomeScreen(
                             preserveShelfOrder = preserveShelfOrder,
                             onShelfSeeAll = seeAllFor,
                         )
-                        if (lightHome && (onMixHubClick != null || onPlaylistsClick != null)) {
+                        if (showHubCards) {
                             item(key = "home-light-hubs", contentType = "hub-cards") {
                                 HomeHubCards(onMixHubClick = onMixHubClick, onPlaylistsClick = onPlaylistsClick)
                             }
+                        }
+                        if (hubInsert < shelves.size) {
+                            itemsIndexedShelves(
+                                shelves = shelves.subList(hubInsert, shelves.size),
+                                onItemClick = onItemClick,
+                                onItemLongPress = onItemLongPress,
+                                currentSong = currentSong,
+                                isPlaying = isPlaying,
+                                firstIsHero = false,
+                                recentsViewType = recentsViewType,
+                                onRecentsViewTypeToggle = onRecentsViewTypeToggle,
+                                showTimeOfDayMixes = showTimeOfDayMixes,
+                                smartShelvesLoading = false,
+                                preserveShelfOrder = preserveShelfOrder,
+                                onShelfSeeAll = seeAllFor,
+                            )
                         }
                         if (loadingMore) feedMoreSkeleton()
                     }
@@ -1920,6 +1945,18 @@ private fun HomeTitle(
                 }
             }
         }
+        // The heading itself. It was accepted as a parameter and never
+        // drawn, so hub pages (Playlists / All your mixes / a see-all
+        // shelf) opened with no title at all — only the wordmark.
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
+        )
     }
 }
 
@@ -3621,6 +3658,29 @@ internal fun ShelfCard(
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+/**
+ * Where the Playlists/Mixes hub cards sit in light Home: directly after
+ * the unchanged top block (time-of-day flow, Recents, favorite artists)
+ * and before New releases / Discover — not appended under every shelf,
+ * where they read as a footer nobody reaches.
+ */
+fun homeHubCardInsertIndex(shelves: List<HomeShelf>): Int {
+    var index = 0
+    shelves.forEachIndexed { i, shelf ->
+        val title = shelf.title.trim().lowercase(Locale.ROOT)
+        if (isTimeOfDayShelf(shelf.title) ||
+            title == "recents" ||
+            title == RECENTS_TITLE.lowercase(Locale.ROOT) ||
+            title == "your favorite artists" ||
+            title == "your top artists" ||
+            title == "top artists"
+        ) {
+            index = i + 1
+        }
+    }
+    return index
 }
 
 @Composable

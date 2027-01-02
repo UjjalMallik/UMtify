@@ -103,7 +103,7 @@ import com.music.bitchord.ui.components.FailedArtworkCache
 import com.music.bitchord.ui.components.LocalArtworkImage
 import com.music.bitchord.ui.components.isLocalArtUrl
 
-private var cachedLibraryPage: LibraryPage? = null
+private val cachedLibraryPage = IdentityKeyedCache<LibraryPage>()
 
 /**
  * The signed-in library: the saved collections, as shelves of cards.
@@ -197,13 +197,19 @@ fun LibraryScreen(
     isPlaying: Boolean = false,
     onPlayOfflineSongs: (List<Song>, Int) -> Unit = { _, _ -> },
     onOfflineSongMenu: ((Song) -> Unit)? = null,
+    /**
+     * Whose library this is (account + profile, or signed-out). The
+     * stale-while-revalidate slot below is keyed by it, so switching
+     * accounts can never render the previous account's shelves.
+     */
+    cacheIdentity: String = "",
 ) {
     val pinnedPlaylists by AppUi.host.pinnedPlaylists.collectAsStateWithLifecycle()
     var showingMostPlayed by rememberSaveable { mutableStateOf(false) }
     if (state is UiState.Success && state.data.shelves.isNotEmpty()) {
-        cachedLibraryPage = state.data
+        cachedLibraryPage.put(cacheIdentity, state.data)
     }
-    val effectivePage = (state as? UiState.Success)?.data ?: cachedLibraryPage
+    val effectivePage = (state as? UiState.Success)?.data ?: cachedLibraryPage.get(cacheIdentity)
         ?: snapshotShelves.takeIf { it.isNotEmpty() }?.let {
             // Stale-while-revalidate shelves only; liked/library songs
             // stay unknown until the fresh page lands.

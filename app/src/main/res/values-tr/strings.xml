@@ -975,6 +975,7 @@
     <string name="auto_empty_quick_picks_subtitle">Bağlantınızı kontrol edip tekrar deneyin</string>
 
     <string name="auto_empty_playlists_title">Kullanılabilir çalma listesi yok</string>
+    <string name="auto_empty_mixes_title">Henüz kullanılabilir karışım yok</string>
 
     <string name="auto_empty_playlists_subtitle">Bağlantınızı kontrol edip tekrar deneyin</string>
 

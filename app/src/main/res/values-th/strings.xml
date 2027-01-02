@@ -802,6 +802,7 @@
     <string name="auto_empty_quick_picks_subtitle">Check your connection and try again</string>
 
     <string name="auto_empty_playlists_title">No playlists available</string>
+    <string name="auto_empty_mixes_title">ยังไม่มีมิกซ์ให้ใช้</string>
 
     <string name="auto_empty_playlists_subtitle">Check your connection and try again</string>
 

@@ -24,8 +24,16 @@ dependencyResolutionManagement {
         google()
         maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
-        // NewPipeExtractor is published via JitPack.
-        maven("https://jitpack.io")
+        // NewPipeExtractor / InnerTubeX are published via JitPack.
+        // Content-filtered to the groups actually taken from there, so
+        // JitPack can never serve (or shadow) any other dependency.
+        maven("https://jitpack.io") {
+            content {
+                includeGroup("com.github.TeamNewPipe")
+                includeGroup("com.github.MetrolistGroup.innertubex")
+                includeGroup("com.github.MuntashirAkon")
+            }
+        }
     }
 }
 
