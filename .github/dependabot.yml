@@ -1,0 +1,23 @@
+# Dependency updates as reviewable PRs instead of silent staleness.
+# Grouped and capped so this never floods the repository; every PR runs
+# the same unit-test gate as any other change. Nothing auto-merges.
+version: 2
+updates:
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      android-gradle:
+        patterns:
+          - "*"
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns:
+          - "*"
