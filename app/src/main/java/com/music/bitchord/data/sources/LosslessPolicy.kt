@@ -777,14 +777,18 @@ object LosslessPolicy {
         positionMs: Long,
         swapPositionMs: Long,
         playWhenReady: Boolean,
+        durationMismatchReverts: Boolean = true,
     ): SwapProof {
         if (playerError) return SwapProof.REVERT
         if (stateEnded) {
-            val nearEnd = previousDurationMs > 0 &&
-                positionMs >= previousDurationMs - maxOf(slackMs, 2_000L)
+            val nearEnd = (previousDurationMs > 0 &&
+                positionMs >= previousDurationMs - maxOf(slackMs, 2_000L)) ||
+                (!durationMismatchReverts && durationMs > 0 &&
+                    positionMs >= durationMs - maxOf(slackMs, 2_000L))
             return if (nearEnd) SwapProof.PROVED else SwapProof.REVERT
         }
-        if (durationMs > 0 && previousDurationMs > 0 &&
+        if (durationMismatchReverts && durationMs > 0 &&
+            previousDurationMs > 0 &&
             kotlin.math.abs(durationMs - previousDurationMs) > slackMs
         ) {
             return SwapProof.REVERT
@@ -828,6 +832,12 @@ object LosslessPolicy {
         positionMs = positionMs,
         swapPositionMs = startPositionMs,
         playWhenReady = playWhenReady,
+        // Catalogue metadata length is not the stream's length:
+        // trim/live/wrong-but-playable tracks differ by more
+        // than slack and must not be torn down for it. Only a
+        // mid-track swap, judged against the actual previous
+        // stream, reverts on duration disagreement.
+        durationMismatchReverts = false,
     )
 
     /**
@@ -841,6 +851,41 @@ object LosslessPolicy {
         proved: Boolean,
         windowMs: Long,
     ): Boolean = !proved && windowMs > 0 && addonPlayMs >= windowMs
+
+    /**
+     * Whether the stream has actually been served/opened, as
+     * opposed to still resolving: a reported duration, bytes
+     * buffered past the start point, or an advancing playhead.
+     * The proof clock starts here, never at track transition,
+     * so extension resolve time is not counted against it.
+     */
+    fun startProofServed(
+        bufferedMs: Long,
+        positionMs: Long,
+        durationMs: Long,
+        startPositionMs: Long,
+    ): Boolean = durationMs > 0 || bufferedMs > startPositionMs ||
+        positionMs > startPositionMs
+
+    /**
+     * Whether buffered/position advanced enough since the last
+     * sample to count as progress. A steadily buffering start
+     * keeps resetting its stall clock; only a genuine
+     * no-progress stall expires.
+     */
+    fun startProofProgressed(
+        previousBufferedMs: Long,
+        bufferedMs: Long,
+        previousPositionMs: Long,
+        positionMs: Long,
+    ): Boolean = bufferedMs > previousBufferedMs + 250L ||
+        positionMs > previousPositionMs + 250L
+
+    /** Play from a parked IDLE item must prepare it first. */
+    fun shouldPrepareOnPlay(
+        stateIdle: Boolean,
+        hasCurrentItem: Boolean,
+    ): Boolean = stateIdle && hasCurrentItem
 
     enum class DeadParkExit { FALLBACK, SKIP, STOP_WITH_REASON, RETRY }
 

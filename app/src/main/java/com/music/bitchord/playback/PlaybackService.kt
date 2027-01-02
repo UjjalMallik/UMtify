@@ -1697,6 +1697,12 @@ class PlaybackService : MediaLibraryService() {
                 mediaItem.mediaId == swappingMediaId
             ) {
                 swappingMediaId = null
+                // The replacement (swap/revert/fallback/version)
+                // gets its own proof watchdog: without this a
+                // stalling replacement buffered forever with no
+                // owner. A mid-track upgrade swap is owned by
+                // watchUpgrade, and the watchdog exits for it.
+                armInitialAddonProof(mediaItem)
                 return
             }
 
@@ -7734,11 +7740,12 @@ class PlaybackService : MediaLibraryService() {
             uri,
             player.currentPosition,
             // player.duration is unset until the old stream is
-            // READY; metadata length keeps the duration-agree
-            // check alive for an early swap instead of proving
-            // against nothing.
-            player.duration.takeIf { it > 0 }
-                ?: item.toSong().durationMillis(),
+            // READY. Unknown (0) skips only the duration-agree
+            // check; catalogue metadata length must not stand
+            // in for the actual previous stream, or a
+            // trim/live length difference reverts a healthy
+            // swap.
+            player.duration.takeIf { it > 0 } ?: 0L,
         )
     }
 
@@ -8554,8 +8561,18 @@ class PlaybackService : MediaLibraryService() {
         initialProofJob = scope.launch(TrackLog.about(mediaId)) {
             var startPositionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
             val expectedDurationMs = mediaItem.toSong().durationMillis()
-            var addonSeen = false
-            var addonPlayMs = 0L
+            // The proof clock starts at actual serve/open, not at
+            // track transition: extension resolve (15-20s lanes)
+            // happens before any byte is requested and must not
+            // count against the window. Expiry is progress-based:
+            // buffered/position advance resets the stall clock,
+            // so a slow-but-steady start is never killed. Only
+            // time spent trying to play counts.
+            var served = false
+            var unservedPlayMs = 0L
+            var noProgressPlayMs = 0L
+            var lastBufferedMs = Long.MIN_VALUE
+            var lastPositionMs = Long.MIN_VALUE
             var lastTickMs = SystemClock.elapsedRealtime()
             val armedAtMs = lastTickMs
             while (true) {
@@ -8576,17 +8593,44 @@ class PlaybackService : MediaLibraryService() {
                 val videoId = itemUri?.getQueryParameter("v")
                 val substituted = StreamChoice.isSubstitute(mediaId) ||
                     (videoId != null && StreamChoice.isSubstitute(videoId))
-                val addonServed = itemUri != null &&
+                val alternativeServed = itemUri != null &&
                     PlaybackFallback.isAlternative(itemUri.toString(), substituted)
-                if (addonServed) {
-                    addonSeen = true
-                    if (current.playWhenReady) addonPlayMs += tickMs
-                }
                 // Repeat-one wrap or a seek back re-anchors the
                 // proof instead of expiring against a start
                 // position the playhead has legitimately left.
                 if (current.currentPosition + 5_000L < startPositionMs) {
                     startPositionMs = current.currentPosition.coerceAtLeast(0L)
+                    lastBufferedMs = Long.MIN_VALUE
+                    lastPositionMs = Long.MIN_VALUE
+                    noProgressPlayMs = 0L
+                }
+                if (!served && LosslessPolicy.startProofServed(
+                        bufferedMs = current.bufferedPosition,
+                        positionMs = current.currentPosition,
+                        durationMs = current.duration,
+                        startPositionMs = startPositionMs,
+                    )
+                ) {
+                    served = true
+                    lastBufferedMs = current.bufferedPosition
+                    lastPositionMs = current.currentPosition
+                }
+                if (current.playWhenReady) {
+                    if (!served) {
+                        unservedPlayMs += tickMs
+                    } else if (LosslessPolicy.startProofProgressed(
+                            previousBufferedMs = lastBufferedMs,
+                            bufferedMs = current.bufferedPosition,
+                            previousPositionMs = lastPositionMs,
+                            positionMs = current.currentPosition,
+                        )
+                    ) {
+                        lastBufferedMs = current.bufferedPosition
+                        lastPositionMs = current.currentPosition
+                        noProgressPlayMs = 0L
+                    } else {
+                        noProgressPlayMs += tickMs
+                    }
                 }
                 val verdict = LosslessPolicy.initialProof(
                     playerError = false,
@@ -8604,31 +8648,62 @@ class PlaybackService : MediaLibraryService() {
                 if (verdict == LosslessPolicy.SwapProof.PROVED) {
                     return@launch
                 }
-                if (!addonSeen) continue
+                val stalled = LosslessPolicy.addonStallExpired(
+                    addonPlayMs = noProgressPlayMs,
+                    proved = false,
+                    windowMs = UPGRADE_PROVE_MS,
+                )
+                val resolveExpired = !served &&
+                    unservedPlayMs >= START_RESOLVE_MAX_MS
                 if (verdict == LosslessPolicy.SwapProof.REVERT ||
-                    LosslessPolicy.addonStallExpired(
-                        addonPlayMs = addonPlayMs,
-                        proved = false,
-                        windowMs = UPGRADE_PROVE_MS,
-                    )
+                    stalled || resolveExpired
                 ) {
                     val position = current.currentPosition.coerceAtLeast(0L)
-                    val reason = "addon stream did not prove playback " +
-                        "within ${UPGRADE_PROVE_MS / 1000}s " +
-                        "(state=${current.playbackState}, " +
-                        "buffered=${current.bufferedPosition}ms, " +
-                        "position=${position}ms)"
+                    val reason = if (resolveExpired) {
+                        "stream did not open within " +
+                            "${START_RESOLVE_MAX_MS / 1000}s of trying to play " +
+                            "(state=${current.playbackState}, " +
+                            "buffered=${current.bufferedPosition}ms, " +
+                            "position=${position}ms)"
+                    } else {
+                        "stream made no playback progress for " +
+                            "${UPGRADE_PROVE_MS / 1000}s after opening " +
+                            "(state=${current.playbackState}, " +
+                            "buffered=${current.bufferedPosition}ms, " +
+                            "position=${position}ms)"
+                    }
                     TrackLog.w(
                         "BitChord",
-                        "$mediaId initial addon start failed: $reason",
+                        "$mediaId start failed: $reason",
                         about = mediaId,
                     )
-                    NerdStats.setLosslessUpgradeStatus(
-                        mediaId,
-                        "Fallback reason: $reason; falling back to YouTube",
-                    )
-                    if (!fallbackFailedAlternativeToYouTube(item, itemUri, position)) {
-                        skipPastUnplayable(mediaId, reason)
+                    // Every dead start exits through deadParkExit:
+                    // alternative streams fall back to YouTube,
+                    // plain YouTube (owned here too) skips or
+                    // stops with the exact reason. No silent park.
+                    when (LosslessPolicy.deadParkExit(
+                        fallbackAvailable = alternativeServed,
+                        givingUp = true,
+                        skipAllowed = true,
+                        hasNext = current.hasNextMediaItem(),
+                    )) {
+                        LosslessPolicy.DeadParkExit.FALLBACK -> {
+                            NerdStats.setLosslessUpgradeStatus(
+                                mediaId,
+                                "Fallback reason: $reason; " +
+                                    "falling back to YouTube",
+                            )
+                            if (!fallbackFailedAlternativeToYouTube(
+                                    item, itemUri, position,
+                                )
+                            ) {
+                                skipPastUnplayable(mediaId, reason)
+                            }
+                        }
+                        LosslessPolicy.DeadParkExit.SKIP,
+                        LosslessPolicy.DeadParkExit.STOP_WITH_REASON,
+                        LosslessPolicy.DeadParkExit.RETRY ->
+                            skipPastUnplayable(mediaId, reason)
                     }
                     return@launch
                 }
@@ -8659,52 +8734,100 @@ class PlaybackService : MediaLibraryService() {
         swapProofs[mediaId] = proof
         scope.launch(TrackLog.about(mediaId)) {
             var revertReason: String? = null
-            val proved = withTimeoutOrNull(UPGRADE_PROVE_MS) {
-                while (true) {
-                    // recoverFrom may have reverted already.
-                    if (swapProofs[mediaId] !== proof) {
-                        return@withTimeoutOrNull true
-                    }
-                    val current = player
-                        ?.takeIf { it.currentMediaItem?.mediaId == mediaId }
-                        ?: return@withTimeoutOrNull true
-                    when (LosslessPolicy.swapProof(
-                        playerError = current.playerError != null,
-                        stateReady =
-                            current.playbackState == Player.STATE_READY,
-                        stateEnded =
-                            current.playbackState == Player.STATE_ENDED,
-                        durationMs = current.duration,
-                        previousDurationMs = proof.previousDurationMs,
-                        slackMs = upgradeLengthSlackMs,
+            // Progress-based expiry, same as the start watchdog:
+            // the clock starts at serve/open evidence and
+            // buffered/position advance resets it, so a slow
+            // FLAC open that keeps buffering is not reverted
+            // for being slow. Only trying-to-play time counts.
+            var served = false
+            var unservedPlayMs = 0L
+            var noProgressPlayMs = 0L
+            var lastBufferedMs = Long.MIN_VALUE
+            var lastPositionMs = Long.MIN_VALUE
+            var lastTickMs = SystemClock.elapsedRealtime()
+            var proved: Boolean? = null
+            while (proved == null) {
+                delay(UPGRADE_PROVE_STEP_MS)
+                if (swapProofs[mediaId] !== proof) {
+                    proved = true
+                    break
+                }
+                val current = player
+                    ?.takeIf { it.currentMediaItem?.mediaId == mediaId }
+                if (current == null) {
+                    proved = true
+                    break
+                }
+                val nowMs = SystemClock.elapsedRealtime()
+                val tickMs = nowMs - lastTickMs
+                lastTickMs = nowMs
+                if (!served && LosslessPolicy.startProofServed(
                         bufferedMs = current.bufferedPosition,
                         positionMs = current.currentPosition,
-                        swapPositionMs = proof.swapPositionMs,
-                        playWhenReady = current.playWhenReady,
-                    )) {
-                        LosslessPolicy.SwapProof.PROVED ->
-                            return@withTimeoutOrNull true
-                        LosslessPolicy.SwapProof.REVERT -> {
-                            revertReason = when {
-                                current.playerError != null ->
-                                    "replacement stream failed (" +
-                                        "${current.playerError?.errorCodeName})"
-                                current.playbackState ==
-                                    Player.STATE_ENDED ->
-                                    "replacement ended early at " +
-                                        "${current.currentPosition}ms"
-                                else ->
-                                    "replacement duration " +
-                                        "${current.duration}ms disagrees " +
-                                        "with ${proof.previousDurationMs}ms"
-                            }
-                            return@withTimeoutOrNull false
-                        }
-                        LosslessPolicy.SwapProof.WAITING ->
-                            delay(UPGRADE_PROVE_STEP_MS)
+                        durationMs = current.duration,
+                        startPositionMs = proof.swapPositionMs,
+                    )
+                ) {
+                    served = true
+                    lastBufferedMs = current.bufferedPosition
+                    lastPositionMs = current.currentPosition
+                }
+                if (current.playWhenReady) {
+                    if (!served) {
+                        unservedPlayMs += tickMs
+                    } else if (LosslessPolicy.startProofProgressed(
+                            previousBufferedMs = lastBufferedMs,
+                            bufferedMs = current.bufferedPosition,
+                            previousPositionMs = lastPositionMs,
+                            positionMs = current.currentPosition,
+                        )
+                    ) {
+                        lastBufferedMs = current.bufferedPosition
+                        lastPositionMs = current.currentPosition
+                        noProgressPlayMs = 0L
+                    } else {
+                        noProgressPlayMs += tickMs
                     }
                 }
-                @Suppress("UNREACHABLE_CODE") false
+                when (LosslessPolicy.swapProof(
+                    playerError = current.playerError != null,
+                    stateReady =
+                        current.playbackState == Player.STATE_READY,
+                    stateEnded =
+                        current.playbackState == Player.STATE_ENDED,
+                    durationMs = current.duration,
+                    previousDurationMs = proof.previousDurationMs,
+                    slackMs = upgradeLengthSlackMs,
+                    bufferedMs = current.bufferedPosition,
+                    positionMs = current.currentPosition,
+                    swapPositionMs = proof.swapPositionMs,
+                    playWhenReady = current.playWhenReady,
+                )) {
+                    LosslessPolicy.SwapProof.PROVED -> proved = true
+                    LosslessPolicy.SwapProof.REVERT -> {
+                        revertReason = when {
+                            current.playerError != null ->
+                                "replacement stream failed (" +
+                                    "${current.playerError?.errorCodeName})"
+                            current.playbackState ==
+                                Player.STATE_ENDED ->
+                                "replacement ended early at " +
+                                    "${current.currentPosition}ms"
+                            else ->
+                                "replacement duration " +
+                                    "${current.duration}ms disagrees " +
+                                    "with ${proof.previousDurationMs}ms"
+                        }
+                        proved = false
+                    }
+                    LosslessPolicy.SwapProof.WAITING -> {
+                        if (noProgressPlayMs >= UPGRADE_PROVE_MS ||
+                            unservedPlayMs >= START_RESOLVE_MAX_MS
+                        ) {
+                            proved = false
+                        }
+                    }
+                }
             }
             if (swapProofs[mediaId] !== proof) return@launch
             if (proved == true) {
@@ -8728,8 +8851,8 @@ class PlaybackService : MediaLibraryService() {
                 return@launch
             }
             revertReason = revertReason
-                ?: "replacement did not prove playback within " +
-                "${UPGRADE_PROVE_MS / 1000}s (state=" +
+                ?: "replacement made no playback progress for " +
+                "${UPGRADE_PROVE_MS / 1000}s after opening (state=" +
                 "${player.playbackState}, buffered=" +
                 "${player.bufferedPosition}ms, position=" +
                 "${player.currentPosition}ms)"
@@ -8764,6 +8887,12 @@ class PlaybackService : MediaLibraryService() {
         )
         QualityUpgrade.forget(mediaId)
         QualityUpgrade.refuseUpgrades(mediaId)
+        // The failed replacement must not be re-served by a
+        // re-resolve of the reverted item, same as fallback.
+        item.localConfiguration?.uri?.getQueryParameter("v")?.let {
+            StreamChoice.refuseSubstitutes(it)
+            StreamChoice.forget(it)
+        }
         StreamChoice.clearDownloadCandidate(mediaId)
         item.localConfiguration?.uri?.getQueryParameter("v")
             ?.let(StreamChoice::clearDownloadCandidate)
@@ -13089,7 +13218,20 @@ class PlaybackService : MediaLibraryService() {
                 cast.play()
                 return
             }
-            onFadePlay(wrappedPlayer) { super.play() }
+            onFadePlay(wrappedPlayer) {
+                // A parked track sits IDLE after stop(); play()
+                // alone never re-prepares it, so the button was
+                // dead. Prepare first, then play.
+                if (LosslessPolicy.shouldPrepareOnPlay(
+                        stateIdle =
+                            super.getPlaybackState() == Player.STATE_IDLE,
+                        hasCurrentItem = super.getCurrentMediaItem() != null,
+                    )
+                ) {
+                    super.prepare()
+                }
+                super.play()
+            }
         }
 
         override fun pause() {
@@ -13121,7 +13263,18 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
             if (playWhenReady) {
-                onFadePlay(wrappedPlayer) { super.setPlayWhenReady(true) }
+                onFadePlay(wrappedPlayer) {
+                    if (LosslessPolicy.shouldPrepareOnPlay(
+                            stateIdle =
+                                super.getPlaybackState() == Player.STATE_IDLE,
+                            hasCurrentItem =
+                                super.getCurrentMediaItem() != null,
+                        )
+                    ) {
+                        super.prepare()
+                    }
+                    super.setPlayWhenReady(true)
+                }
             } else {
                 onFadePause(wrappedPlayer) { super.setPlayWhenReady(false) }
             }
@@ -14670,6 +14823,8 @@ class PlaybackService : MediaLibraryService() {
 
         /** Wall-clock bound for the initial-addon watchdog poll. */
         const val INITIAL_PROOF_MAX_MS = 600_000L
+        /** Resolve/open cap before serve evidence; resolve budget is 120s. */
+        const val START_RESOLVE_MAX_MS = 120_000L
         const val UPGRADE_PROVE_STEP_MS = 200L
 
         /**

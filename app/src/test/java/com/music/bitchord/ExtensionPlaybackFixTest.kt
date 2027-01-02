@@ -219,17 +219,83 @@ class ExtensionPlaybackFixTest {
             LosslessPolicy.SwapProof.PROVED,
             proof(position = 0, playWhenReady = false),
         )
-        // Initial addon error / early end / wrong length revert
-        // to YouTube instead of parking.
+        // Initial addon error / early end revert to YouTube
+        // instead of parking.
         assertEquals(LosslessPolicy.SwapProof.REVERT, proof(error = true))
         assertEquals(
             LosslessPolicy.SwapProof.REVERT,
             proof(ended = true, position = 1_000),
         )
+        // Catalogue metadata length disagreement never reverts
+        // an initial start: trim/live/wrong-but-playable tracks
+        // differ from metadata and must keep playing, even
+        // paused (ready + buffered proves).
         assertEquals(
-            LosslessPolicy.SwapProof.REVERT,
+            LosslessPolicy.SwapProof.PROVED,
             proof(duration = 120_000),
         )
+        assertEquals(
+            LosslessPolicy.SwapProof.PROVED,
+            proof(duration = 120_000, position = 0, playWhenReady = false),
+        )
+        // Ended at the stream's own length proves even when
+        // metadata disagreed.
+        assertEquals(
+            LosslessPolicy.SwapProof.PROVED,
+            proof(ended = true, duration = 120_000, position = 119_000),
+        )
+    }
+
+    @Test
+    fun `proof clock starts at serve and resets on progress`() {
+        // Still resolving: no duration, nothing buffered past
+        // start, playhead parked — clock has not started, so
+        // resolve time cannot expire the proof.
+        assertFalse(
+            LosslessPolicy.startProofServed(
+                bufferedMs = 0, positionMs = 0,
+                durationMs = -1, startPositionMs = 0,
+            ),
+        )
+        assertTrue(
+            LosslessPolicy.startProofServed(
+                bufferedMs = 0, positionMs = 0,
+                durationMs = 200_000, startPositionMs = 0,
+            ),
+        )
+        assertTrue(
+            LosslessPolicy.startProofServed(
+                bufferedMs = 5_000, positionMs = 0,
+                durationMs = -1, startPositionMs = 0,
+            ),
+        )
+        // Steady buffering is progress and resets the stall
+        // clock; a frozen buffer/playhead is not.
+        assertTrue(
+            LosslessPolicy.startProofProgressed(
+                previousBufferedMs = 5_000, bufferedMs = 8_000,
+                previousPositionMs = 0, positionMs = 0,
+            ),
+        )
+        assertTrue(
+            LosslessPolicy.startProofProgressed(
+                previousBufferedMs = 8_000, bufferedMs = 8_000,
+                previousPositionMs = 1_000, positionMs = 2_000,
+            ),
+        )
+        assertFalse(
+            LosslessPolicy.startProofProgressed(
+                previousBufferedMs = 8_000, bufferedMs = 8_100,
+                previousPositionMs = 1_000, positionMs = 1_100,
+            ),
+        )
+    }
+
+    @Test
+    fun `parked idle play prepares first`() {
+        assertTrue(LosslessPolicy.shouldPrepareOnPlay(true, true))
+        assertFalse(LosslessPolicy.shouldPrepareOnPlay(false, true))
+        assertFalse(LosslessPolicy.shouldPrepareOnPlay(true, false))
     }
 
     @Test
