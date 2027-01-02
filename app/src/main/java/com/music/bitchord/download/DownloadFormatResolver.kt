@@ -1810,23 +1810,11 @@ object DownloadFormatResolver {
                 urlLower.endsWith(".flac") || isGenuinelyLossless -> "flac"
                 else -> null
             }
-        val bestBitDepth = maxOf(
-            candidate.format.bitDepth ?: 0,
-            declared?.bitDepth ?: 0,
-            measured?.bitDepth ?: 0,
-        ).takeIf { it > 0 }
-        val bestSampleRate = maxOf(
-            candidate.format.sampleRateHz ?: 0,
-            declared?.sampleRateHz ?: 0,
-            measured?.sampleRateHz ?: 0,
-        ).takeIf { it > 0 }
-        val bestKbps = when {
-            (measured?.kbps ?: 0) > 0 && (measured?.isLossless == true || declared?.isLossless == true || candidate.format.isLossless == true) ->
-                maxOf(measured?.kbps ?: 0, declared?.kbps ?: 0, candidate.format.kbps ?: 0).takeIf { it > 0 }
-            declared?.kbps != null && (declared.isLossless == true || candidate.format.isLossless == true) ->
-                maxOf(declared.kbps ?: 0, candidate.format.kbps ?: 0).takeIf { it > 0 }
-            else -> candidate.format.kbps ?: measured?.kbps ?: declared?.kbps
-        }
+        // Atomic candidate: never merge playing measured/declared
+        // (141 kbps Opus) into recorded FLAC.
+        val bestBitDepth = candidate.format.bitDepth
+        val bestSampleRate = candidate.format.sampleRateHz
+        val bestKbps = candidate.format.kbps
         val mergedFormat = candidate.format.copy(
             codec = inferredCodec,
             bitDepth = bestBitDepth,

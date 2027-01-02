@@ -706,6 +706,11 @@ object LosslessPolicy {
         // copy missed mp4/m4a-as-AAC and wav-as-PCM, so a JioSaavn
         // candidate stating "mp4" never matched the AAC the decoder
         // measured and its source name blanked to Unknown.
+        if (claimedCodec in setOf("lossless", "hi-res", "hires")) {
+            return measuredLossless == true ||
+                SourceLabels.codecFamily(measured) in
+                setOf("flac", "alac", "wav", "aiff", "pcm")
+        }
         return SourceLabels.codecFamily(claimedCodec) ==
             SourceLabels.codecFamily(measured)
     }

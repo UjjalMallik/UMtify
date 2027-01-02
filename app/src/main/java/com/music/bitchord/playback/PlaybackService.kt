@@ -6799,11 +6799,9 @@ class PlaybackService : MediaLibraryService() {
         while (roundCandidates.isNotEmpty() && rounds < 3) {
             rounds++
             triedUrls += roundCandidates.map { it.url }
-            val raced = withContext(Dispatchers.IO) {
-                SourceResolver.raceCandidates(
-                    roundCandidates, racePositionMs,
-                )
-            }
+            // Rebuild: no range race / extra signed-URL opens.
+            // Candidates go straight to swap in audition order.
+            val raced = roundCandidates
             swapped = QualityUpgrade.tryUpgradeCandidatesCounted(
                 raced,
                 lastFailureReason = { lastFailure = it },
@@ -7181,165 +7179,26 @@ class PlaybackService : MediaLibraryService() {
                     "${stream.sourceName ?: "source"}..."
             },
         )
-        val audition = auditionUpgrade(
-            mediaId, at, upgradedUri, stream, alreadyFilled,
-            // Stage 3 gets its full per-audition allowance,
-            // bounded by whatever of its window is left; a late
-            // candidate gets only the remainder.
-            // Warm cap plus audition fits the remaining cap, so
-            // the job deadline cannot cancel the audition tail;
-            // with cap to spare the candidate gets its full
-            // 10-30s load window while lossy plays.
-            timeoutMs = LosslessPolicy.auditionTimeoutWithinCap(
-                remainingMs = LosslessPolicy.auditionSliceMs(
-                    remainingMs(), candidatesRemaining,
-                    if (hiResStage3) {
-                        LosslessPolicy.STAGE3_AUDITION_TIMEOUT_MS
-                    } else {
-                        UPGRADE_AUDITION_MS
-                    },
-                ),
-                maxAuditionMs = if (hiResStage3) {
-                    LosslessPolicy.STAGE3_AUDITION_TIMEOUT_MS
-                } else {
-                    UPGRADE_AUDITION_MS
-                },
-            ),
-            hiResStage3 = hiResStage3,
+        // Rebuild: direct swap. The old silent-player audition,
+        // header warm, stall detectors and throughput proof were
+        // the gates that stranded picker-proved FLAC while lossy
+        // kept playing. Candidate identity/tier/gate already
+        // checked; swap at exact position and let watchUpgrade
+        // revert if the stream is dead/wrong. One open, by the
+        // real player, like download.
+        if (!alreadyFilled) {
+            withContext(Dispatchers.IO) {
+                AudioCache.discardRenditionSettled(
+                    Uri.parse(upgradedUri), 2_000L,
+                )
+            }
+        }
+        val warmedThrough = at.position
+        NerdStats.setLosslessUpgradeStatus(
+            mediaId,
+            "Swapping to ${stream.format.summary} from " +
+                "${stream.sourceName ?: "source"}...",
         )
-        val warmedThrough = audition.warmedThrough
-        if (warmedThrough == null) {
-            // Nothing was cut, so there is nothing to put back: the listener
-            // keeps the stream they already had and never learns this
-            // happened. Which is the point — this is the failure that used to
-            // arrive as a break in the audio followed by the same lossy stream
-            // returning a few seconds later. Dropping the parked stream stops
-            // [QualityUpgrade.forcedStream] serving a URL that has just failed
-            // to prove itself. Only the parked stream is dropped —
-            // the caller falls through to the next ranked candidate,
-            // and forget() would erase the retry state with it.
-            if (hiResStage3) {
-                QualityUpgrade.restoreStage3Forced(mediaId)
-            } else {
-                QualityUpgrade.dropForced(mediaId)
-            }
-            // The audition entry is kept, not discarded: fall-through
-            // to a different candidate discards it before writing
-            // (see auditionUpgrade), and a retry of this same URL
-            // reuses the header/range bytes already fetched instead
-            // of three cold opens per attempt.
-            val reason = audition.failureReason ?: "audition failed"
-            if (audition.untried) {
-                // Never auditioned: our own cache entry was still
-                // locked after the settle budget. Evicting and
-                // tombstoning this URL would punish a candidate
-                // for a lock it never held, and every other
-                // candidate needs the same entry, so stop and let
-                // the retry re-offer it once the lock is free.
-                if (!hiResStage3) {
-                    NerdStats.setLosslessUpgradeStatus(
-                        mediaId, "Fallback reason: $reason",
-                    )
-                }
-                return QualityUpgrade.CandidateOutcome.STOPPED to reason
-            }
-            // Evict + tombstone this exact URL so picker re-emissions
-            // cannot resurrect it and the retry falls through to a
-            // fresh search instead of re-auditioning a dead signed URL.
-            // Evict under the search target's title/artist
-            // (the picker cache key), not the queue
-            // metadata's spelling; metadata only as the
-            // fallback when the URI carries no title.
-            val uriTarget = SourceResolver.targetIn(Uri.parse(at.uri))
-            val evictTitle = uriTarget.title.ifBlank {
-                at.item.mediaMetadata.title?.toString().orEmpty()
-            }
-            val evictArtist = uriTarget.artist.ifBlank {
-                at.item.mediaMetadata.artist?.toString().orEmpty()
-            }
-            com.music.bitchord.download.DownloadFormatResolver
-                .invalidateManifestsContaining(stream.url)
-            if (LosslessPolicy.isHttpRefusalReason(reason) ||
-                reason.startsWith("no first byte")
-            ) {
-                // 401/403/410/429: expired/single-use signed
-                // URL or rate limit. Do not tombstone, and
-                // drop the cached outcomes so the retry
-                // re-resolves a fresh signed URL once
-                // instead of re-serving this dead one.
-                SourceResolver.evictCachedCandidate(
-                    evictTitle, evictArtist, stream.url,
-                    tombstone = false,
-                )
-                com.music.bitchord.extensions.ExtensionManager
-                    .invalidateLosslessOutcomes(
-                        SourceResolver.trackInfoFor(
-                            uriTarget.copy(
-                                title = evictTitle,
-                                artist = evictArtist,
-                            ),
-                            mediaId,
-                        ),
-                    )
-            } else {
-                SourceResolver.evictCachedCandidate(
-                    evictTitle, evictArtist, stream.url,
-                )
-            }
-            if (!hiResStage3) {
-                NerdStats.setLosslessUpgradeStatus(mediaId, "Fallback reason: audition: $reason")
-            }
-            return QualityUpgrade.CandidateOutcome.AUDITION_FAILED to reason
-        }
-
-        // Stage 3's extra proof: the audition opened the file, but a
-        // heavy 24-bit stream also has to be *carried* by this
-        // connection. Delivered bytes and buffer growth over the
-        // audition must both clear the realtime headroom, or the
-        // track stays on the 16-bit stream that is already playing
-        // smoothly — never a swap into rebuffering.
-        if (hiResStage3) {
-            val requiredKbps = LosslessPolicy.stage3RequiredKbps(stream.format)
-            val bufferedAdvanceMs = (warmedThrough - at.position).coerceAtLeast(0L)
-            // Sampled proof: the initial dip (range-open, first
-            // chunk, 16-bit stream still competing) is excluded,
-            // so a healthy 1841 kbps candidate is judged on the
-            // rate it actually sustained.
-            val headroom = if (hiResStage3) {
-                LosslessPolicy.STAGE3_THROUGHPUT_HEADROOM
-            } else {
-                LosslessPolicy.STAGE2_THROUGHPUT_HEADROOM
-            }
-            if (!LosslessPolicy.stage3ThroughputOk(
-                    samples = audition.samples,
-                    requiredKbps = requiredKbps,
-                    headroom = headroom,
-                )
-            ) {
-                if (hiResStage3) {
-                    QualityUpgrade.restoreStage3Forced(mediaId)
-                } else {
-                    QualityUpgrade.dropForced(mediaId)
-                }
-                // Entry kept as on audition failure above: the next
-                // candidate discards before writing, a same-URL
-                // retry reuses what was fetched.
-                val reason = LosslessPolicy.stage3ThroughputReason(
-                    samples = audition.samples,
-                    requiredKbps = requiredKbps,
-                    headroom = headroom,
-                )
-                TrackLog.d("BitChord", "stage 3 refused for $mediaId: $reason", about = mediaId)
-                return QualityUpgrade.CandidateOutcome.AUDITION_FAILED to reason
-            }
-            TrackLog.d(
-                "BitChord",
-                "stage 3 throughput proved for $mediaId: " +
-                    "${audition.bytesLoaded} bytes in ${audition.elapsedMs}ms, " +
-                    "buffered ${bufferedAdvanceMs}ms ahead",
-                about = mediaId,
-            )
-        }
 
         // There used to be an unconditional five-second hold here, keyed off the
         // track's own position, so that an upgrade arriving with the first note
@@ -9046,7 +8905,7 @@ class PlaybackService : MediaLibraryService() {
         // format recorded alongside it.
         val exactRecorded = NerdStats.exactSourceFor(id)
         if (!exactRecorded.isNullOrBlank()) {
-            return Triple(exactRecorded, NerdStats.declaredFormat(id), false)
+            return Triple(exactRecorded, NerdStats.declaredFormat(id), exactRecorded.equals("YouTube", true) || exactRecorded.equals("YouTube Music", true))
         }
 
         // 3. Source-backed track key (e.g. src:<configId>::<trackId>)
@@ -9437,12 +9296,11 @@ class PlaybackService : MediaLibraryService() {
         // (the AAC · 325 kbps · Qobuz bleed) — show Unknown instead.
         val rawSourceName = providerLabel(
             candidateSourceName.takeIf {
-                identitySource || (
-                    candidateFormat?.normalizedCodec != null &&
-                        measuredCodec != null &&
-                        LosslessPolicy.formatMatchesMeasured(
-                            candidateFormat, measuredCodec, measuredLossless,
-                        )
+                identitySource ||
+                    candidateFormat?.normalizedCodec == null ||
+                    measuredCodec == null ||
+                    LosslessPolicy.formatMatchesMeasured(
+                        candidateFormat, measuredCodec, measuredLossless,
                     )
             } ?: "Unknown",
         )

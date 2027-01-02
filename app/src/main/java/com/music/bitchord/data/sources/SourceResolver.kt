@@ -2908,11 +2908,8 @@ object SourceResolver {
                             // rejection fall back to the next enabled
                             // source, and keep collecting if every
                             // candidate so far was rejected.
-                            val verified = probeCandidates(
-                                candidates, atmosWanted, prefersHiRes,
-                                deadlineMs = deadlineMs, onDiagnostic = onDiagnostic,
-                                onStage = onStage, target = target,
-                            )
+                            // Rebuild: no probe opens; direct swap proves.
+                            val verified = candidates.toList()
                             if (verified.isNotEmpty()) {
                                 // Playback settles on the fast answer,
                                 // but the remaining enabled addons are
@@ -3017,11 +3014,7 @@ object SourceResolver {
                 // at the end of the budget is kept unprobed for the
                 // audition instead of being probed past the deadline
                 // and then dropped by an outer timeout.
-                probeCandidates(
-                    candidates, atmosWanted, prefersHiRes,
-                    deadlineMs = deadlineMs, onDiagnostic = onDiagnostic,
-                    onStage = onStage, target = target,
-                )
+                candidates.toList()
             }
             if (tierRejected > 0 &&
                 settled.none { it.stream.format.isLossless == true }
