@@ -536,10 +536,12 @@ object SourceResolver {
      * with Lossless streaming on: yes. Mobile data = High (or any
      * non-lossless tier): never, whatever the switch says.
      */
-    fun losslessAllowedNow(): Boolean = LosslessPolicy.losslessAllowed(
-        AppSettings.effectiveAudioQuality,
-        AppSettings.enableLosslessStreaming.value,
-    )
+    fun losslessAllowedNow(): Boolean =
+        !AppSettings.offlineModeEnabled.value &&
+            LosslessPolicy.losslessAllowed(
+                AppSettings.effectiveAudioQuality,
+                AppSettings.enableLosslessStreaming.value,
+            )
 
     /**
      * Whether the silent Stage 3 (16-bit → 24-bit Hi-Res) check may

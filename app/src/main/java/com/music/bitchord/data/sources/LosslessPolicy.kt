@@ -180,6 +180,127 @@ object LosslessPolicy {
         maxOf(remainingMs - HEADER_WARM_TIMEOUT_MS, remainingMs * 4 / 5),
     ).coerceAtLeast(1L)
 
+    /**
+     * How long a candidate may wait for the previous audition's
+     * cache lock to settle before its discard is declared locked:
+     * long enough for an asynchronous source release (the old
+     * 3x150ms gave up inside half a second), short enough that a
+     * genuinely held entry cannot eat the candidate's slice.
+     */
+    fun discardSettleBudgetMs(sliceMs: Long): Long =
+        minOf(2_000L, maxOf(450L, sliceMs / 10L))
+
+    /**
+     * Audition proof time reserved inside a range-ignoring
+     * candidate's slice. The contiguous fill is the load; the
+     * audition still has to open the decoder and prove duration,
+     * mime and depth from cache, so the fill may never spend the
+     * whole slice and leave the proof to a second slice.
+     */
+    fun rangeIgnoringAuditionReserveMs(sliceMs: Long): Long =
+        minOf(5_000L, maxOf(1_000L, sliceMs / 3L))
+            .coerceAtMost(sliceMs.coerceAtLeast(1L))
+
+    /**
+     * Contiguous-fill cap for a range-ignoring server, inside the
+     * same slice as the audition: warm plus audition is one slice,
+     * never two. [alreadySpentMs] is discard-settle time already
+     * spent from the slice. Zero means no fill fits any more; the
+     * caller skips the warm and spends what is left auditioning
+     * whatever prefix is already on disk.
+     */
+    fun rangeIgnoringWarmTimeoutMs(
+        sliceMs: Long,
+        alreadySpentMs: Long = 0L,
+    ): Long = (sliceMs - alreadySpentMs.coerceAtLeast(0L) -
+        rangeIgnoringAuditionReserveMs(sliceMs)).coerceAtLeast(0L)
+
+    /**
+     * Audition time left after discard-settle plus warm spent
+     * [spentMs]. A range-ignoring fill spends from the slice
+     * itself, so the remainder is what is left of it. An ordinary
+     * header warm spends from the reserve
+     * [auditionTimeoutWithinCap] already held back, and only the
+     * excess over that reserve (a slow discard, a writer that took
+     * a read-checkpoint to stop) comes out of the audition window
+     * -- the total still fits the cap the slice was cut from.
+     */
+    fun auditionLeftAfterWarmMs(
+        sliceMs: Long,
+        spentMs: Long,
+        rangeIgnoring: Boolean,
+    ): Long {
+        val spent = spentMs.coerceAtLeast(0L)
+        val left = if (rangeIgnoring) {
+            sliceMs - spent
+        } else {
+            sliceMs - maxOf(0L, spent - HEADER_WARM_TIMEOUT_MS)
+        }
+        return left.coerceAtLeast(1L)
+    }
+
+    /**
+     * Whether a timed-out contiguous fill can still reach the
+     * swap point inside the audition time left, at the delivery
+     * rate the fill itself just measured. The audition seek on a
+     * range-ignoring server downloads-and-discards every uncached
+     * byte before the swap point, so a fill that cannot reach it
+     * in the time left means the seek cannot either: fail with
+     * that exact reason and fall through, instead of burning the
+     * reserve skipping bytes. A fill already past the swap point
+     * (counted, not re-proved) always proceeds.
+     */
+    fun rangeIgnoringFillCanReachSwap(
+        prefixBytes: Long,
+        swapBytes: Long,
+        fillElapsedMs: Long,
+        auditionLeftMs: Long,
+    ): Boolean {
+        if (swapBytes <= 0L || prefixBytes >= swapBytes) return true
+        if (prefixBytes <= 0L || fillElapsedMs <= 0L) return false
+        // Projected milliseconds to deliver the missing bytes at
+        // the measured fill rate, without floating point.
+        val missing = swapBytes - prefixBytes
+        val projectedMs = missing * fillElapsedMs / prefixBytes
+        return projectedMs <= auditionLeftMs
+    }
+
+    /**
+     * An audition whose bytes keep arriving while its buffered
+     * position never moves, far past what the buffered advance
+     * explains, is a server ignoring Range: the player is
+     * downloading-and-discarding the megabytes before the swap
+     * point and byte progress alone kept resetting the stall
+     * clock, so the whole slice burned with nothing buffered.
+     * [kbps] is the candidate's effective rate, or
+     * [Int.MAX_VALUE] when unstated, in which case only a large
+     * absolute excess counts. The header allowance covers the
+     * container parse before the seek.
+     */
+    fun auditionSkipBurnSuspected(
+        bytesLoaded: Long,
+        bufferedToMs: Long,
+        swapPointMs: Long,
+        kbps: Int,
+        firstByteAtMs: Long?,
+        lastBufferedProgressAtMs: Long,
+        nowMs: Long,
+    ): Boolean {
+        if (firstByteAtMs == null) return false
+        if (nowMs - lastBufferedProgressAtMs < AUDITION_STALL_MS) {
+            return false
+        }
+        if (bufferedToMs > swapPointMs + 2_000L) return false
+        val bufferedAdvanceMs =
+            (bufferedToMs - swapPointMs).coerceAtLeast(0L)
+        val explainedBytes = 1024L * 1024L + if (kbps == Int.MAX_VALUE) {
+            3L * 1024L * 1024L
+        } else {
+            kbps.toLong() * bufferedAdvanceMs / 8L
+        }
+        return bytesLoaded > explainedBytes + 2L * 1024L * 1024L
+    }
+
     /** Per-candidate probe cap, inside the search deadline. */
     const val PROBE_TIMEOUT_MS = 2_000L
 
@@ -411,6 +532,88 @@ object LosslessPolicy {
         return listOf("401", "403", "410", "429").any { code ->
             Regex("""\b$code\b""").containsMatchIn(text)
         } || "too many" in text || "rate limit" in text
+    }
+
+    /**
+     * The audition failure reason for a player error, with the
+     * HTTP status preserved when the cause chain carried one.
+     * The status used to be discarded, leaving only
+     * `ERROR_CODE_IO_BAD_HTTP_STATUS`, which
+     * [isHttpRefusalReason] can never match — so a dead signed
+     * URL (401/403/410/429) was tombstoned for five minutes
+     * instead of re-resolved fresh.
+     */
+    fun auditionErrorReason(
+        errorCodeName: String,
+        formatSummary: String,
+        httpStatus: Int?,
+    ): String = "$errorCodeName opening $formatSummary" +
+        (httpStatus?.let { " (HTTP $it)" } ?: "")
+
+    /**
+     * Whether the pre-audition header warm earns its signed-URL
+     * open. Already-filled renditions need none (the bytes are
+     * cached), and at position zero the audition itself loads
+     * contiguously from byte zero, so warming the same opening
+     * first is a duplicate open of a possibly single-use URL.
+     * Past zero the audition seeks away after parsing the
+     * header, so the warm is what leaves the opening cached
+     * for the swap player.
+     */
+    fun headerWarmNeeded(
+        positionMs: Long,
+        renditionAlreadyFilled: Boolean,
+    ): Boolean = !renditionAlreadyFilled && positionMs > 0L
+
+    /**
+     * Depth/rate rejection for an auditioned candidate, or null
+     * to let it swap. Judged from the file — FLAC STREAMINFO
+     * when the decoder exposed it, else the stated format —
+     * never from the PCM carrier the audition renderer settled
+     * on. The carrier is the renderer's output choice, not the
+     * file: a stock audition player reports a 16-bit carrier
+     * for a genuine 24-bit FLAC (every claimed-24 candidate was
+     * rejected "decoder was handed 16-bit", so Stage 3 could
+     * never swap), and a float-reporting decoder reports a
+     * 32-bit carrier for a plain 16-bit FLAC (rejected under
+     * the plain Lossless tier). [pcmCarrierBitDepth] is taken
+     * only so callers/tests state it explicitly; it decides
+     * nothing. Mime and duration proofs stay with the caller.
+     *
+     * Plain Lossless refuses a file that is actually past
+     * 16-bit/48kHz (STREAMINFO overruling a 16-bit claim
+     * included). A claimed-24 candidate is refused only when
+     * STREAMINFO positively says the file is 16-bit or less;
+     * with no STREAMINFO the stated depth, lossless mime and
+     * duration are the proof, as they are for the picker.
+     */
+    fun auditionDepthRejection(
+        claimed: StreamFormat,
+        prefersHiRes: Boolean,
+        streamInfoBitDepth: Int?,
+        streamInfoSampleRateHz: Int?,
+        decoderSampleRateHz: Int?,
+        @Suppress("UNUSED_PARAMETER") pcmCarrierBitDepth: Int?,
+    ): String? {
+        if (claimed.isLossless != true) return null
+        if (!prefersHiRes) {
+            val fileDepth = streamInfoBitDepth ?: claimed.bitDepth
+            val fileRate = decoderSampleRateHz?.takeIf { it > 0 }
+                ?: streamInfoSampleRateHz?.takeIf { it > 0 }
+                ?: claimed.sampleRateHz
+            if ((fileDepth ?: 16) > 16 || (fileRate ?: 44_100) > 48_000) {
+                return "actual ${fileDepth ?: "?"}-bit/${fileRate ?: "?"}Hz refused " +
+                    "under Lossless (16-bit) tier"
+            }
+            return null
+        }
+        if (is24BitHiRes(claimed) &&
+            streamInfoBitDepth != null && streamInfoBitDepth <= 16
+        ) {
+            return "promised ${claimed.summary}, file STREAMINFO is " +
+                "$streamInfoBitDepth-bit"
+        }
+        return null
     }
 
     /**
@@ -731,15 +934,21 @@ object LosslessPolicy {
         manualOfflineMode: Boolean,
         internetValidated: Boolean,
     ): String? {
-        if (!internetValidated) {
-            return "Fallback reason: network not validated " +
-                "(no INTERNET+VALIDATED); lossless bypassed"
-        }
         if (manualOfflineMode) {
             return "Fallback reason: Offline Mode is on; lossless bypassed"
         }
         if (losslessAllowed(effectiveTier, losslessStreamingEnabled)) {
+            // Unvalidated alone does not close the gate: the
+            // platform probe false-negatives on networks that
+            // block it while audio streams fine, and closing
+            // here settled every track High with FLAC in the
+            // picker. The hunt runs; provider reasons name a
+            // genuinely dead network.
             return null
+        }
+        if (!internetValidated) {
+            return "Fallback reason: network not validated " +
+                "(no INTERNET+VALIDATED); lossless bypassed"
         }
         val chosenTier = if (metered == true) cellularTier else wifiTier
         val parts = mutableListOf<String>()

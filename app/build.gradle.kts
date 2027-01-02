@@ -65,6 +65,13 @@ val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
 val customVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() }
     ?: System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
 
+// Which commit this APK was built from, shown in About beside
+// versionCode: every main-push artifact reads versionName 1.0,
+// so without this the installed build is unverifiable in-app.
+val gitSha = (project.findProperty("gitSha") as? String)?.takeIf { it.isNotBlank() }
+    ?: System.getenv("GITHUB_SHA")?.takeIf { it.isNotBlank() }
+    ?: "local"
+
 android {
     namespace = "com.music.bitchord"
     // InnerTubeX's AAR requires compiling against 37; targetSdk (runtime behaviour) stays 36.
@@ -88,6 +95,7 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        buildConfigField("String", "GIT_SHA", "\"${gitSha.take(12)}\"")
         buildConfigField(
             "String",
             "LISTEN_TOGETHER_SERVER",

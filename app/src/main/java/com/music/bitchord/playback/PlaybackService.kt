@@ -53,6 +53,7 @@ import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
@@ -2272,10 +2273,17 @@ class PlaybackService : MediaLibraryService() {
                 ) {
                     val gateReason = AppSettings.losslessGateClosedReason()
                     when {
-                        gateReason != null ->
+                        gateReason != null -> {
                             NerdStats.setLosslessUpgradeStatus(
                                 fullMediaId, gateReason,
                             )
+                            NerdStats.setLosslessProviderDiagnostics(
+                                fullMediaId,
+                                listOf(gateReason) +
+                                    SourceResolver
+                                        .playbackExclusionReasons(),
+                            )
+                        }
                         QualityUpgrade.couldStillUpgrade(
                             fullMediaId, dataSpec.uri,
                         ) -> {
@@ -6373,11 +6381,18 @@ class PlaybackService : MediaLibraryService() {
         val gateReason = AppSettings.losslessGateClosedReason()
         if (gateReason != null && playingFormat?.isLossless != true &&
             !QualityUpgrade.isPending(mediaId) &&
-            !(upgradeJob?.isActive == true && upgradeFor == mediaId)
+            !(upgradeJob?.isActive == true && upgradeFor == mediaId) &&
+            // Never overwrite an exact audition/provider verdict
+            // with the generic gate line on a later sampler tick.
+            NerdStats.losslessUpgradeStatusFor(mediaId)
+                ?.startsWith("Fallback reason: audition") != true
         ) {
             NerdStats.setLosslessUpgradeStatus(mediaId, gateReason)
         }
-        if (AppSettings.isOffline) return
+        // Manual Offline Mode blocks the hunt; an unvalidated
+        // network alone does not (probe false-negative while
+        // audio streams) — provider reasons name a dead network.
+        if (AppSettings.offlineModeEnabled.value) return
         // A paused skip must not start a search/audition/swap; a manual
         // upgrade request while paused is the listener asking, so it may.
         if (!manual && !player.isPlaying && !player.playWhenReady) return
@@ -6484,8 +6499,18 @@ class PlaybackService : MediaLibraryService() {
                     // only when no status exists: a stale
                     // "Searching..." must not outlive the ban.
                     val settled = QualityUpgrade.settledReason(mediaId)
-                    if (settled != null ||
-                        NerdStats.losslessUpgradeStatusFor(mediaId) == null
+                    val existingStatus =
+                        NerdStats.losslessUpgradeStatusFor(mediaId)
+                    // Exact verdicts survive the sampler: a generic
+                    // already-searched line must not erase the
+                    // audition/provider reason within ~3s.
+                    val exactVerdictStands = existingStatus != null &&
+                        existingStatus.startsWith("Fallback reason:") &&
+                        "already searched" !in existingStatus &&
+                        "upgrades refused" !in existingStatus
+                    if (!exactVerdictStands && (settled != null ||
+                        existingStatus == null ||
+                        existingStatus.startsWith("Searching"))
                     ) {
                         NerdStats.setLosslessUpgradeStatus(
                             mediaId,
@@ -7204,6 +7229,20 @@ class PlaybackService : MediaLibraryService() {
             // reuses the header/range bytes already fetched instead
             // of three cold opens per attempt.
             val reason = audition.failureReason ?: "audition failed"
+            if (audition.untried) {
+                // Never auditioned: our own cache entry was still
+                // locked after the settle budget. Evicting and
+                // tombstoning this URL would punish a candidate
+                // for a lock it never held, and every other
+                // candidate needs the same entry, so stop and let
+                // the retry re-offer it once the lock is free.
+                if (!hiResStage3) {
+                    NerdStats.setLosslessUpgradeStatus(
+                        mediaId, "Fallback reason: $reason",
+                    )
+                }
+                return QualityUpgrade.CandidateOutcome.STOPPED to reason
+            }
             // Evict + tombstone this exact URL so picker re-emissions
             // cannot resurrect it and the retry falls through to a
             // fresh search instead of re-auditioning a dead signed URL.
@@ -7782,9 +7821,39 @@ class PlaybackService : MediaLibraryService() {
         val elapsedMs: Long = 0L,
         /** Progress samples for Stage 3's dip-excluded throughput proof. */
         val samples: List<LosslessPolicy.ThroughputSample> = emptyList(),
+        /**
+         * The candidate was never auditioned (the cache entry
+         * stayed locked through the settle budget): it must not
+         * be evicted or tombstoned as if it had failed.
+         */
+        val untried: Boolean = false,
     )
 
     private suspend fun auditionUpgrade(
+        mediaId: String,
+        at: SwapPoint,
+        upgradedUri: String,
+        stream: SourceStream,
+        renditionAlreadyFilled: Boolean,
+        timeoutMs: Long = UPGRADE_AUDITION_MS,
+        hiResStage3: Boolean = false,
+    ): AuditionResult = try {
+        auditionUpgradeClaimed(
+            mediaId, at, upgradedUri, stream,
+            renditionAlreadyFilled, timeoutMs, hiResStage3,
+        )
+    } catch (failure: Exception) {
+        // A cancelled warm now propagates its cancellation
+        // instead of being swallowed by the cache writer, so
+        // the auditioning claim must be released here too --
+        // the claimed body only ends it on paths it returns
+        // from. Idempotent: paths that already ended it (the
+        // audition loop's finally) remove an absent entry.
+        QualityUpgrade.endAudition(mediaId)
+        throw failure
+    }
+
+    private suspend fun auditionUpgradeClaimed(
         mediaId: String,
         at: SwapPoint,
         upgradedUri: String,
@@ -7826,70 +7895,66 @@ class PlaybackService : MediaLibraryService() {
         QualityUpgrade.beginAudition(mediaId)
         // Bytes actually read, since bufferedPosition can run far ahead of them on DASH.
         val meter = CountingBandwidthMeter(DefaultBandwidthMeter.getSingletonInstance(this))
-        // The header warm runs outside the audition allowance,
-        // under its own short cap, and is non-fatal. It used to
-        // spend from the audition window itself, so a slow 256KB
-        // header fetch ate the load window the candidate was
-        // promised and the audition timed out on a stream that
-        // was never given its window. A warm that times out hands
-        // over to the audition, which opens the same entry and
-        // proves the stream on its own bytes; the warm cap keeps
-        // a silent socket from holding the badge either.
+        // The candidate's slice clock starts at the discard, not
+        // after the warm: discard-settle, warm and audition are
+        // one budget. An ordinary header warm spends from the
+        // reserve auditionTimeoutWithinCap held back; a
+        // range-ignoring contiguous fill spends from the slice
+        // itself (see LosslessPolicy.auditionLeftAfterWarmMs), so
+        // warm plus audition can never be two slices inside the
+        // job deadline.
+        val sliceStartedAt = SystemClock.elapsedRealtime()
         val rangeIgnoring = SourceResolver.isRangeIgnoring(stream.url)
-        val discardOk = withContext(Dispatchers.IO) {
-            // A clean entry first, because `#hifi` names a *slot* and not a
-            // file. Every audition is a fresh candidate — a different catalogue,
-            // a different master, a different length — and anything left under
-            // that key by an earlier attempt at the same track belongs to a
-            // different one of those. Media3 will happily read the two as one
-            // stream, which is how a whole contiguous 32MB entry ended up
-            // decoding to this:
-            //
-            // ```
-            //   Target buffer size reached with less than 500ms of buffered media
-            //   IllegalStateException: Playback stuck buffering and not loading
-            // ```
-            //
-            // — a spliced file that cost the swap, the recovery, and seven
-            // seconds of silence. The cost of being wrong the other way is one
-            // re-download of a track being upgraded twice in a session, which
-            // is why a re-offered upgrade is exempt: there the bytes under the
-            // key are known to have come from the URL about to be used again.
-            var discarded = true
-            if (!renditionAlreadyFilled) {
-                // Verified, with bounded retries for a lock
-                // the previous audition player is still
-                // releasing: proceeding on a failed discard
-                // writes this candidate into the stale
-                // entry — the splice corruption.
-                discarded = AudioCache.discardRendition(
+        // A clean entry first, because `#hifi` names a *slot* and not a
+        // file. Every audition is a fresh candidate — a different catalogue,
+        // a different master, a different length — and anything left under
+        // that key by an earlier attempt at the same track belongs to a
+        // different one of those. Media3 will happily read the two as one
+        // stream, which is how a whole contiguous 32MB entry ended up
+        // decoding to this:
+        //
+        // ```
+        //   Target buffer size reached with less than 500ms of buffered media
+        //   IllegalStateException: Playback stuck buffering and not loading
+        // ```
+        //
+        // — a spliced file that cost the swap, the recovery, and seven
+        // seconds of silence. The cost of being wrong the other way is one
+        // re-download of a track being upgraded twice in a session, which
+        // is why a re-offered upgrade is exempt: there the bytes under the
+        // key are known to have come from the URL about to be used again.
+        val discardOk = if (renditionAlreadyFilled) {
+            true
+        } else {
+            // Verified, waiting out whoever holds the entry: a
+            // timed-out warm writer of ours first, then the
+            // previous audition player's asynchronous release,
+            // retrying the discard inside one bounded budget.
+            // Proceeding on a failed discard writes this
+            // candidate into the stale entry — the splice
+            // corruption — and failing it after three fixed
+            // 150ms retries evicted a candidate never tried.
+            withContext(Dispatchers.IO) {
+                AudioCache.discardRenditionSettled(
                     Uri.parse(upgradedUri),
+                    LosslessPolicy.discardSettleBudgetMs(timeoutMs),
                 )
-                var retries = 0
-                while (!discarded && retries < 3) {
-                    Thread.sleep(150L)
-                    discarded = AudioCache.discardRendition(
-                        Uri.parse(upgradedUri),
-                    )
-                    retries++
-                }
             }
-            if (discarded) {
-                // From here the entry holds this URL's bytes
-                // (or is empty awaiting them): a same-URL
-                // retry may reuse it, a different candidate
-                // discards it above.
-                QualityUpgrade.noteAuditionCache(mediaId, stream.url)
-            }
-            discarded
         }
-        if (!discardOk) {
+        if (discardOk) {
+            // From here the entry holds this URL's bytes
+            // (or is empty awaiting them): a same-URL
+            // retry may reuse it, a different candidate
+            // discards it above.
+            QualityUpgrade.noteAuditionCache(mediaId, stream.url)
+        } else {
             QualityUpgrade.endAudition(mediaId)
             return AuditionResult(
                 null,
                 "cache rendition locked by a live reader; " +
                     "refusing to splice ${stream.format.summary} " +
                     "into the stale entry",
+                untried = true,
             )
         }
         // Then the opening, on its own, because the audition will not cache
@@ -7901,57 +7966,128 @@ class PlaybackService : MediaLibraryService() {
         // rather than beside it, since Media3 locks a cache entry to a
         // single writer.
         // Fewer signed-URL opens: an already-filled entry
-        // needs no warm open at all. A range-ignoring
+        // needs no warm open at all, and at position zero the
+        // audition loads the opening itself. A range-ignoring
         // server gets one contiguous fill from byte 0 to
         // past the swap point (the bytes a seek would
         // otherwise download-and-discard), so the audition
         // and the swap both read cache.
-        val warmTimeoutMs = if (rangeIgnoring && at.position > 0) {
-            timeoutMs
+        val contiguousFill = rangeIgnoring && at.position > 0
+        val fillKbps = LosslessPolicy.effectiveKbps(stream)
+        // Bytes from byte 0 to the swap point, and to eight
+        // seconds past it: the fill target. Zero swapBytes when
+        // no rate is stated -- the fill is then header-only and
+        // the audition seek is the proof, as before.
+        val swapBytes = if (fillKbps != Int.MAX_VALUE) {
+            fillKbps.toLong() * at.position / 8L
+        } else {
+            0L
+        }
+        val fillTargetBytes = if (contiguousFill && fillKbps != Int.MAX_VALUE) {
+            val pastSwap = fillKbps.toLong() * (at.position + 8_000L) / 8L
+            val capped = stream.format.sizeBytes
+                ?.takeIf { it > 0 }
+                ?.let { minOf(pastSwap, it) }
+                ?: pastSwap
+            maxOf(capped, UPGRADE_HEADER_BYTES)
+        } else {
+            UPGRADE_HEADER_BYTES
+        }
+        val spentBeforeWarmMs =
+            SystemClock.elapsedRealtime() - sliceStartedAt
+        // One slice for warm plus audition. The fill cap leaves
+        // the audition reserve inside the slice; it used to be
+        // the whole slice, with a second whole slice auditioning
+        // after it, so the job deadline cancelled the tail and
+        // the candidate settled as a search timeout.
+        val warmTimeoutMs = if (contiguousFill) {
+            LosslessPolicy.rangeIgnoringWarmTimeoutMs(
+                timeoutMs, spentBeforeWarmMs,
+            )
         } else {
             LosslessPolicy.headerWarmTimeoutMs(timeoutMs)
         }
-        val warmed = if (renditionAlreadyFilled) {
+        val warmStartedAt = SystemClock.elapsedRealtime()
+        val warmed = if (!LosslessPolicy.headerWarmNeeded(
+                at.position, renditionAlreadyFilled,
+            )
+        ) {
             true
+        } else if (warmTimeoutMs <= 0L) {
+            null
         } else {
+            // A warm timeout cancels the writer and does not
+            // return until it has stopped and released the entry
+            // (AudioCache.warmRange ownership), so the audition
+            // below never opens against a lock the warm still
+            // holds, and the prefix measured after it is final.
             withTimeoutOrNull(warmTimeoutMs) {
-                if (rangeIgnoring && at.position > 0) {
-                    val kbps = LosslessPolicy.effectiveKbps(stream)
-                    val bytesToSwap = if (kbps != Int.MAX_VALUE) {
-                        kbps.toLong() * (at.position + 8_000L) / 8L
-                    } else {
-                        UPGRADE_HEADER_BYTES
-                    }
-                    val warmBytes = stream.format.sizeBytes
-                        ?.takeIf { it > 0 }
-                        ?.let { minOf(bytesToSwap, it) }
-                        ?: bytesToSwap
-                    AudioCache.warmRange(
-                        Uri.parse(upgradedUri), 0,
-                        maxOf(warmBytes, UPGRADE_HEADER_BYTES),
-                    )
-                } else {
-                    AudioCache.warmRange(
-                        Uri.parse(upgradedUri), 0, UPGRADE_HEADER_BYTES,
-                    )
-                }
+                AudioCache.warmRange(
+                    Uri.parse(upgradedUri), 0, fillTargetBytes,
+                    skipLockProbe = true,
+                )
                 true
             }
         }
+        val warmElapsedMs = SystemClock.elapsedRealtime() - warmStartedAt
+        // The contiguous prefix actually on disk, counted: it is
+        // delivery already proved, first byte already arrived,
+        // and bytes the audition reads from cache rather than
+        // re-proving over the network.
+        val prefixBytes = withContext(Dispatchers.IO) {
+            AudioCache.cachedPrefixBytes(
+                Uri.parse(upgradedUri), fillTargetBytes,
+            )
+        }
+        val spentMs = SystemClock.elapsedRealtime() - sliceStartedAt
+        val auditionLeftMs = LosslessPolicy.auditionLeftAfterWarmMs(
+            sliceMs = timeoutMs,
+            spentMs = spentMs,
+            rangeIgnoring = contiguousFill,
+        )
         if (warmed == null) {
             TrackLog.d(
                 "BitChord",
-                "header warm for $mediaId timed out after ${warmTimeoutMs}ms; " +
-                    "auditioning ${stream.format.summary} anyway",
+                "header warm for $mediaId timed out after ${warmTimeoutMs}ms " +
+                    "(writer stopped in ${warmElapsedMs}ms, prefix " +
+                    "${prefixBytes}B of ${fillTargetBytes}B); auditioning " +
+                    "${stream.format.summary} with ${auditionLeftMs}ms left",
                 about = mediaId,
             )
         }
-        // Audition and throughput clocks start here, after the
-        // warm: the candidate gets its full window, and charging
-        // the header fetch to its delivery rate would refuse
+        if (contiguousFill && warmed == null &&
+            !LosslessPolicy.rangeIgnoringFillCanReachSwap(
+                prefixBytes = prefixBytes,
+                swapBytes = swapBytes,
+                fillElapsedMs = warmElapsedMs,
+                auditionLeftMs = auditionLeftMs,
+            )
+        ) {
+            // The seek would download-and-discard the same
+            // missing bytes at the rate the fill just measured,
+            // and cannot reach the swap point in the time left.
+            // Fail with that exact reason and fall through to
+            // the next candidate instead of burning the reserve
+            // skipping.
+            QualityUpgrade.endAudition(mediaId)
+            return AuditionResult(
+                null,
+                "range-ignoring server: contiguous fill reached " +
+                    "${prefixBytes}B of ${swapBytes}B to the swap " +
+                    "point in ${warmElapsedMs}ms; cannot reach it " +
+                    "in the ${auditionLeftMs}ms left " +
+                    "(${stream.format.summary})",
+                bytesLoaded = prefixBytes,
+                elapsedMs = spentMs,
+            )
+        }
+        // Throughput clock starts here, after the warm: charging
+        // the header fetch to the delivery rate would refuse
         // connections that carry the file itself comfortably.
-        val startedAt = SystemClock.elapsedRealtime()
-        val auditionStartedAt = startedAt
+        // The slice clock above already charged the warm to the
+        // budget; only the rate measurement excludes it.
+        val startedAt = sliceStartedAt
+        val auditionStartedAt = SystemClock.elapsedRealtime()
         val audition = withContext(Dispatchers.Main) {
             buildAuditionPlayer(meter).apply {
                 setMediaItem(
@@ -7969,23 +8105,34 @@ class PlaybackService : MediaLibraryService() {
         val samples = mutableListOf<LosslessPolicy.ThroughputSample>()
         val warmedThrough: Long?
         try {
-            // The full audition allowance, from after the header
-            // warm: a FLAC found at the end of the search budget
-            // gets the same fair audition as one found instantly,
-            // and a slow header fetch no longer spends it.
-            val auditionLeftMs = timeoutMs.coerceAtLeast(1L)
+            // What is left of the slice after discard and warm
+            // (auditionLeftAfterWarmMs): the full window for an
+            // ordinary candidate, the reserve remainder for a
+            // range-ignoring fill that spent its share loading.
             var lastBytesSeen = meter.bytes.get()
             var lastBufferedSeen = -1L
             var lastProgressAtMs = SystemClock.elapsedRealtime()
-            // First byte of *this* audition. Until it arrives the
-            // audition window is the only bound — slow TTFB is not
-            // a stall. The stall clock starts at first progress.
-            var firstByteAtMs: Long? = null
+            var lastBufferedProgressAtMs = auditionStartedAt
+            // First byte of this candidate, warm included: a
+            // contiguous prefix already on disk is delivery
+            // proved, so the no-first-byte clock must not kill
+            // the audition for a byte that already arrived.
+            // Until it arrives the audition window is the only
+            // bound — slow TTFB is not a stall.
+            var firstByteAtMs: Long? =
+                if (prefixBytes > 0L) auditionStartedAt else null
             warmedThrough = withTimeoutOrNull(auditionLeftMs) {
                 while (true) {
                     val verdict = withContext(Dispatchers.Main) {
                         auditionVerdict(
-                            audition, at.duration, stream, meter.bytes.get(), at.position,
+                            audition, at.duration, stream,
+                            // Counted fill: the warm prefix is
+                            // loaded bytes, not bytes to re-prove.
+                            // max, not sum -- the audition re-reads
+                            // the prefix from cache and the meter
+                            // counts those reads too.
+                            maxOf(meter.bytes.get(), prefixBytes),
+                            at.position,
                             hiResStage3 = hiResStage3,
                             livePositionMs = player
                                 ?.takeIf { it.currentMediaItem?.mediaId == mediaId }
@@ -8031,26 +8178,66 @@ class PlaybackService : MediaLibraryService() {
                             // 10-30s load window, every track.
                             val bytesNow = meter.bytes.get()
                             val nowMs = SystemClock.elapsedRealtime()
-                            if (bytesNow > lastBytesSeen ||
+                            val bufferedProgressed =
                                 verdict.bufferedTo > lastBufferedSeen
-                            ) {
+                            if (bufferedProgressed) {
+                                lastBufferedProgressAtMs = nowMs
+                            }
+                            val progressed = bytesNow > lastBytesSeen ||
+                                bufferedProgressed
+                            if (progressed) {
                                 if (firstByteAtMs == null && bytesNow > 0L) {
                                     firstByteAtMs = nowMs
                                 }
                                 lastBytesSeen = bytesNow
                                 lastBufferedSeen = verdict.bufferedTo
                                 lastProgressAtMs = nowMs
-                            } else if (LosslessPolicy.auditionNoFirstByte(
+                            }
+                            // Bytes alone are not progress forever:
+                            // an unnoted range-ignoring server
+                            // delivers megabytes the seek discards,
+                            // byte progress kept resetting the stall
+                            // clock, and the slice burned with the
+                            // buffered position never moving. Note
+                            // it so the retry fills contiguously,
+                            // and fall through now.
+                            if (StreamContainer.manifestMimeOf(stream.url) == null &&
+                                LosslessPolicy.auditionSkipBurnSuspected(
+                                    bytesLoaded = bytesNow,
+                                    bufferedToMs = verdict.bufferedTo,
+                                    swapPointMs = at.position,
+                                    kbps = fillKbps,
+                                    firstByteAtMs = firstByteAtMs,
+                                    lastBufferedProgressAtMs =
+                                        lastBufferedProgressAtMs,
+                                    nowMs = nowMs,
+                                )
+                            ) {
+                                SourceResolver.noteRangeIgnoring(stream.url)
+                                failureReason =
+                                    "range-ignoring server: ${bytesNow}B " +
+                                        "delivered with buffered position " +
+                                        "stuck at ${verdict.bufferedTo}ms " +
+                                        "for ${LosslessPolicy.AUDITION_STALL_MS}ms; " +
+                                        "seek is discarding bytes before " +
+                                        "the swap point " +
+                                        "(${stream.format.summary})"
+                                return@withTimeoutOrNull null
+                            }
+                            if (!progressed &&
+                                LosslessPolicy.auditionNoFirstByte(
                                     firstByteAtMs, auditionStartedAt, nowMs,
-                                    timeoutMs,
+                                    auditionLeftMs,
                                 )
                             ) {
                                 failureReason =
                                     "no first byte in " +
-                                        "${minOf(LosslessPolicy.AUDITION_NO_FIRST_BYTE_MS, timeoutMs)}ms " +
+                                        "${minOf(LosslessPolicy.AUDITION_NO_FIRST_BYTE_MS, auditionLeftMs)}ms " +
                                         "(${stream.format.summary})"
                                 return@withTimeoutOrNull null
-                            } else if (LosslessPolicy.auditionStalled(
+                            }
+                            if (!progressed &&
+                                LosslessPolicy.auditionStalled(
                                     firstByteAtMs, lastProgressAtMs, nowMs,
                                 )
                             ) {
@@ -8068,7 +8255,8 @@ class PlaybackService : MediaLibraryService() {
             }
             if (warmedThrough == null && failureReason == null) {
                 failureReason =
-                    "audition timed out after ${timeoutMs}ms (${stream.format.summary})"
+                    "audition timed out after ${auditionLeftMs}ms of its " +
+                        "${timeoutMs}ms slice (${stream.format.summary})"
             }
         } finally {
             // Not optional and not cancellable: a queue that moves on cancels
@@ -8085,33 +8273,44 @@ class PlaybackService : MediaLibraryService() {
             (if (readyAtMs > 0L) readyAtMs else SystemClock.elapsedRealtime()) -
                 auditionStartedAt
             ).coerceAtLeast(1L)
-        if (warmedThrough == null) {
+        val result = if (warmedThrough == null) {
             TrackLog.d("BitChord", "upgrade for $mediaId never proved itself in ${took}ms: $failureReason")
-            return AuditionResult(
+            AuditionResult(
                 null, failureReason,
-                bytesLoaded = meter.bytes.get(),
+                bytesLoaded = maxOf(meter.bytes.get(), prefixBytes),
+                elapsedMs = auditionElapsedMs,
+                samples = samples,
+            )
+        } else {
+            TrackLog.d(
+                "BitChord",
+                "upgrade to ${stream.format.summary} proved in ${took}ms, buffered through ${warmedThrough}ms",
+            )
+            AuditionResult(
+                warmedThrough,
+                bytesLoaded = maxOf(meter.bytes.get(), prefixBytes),
                 elapsedMs = auditionElapsedMs,
                 samples = samples,
             )
         }
-        TrackLog.d(
-            "BitChord",
-            "upgrade to ${stream.format.summary} proved in ${took}ms, buffered through ${warmedThrough}ms",
-        )
         // Media3 locks a cache entry to one writer, and the audition lets go of
         // its hold as the sources are released rather than as `release()`
         // returns. Swapping onto a key still held would have the real player
         // stream bytes it has already paid to cache, or block behind the lock —
         // the stall [AudioCache]'s key factory documents. Free to wait for: the
         // old stream is still playing.
+        //
+        // Both paths settle, not just success: the failure path
+        // used to return at once, so the next candidate's discard
+        // raced this player's release, failed against the held
+        // lock, and that untried candidate was evicted and
+        // tombstoned. The discard's own settle budget is the
+        // backstop when this delay is cancelled with the job.
         delay(AUDITION_RELEASE_MS)
-        TrackLog.d("BitChord", AudioCache.cachedSummary(Uri.parse(upgradedUri)))
-        return AuditionResult(
-            warmedThrough,
-            bytesLoaded = meter.bytes.get(),
-            elapsedMs = auditionElapsedMs,
-            samples = samples,
-        )
+        if (warmedThrough != null) {
+            TrackLog.d("BitChord", AudioCache.cachedSummary(Uri.parse(upgradedUri)))
+        }
+        return result
     }
 
     /**
@@ -8145,6 +8344,19 @@ class PlaybackService : MediaLibraryService() {
     private val upgradeLengthSlackMs: Long
         get() = AppSettings.upgradeLengthSlackSeconds.value * 1_000L
 
+    /** HTTP status buried in a player error's cause chain, if any. */
+    private fun httpStatusOf(error: PlaybackException): Int? {
+        var cause: Throwable? = error
+        var depth = 0
+        while (cause != null && depth++ < PERMANENT_CAUSE_DEPTH) {
+            if (cause is HttpDataSource.InvalidResponseCodeException) {
+                return cause.responseCode
+            }
+            cause = cause.cause?.takeIf { it !== cause }
+        }
+        return null
+    }
+
     /**
      * Main thread. Everything that has to be true before the audio is cut,
      * asked of the audition player rather than of the catalogue that made the
@@ -8160,7 +8372,15 @@ class PlaybackService : MediaLibraryService() {
         livePositionMs: Long = swapPointMs,
     ): Audition {
         audition.playerError?.let {
-            return Audition.Rejected("${it.errorCodeName} opening ${stream.format.summary}")
+            // Preserve the HTTP status from the cause chain:
+            // errorCodeName alone (ERROR_CODE_IO_BAD_HTTP_STATUS)
+            // never matches isHttpRefusalReason, so a dead signed
+            // URL was tombstoned instead of re-resolved fresh.
+            return Audition.Rejected(
+                LosslessPolicy.auditionErrorReason(
+                    it.errorCodeName, stream.format.summary, httpStatusOf(it),
+                ),
+            )
         }
         // The failure a mid-track swap cannot survive, and the one that never
         // raises an error: a replacement that came up short does not fail, it
@@ -8204,28 +8424,23 @@ class PlaybackService : MediaLibraryService() {
         if (mime != null && stream.format.isLossless == true && !NerdStats.isLosslessMime(mime)) {
             return Audition.Rejected("promised ${stream.format.summary}, decoder was handed $mime")
         }
-        // Decoder-measured depth/rate against the tier: an unstated-
-        // depth candidate that is actually 24-bit must not swap in
-        // under plain Lossless, and a claimed-24-bit candidate the
-        // decoder hands 16-bit must not earn the Hi-Res pill/badge.
-        val actualDepth = audition.audioFormat?.pcmEncoding?.let { bitDepthOf(it) }
-        val actualRate = audition.audioFormat?.sampleRate?.takeIf { it > 0 }
-        if (stream.format.isLossless == true && !SourceResolver.prefersHiResNow() &&
-            ((actualDepth ?: 16) > 16 || (actualRate ?: 44_100) > 48_000)
-        ) {
-            return Audition.Rejected(
-                "actual ${actualDepth ?: "?"}-bit/${actualRate ?: "?"}Hz refused " +
-                    "under Lossless (16-bit) tier",
-            )
-        }
-        if (LosslessPolicy.is24BitHiRes(stream.format) &&
-            actualDepth != null && actualDepth <= 16
-        ) {
-            return Audition.Rejected(
-                "promised ${stream.format.summary}, decoder was handed " +
-                    "$actualDepth-bit audio",
-            )
-        }
+        // Depth/rate against the tier, judged from the file
+        // (STREAMINFO, else stated) — never the PCM carrier.
+        // The stock audition renderer reports a 16-bit carrier
+        // for genuine 24-bit FLAC and float decoders a 32-bit
+        // carrier for plain 16-bit; reading the carrier as the
+        // file rejected every claimed-24 candidate and, on
+        // float decoders, every plain-Lossless 16-bit one.
+        val audioFormat = audition.audioFormat
+        val streamInfo = audioFormat?.flacStreamInfo()
+        LosslessPolicy.auditionDepthRejection(
+            claimed = stream.format,
+            prefersHiRes = SourceResolver.prefersHiResNow(),
+            streamInfoBitDepth = streamInfo?.bitDepth,
+            streamInfoSampleRateHz = streamInfo?.sampleRateHz,
+            decoderSampleRateHz = audioFormat?.sampleRate?.takeIf { it > 0 },
+            pcmCarrierBitDepth = audioFormat?.pcmEncoding?.let { bitDepthOf(it) },
+        )?.let { return Audition.Rejected(it) }
         val buffered = audition.bufferedPosition
         // The load proof is LosslessPolicy.auditionReady: real
         // bytes delivered and buffered ahead of the live position

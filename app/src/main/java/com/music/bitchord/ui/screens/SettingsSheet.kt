@@ -507,6 +507,11 @@ fun SettingsScreen(
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull() ?: "1.0"
     }
+    // Build identity: versionCode (100 + CI run) + commit SHA,
+    // so the installed main-push artifact is verifiable in-app.
+    val buildIdentity =
+        "build ${com.music.bitchord.BuildConfig.VERSION_CODE} · " +
+            com.music.bitchord.BuildConfig.GIT_SHA
 
     // Made fresh on every pass rather than remembered: it tallies the rows
     // that answered to the query, and that tally has to start from zero each
@@ -2552,7 +2557,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "v$version",
+                            text = "v$version · $buildIdentity",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

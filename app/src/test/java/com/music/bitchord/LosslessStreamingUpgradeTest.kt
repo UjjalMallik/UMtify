@@ -507,6 +507,160 @@ class LosslessStreamingUpgradeTest {
     }
 
     @Test
+    fun `range ignoring warm and audition share one slice`() {
+        // 30s slice: fill capped at 25s, 5s proof reserve left;
+        // never the old warm 30s plus audition 30s.
+        assertEquals(
+            25_000L,
+            LosslessPolicy.rangeIgnoringWarmTimeoutMs(30_000L),
+        )
+        assertEquals(
+            5_000L,
+            LosslessPolicy.rangeIgnoringAuditionReserveMs(30_000L),
+        )
+        // Discard-settle already spent comes out of the fill.
+        assertEquals(
+            23_000L,
+            LosslessPolicy.rangeIgnoringWarmTimeoutMs(30_000L, 2_000L),
+        )
+        // Fill spent the cap: exactly the reserve remains.
+        assertEquals(
+            5_000L,
+            LosslessPolicy.auditionLeftAfterWarmMs(
+                sliceMs = 30_000L, spentMs = 25_000L,
+                rangeIgnoring = true,
+            ),
+        )
+        // Fill finished early: the unused fill time is the
+        // audition's, still inside the one slice.
+        assertEquals(
+            22_000L,
+            LosslessPolicy.auditionLeftAfterWarmMs(
+                sliceMs = 30_000L, spentMs = 8_000L,
+                rangeIgnoring = true,
+            ),
+        )
+        // Short slice keeps a proof reserve; no fill fits once
+        // the reserve is all that is left.
+        assertEquals(
+            6_667L,
+            LosslessPolicy.rangeIgnoringWarmTimeoutMs(10_000L),
+        )
+        assertEquals(
+            0L,
+            LosslessPolicy.rangeIgnoringWarmTimeoutMs(10_000L, 7_000L),
+        )
+        // Ordinary header warm spends from its held-back reserve,
+        // not the audition window; only the excess is charged.
+        assertEquals(
+            30_000L,
+            LosslessPolicy.auditionLeftAfterWarmMs(
+                sliceMs = 30_000L, spentMs = 4_000L,
+                rangeIgnoring = false,
+            ),
+        )
+        assertEquals(
+            28_000L,
+            LosslessPolicy.auditionLeftAfterWarmMs(
+                sliceMs = 30_000L, spentMs = 6_000L,
+                rangeIgnoring = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `discard settle budget outlasts a release without eating the slice`() {
+        assertEquals(2_000L, LosslessPolicy.discardSettleBudgetMs(30_000L))
+        assertEquals(1_000L, LosslessPolicy.discardSettleBudgetMs(10_000L))
+        // Floor still beats the old 3x150ms give-up.
+        assertEquals(450L, LosslessPolicy.discardSettleBudgetMs(3_000L))
+    }
+
+    @Test
+    fun `contiguous fill counted and projected at its measured rate`() {
+        // Prefix already past the swap point: counted, proceed.
+        assertTrue(
+            LosslessPolicy.rangeIgnoringFillCanReachSwap(
+                prefixBytes = 6_000_000L, swapBytes = 5_000_000L,
+                fillElapsedMs = 25_000L, auditionLeftMs = 5_000L,
+            ),
+        )
+        // Halfway in 10s: the missing half needs another 10s,
+        // more than the 5s reserve -- fail fast, do not skip-burn.
+        assertFalse(
+            LosslessPolicy.rangeIgnoringFillCanReachSwap(
+                prefixBytes = 2_500_000L, swapBytes = 5_000_000L,
+                fillElapsedMs = 10_000L, auditionLeftMs = 5_000L,
+            ),
+        )
+        // Nearly there at a fast measured rate: fits the reserve.
+        assertTrue(
+            LosslessPolicy.rangeIgnoringFillCanReachSwap(
+                prefixBytes = 4_500_000L, swapBytes = 5_000_000L,
+                fillElapsedMs = 5_000L, auditionLeftMs = 5_000L,
+            ),
+        )
+        // Nothing delivered: no rate to project, cannot reach.
+        assertFalse(
+            LosslessPolicy.rangeIgnoringFillCanReachSwap(
+                prefixBytes = 0L, swapBytes = 5_000_000L,
+                fillElapsedMs = 25_000L, auditionLeftMs = 5_000L,
+            ),
+        )
+        // Unstated rate: no swap estimate, audition is the proof.
+        assertTrue(
+            LosslessPolicy.rangeIgnoringFillCanReachSwap(
+                prefixBytes = 262_144L, swapBytes = 0L,
+                fillElapsedMs = 4_000L, auditionLeftMs = 5_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `skip burn suspected only when bytes outrun buffered progress`() {
+        fun suspected(
+            bytesLoaded: Long,
+            bufferedToMs: Long = 0L,
+            kbps: Int = 1_000,
+            lastBufferedProgressAtMs: Long = 0L,
+            nowMs: Long = 10_000L,
+        ) = LosslessPolicy.auditionSkipBurnSuspected(
+            bytesLoaded = bytesLoaded,
+            bufferedToMs = bufferedToMs,
+            swapPointMs = 43_000L,
+            kbps = kbps,
+            firstByteAtMs = 0L,
+            lastBufferedProgressAtMs = lastBufferedProgressAtMs,
+            nowMs = nowMs,
+        )
+        // Megabytes discarded, buffered stuck a full stall
+        // allowance: the unnoted range-ignoring shape.
+        assertTrue(suspected(bytesLoaded = 6_000_000L))
+        // Same bytes but buffered recently moved: still loading.
+        assertFalse(
+            suspected(
+                bytesLoaded = 6_000_000L,
+                lastBufferedProgressAtMs = 9_000L,
+            ),
+        )
+        // Header-scale bytes with buffered stuck: a slow parse,
+        // not a skip burn.
+        assertFalse(suspected(bytesLoaded = 500_000L))
+        // Buffered well past the swap point: the load proof, not
+        // a burn, however many bytes arrived.
+        assertFalse(
+            suspected(bytesLoaded = 6_000_000L, bufferedToMs = 50_000L),
+        )
+        // Unstated rate needs a larger absolute excess.
+        assertFalse(
+            suspected(bytesLoaded = 4_000_000L, kbps = Int.MAX_VALUE),
+        )
+        assertTrue(
+            suspected(bytesLoaded = 8_000_000L, kbps = Int.MAX_VALUE),
+        )
+    }
+
+    @Test
     fun `gate closed reason names metered tier switch and validation exactly`() {
         fun reason(
             metered: Boolean? = false,
@@ -550,11 +704,12 @@ class LosslessStreamingUpgradeTest {
                 streaming = false,
             ),
         )
-        // Offline states: not-validated wins over the auto
-        // offline flag; manual Offline Mode names itself.
+        // Manual Offline Mode names itself and wins. An
+        // unvalidated network alone does NOT close the gate
+        // (probe false-negative while audio streams).
+        assertNull(reason(validated = false))
         assertEquals(
-            "Fallback reason: network not validated " +
-                "(no INTERNET+VALIDATED); lossless bypassed",
+            "Fallback reason: Offline Mode is on; lossless bypassed",
             reason(validated = false, manualOffline = true),
         )
         assertEquals(

@@ -290,13 +290,35 @@ object SourceRegistry {
      */
     fun active(): List<MusicSource> =
         enabledConfigs(configs.value)
-            // A checkValidLossless addon is admitted the moment a
-            // lossless-capable output is connected (awaitsLosslessOutput
-            // reads LosslessOutput.capable live); while none is, it is
-            // excluded here and named by [playbackExclusions] instead
-            // of vanishing silently.
-            .filter { !it.awaitsLosslessOutput && it.isStreamingCapable }
+            // Admission parity with the download picker: a
+            // checkValidLossless addon (Deezer) feeds playback
+            // whenever the listener's lossless gate is open, even
+            // on speaker/SBC Bluetooth. The output test alone shut
+            // its picker FLAC out of audition forever while Qobuz
+            // 24-bit was tier-excluded, settling AAC High. With
+            // the gate closed (non-lossless tier / streaming off /
+            // manual offline) the addon promise holds: not asked.
+            .filter {
+                playbackAdmitted(
+                    it, LosslessOutput.capable, losslessGateOpen(),
+                ) && it.isStreamingCapable
+            }
             .mapNotNull { instances[it.id] }
+
+    /** Listener's lossless gate, assembled where the settings live. */
+    internal fun losslessGateOpen(): Boolean =
+        LosslessPolicy.losslessAllowed(
+            AppSettings.effectiveAudioQuality,
+            AppSettings.enableLosslessStreaming.value,
+        ) && !AppSettings.offlineModeEnabled.value
+
+    /** Pure admission verdict, for tests. */
+    internal fun playbackAdmitted(
+        config: SourceConfig,
+        losslessOutputCapable: Boolean,
+        losslessGateOpen: Boolean,
+    ): Boolean =
+        !config.checkValidLossless || losslessOutputCapable || losslessGateOpen
 
     /**
      * Why [config] is shut out of playback right now, or null when it
@@ -307,12 +329,13 @@ object SourceRegistry {
     internal fun playbackExclusionReason(
         config: SourceConfig,
         losslessOutputCapable: Boolean,
+        losslessGateOpen: Boolean = false,
     ): String? = when {
         !config.enabled || !config.isComplete || config.metadataOnly -> null
-        config.checkValidLossless && !losslessOutputCapable ->
+        !playbackAdmitted(config, losslessOutputCapable, losslessGateOpen) ->
             "not asked for playback: checkValidLossless addon needs a " +
                 "lossless output (wired/USB/HDMI or LDAC-class Bluetooth) " +
-                "and none is connected; download picker only until one is"
+                "or an open lossless gate; download picker only until then"
         else -> null
     }
 
@@ -324,7 +347,9 @@ object SourceRegistry {
      */
     fun playbackExclusions(): List<Pair<SourceConfig, String>> =
         configs.value.mapNotNull { config ->
-            playbackExclusionReason(config, LosslessOutput.capable)
+            playbackExclusionReason(
+                config, LosslessOutput.capable, losslessGateOpen(),
+            )
                 ?.let { config to it }
         }
 
@@ -352,7 +377,9 @@ object SourceRegistry {
     fun isSourceEnabledForPlayback(configId: String): Boolean =
         config(configId)?.let {
             it.enabled && it.isComplete && !it.metadataOnly &&
-                !it.awaitsLosslessOutput
+                playbackAdmitted(
+                    it, LosslessOutput.capable, losslessGateOpen(),
+                )
         } == true
 
     /** Enabled custom addons. */
@@ -607,7 +634,10 @@ object SourceRegistry {
     fun isAnyAddonEnabledForStreaming(): Boolean =
         configs.value.any {
             it.enabled && it.isComplete && !it.metadataOnly &&
-                it.kind == SourceKind.ADDON && !it.awaitsLosslessOutput
+                it.kind == SourceKind.ADDON &&
+                playbackAdmitted(
+                    it, LosslessOutput.capable, losslessGateOpen(),
+                )
         }
 
     fun isAnyAddonEnabledForDownload(): Boolean =

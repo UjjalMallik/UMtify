@@ -29,18 +29,21 @@ import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.download.Downloads
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -437,14 +440,50 @@ object AudioCache {
      * write must check this and refuse/retry rather than
      * proceed on assumption.
      */
-    fun discardRendition(uri: Uri): Boolean {
+    fun discardRendition(uri: Uri): Boolean =
+        discardRendition(uri, logFailure = true)
+
+    private fun discardRendition(uri: Uri, logFailure: Boolean): Boolean {
         if (!::cache.isInitialized) return true
         val key = keyFactory.buildCacheKey(DataSpec(uri))
         return runCatching { cache.removeResource(key) }
             .onSuccess { TrackLog.d(TAG, "discarded unused rendition $key", about = mediaIdIn(uri)) }
-            .onFailure { TrackLog.d(TAG, "rendition $key still in use: ${it.message}", about = mediaIdIn(uri)) }
+            .onFailure {
+                if (logFailure) {
+                    TrackLog.d(TAG, "rendition $key still in use: ${it.message}", about = mediaIdIn(uri))
+                }
+            }
             .isSuccess
     }
+
+    /**
+     * Discards [uri]'s rendition once whoever holds its entry has
+     * actually let go, waiting up to [budgetMs] in total: first for
+     * a cache writer this object owns (a header warm whose timeout
+     * fired while its blocking read was still stopping -- see
+     * [withWriterClaim]), then retrying the discard itself while
+     * the previous audition player's asynchronous source release
+     * lands. The old three fixed 150ms retries gave up inside
+     * half a second and the untried next candidate was failed,
+     * evicted and tombstoned for a lock it never held.
+     *
+     * @return true when the rendition is actually gone.
+     */
+    suspend fun discardRenditionSettled(uri: Uri, budgetMs: Long): Boolean {
+        val deadlineMs = SystemClock.elapsedRealtime() + budgetMs.coerceAtLeast(0L)
+        awaitWriterSettled(uri, budgetMs)
+        while (true) {
+            val remainingMs = deadlineMs - SystemClock.elapsedRealtime()
+            if (discardRendition(uri, logFailure = remainingMs <= 0L)) {
+                return true
+            }
+            if (remainingMs <= 0L) return false
+            delay(minOf(DISCARD_RETRY_STEP_MS, remainingMs))
+        }
+    }
+
+    /** Gap between discard retries while a release lands. */
+    private const val DISCARD_RETRY_STEP_MS = 150L
 
     /**
      * Throws away one named rendition of [uri] because its bytes cannot be
@@ -1331,9 +1370,22 @@ object AudioCache {
         return "$key holds ${total / 1024}kB in ${spans.size} spans: $ranges"
     }
 
-    suspend fun warmRange(uri: Uri, position: Long, length: Long) {
+    /**
+     * [skipLockProbe] for a caller that is provably the entry's
+     * only writer (audition header warm): the probe is a second
+     * signed-URL open. Cancellation is ownership: cancelling the
+     * caller cancels the writer at its next checkpoint and this
+     * call does not return until the writer released the entry.
+     */
+    suspend fun warmRange(
+        uri: Uri,
+        position: Long,
+        length: Long,
+        skipLockProbe: Boolean = false,
+    ) {
+        coroutineContext.ensureActive()
         val key = keyFactory.buildCacheKey(DataSpec(uri))
-        fetch(key, uri, position, length)
+        fetch(key, uri, position, length, skipLockProbe = skipLockProbe)
     }
 
     /**
@@ -1822,7 +1874,7 @@ object AudioCache {
      * Zero when the rendition's length isn't known yet, when nothing is cached,
      * or when the cached region doesn't start at byte 0.
      */
-    fun cachedPrefixBytes(uri: Uri): Long {
+    fun cachedPrefixBytes(uri: Uri, atLeastProbeBytes: Long = 0L): Long {
         if (!::cache.isInitialized) return 0L
         val key = keyFactory.buildCacheKey(DataSpec(uri))
         // Probed over a fixed span rather than the content length. The length is
@@ -1831,7 +1883,15 @@ object AudioCache {
         // ahead has written its opening bytes and nothing else has touched it.
         // Requiring the length here made this return zero for exactly the
         // tracks it exists to describe.
-        val probe = contentLengthOf(uri).takeIf { it > 0 } ?: HEAD_PROBE_BYTES
+        // A caller that just filled past the head probe (a
+        // range-ignoring contiguous fill to a mid-track swap
+        // point) names its fill target, or the prefix it paid for
+        // would be under-reported at exactly the size that
+        // matters.
+        val probe = maxOf(
+            contentLengthOf(uri).takeIf { it > 0 } ?: HEAD_PROBE_BYTES,
+            atLeastProbeBytes,
+        )
         // Negative means "this many bytes of hole", i.e. position 0 isn't cached at all.
         return cache.getCachedLength(key, 0, probe).coerceAtLeast(0L)
     }
@@ -2094,85 +2154,196 @@ object AudioCache {
         position: Long,
         length: Long,
         pinKey: Boolean = false,
+        skipLockProbe: Boolean = false,
     ) {
+        coroutineContext.ensureActive()
         if (!::cache.isInitialized) return
         if (upstreamFactory == null) return
         if (cache.getCachedBytes(cacheKey, position, length) >= length) return
 
-        // A cheap first knock rather than the whole range on the door.
-        // Losing this entry to another writer isn't something
-        // [CacheDataSource] surfaces as a failure — it quietly falls through
-        // to the network and hands the bytes to nobody, which looks exactly
-        // like a real fetch until the write is checked afterwards, because
-        // that check has always been the only way to tell "nobody's home"
-        // from "got it". Measured without this: a read-ahead fetch that had
-        // lost that race read a full [CHUNK_BYTES] from the network, found
-        // nothing had landed, and paid that again on every one of
-        // [MAX_ATTEMPTS] retries — nine megabytes for a track that was never
-        // going to cache, because whoever held the entry held it the whole
-        // time. A small probe reaches the same verdict for a fraction of
-        // the cost, and only a probe that actually lands is worth following
-        // with the rest of the range.
-        if (length > LOCK_PROBE_BYTES) {
-            pull(cacheKey, uri, position, LOCK_PROBE_BYTES, pinKey)
-            if (cache.getCachedBytes(cacheKey, position, LOCK_PROBE_BYTES) < LOCK_PROBE_BYTES) return
+        // One claim across probe and full pull: releasing between
+        // them let another writer take the entry in the gap, and
+        // the full pull then wrote a second file into the probe's
+        // prefix -- or lost the lock and cached nothing.
+        withWriterClaim(cacheKey) {
+            // A cheap first knock rather than the whole range on the door.
+            // Losing this entry to another writer isn't something
+            // [CacheDataSource] surfaces as a failure — it quietly falls through
+            // to the network and hands the bytes to nobody, which looks exactly
+            // like a real fetch until the write is checked afterwards, because
+            // that check has always been the only way to tell "nobody's home"
+            // from "got it". Measured without this: a read-ahead fetch that had
+            // lost that race read a full [CHUNK_BYTES] from the network, found
+            // nothing had landed, and paid that again on every one of
+            // [MAX_ATTEMPTS] retries — nine megabytes for a track that was never
+            // going to cache, because whoever held the entry held it the whole
+            // time. A small probe reaches the same verdict for a fraction of
+            // the cost, and only a probe that actually lands is worth following
+            // with the rest of the range.
+            if (!skipLockProbe && length > LOCK_PROBE_BYTES) {
+                pull(cacheKey, uri, position, LOCK_PROBE_BYTES, pinKey)
+                // A cancelled probe must not be followed by the
+                // full pull: pull used to swallow the cancellation,
+                // so a warm timeout during the probe started a
+                // second, full-range writer under a dead caller.
+                coroutineContext.ensureActive()
+                if (cache.getCachedBytes(cacheKey, position, LOCK_PROBE_BYTES) < LOCK_PROBE_BYTES) {
+                    return@withWriterClaim
+                }
+            }
+            coroutineContext.ensureActive()
+            pull(cacheKey, uri, position, length, pinKey)
         }
-        pull(cacheKey, uri, position, length, pinKey)
+    }
+
+    /**
+     * Who is writing one cache entry right now, and the signal
+     * that fires only once that writer has actually stopped.
+     * [settled] is a deferred rather than the owner's job on
+     * purpose: a cancelled job completes as soon as it is
+     * cancelled, while its blocking writer is still holding the
+     * entry -- joining the job would declare the lock free while
+     * the orphan still held it. The deferred completes in
+     * [withWriterClaim]'s finally, after the writer returns.
+     */
+    private class WriterClaim(
+        val owner: Job,
+        val settled: CompletableDeferred<Unit> = CompletableDeferred(),
+    )
+
+    private val activeWriters = ConcurrentHashMap<String, WriterClaim>()
+
+    /**
+     * Runs [block] as the one writer of [cacheKey] this object
+     * owns. A second fetch for the same key waits for the first
+     * writer to settle instead of opening a competing writer
+     * that loses the Media3 lock and caches nothing (or, after a
+     * discard that failed against the held lock, splices). The
+     * wait is cancellable; cancelling the waiter never touches
+     * the owner. A nested claim by the same job (fetch's probe
+     * and full pull) passes through under the outer claim.
+     */
+    private suspend fun <T> withWriterClaim(
+        cacheKey: String,
+        block: suspend () -> T,
+    ): T {
+        val owner = coroutineContext.job
+        while (true) {
+            val claim = WriterClaim(owner)
+            val existing = activeWriters.putIfAbsent(cacheKey, claim)
+            if (existing == null) {
+                try {
+                    return block()
+                } finally {
+                    activeWriters.remove(cacheKey, claim)
+                    claim.settled.complete(Unit)
+                }
+            }
+            if (existing.owner == owner) return block()
+            existing.settled.await()
+            coroutineContext.ensureActive()
+        }
+    }
+
+    /**
+     * Waits, up to [timeoutMs], for a writer this object owns on
+     * [uri]'s entry to stop and release it. True when no writer
+     * holds it (or the caller is that writer). This is what a
+     * discard asks before declaring the entry locked by a live
+     * reader: a timed-out warm is our own writer, not a reader,
+     * and its lock is ours to wait out.
+     */
+    suspend fun awaitWriterSettled(uri: Uri, timeoutMs: Long): Boolean {
+        val key = keyFactory.buildCacheKey(DataSpec(uri))
+        val claim = activeWriters[key] ?: return true
+        if (claim.owner == coroutineContext.job) return true
+        if (timeoutMs <= 0L) return claim.settled.isCompleted
+        return withTimeoutOrNull(timeoutMs) {
+            claim.settled.await()
+            true
+        } ?: false
     }
 
     /** The actual network pull behind [fetch], unconditional and unchecked. */
     private suspend fun pull(cacheKey: String, uri: Uri, position: Long, length: Long, pinKey: Boolean) {
+        coroutineContext.ensureActive()
         // fetch() already gates on this; repeated here so no future
         // caller can reach readAheadCacheFactory's setCache unguarded.
         if (!::cache.isInitialized) return
         val upstream = upstreamFactory ?: return
 
-        // Whose track this is, taken off the URI rather than off [cacheKey]:
-        // the key splits a track's renditions apart on purpose, and reading
-        // ahead is the clearest case there is of work logged nowhere near the
-        // track it is for. See [TrackLog.about].
-        val about = mediaIdIn(uri)
-        // Read-ahead is the app's largest consumer of bandwidth and, until this
-        // line existed, its most invisible: whole tracks were pulled down while
-        // a listener waited on a resolve for the track in front of them, and
-        // nothing in the log said so. Bracketing it is what makes the overlap
-        // between "reading ahead" and "waiting for sound" readable at all.
-        val fetchStart = SystemClock.elapsedRealtime()
-        TrackLog.d(TAG, "read-ahead fetching $cacheKey [$position, ${position + length})", about = about)
+        withWriterClaim(cacheKey) {
+            coroutineContext.ensureActive()
+            // Whose track this is, taken off the URI rather than off [cacheKey]:
+            // the key splits a track's renditions apart on purpose, and reading
+            // ahead is the clearest case there is of work logged nowhere near the
+            // track it is for. See [TrackLog.about].
+            val about = mediaIdIn(uri)
+            // Read-ahead is the app's largest consumer of bandwidth and, until this
+            // line existed, its most invisible: whole tracks were pulled down while
+            // a listener waited on a resolve for the track in front of them, and
+            // nothing in the log said so. Bracketing it is what makes the overlap
+            // between "reading ahead" and "waiting for sound" readable at all.
+            val fetchStart = SystemClock.elapsedRealtime()
+            TrackLog.d(TAG, "read-ahead fetching $cacheKey [$position, ${position + length})", about = about)
 
-        val source = readAheadCacheFactory(upstream)
-            .apply { if (pinKey) setCacheKeyFactory { cacheKey } }
-            .createDataSource()
-        val spec = DataSpec.Builder()
-            .setUri(uri)
-            .setPosition(position)
-            .setLength(length)
-            .build()
-        val writer = CacheWriter(source, spec, /* temporaryBuffer = */ null, /* listener = */ null)
+            val source = readAheadCacheFactory(upstream)
+                .apply { if (pinKey) setCacheKeyFactory { cacheKey } }
+                .createDataSource()
+            val spec = DataSpec.Builder()
+                .setUri(uri)
+                .setPosition(position)
+                .setLength(length)
+                .build()
+            val writer = CacheWriter(source, spec, /* temporaryBuffer = */ null, /* listener = */ null)
 
-        runCatching {
-            withContext(Dispatchers.IO) {
-                // CacheWriter blocks in a read loop and checks this flag between
-                // reads; cancelling the coroutine alone would leave it running.
-                val handle = coroutineContext.job.invokeOnCompletion { writer.cancel() }
-                try {
-                    writer.cache()
-                } finally {
-                    handle.dispose()
+            try {
+                withContext(Dispatchers.IO) {
+                    // CacheWriter blocks in a read loop and checks
+                    // its cancel flag between reads; cancelling
+                    // the coroutine alone would leave it running.
+                    // onCancelling is the whole point: the default
+                    // invokeOnCompletion handler fires only once
+                    // the job has *completed*, which for a blocked
+                    // writer is after cache() returns on its own
+                    // -- the cancel arrived exactly when it was no
+                    // longer needed, a warm timeout held the entry
+                    // for the whole range (or a silent socket's
+                    // read timeout), and the next candidate's
+                    // discard failed against the held lock.
+                    val handle = coroutineContext.job.invokeOnCompletion(
+                        onCancelling = true,
+                        invokeImmediately = true,
+                    ) { writer.cancel() }
+                    try {
+                        writer.cache()
+                    } finally {
+                        handle.dispose()
+                    }
                 }
+                TrackLog.d(
+                    TAG,
+                    "read-ahead fetched $cacheKey [$position, ${position + length}) in " +
+                        "${SystemClock.elapsedRealtime() - fetchStart}ms",
+                    about = about,
+                )
+            } catch (cancelled: CancellationException) {
+                // Never swallowed. The writer above has stopped
+                // and released the entry by the time this
+                // propagates -- structured concurrency waits for
+                // the blocking read checkpoint -- so no caller
+                // can proceed against a lock this writer still
+                // holds, and no caller mistakes a cancelled warm
+                // for a finished one and starts the next pull.
+                TrackLog.d(TAG, "read-ahead cancelled for $cacheKey", about = about)
+                throw cancelled
+            } catch (failure: Exception) {
+                // Expected on a skip, and never worth failing playback over — see
+                // [readAheadCacheFactory] for why this is now also the ordinary
+                // shape of losing the race to the player.
+                TrackLog.d(TAG, "read-ahead stopped for $cacheKey: ${failure.message}", about = about)
             }
-        }.onFailure {
-            // Expected on a skip, and never worth failing playback over — see
-            // [readAheadCacheFactory] for why this is now also the ordinary
-            // shape of losing the race to the player.
-            TrackLog.d(TAG, "read-ahead stopped for $cacheKey: ${it.message}", about = about)
-        }.onSuccess {
-            TrackLog.d(
-                TAG,
-                "read-ahead fetched $cacheKey [$position, ${position + length}) in " +
-                    "${SystemClock.elapsedRealtime() - fetchStart}ms",
-                about = about,
-            )
         }
     }
+
 }

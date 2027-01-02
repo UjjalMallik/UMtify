@@ -657,8 +657,8 @@ object NerdStats {
         ) {
             losslessUpgradeStatus.value =
                 "Fallback reason: lossless upgrade timed out after " +
-                    "${maxAgeMs / 1000}s (20s upgrade cap reached; " +
-                    "staying on High quality)"
+                    "${maxAgeMs / 1000}s upgrade cap; " +
+                    "staying on High quality"
         }
     }
 

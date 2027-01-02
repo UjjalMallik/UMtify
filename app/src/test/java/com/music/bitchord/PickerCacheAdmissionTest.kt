@@ -99,6 +99,26 @@ class PickerCacheAdmissionTest {
         )
         assertTrue(reason!!.contains("checkValidLossless"))
         assertTrue(reason.contains("lossless output"))
+        // Admission parity: an open lossless gate admits the
+        // addon on speaker/SBC too — picker FLAC must audition.
+        assertNull(
+            SourceRegistry.playbackExclusionReason(
+                deezer, losslessOutputCapable = false,
+                losslessGateOpen = true,
+            ),
+        )
+        assertTrue(
+            SourceRegistry.playbackAdmitted(
+                deezer, losslessOutputCapable = false,
+                losslessGateOpen = true,
+            ),
+        )
+        assertFalse(
+            SourceRegistry.playbackAdmitted(
+                deezer, losslessOutputCapable = false,
+                losslessGateOpen = false,
+            ),
+        )
         // A capable output admits it: no exclusion, active() asks it.
         assertNull(
             SourceRegistry.playbackExclusionReason(
