@@ -756,8 +756,65 @@ object LosslessPolicy {
 
     enum class SwapProof { PROVED, REVERT, WAITING }
 
-    /** Buffered-ahead cushion a swap/start must hold to prove. */
-    const val SWAP_PROOF_CUSHION_MS = 3_000L
+    /**
+     * Buffered-ahead cushion a swap/start must hold to prove.
+     * Below the load-control start threshold: a stream delivered
+     * at exactly realtime pace holds its start cushion forever,
+     * so demanding more than the player starts with made proof
+     * unreachable and reverted healthy FLAC at the served cap.
+     */
+    const val SWAP_PROOF_CUSHION_MS = 2_000L
+
+    /**
+     * Audible swap cuts that may revert inside one candidate
+     * round before the round settles on the stream that was
+     * already playing. Pre-cut failures fall through freely;
+     * each cut is silence the listener hears, so they are
+     * budgeted, not multiplied across every provider.
+     */
+    const val MAX_AUDIBLE_CUT_REVERTS = 2
+
+    fun cutRevertBudgetExhausted(cutReverts: Int): Boolean =
+        cutReverts >= MAX_AUDIBLE_CUT_REVERTS
+
+    /**
+     * Whether a decoder-measured depth positively contradicts
+     * the plain Lossless tier. [measuredDepth] must be the
+     * file's depth (STREAMINFO / integer PCM), never a Float32
+     * carrier width: float output says nothing about the bits
+     * in the samples, and reading it as 32-bit reverted every
+     * genuine 16-bit swap on float-capable sinks.
+     */
+    fun measuredDepthPastTier(
+        measuredDepth: Int?,
+        prefersHiRes: Boolean,
+    ): Boolean = !prefersHiRes && measuredDepth != null &&
+        measuredDepth > 16
+
+    /**
+     * Whether a source-backed track's pinned stream is served
+     * as-is instead of re-resolving. Continuation opens
+     * (position > 0) always keep the pin: re-running the
+     * ranked-above race on every cache-gap fetch blocked the
+     * loader for seconds mid-track and could splice a second
+     * rendition into the same cache entry. A fresh open keeps
+     * the pin only while gate/tier/Atmos still allow it.
+     */
+    fun servePinnedSourceStream(
+        positionMs: Long,
+        pinLossless: Boolean,
+        pinAtmos: Boolean,
+        losslessAllowed: Boolean,
+        tierAllowed: Boolean,
+        atmosAllowed: Boolean,
+    ): Boolean {
+        if (positionMs > 0L) return true
+        if (pinLossless && (!losslessAllowed || !tierAllowed)) {
+            return false
+        }
+        if (pinAtmos && !atmosAllowed) return false
+        return true
+    }
 
     /** Playhead advance past the cut a playing swap must show. */
     const val SWAP_PROOF_ADVANCE_MS = 800L

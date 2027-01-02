@@ -2220,6 +2220,38 @@ class PlaybackService : MediaLibraryService() {
                 }
                 val directYouTube =
                     dataSpec.uri.getQueryParameter(DIRECT_YOUTUBE_PARAMETER) == "1"
+                // Whoever already fills this track's cache entry
+                // keeps it, as on the watch path below. This
+                // branch used to re-resolve on every open: each
+                // continuation fetch at a cache gap re-ran the
+                // ranked-above lossless race on the loader
+                // thread while the buffer drained (the mid-song
+                // stop, then stop again), and a race that
+                // finally found FLAC spliced it into the AAC
+                // entry at an AAC byte offset.
+                if (!directYouTube) {
+                    val pinKey = mediaIdIn(dataSpec.uri)
+                    val pin = pinKey?.let { StreamChoice.of(it) }
+                        ?: dataSpec.uri.getQueryParameter("t")
+                            ?.let { StreamChoice.of(it) }
+                    if (pin != null && LosslessPolicy.servePinnedSourceStream(
+                            positionMs = dataSpec.position,
+                            pinLossless = pin.format.isLossless == true,
+                            pinAtmos = pin.format.isDolbyAtmos,
+                            losslessAllowed =
+                                SourceResolver.losslessAllowedNow(),
+                            tierAllowed =
+                                SourceResolver.tierAllowsNow(pin.format),
+                            atmosAllowed = wantsDolbyAtmosNow(),
+                        )
+                    ) {
+                        val playable = SourceResolver.playbackStream(pin)
+                        return@Resolver dataSpec.buildUpon()
+                            .setUri(Uri.parse(playable.url))
+                            .setHttpRequestHeaders(playable.headers)
+                            .build()
+                    }
+                }
                 val stream = runBlocking(about) {
                     withTimeout(RESOLVE_TIMEOUT_MS) {
                         if (directYouTube) {
@@ -5528,6 +5560,18 @@ class PlaybackService : MediaLibraryService() {
             retireOfflineBlockedItem(player, mediaId)
             return
         }
+        // An error inside the direct-swap prove window is the
+        // candidate failing, not the playing stream: revert to
+        // the exact previous stream without spending the
+        // previous stream's recovery budget. Counting these
+        // parked the reverted AAC after a few dead candidates.
+        swapProofs[mediaId]?.takeIf { !it.proved }?.let { proof ->
+            revertSwap(
+                mediaId, proof,
+                "replacement stream failed (${error.errorCodeName})",
+            )
+            return
+        }
         val position = player.currentPosition.coerceAtLeast(0L)
         val attempts = recoveries.getOrDefault(mediaId, 0) + 1
         recoveries[mediaId] = attempts
@@ -6193,7 +6237,10 @@ class PlaybackService : MediaLibraryService() {
         val artist: String = "",
         val outcome: CompletableDeferred<ProofOutcome> =
             CompletableDeferred(),
-    )
+    ) {
+        /** True once proof passed; the entry then only watches stalls. */
+        @Volatile var proved: Boolean = false
+    }
 
     /**
      * Decoder-measured codec verdict for a claimed stream:
@@ -6221,11 +6268,19 @@ class PlaybackService : MediaLibraryService() {
         ) {
             return false
         }
-        if (claimed.isLossless == true &&
-            !SourceResolver.prefersHiResNow()
-        ) {
-            val depth = format.pcmEncoding?.let { bitDepthOf(it) }
-            if (depth != null && depth > 16) return false
+        if (claimed.isLossless == true) {
+            // File depth, never carrier width: measure() nulls
+            // the Float32 carrier and falls back to FLAC
+            // STREAMINFO. Raw pcmEncoding read float as 32-bit,
+            // so every genuine 16-bit swap reverted at the
+            // first READY tick on a float-capable sink.
+            val depth = format.measure().bitDepth
+            if (LosslessPolicy.measuredDepthPastTier(
+                    depth, SourceResolver.prefersHiResNow(),
+                )
+            ) {
+                return false
+            }
         }
         return true
     }
@@ -6294,6 +6349,8 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         if (upgradeJob?.isActive == true && upgradeFor == mediaId) return
+        // Never start Stage 3 over an unproved swap.
+        if (swapProofs[mediaId]?.proved == false) return
         val uri = item.localConfiguration?.uri ?: return
         if (uri.scheme == "file" || uri.scheme == "content" ||
             mediaId.startsWith("file://") || mediaId.startsWith("content://") ||
@@ -6570,6 +6627,11 @@ class PlaybackService : MediaLibraryService() {
         // Running hunt owns the track; picker re-arm under it would
         // stamp cooldown/clear retry then return unused (fix 1).
         if (upgradeJob?.isActive == true && upgradeFor == mediaId) return
+        // An unproved swap owns the track too: the watcher
+        // outlives the job that awaited it (timeout/pause), and
+        // a second hunt swapping over a still-proving item
+        // superseded the proof and relit the badge over it.
+        if (swapProofs[mediaId]?.proved == false) return
         // Manual tap / gate reopen with no pending entry: seed the
         // hunt from the item target. Without this a resolved (not
         // cache-adopted) track launched a job that found no pending
@@ -6900,7 +6962,8 @@ class PlaybackService : MediaLibraryService() {
             NerdStats.onLosslessRaceStart(mediaId)
             val (outcome, reason) = swapIn(mediaId, shelved)
             when (outcome) {
-                QualityUpgrade.CandidateOutcome.AUDITION_FAILED ->
+                QualityUpgrade.CandidateOutcome.AUDITION_FAILED,
+                QualityUpgrade.CandidateOutcome.CUT_REVERTED ->
                     QualityUpgrade.auditionFailed(
                         mediaId, reason ?: "audition failed",
                     )
@@ -7716,6 +7779,7 @@ class PlaybackService : MediaLibraryService() {
             // format event stamps it again.
             audioFormatFor = null
             currentAudioInputFormat = null
+            val swapWasPlaying = player.playWhenReady
             player.replaceMediaItem(
                 player.currentMediaItemIndex,
                 swapTargetNow.item.buildUpon()
@@ -7730,6 +7794,12 @@ class PlaybackService : MediaLibraryService() {
             val recordedStream = stream.copy(sourceName = upgradedSourceName)
             player.seekTo(player.currentMediaItemIndex, swapTargetNow.position)
             player.prepare()
+            // Re-assert the playing intent captured before the
+            // cut: replace+prepare must never leave a playing
+            // track parked on the Play glyph.
+            if (player.playWhenReady != swapWasPlaying) {
+                player.playWhenReady = swapWasPlaying
+            }
             QualityUpgrade.unshelve(mediaId)
             swapped = true
             // Honest status: swapped-in is not proved. Source,
@@ -7750,7 +7820,7 @@ class PlaybackService : MediaLibraryService() {
                     previousDurationMs = swapTargetNow.duration,
                     previousFormat = previousFormat,
                     previousSource = previousSource,
-                    wasPlaying = player.playWhenReady,
+                    wasPlaying = swapWasPlaying,
                     volumeBefore = if (shouldRampSwap) {
                         swapTargetVolume
                     } else {
@@ -7804,7 +7874,7 @@ class PlaybackService : MediaLibraryService() {
             is ProofOutcome.Proved, null ->
                 QualityUpgrade.CandidateOutcome.SWAPPED to null
             is ProofOutcome.Reverted ->
-                QualityUpgrade.CandidateOutcome.AUDITION_FAILED to
+                QualityUpgrade.CandidateOutcome.CUT_REVERTED to
                     outcome.reason
             is ProofOutcome.Stopped ->
                 QualityUpgrade.CandidateOutcome.STOPPED to outcome.reason
@@ -8865,6 +8935,17 @@ class PlaybackService : MediaLibraryService() {
                 if (verdict == LosslessPolicy.SwapProof.REVERT ||
                     stalled || resolveExpired || capExpired
                 ) {
+                    // Audible guard: a track that has actually
+                    // played well past its start is never skipped
+                    // or parked by a proof technicality (thin
+                    // cushion riding to the absolute cap).
+                    if (current.playbackState == Player.STATE_READY &&
+                        current.playWhenReady &&
+                        current.currentPosition >
+                        startPositionMs + 15_000L
+                    ) {
+                        return@launch
+                    }
                     val position = current.currentPosition.coerceAtLeast(0L)
                     val reason = if (current.playbackState ==
                         Player.STATE_ENDED
@@ -9078,6 +9159,7 @@ class PlaybackService : MediaLibraryService() {
                 return@launch
             }
             if (proved == true) {
+                proof.proved = true
                 // Success recorded only now: cushion, advance
                 // rate and measured codec all proved.
                 val recorded = proof.recordedStream
@@ -9228,7 +9310,9 @@ class PlaybackService : MediaLibraryService() {
                 "previous stream at ${resumeMs}ms",
             about = mediaId,
         )
-        QualityUpgrade.forget(mediaId)
+        // Candidate-scoped clear only: forget() also wiped
+        // attempts/clock/awaiting, unbounding the re-hunt loop.
+        QualityUpgrade.candidateReverted(mediaId)
         // Candidate-scoped failure only: the URL is tombstoned
         // above, but the track is NOT refused for the session
         // and substitutes are NOT refused — the next ranked
@@ -10939,11 +11023,14 @@ class PlaybackService : MediaLibraryService() {
      *    hand only buys the next stall.
      */
     private fun farBufferingLoadControl() = DefaultLoadControl.Builder()
+        // Start/resume thresholds stay low: every swap, revert
+        // and rebuffer pays them in silence, and 2.5s/6s turned
+        // each into seconds of dead air on a paced link.
         .setBufferDurationsMs(
             /* minBufferMs = */ 30_000,
             /* maxBufferMs = */ 120_000,
-            /* bufferForPlaybackMs = */ 2_500,
-            /* bufferForPlaybackAfterRebufferMs = */ 6_000,
+            /* bufferForPlaybackMs = */ 1_200,
+            /* bufferForPlaybackAfterRebufferMs = */ 2_500,
         )
         .setPrioritizeTimeOverSizeThresholds(false)
         .setTargetBufferBytes(

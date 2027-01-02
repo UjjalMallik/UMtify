@@ -298,6 +298,78 @@ class AudioP0P1Test {
     }
 
     @Test
+    fun `realtime paced cushion proves swap`() {
+        // Cushion pinned at the start threshold by realtime
+        // delivery: proof must be reachable, not revert a
+        // healthy FLAC at the served cap.
+        assertEquals(
+            LosslessPolicy.SwapProof.PROVED,
+            proof(buffered = 63_500, position = 61_000),
+        )
+    }
+
+    @Test
+    fun `measured depth past tier uses file depth only`() {
+        // Unknown (Float32 carrier nulled) never contradicts.
+        assertFalse(LosslessPolicy.measuredDepthPastTier(null, false))
+        assertFalse(LosslessPolicy.measuredDepthPastTier(16, false))
+        // Genuine 24-bit file under plain Lossless contradicts.
+        assertTrue(LosslessPolicy.measuredDepthPastTier(24, false))
+        assertFalse(LosslessPolicy.measuredDepthPastTier(24, true))
+    }
+
+    @Test
+    fun `source pin kept on continuation and gated fresh open`() {
+        // Continuation always keeps the pin, even gate-closed:
+        // one cache entry never mixes two renditions.
+        assertTrue(
+            LosslessPolicy.servePinnedSourceStream(
+                positionMs = 500_000, pinLossless = true,
+                pinAtmos = false, losslessAllowed = false,
+                tierAllowed = false, atmosAllowed = false,
+            ),
+        )
+        // Fresh open: lossless pin dropped on capped tier.
+        assertFalse(
+            LosslessPolicy.servePinnedSourceStream(
+                positionMs = 0, pinLossless = true,
+                pinAtmos = false, losslessAllowed = false,
+                tierAllowed = true, atmosAllowed = false,
+            ),
+        )
+        // Fresh open: lossy pin served instantly.
+        assertTrue(
+            LosslessPolicy.servePinnedSourceStream(
+                positionMs = 0, pinLossless = false,
+                pinAtmos = false, losslessAllowed = false,
+                tierAllowed = false, atmosAllowed = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `audible cut reverts are budgeted per round`() = runBlocking {
+        val candidates = (1..5).map {
+            SourceStream(
+                "https://x/c$it.flac",
+                StreamFormat(codec = "flac", bitDepth = 16),
+            )
+        }
+        val tried = mutableListOf<String>()
+        val swapped = QualityUpgrade.tryUpgradeCandidates(
+            candidates,
+        ) { candidate ->
+            tried += candidate.url
+            QualityUpgrade.CandidateOutcome.CUT_REVERTED to
+                "replacement stalled"
+        }
+        assertNull(swapped)
+        assertEquals(
+            LosslessPolicy.MAX_AUDIBLE_CUT_REVERTS, tried.size,
+        )
+    }
+
+    @Test
     fun `gate reason never masks tier behind not validated`() {
         val reason = LosslessPolicy.losslessGateClosedReason(
             metered = true,

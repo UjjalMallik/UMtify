@@ -1574,7 +1574,12 @@ object QualityUpgrade {
     }
 
     /** Outcome of auditioning one candidate — see [tryUpgradeCandidates]. */
-    enum class CandidateOutcome { SWAPPED, AUDITION_FAILED, CANDIDATE_REFUSED, STOPPED }
+    enum class CandidateOutcome {
+        SWAPPED, AUDITION_FAILED, CANDIDATE_REFUSED, STOPPED,
+
+        /** The swap cut audible playback and proof reverted it. */
+        CUT_REVERTED,
+    }
 
     /**
      * Auditions [candidates] in ranked order until one swaps in.
@@ -1602,6 +1607,7 @@ object QualityUpgrade {
         attemptSwap: suspend (SourceStream, Int) -> Pair<CandidateOutcome, String?>,
     ): SourceStream? {
         val ordered = LosslessPolicy.auditionOrder(candidates)
+        var cutReverts = 0
         for ((index, candidate) in ordered.withIndex()) {
             val (outcome, reason) = try {
                 attemptSwap(candidate, ordered.size - index)
@@ -1625,6 +1631,20 @@ object QualityUpgrade {
                     lastStoppedReason(reason ?: "candidate refused")
                 CandidateOutcome.AUDITION_FAILED ->
                     lastFailureReason(reason ?: "audition failed")
+                CandidateOutcome.CUT_REVERTED -> {
+                    cutReverts++
+                    lastFailureReason(reason ?: "swap reverted")
+                    // Audible-cut budget: after this many cuts
+                    // reverted, settle on the stream that was
+                    // already playing instead of tearing it down
+                    // for every remaining provider in the round.
+                    if (LosslessPolicy.cutRevertBudgetExhausted(
+                            cutReverts,
+                        )
+                    ) {
+                        return null
+                    }
+                }
             }
         }
         return null
@@ -1736,6 +1756,22 @@ object QualityUpgrade {
     /** Drops the parked forced stream without touching retry state. */
     fun dropForced(mediaId: String) {
         removeForced(mediaId)
+    }
+
+    /**
+     * One swapped-in candidate failed proof and was reverted.
+     * Candidate-scoped only: the parked/shelved copy of that
+     * candidate goes, but the attempt accounting stays —
+     * [awaitingAudition], search attempts, the Stage 2 clock
+     * and picker re-arm cooldowns. [forget] here wiped all of
+     * it, so auditionFailed found nothing waiting, re-opened
+     * the question, and the sampler re-hunted and re-cut the
+     * track for its whole length.
+     */
+    fun candidateReverted(mediaId: String) {
+        removeForced(mediaId)
+        shelved.remove(mediaId)
+        auditioning -= mediaId
     }
 
     /**
