@@ -5222,6 +5222,7 @@ class PlaybackService : MediaLibraryService() {
         publishWidgetState()
         loadLyricsForCurrentTrack()
         if (exoPlayer.isPlaying) startLyricsTicker()
+        armInitialAddonProof(mediaItem)
     }
 
     /** The background hunt for a better copy of whatever is playing. */
@@ -5699,8 +5700,21 @@ class PlaybackService : MediaLibraryService() {
                 // the outside that is indistinguishable from a hung app — which
                 // is what the report describes and what "it was stuck on my
                 // phone too" means. Moving on is the only honest answer.
-                skipReason(verdict, error, neverStarted, attempts)?.let { reason ->
-                    withContext(Dispatchers.Main) { skipPastUnplayable(mediaId, reason) }
+                val reason = skipReason(verdict, error, neverStarted, attempts)
+                withContext(Dispatchers.Main) {
+                    if (reason != null) {
+                        skipPastUnplayable(mediaId, reason)
+                    } else {
+                        // Giving up must never park IDLE in silence:
+                        // mid-song exhaustion and the consecutive-
+                        // skip cap stop here with the exact reason
+                        // on screen instead of a dead 0:00 item.
+                        parkWithReason(
+                            mediaId,
+                            "playback failed after $attempts attempts " +
+                                "(${error.errorCodeName})",
+                        )
+                    }
                 }
                 return@launch
             }
@@ -6087,6 +6101,7 @@ class PlaybackService : MediaLibraryService() {
         if (exoPlayer.currentMediaItem?.mediaId != mediaId) return
         if (!exoPlayer.hasNextMediaItem()) {
             TrackLog.w("BitChord", "$reason — and nothing after it in the queue", about = mediaId)
+            parkWithReason(mediaId, reason)
             return
         }
         TrackLog.w("BitChord", "$reason — skipping to the next track", about = mediaId)
@@ -6095,6 +6110,28 @@ class PlaybackService : MediaLibraryService() {
         // resumes exactly as far as the listener had asked for. Calling play()
         // would un-pause a queue they had paused.
         exoPlayer.prepare()
+    }
+
+    /**
+     * Terminal state for a track nothing can play right now:
+     * stopped, exact reason logged, in Audio Pipeline and on
+     * screen, item left queued so pressing play retries from a
+     * known state. The silent IDLE park this replaces — 0:00,
+     * Play button, no reason — is the dead track the listener
+     * reported. Main thread.
+     */
+    private fun parkWithReason(mediaId: String, reason: String) {
+        val exoPlayer = player ?: return
+        if (exoPlayer.currentMediaItem?.mediaId != mediaId) return
+        TrackLog.w("BitChord", "$mediaId stopped: $reason", about = mediaId)
+        NerdStats.setLosslessUpgradeStatus(mediaId, "Stopped: $reason")
+        exoPlayer.playWhenReady = false
+        exoPlayer.stop()
+        android.widget.Toast.makeText(
+            this,
+            R.string.couldnt_load_tracks,
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
     }
 
     /**
@@ -6139,6 +6176,10 @@ class PlaybackService : MediaLibraryService() {
     )
 
     private val swapProofs = mutableMapOf<String, SwapProofContext>()
+
+    /** Initial-addon prove watchdog, one per current track. */
+    private var initialProofJob: Job? = null
+    private var initialProofFor: String? = null
 
     /**
      * When the audio was last cut for a quality swap, so the analytics listener
@@ -7688,7 +7729,17 @@ class PlaybackService : MediaLibraryService() {
             TrackLog.d("BitChord", "no swap for $mediaId: it is held on the original", about = mediaId)
             return null
         }
-        return SwapPoint(item, uri, player.currentPosition, player.duration)
+        return SwapPoint(
+            item,
+            uri,
+            player.currentPosition,
+            // player.duration is unset until the old stream is
+            // READY; metadata length keeps the duration-agree
+            // check alive for an early swap instead of proving
+            // against nothing.
+            player.duration.takeIf { it > 0 }
+                ?: item.toSong().durationMillis(),
+        )
     }
 
     /**
@@ -8474,6 +8525,118 @@ class PlaybackService : MediaLibraryService() {
         }
 
     /**
+     * Prove window for a track that *starts* on an addon stream.
+     *
+     * Mid-track swaps always had [watchUpgrade]; a Stage 1 /
+     * module winner had nothing — the YouTube leg was cancelled
+     * at serve time, the pill recorded admission as if it were
+     * playback, and a stall (no player error: trickling CDN,
+     * range-ignoring 200, locked cache entry) parked the item
+     * at 0:00 forever. This arms on every track becoming
+     * current, waits to see whether an addon actually serves
+     * it, and then requires the same proof a swap must pass —
+     * READY + buffered + advancing — within [UPGRADE_PROVE_MS]
+     * of trying to play. Timeout falls back to YouTube at the
+     * live position (which also discards the poisoned cache
+     * entry); no fallback available skips or stops with the
+     * exact reason. A player error exits here because
+     * [recoverFrom] owns that path, and a mid-track swap exits
+     * because [watchUpgrade] owns it.
+     */
+    private fun armInitialAddonProof(mediaItem: MediaItem?) {
+        initialProofJob?.cancel()
+        initialProofJob = null
+        initialProofFor = null
+        val mediaId = mediaItem?.mediaId ?: return
+        val uri = mediaItem.localConfiguration?.uri ?: return
+        if (uri.scheme == "file" || uri.scheme == "content") return
+        initialProofFor = mediaId
+        initialProofJob = scope.launch(TrackLog.about(mediaId)) {
+            var startPositionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            val expectedDurationMs = mediaItem.toSong().durationMillis()
+            var addonSeen = false
+            var addonPlayMs = 0L
+            var lastTickMs = SystemClock.elapsedRealtime()
+            val armedAtMs = lastTickMs
+            while (true) {
+                delay(UPGRADE_PROVE_STEP_MS)
+                if (initialProofFor != mediaId) return@launch
+                val current = player
+                    ?.takeIf { it.currentMediaItem?.mediaId == mediaId }
+                    ?: return@launch
+                if (current.playerError != null) return@launch
+                if (current.playbackState == Player.STATE_ENDED) return@launch
+                if (swapProofs.containsKey(mediaId)) return@launch
+                val nowMs = SystemClock.elapsedRealtime()
+                val tickMs = nowMs - lastTickMs
+                lastTickMs = nowMs
+                if (nowMs - armedAtMs > INITIAL_PROOF_MAX_MS) return@launch
+                val item = current.currentMediaItem ?: return@launch
+                val itemUri = item.localConfiguration?.uri
+                val videoId = itemUri?.getQueryParameter("v")
+                val substituted = StreamChoice.isSubstitute(mediaId) ||
+                    (videoId != null && StreamChoice.isSubstitute(videoId))
+                val addonServed = itemUri != null &&
+                    PlaybackFallback.isAlternative(itemUri.toString(), substituted)
+                if (addonServed) {
+                    addonSeen = true
+                    if (current.playWhenReady) addonPlayMs += tickMs
+                }
+                // Repeat-one wrap or a seek back re-anchors the
+                // proof instead of expiring against a start
+                // position the playhead has legitimately left.
+                if (current.currentPosition + 5_000L < startPositionMs) {
+                    startPositionMs = current.currentPosition.coerceAtLeast(0L)
+                }
+                val verdict = LosslessPolicy.initialProof(
+                    playerError = false,
+                    stateReady =
+                        current.playbackState == Player.STATE_READY,
+                    stateEnded = false,
+                    durationMs = current.duration,
+                    expectedDurationMs = expectedDurationMs,
+                    slackMs = upgradeLengthSlackMs,
+                    bufferedMs = current.bufferedPosition,
+                    positionMs = current.currentPosition,
+                    startPositionMs = startPositionMs,
+                    playWhenReady = current.playWhenReady,
+                )
+                if (verdict == LosslessPolicy.SwapProof.PROVED) {
+                    return@launch
+                }
+                if (!addonSeen) continue
+                if (verdict == LosslessPolicy.SwapProof.REVERT ||
+                    LosslessPolicy.addonStallExpired(
+                        addonPlayMs = addonPlayMs,
+                        proved = false,
+                        windowMs = UPGRADE_PROVE_MS,
+                    )
+                ) {
+                    val position = current.currentPosition.coerceAtLeast(0L)
+                    val reason = "addon stream did not prove playback " +
+                        "within ${UPGRADE_PROVE_MS / 1000}s " +
+                        "(state=${current.playbackState}, " +
+                        "buffered=${current.bufferedPosition}ms, " +
+                        "position=${position}ms)"
+                    TrackLog.w(
+                        "BitChord",
+                        "$mediaId initial addon start failed: $reason",
+                        about = mediaId,
+                    )
+                    NerdStats.setLosslessUpgradeStatus(
+                        mediaId,
+                        "Fallback reason: $reason; falling back to YouTube",
+                    )
+                    if (!fallbackFailedAlternativeToYouTube(item, itemUri, position)) {
+                        skipPastUnplayable(mediaId, reason)
+                    }
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /**
      * Puts the old stream back if the upgraded one turns out to be broken.
      *
      * Learned the hard way: a swapped-in source that comes up short — a
@@ -8487,7 +8650,12 @@ class PlaybackService : MediaLibraryService() {
      * before it is allowed to keep the track.
      */
     private fun watchUpgrade(mediaId: String, proof: SwapProofContext) {
-        if (proof.previousDurationMs <= 0) return
+        // No duration-unset bypass: an early swap (old stream not
+        // READY yet, player.duration unset) is exactly the swap
+        // that parked dead at 0:00 unguarded. swapProof skips
+        // only the duration-agree check when the previous length
+        // is unknown; READY + buffered + advancing, error and
+        // early-end revert all still apply.
         swapProofs[mediaId] = proof
         scope.launch(TrackLog.about(mediaId)) {
             var revertReason: String? = null
@@ -14499,6 +14667,9 @@ class PlaybackService : MediaLibraryService() {
          * enough for a large file over a phone connection.
          */
         const val UPGRADE_PROVE_MS = 10_000L
+
+        /** Wall-clock bound for the initial-addon watchdog poll. */
+        const val INITIAL_PROOF_MAX_MS = 600_000L
         const val UPGRADE_PROVE_STEP_MS = 200L
 
         /**

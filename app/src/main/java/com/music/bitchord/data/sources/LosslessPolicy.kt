@@ -798,6 +798,72 @@ object LosslessPolicy {
     }
 
     /**
+     * Initial-addon proof verdict: the same proof a mid-track
+     * swap must pass, applied to a track that *starts* on an
+     * addon/JioSaavn stream. [expectedDurationMs] may be 0 when
+     * metadata carries no length; the duration-agree check then
+     * skips, but READY + buffered + advancing is still required,
+     * and an error or early end still reverts. Admission (pill
+     * recorded at serve time) is never proof.
+     */
+    fun initialProof(
+        playerError: Boolean,
+        stateReady: Boolean,
+        stateEnded: Boolean,
+        durationMs: Long,
+        expectedDurationMs: Long,
+        slackMs: Long,
+        bufferedMs: Long,
+        positionMs: Long,
+        startPositionMs: Long,
+        playWhenReady: Boolean,
+    ): SwapProof = swapProof(
+        playerError = playerError,
+        stateReady = stateReady,
+        stateEnded = stateEnded,
+        durationMs = durationMs,
+        previousDurationMs = expectedDurationMs,
+        slackMs = slackMs,
+        bufferedMs = bufferedMs,
+        positionMs = positionMs,
+        swapPositionMs = startPositionMs,
+        playWhenReady = playWhenReady,
+    )
+
+    /**
+     * Whether an addon-served start has stalled past its prove
+     * window: only time spent actually trying to play counts,
+     * so a track queued paused never expires, and a proved
+     * start never expires either.
+     */
+    fun addonStallExpired(
+        addonPlayMs: Long,
+        proved: Boolean,
+        windowMs: Long,
+    ): Boolean = !proved && windowMs > 0 && addonPlayMs >= windowMs
+
+    enum class DeadParkExit { FALLBACK, SKIP, STOP_WITH_REASON, RETRY }
+
+    /**
+     * The only exits from a dead item: fall back to YouTube,
+     * skip to the next track, stop with an exact reason, or
+     * retry while attempts remain. Parking IDLE in silence is
+     * not an exit — every giving-up/stall/error combination
+     * maps to one of these.
+     */
+    fun deadParkExit(
+        fallbackAvailable: Boolean,
+        givingUp: Boolean,
+        skipAllowed: Boolean,
+        hasNext: Boolean,
+    ): DeadParkExit = when {
+        fallbackAvailable -> DeadParkExit.FALLBACK
+        !givingUp -> DeadParkExit.RETRY
+        skipAllowed && hasNext -> DeadParkExit.SKIP
+        else -> DeadParkExit.STOP_WITH_REASON
+    }
+
+    /**
      * Whether a locked rendition entry aborts the swap: splicing a
      * new candidate into an entry another writer still holds is
      * the two-files-one-key corruption, so a failed discard keeps

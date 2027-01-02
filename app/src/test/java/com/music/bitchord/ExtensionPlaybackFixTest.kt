@@ -182,6 +182,145 @@ class ExtensionPlaybackFixTest {
     }
 
     @Test
+    fun `initial addon proof requires ready buffered advancing`() {
+        fun proof(
+            error: Boolean = false,
+            ready: Boolean = true,
+            ended: Boolean = false,
+            duration: Long = 200_000,
+            expected: Long = 200_000,
+            buffered: Long = 5_000,
+            position: Long = 1_000,
+            playWhenReady: Boolean = true,
+        ) = LosslessPolicy.initialProof(
+            playerError = error,
+            stateReady = ready,
+            stateEnded = ended,
+            durationMs = duration,
+            expectedDurationMs = expected,
+            slackMs = 5_000,
+            bufferedMs = buffered,
+            positionMs = position,
+            startPositionMs = 0,
+            playWhenReady = playWhenReady,
+        )
+        // Narak shape: admitted, pill recorded, nothing buffered
+        // or advancing at 0:00 — never proved, stall expires.
+        assertEquals(
+            LosslessPolicy.SwapProof.WAITING,
+            proof(ready = false, duration = -1, buffered = 0, position = 0),
+        )
+        assertTrue(LosslessPolicy.addonStallExpired(10_000, false, 10_000))
+        assertFalse(LosslessPolicy.addonStallExpired(9_999, false, 10_000))
+        assertFalse(LosslessPolicy.addonStallExpired(60_000, true, 10_000))
+        assertEquals(LosslessPolicy.SwapProof.PROVED, proof())
+        // Paused start: ready + buffered proves.
+        assertEquals(
+            LosslessPolicy.SwapProof.PROVED,
+            proof(position = 0, playWhenReady = false),
+        )
+        // Initial addon error / early end / wrong length revert
+        // to YouTube instead of parking.
+        assertEquals(LosslessPolicy.SwapProof.REVERT, proof(error = true))
+        assertEquals(
+            LosslessPolicy.SwapProof.REVERT,
+            proof(ended = true, position = 1_000),
+        )
+        assertEquals(
+            LosslessPolicy.SwapProof.REVERT,
+            proof(duration = 120_000),
+        )
+    }
+
+    @Test
+    fun `duration unset early swap still proves or reverts`() {
+        fun proof(
+            ready: Boolean = true,
+            ended: Boolean = false,
+            duration: Long = 200_000,
+            buffered: Long = 5_000,
+            position: Long = 1_000,
+        ) = LosslessPolicy.swapProof(
+            playerError = false,
+            stateReady = ready,
+            stateEnded = ended,
+            durationMs = duration,
+            // Previous stream not READY at swap: length unknown.
+            previousDurationMs = 0,
+            slackMs = 5_000,
+            bufferedMs = buffered,
+            positionMs = position,
+            swapPositionMs = 0,
+            playWhenReady = true,
+        )
+        assertEquals(LosslessPolicy.SwapProof.PROVED, proof())
+        assertEquals(
+            LosslessPolicy.SwapProof.WAITING,
+            proof(ready = false, duration = -1, buffered = 0, position = 0),
+        )
+        assertEquals(
+            LosslessPolicy.SwapProof.REVERT,
+            proof(ended = true, position = 1_000),
+        )
+        // Unknown previous length skips only duration-agree.
+        assertEquals(
+            LosslessPolicy.SwapProof.PROVED,
+            proof(duration = 120_000),
+        )
+    }
+
+    @Test
+    fun `dead item always exits fallback skip stop or retry`() {
+        assertEquals(
+            LosslessPolicy.DeadParkExit.FALLBACK,
+            LosslessPolicy.deadParkExit(
+                fallbackAvailable = true,
+                givingUp = true,
+                skipAllowed = false,
+                hasNext = false,
+            ),
+        )
+        assertEquals(
+            LosslessPolicy.DeadParkExit.RETRY,
+            LosslessPolicy.deadParkExit(
+                fallbackAvailable = false,
+                givingUp = false,
+                skipAllowed = false,
+                hasNext = false,
+            ),
+        )
+        assertEquals(
+            LosslessPolicy.DeadParkExit.SKIP,
+            LosslessPolicy.deadParkExit(
+                fallbackAvailable = false,
+                givingUp = true,
+                skipAllowed = true,
+                hasNext = true,
+            ),
+        )
+        // Last item, mid-song exhaustion, skip cap: stop with
+        // reason, never silent IDLE park.
+        assertEquals(
+            LosslessPolicy.DeadParkExit.STOP_WITH_REASON,
+            LosslessPolicy.deadParkExit(
+                fallbackAvailable = false,
+                givingUp = true,
+                skipAllowed = true,
+                hasNext = false,
+            ),
+        )
+        assertEquals(
+            LosslessPolicy.DeadParkExit.STOP_WITH_REASON,
+            LosslessPolicy.deadParkExit(
+                fallbackAvailable = false,
+                givingUp = true,
+                skipAllowed = false,
+                hasNext = true,
+            ),
+        )
+    }
+
+    @Test
     fun `locked rendition discard aborts swap`() {
         assertTrue(LosslessPolicy.discardAbortsSwap(false, false))
         assertFalse(LosslessPolicy.discardAbortsSwap(false, true))
