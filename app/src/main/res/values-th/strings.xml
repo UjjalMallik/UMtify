@@ -672,6 +672,8 @@
     <string name="listen_as">ฟังในฐานะ</string>
     <string name="default_youtube_profile">โปรไฟล์เริ่มต้นของ YouTube Music</string>
     <string name="account_profiles_help">บัญชี Google หนึ่งบัญชีสามารถมีโปรไฟล์ส่วนตัวและโปรไฟล์แบรนด์ได้ แต่ละโปรไฟล์มีคลังเพลง เพลงที่ถูกใจ และประวัติของตัวเอง</string>
+    <string name="youtube_premium_audio">เสียง YouTube Premium</string>
+    <string name="youtube_premium_audio_subtitle">ขอคุณภาพ Premium (สูงสุด ~256 kbps Opus หรือ AAC) ในโหมด High และ Lossless บัญชีฟรีจะได้คุณภาพดีที่สุดที่มีอยู่ต่อไป</string>
     <string name="choose_profile">เลือกโปรไฟล์</string>
     <string name="use_this_profile">ใช้โปรไฟล์นี้</string>
     <string name="switch_profile_hint">สลับโดยใช้รูปโปรไฟล์ แล้วใช้โปรไฟล์นี้</string>

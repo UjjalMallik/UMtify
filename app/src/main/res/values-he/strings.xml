@@ -766,6 +766,8 @@
     </plurals>
 
     <string name="account_profiles_help">לחשבון Google יכולים להיות פרופילים אישיים ועסקיים, לכל אחד ספרייה והיסטוריה משלו.</string>
+    <string name="youtube_premium_audio">אודיו YouTube Premium</string>
+    <string name="youtube_premium_audio_subtitle">בקשת איכות Premium (עד ~256 kbps Opus או AAC) ב-High וב-Lossless. חשבונות חינמיים שומרים על האיכות הטובה ביותר הזמינה.</string>
 
     <string name="accounts">חשבונות</string>
 

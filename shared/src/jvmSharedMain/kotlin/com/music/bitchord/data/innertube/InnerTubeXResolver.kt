@@ -218,6 +218,18 @@ object InnerTubeXResolver {
      * changes which clients InnerTubeX will use — authenticated ones only, login
      * cookies first, no embedded fallback — see [UploadedTracks].
      *
+     * [premium] asks as a signed-in Premium account: the age-restricted
+     * hint is what puts the signed-in clients (WEB_REMIX, ANDROID_MUSIC,
+     * TVHTML5) first with the login cookie and PoToken attached, and
+     * [AudioQuality.HIGH] takes the best rung offered — 774 Opus over
+     * 141 AAC over the free 251/140 ladder. Only a signed-in client is
+     * offered the ~256 kbps rungs at all; the anonymous ranking settles
+     * for 251 however good the account behind it is. Whether the ask
+     * may be made — declaration, session, ceiling — is
+     * [YoutubePremiumPolicy.premiumAsk]'s call, made by the caller. An
+     * M4A ask stays [AudioQuality.MP4] even then: its best AAC is the
+     * 141 rung, and HIGH would hand back Opus the destination refused.
+     *
      * @return a stream for [videoId], or null when every client InnerTubeX would
      *   try is refused or [skipClients] has ruled it out.
      * @throws com.metrolist.innertubex.extraction.StreamResolveException with a
@@ -229,17 +241,21 @@ object InnerTubeXResolver {
         skipClients: Set<String> = emptySet(),
         requireM4a: Boolean = false,
         uploaded: Boolean = false,
+        premium: Boolean = false,
     ): Extracted? {
         innerTube.cookie = Innertube.cookie
         innerTube.visitorData = Innertube.ensureVisitorData()
         innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
         val stream = extractor.extract(
             videoId = videoId,
-            hints = ContentHints(isUploaded = true.takeIf { uploaded })
-                .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
+            hints = ContentHints(
+                isUploaded = true.takeIf { uploaded },
+                isAgeRestricted = true.takeIf { premium },
+            ).withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
             excludedClients = excludedFor(videoId) + skipClients,
             audioQuality = when {
                 requireM4a -> AudioQuality.MP4
+                premium -> AudioQuality.HIGH
                 maxKbps <= LOW_KBPS -> AudioQuality.LOW
                 else -> AudioQuality.AUTO
             },

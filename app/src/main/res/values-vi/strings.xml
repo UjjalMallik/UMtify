@@ -684,6 +684,8 @@
     <string name="listen_as">Nghe dưới danh nghĩa</string>
     <string name="default_youtube_profile">Hồ sơ mặc định của YouTube Music</string>
     <string name="account_profiles_help">Một tài khoản Google có thể có hồ sơ Cá nhân và Thương hiệu. Mỗi hồ sơ có thư viện, lượt thích và lịch sử riêng.</string>
+    <string name="youtube_premium_audio">Âm thanh YouTube Premium</string>
+    <string name="youtube_premium_audio_subtitle">Yêu cầu chất lượng Premium (tối đa ~256 kbps Opus hoặc AAC) ở High và Lossless. Tài khoản miễn phí giữ chất lượng tốt nhất hiện có.</string>
     <string name="choose_profile">Chọn một hồ sơ</string>
     <string name="use_this_profile">Sử dụng hồ sơ này</string>
     <string name="switch_profile_hint">Chuyển đổi bằng ảnh đại diện, sau đó sử dụng hồ sơ này.</string>

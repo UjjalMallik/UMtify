@@ -764,6 +764,8 @@
     </plurals>
 
     <string name="account_profiles_help">Google खाते में व्यक्तिगत और ब्रांड प्रोफ़ाइल हो सकती हैं। प्रत्येक की अपनी लाइब्रेरी और इतिहास होता है।</string>
+    <string name="youtube_premium_audio">YouTube Premium ऑडियो</string>
+    <string name="youtube_premium_audio_subtitle">High और Lossless पर Premium गुणवत्ता माँगें (~256 kbps तक Opus या AAC)। मुफ़्त खातों में सर्वोत्तम उपलब्ध गुणवत्ता बनी रहेगी।</string>
 
     <string name="accounts">खाते</string>
 

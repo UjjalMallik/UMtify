@@ -675,6 +675,8 @@
     <string name="listen_as">Escuchar como</string>
     <string name="default_youtube_profile">Perfil predeterminado de YouTube Music</string>
     <string name="account_profiles_help">Una cuenta de Google puede tener perfiles Personal y de marca. Cada uno tiene su propia biblioteca, Me gusta e historial.</string>
+    <string name="youtube_premium_audio">Audio de YouTube Premium</string>
+    <string name="youtube_premium_audio_subtitle">Solicitar calidad Premium (hasta ~256 kbps Opus o AAC) en Alta y Sin pérdidas. Las cuentas gratuitas conservan la mejor calidad disponible.</string>
     <string name="choose_profile">Elegir un perfil</string>
     <string name="use_this_profile">Usar este perfil</string>
     <string name="switch_profile_hint">Cambia con el avatar y luego usa este perfil.</string>

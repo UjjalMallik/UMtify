@@ -254,6 +254,28 @@ object AppSettings {
      */
     val wifiOnlyDownloads = MutableStateFlow(true)
 
+    /**
+     * The listener's word that the signed-in YouTube account has Premium,
+     * declared on the Account screen. Off by default: nothing here can
+     * verify an entitlement, and the ~256 kbps rungs (itag 774 Opus,
+     * 141 AAC) are only offered to a signed-in Premium account anyway —
+     * see [YoutubePremiumPolicy][com.music.bitchord.data.innertube.YoutubePremiumPolicy].
+     * Declaring it on a free account costs one signed-in ask per track
+     * that returns the free ladder (251, then 140) and plays that.
+     * Carried in backups like any other configuration.
+     */
+    val youtubePremiumAudio = MutableStateFlow(false)
+
+    /**
+     * A Premium rung was actually seen for the account signed in here,
+     * so the Premium ask no longer rests on the declaration alone.
+     * Reset on every account switch or sign-out, and kept out of
+     * backups ([DEVICE_LOCAL]): it describes this account on this
+     * device, and restoring it onto another account would declare
+     * Premium nobody proved.
+     */
+    val youtubePremiumEvidence = MutableStateFlow(false)
+
     // Downloads always land in the canonical Music/UMtify folder now; the
     // old export/private toggle is gone rather than left as a no-op.
 
@@ -1293,6 +1315,8 @@ object AppSettings {
         losslessQualityTier.value = prefs.getString(KEY_LOSSLESS_QUALITY_TIER, "HI_RES_LOSSLESS") ?: "HI_RES_LOSSLESS"
         customLosslessEndpoint.value = prefs.getString(KEY_CUSTOM_LOSSLESS_ENDPOINT, "") ?: ""
         wifiOnlyDownloads.value = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, true)
+        youtubePremiumAudio.value = prefs.getBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, false)
+        youtubePremiumEvidence.value = prefs.getBoolean(KEY_YOUTUBE_PREMIUM_EVIDENCE, false)
         crossfadeSeconds.value = prefs.getInt(KEY_CROSSFADE, 0)
         smartFadeEnabled.value = prefs.getBoolean(KEY_SMART_FADE, false)
         automixPerformanceMode.value = runCatching {
@@ -1809,6 +1833,27 @@ object AppSettings {
     fun setWifiOnlyDownloads(value: Boolean) {
         wifiOnlyDownloads.value = value
         prefs.edit().putBoolean(KEY_WIFI_ONLY_DOWNLOADS, value).apply()
+    }
+
+    fun setYoutubePremiumAudio(value: Boolean) {
+        youtubePremiumAudio.value = value
+        prefs.edit().putBoolean(KEY_YOUTUBE_PREMIUM_AUDIO, value).apply()
+    }
+
+    /** A Premium rung was seen for this account; remember it. Called off the UI thread. */
+    fun noteYoutubePremiumEvidence() {
+        if (youtubePremiumEvidence.value || !this::prefs.isInitialized) return
+        youtubePremiumEvidence.value = true
+        prefs.edit().putBoolean(KEY_YOUTUBE_PREMIUM_EVIDENCE, true).apply()
+    }
+
+    /** The account changed; its Premium evidence does not carry over. */
+    fun clearYoutubePremiumEvidence() {
+        if (!youtubePremiumEvidence.value && !this::prefs.isInitialized) return
+        youtubePremiumEvidence.value = false
+        if (this::prefs.isInitialized) {
+            prefs.edit().putBoolean(KEY_YOUTUBE_PREMIUM_EVIDENCE, false).apply()
+        }
     }
 
     fun setCrossfadeSeconds(value: Int) {
@@ -3892,6 +3937,10 @@ object AppSettings {
         // here; the file itself is not in the backup, so restoring the name
         // would leave a row promising a face the new device does not have.
         KEY_CUSTOM_FONT,
+        // Premium evidence was proved against the account signed in on
+        // this device; a backup must not declare it for another one.
+        // The toggle itself is configuration and does travel.
+        KEY_YOUTUBE_PREMIUM_EVIDENCE,
     )
 
     /**
@@ -3943,6 +3992,8 @@ object AppSettings {
     private const val KEY_STREAM_SEARCH_TIMEOUT_SECONDS = "stream_search_timeout_seconds"
     private const val KEY_QUALITY_DOWNLOAD = "audio_quality_download"
     private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
+    private const val KEY_YOUTUBE_PREMIUM_AUDIO = "youtube_premium_audio"
+    private const val KEY_YOUTUBE_PREMIUM_EVIDENCE = "youtube_premium_evidence"
     private const val KEY_LOSSLESS = "lossless_audio"
     private const val KEY_CROSSFADE = "crossfade_seconds"
     private const val KEY_SMART_FADE = "smart_fade_enabled"

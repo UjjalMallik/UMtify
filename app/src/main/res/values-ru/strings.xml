@@ -790,6 +790,8 @@
     </plurals>
 
     <string name="account_profiles_help">У аккаунта Google могут быть личный и брендовый профили. У каждого своя медиатека и история.</string>
+    <string name="youtube_premium_audio">Аудио YouTube Premium</string>
+    <string name="youtube_premium_audio_subtitle">Запрашивать качество Premium (до ~256 кбит/с Opus или AAC) на High и Lossless. Бесплатные аккаунты сохраняют лучшее доступное качество.</string>
 
     <string name="accounts">Аккаунты</string>
 

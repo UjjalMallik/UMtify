@@ -799,6 +799,8 @@
     </plurals>
 
     <string name="account_profiles_help">Konto Google może mieć profile osobiste i marki, każdy z własną biblioteką i historią.</string>
+    <string name="youtube_premium_audio">Dźwięk YouTube Premium</string>
+    <string name="youtube_premium_audio_subtitle">Żądaj jakości Premium (do ~256 kbps Opus lub AAC) w trybach High i Lossless. Darmowe konta zachowują najlepszą dostępną jakość.</string>
 
     <string name="accounts">Konta</string>
 

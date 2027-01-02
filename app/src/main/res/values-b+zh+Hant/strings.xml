@@ -741,6 +741,8 @@
     </plurals>
 
     <string name="account_profiles_help">Google 賬號可以擁有個人和品牌資料。每個資料都有自己的媒體庫、頂和歷史記錄。</string>
+    <string name="youtube_premium_audio">YouTube Premium 音訊</string>
+    <string name="youtube_premium_audio_subtitle">在 High 和 Lossless 下要求 Premium 音質（最高約 256 kbps Opus 或 AAC）。免費帳戶保持可用的最佳音質。</string>
 
     <string name="accounts">賬號</string>
 

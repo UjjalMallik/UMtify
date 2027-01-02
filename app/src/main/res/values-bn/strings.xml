@@ -919,6 +919,8 @@
     <string name="listen_as">হিসাবে শুনুন</string>
     <string name="default_youtube_profile">YouTube সঙ্গীত ডিফল্ট প্রোফাইল</string>
     <string name="account_profiles_help">একটি Google অ্যাকাউন্টে ব্যক্তিগত এবং ব্র্যান্ড প্রোফাইল থাকতে পারে. প্রত্যেকের নিজস্ব লাইব্রেরি, পছন্দ এবং ইতিহাস রয়েছে.</string>
+    <string name="youtube_premium_audio">YouTube Premium অডিও</string>
+    <string name="youtube_premium_audio_subtitle">High ও Lossless-এ Premium কোয়ালিটি চাওয়া হবে (সর্বোচ্চ ~256 kbps Opus বা AAC)। ফ্রি অ্যাকাউন্টে সেরা উপলব্ধ কোয়ালিটিই থাকবে।</string>
     <string name="choose_profile">একটি প্রোফাইল চয়ন করুন</string>
     <string name="use_this_profile">এই প্রোফাইল ব্যবহার করুন</string>
     <string name="switch_profile_hint">অবতার ব্যবহার করে স্যুইচ করুন, তারপর এই প্রোফাইলটি ব্যবহার করুন.</string>

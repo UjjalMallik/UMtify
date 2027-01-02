@@ -763,6 +763,8 @@
     </plurals>
 
     <string name="account_profiles_help">Ein Google-Konto kann persönliche und Markenprofile haben, jeweils mit eigener Mediathek.</string>
+    <string name="youtube_premium_audio">YouTube Premium-Audio</string>
+    <string name="youtube_premium_audio_subtitle">Premium-Qualität (bis zu ~256 kbps Opus oder AAC) bei High und Lossless anfragen. Kostenlose Konten behalten die beste verfügbare Qualität.</string>
 
     <string name="accounts">Konten</string>
 

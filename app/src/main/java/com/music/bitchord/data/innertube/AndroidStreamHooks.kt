@@ -44,6 +44,10 @@ object AndroidStreamHooks {
             )
         }
         StreamResolver.maxKbps = { AppSettings.effectiveAudioQuality.maxKbps }
+        StreamResolver.premiumAudio = { AppSettings.youtubePremiumAudio.value }
+        StreamResolver.premiumEvidence = { AppSettings.youtubePremiumEvidence.value }
+        StreamResolver.onPremiumEvidence = { AppSettings.noteYoutubePremiumEvidence() }
+        StreamResolver.onPremiumEvidenceReset = { AppSettings.clearYoutubePremiumEvidence() }
         InnerTubeXResolver.debugLogging = BuildConfig.DEBUG
     }
 

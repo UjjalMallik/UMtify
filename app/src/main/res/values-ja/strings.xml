@@ -761,6 +761,8 @@
     <string name="default_youtube_profile">YouTube Music デフォルト プロフィール</string>
 
     <string name="account_profiles_help">Google アカウントには個人プロフィールとブランド プロフィールがあります。それぞれにライブラリ、高評価、再生履歴があります。</string>
+    <string name="youtube_premium_audio">YouTube Premium オーディオ</string>
+    <string name="youtube_premium_audio_subtitle">High と Lossless で Premium 品質（最大 ~256 kbps Opus または AAC）をリクエストします。無料アカウントでは利用可能な最高品質のままです。</string>
 
     <string name="choose_profile">プロフィールを選択</string>
 

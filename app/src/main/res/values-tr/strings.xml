@@ -693,6 +693,8 @@
     <string name="listen_as">Şu şekilde dinle</string>
     <string name="default_youtube_profile">YouTube Music varsayılan profili</string>
     <string name="account_profiles_help">Bir Google hesabının Kişisel ve Marka profilleri olabilir. Her birinin kendi kitaplığı, beğenileri ve geçmişi vardır.</string>
+    <string name="youtube_premium_audio">YouTube Premium sesi</string>
+    <string name="youtube_premium_audio_subtitle">High ve Lossless modlarında Premium kalitesi isteyin (~256 kbps Opus veya AAC). Ücretsiz hesaplar mevcut en iyi kaliteyi korur.</string>
     <string name="choose_profile">Bir profil seç</string>
     <string name="use_this_profile">Bu profili kullan</string>
     <string name="switch_profile_hint">Avatarı kullanarak değiştir, sonra bu profili kullan.</string>

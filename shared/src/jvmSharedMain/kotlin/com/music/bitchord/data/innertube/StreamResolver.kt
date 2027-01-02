@@ -63,6 +63,42 @@ object StreamResolver {
     @Volatile
     var maxKbps: () -> Int = { Int.MAX_VALUE }
 
+    /**
+     * The listener's word that the signed-in account has YouTube Premium —
+     * the phone's Account toggle. Self-declared, because nothing here can
+     * verify an entitlement server-side; a wrong declaration only earns a
+     * signed-in ask that returns the free ladder. See [YoutubePremiumPolicy].
+     */
+    @Volatile
+    var premiumAudio: () -> Boolean = { false }
+
+    /** Whether a Premium rung (itag 774/141) has actually been seen for this account. */
+    @Volatile
+    var premiumEvidence: () -> Boolean = { false }
+
+    /** A Premium rung was just seen; the platform remembers it against this account. */
+    @Volatile
+    var onPremiumEvidence: () -> Unit = {}
+
+    /** The account changed; remembered Premium evidence belongs to the old one. */
+    @Volatile
+    var onPremiumEvidenceReset: () -> Unit = {}
+
+    /** Whether an ask under [ceiling] may go out as a signed-in Premium HIGH ask. */
+    private fun premiumAsk(ceiling: Int): Boolean = YoutubePremiumPolicy.premiumAsk(
+        declared = premiumAudio(),
+        evidenceSeen = premiumEvidence(),
+        signedIn = !Innertube.cookie.isNullOrBlank(),
+        maxKbps = ceiling,
+    )
+
+    /** Records Premium evidence when a found rung proves it; see [YoutubePremiumPolicy]. */
+    private fun notePremiumEvidence(url: String, kbps: Int) {
+        if (YoutubePremiumPolicy.isPremiumEvidence(YoutubePremiumPolicy.itagOf(url), kbps)) {
+            onPremiumEvidence()
+        }
+    }
+
 
     private const val TAG = "BitChord"
 
@@ -263,7 +299,12 @@ object StreamResolver {
     suspend fun resolve(videoId: String): String {
         init
 
-        recent[videoId]
+        // Premium state and the ceiling are part of the key: a 251 minted
+        // with the toggle off is not the answer to a Premium play, and a
+        // 774 minted under High is not the answer to a Data Saver one.
+        val ceiling = maxKbps()
+        val key = YoutubePremiumPolicy.cacheKey(videoId, premiumAsk(ceiling), ceiling)
+        recent[key]
             ?.takeIf { MonotonicClock.nowMs() - it.at < URL_TTL_MS }
             ?.let { return it.url }
 
@@ -272,13 +313,13 @@ object StreamResolver {
         // See [rememberUnplayable] for why this is the fix for "stuck loading".
         unplayableReason(videoId)?.let { throw PermanentlyUnplayableException(it) }
 
-        val stream = coalescedResolve(videoId)
+        val stream = coalescedResolve(videoId, key)
 
         // The container carries no bitrate field, so this is the only place the
         // real figure is ever known.
         NerdStats.onStreamPicked(videoId, stream.kbps)
         stream.loudnessDb?.let { loudness[videoId] = it }
-        remember(videoId, stream.url)
+        remember(key, videoId, stream.url)
         return stream.url
     }
 
@@ -363,6 +404,10 @@ object StreamResolver {
         InnerTubeXResolver.onSessionChanged()
         unplayable.clear()
         UploadedTracks.clear()
+        // URLs minted under the old account — a Premium rung above all —
+        // are not this account's to play, and neither is its evidence.
+        recent.clear()
+        onPremiumEvidenceReset()
     }
 
     private const val UNPLAYABLE_TTL_MS = 10 * 60 * 1000L
@@ -389,15 +434,15 @@ object StreamResolver {
      * single largest producer of lines in the log, and every one of them was
      * previously filed against whatever happened to be playing while the walk
      * ran, which for read-ahead is the track before this one.
-     */    private suspend fun coalescedResolve(videoId: String): Stream {
-        inFlight[videoId]?.let { return it.await() }
+     */    private suspend fun coalescedResolve(videoId: String, key: String): Stream {
+        inFlight[key]?.let { return it.await() }
         // Started lazily so that losing the race below costs nothing: the walk
         // that gets discarded has not run a line, so cancelling it fires no
         // requests and leaves no half-finished deferred behind.
         val walk = resolverScope.async(TrackLog.about(videoId), start = CoroutineStart.LAZY) {
             resolveUncached(videoId)
         }
-        val running = inFlight.putIfAbsent(videoId, walk)
+        val running = inFlight.putIfAbsent(key, walk)
         if (running != null) {
             walk.cancel()
             return running.await()
@@ -416,7 +461,7 @@ object StreamResolver {
         // resolves for one track, 4472ms and 4620ms, 2.8s of them concurrent,
         // each paying for the other's round trips. The doc comment above
         // promised one walk per videoId and the finally guaranteed the opposite.
-        walk.invokeOnCompletion { inFlight.remove(videoId, walk) }
+        walk.invokeOnCompletion { inFlight.remove(key, walk) }
         walk.start()
         return walk.await()
     }
@@ -494,6 +539,16 @@ object StreamResolver {
      *
      * A client whose URL fails the probe is skipped and InnerTubeX asked again, up
      * to [INNERTUBEX_ATTEMPTS] times, since its catalog has further clients behind it.
+     *
+     * When [premium] — declared or evidenced, signed in, ceiling able to
+     * hold the rung; see [YoutubePremiumPolicy] — the ask goes out signed
+     * in at HIGH, preferring 774 over 141 over the free 251/140 ladder.
+     * A free account behind a wrong declaration simply answers with that
+     * free ladder and plays. A signed-in ask that fails outright, or
+     * answers with a rung weaker than the anonymous ladder's best, falls
+     * back to the ordinary ask ([premiumFallback]): Premium may improve
+     * a play, never block one. Playback, the format picker and downloads
+     * all resolve through here, so none of them can diverge on this.
      */
     private suspend fun innerTubeXStream(
         videoId: String,
@@ -502,18 +557,36 @@ object StreamResolver {
         uploaded: Boolean = false,
         escalateToUpload: Boolean = true,
         playRefusedUpload: Boolean = false,
+        premium: Boolean = !uploaded && premiumAsk(maxKbps),
+        allowPremiumFallback: Boolean = true,
     ): Stream? {
         val skip = mutableSetOf<String>()
         repeat(INNERTUBEX_ATTEMPTS) { attempt ->
             val found = try {
-                InnerTubeXResolver.extract(videoId, maxKbps, skip, requireM4a, uploaded)
+                InnerTubeXResolver.extract(videoId, maxKbps, skip, requireM4a, uploaded, premium)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 TrackLog.w(TAG, "InnerTubeX failed for $videoId: ${e.javaClass.simpleName}: ${e.message}")
-                return null
-            } ?: return null
-            if (maxKbps != Int.MAX_VALUE && found.kbps > 0 && found.kbps > maxKbps) {
+                return premiumFallback(
+                    videoId, maxKbps, requireM4a, uploaded, escalateToUpload,
+                    playRefusedUpload, premium, allowPremiumFallback,
+                )
+            } ?: return premiumFallback(
+                videoId, maxKbps, requireM4a, uploaded, escalateToUpload,
+                playRefusedUpload, premium, allowPremiumFallback,
+            )
+            notePremiumEvidence(found.url, found.kbps)
+            if (YoutubePremiumPolicy.isDrc(found.url)) {
+                TrackLog.w(
+                    TAG,
+                    "InnerTubeX ${found.profileId} offered a DRC copy for $videoId; " +
+                        "trying another client",
+                )
+                skip += found.profileId
+                return@repeat
+            }
+            if (!YoutubePremiumPolicy.acceptsKbps(found.kbps, maxKbps, premium)) {
                 TrackLog.w(
                     TAG,
                     "InnerTubeX ${found.profileId} exceeded the $maxKbps kbps ceiling " +
@@ -525,7 +598,25 @@ object StreamResolver {
             val verdict = timed("$videoId InnerTubeX ${found.profileId} probe") { probe(found.url) }
             if (verdict == Probe.OK) {
                 TrackLog.d(TAG, "resolved $videoId via InnerTubeX ${found.profileId} @ ${found.kbps}kbps")
-                return Stream(found.url, found.kbps, found.mimeType, found.loudnessDb)
+                val stream = Stream(found.url, found.kbps, found.mimeType, found.loudnessDb)
+                if (premium && allowPremiumFallback &&
+                    YoutubePremiumPolicy.isWeakPremiumResult(found.kbps, found.mimeType, requireM4a)
+                ) {
+                    val anonymous = premiumFallback(
+                        videoId, maxKbps, requireM4a, uploaded, escalateToUpload,
+                        playRefusedUpload, premium, allowPremiumFallback,
+                    )
+                    if (anonymous != null &&
+                        YoutubePremiumPolicy.preferenceRank(
+                            YoutubePremiumPolicy.itagOf(anonymous.url), anonymous.kbps,
+                        ) < YoutubePremiumPolicy.preferenceRank(
+                            YoutubePremiumPolicy.itagOf(found.url), found.kbps,
+                        )
+                    ) {
+                        return anonymous
+                    }
+                }
+                return stream
             }
             TrackLog.w(TAG, "InnerTubeX ${found.profileId} minted an unusable URL for $videoId: $verdict")
 
@@ -541,7 +632,35 @@ object StreamResolver {
                 askAsUpload(videoId, maxKbps, requireM4a)?.let { return it }
             }
         }
-        return null
+        return premiumFallback(
+            videoId, maxKbps, requireM4a, uploaded, escalateToUpload,
+            playRefusedUpload, premium, allowPremiumFallback,
+        )
+    }
+
+    /**
+     * The ordinary anonymous ask behind a Premium one that failed or
+     * answered weakly — the free ladder, 251 over 140. Null when this
+     * ask was not a Premium one, or was already the fallback, so the
+     * chain is exactly one step deep and playback proceeds to
+     * extraction as it always has.
+     */
+    private suspend fun premiumFallback(
+        videoId: String,
+        maxKbps: Int,
+        requireM4a: Boolean,
+        uploaded: Boolean,
+        escalateToUpload: Boolean,
+        playRefusedUpload: Boolean,
+        premium: Boolean,
+        allowPremiumFallback: Boolean,
+    ): Stream? {
+        if (!premium || !allowPremiumFallback) return null
+        TrackLog.d(TAG, "Premium ask did not settle $videoId; falling back to the ordinary ask")
+        return innerTubeXStream(
+            videoId, maxKbps, requireM4a, uploaded, escalateToUpload,
+            playRefusedUpload, premium = false, allowPremiumFallback = false,
+        )
     }
 
     /** One ask for [videoId] as the user's own upload; a hit is remembered in [UploadedTracks]. */
@@ -558,7 +677,12 @@ object StreamResolver {
             TrackLog.w(TAG, "no stream for $videoId when asked as an upload")
             return null
         }
-        if (maxKbps != Int.MAX_VALUE && found.kbps > 0 && found.kbps > maxKbps) {
+        notePremiumEvidence(found.url, found.kbps)
+        if (YoutubePremiumPolicy.isDrc(found.url)) {
+            TrackLog.w(TAG, "InnerTubeX ${found.profileId} upload offered a DRC copy for $videoId")
+            return null
+        }
+        if (!YoutubePremiumPolicy.acceptsKbps(found.kbps, maxKbps, premiumAsk(maxKbps))) {
             TrackLog.w(
                 TAG,
                 "InnerTubeX ${found.profileId} upload exceeded the $maxKbps kbps ceiling " +
@@ -725,7 +849,7 @@ object StreamResolver {
                 ?.takeIf { if (requireM4a) it.downloadExtension == "m4a" else it.downloadExtension == "webm" }
             if (found != null) {
                 offered = true
-                if (found.kbps <= maxKbps) return@withContext found
+                if (YoutubePremiumPolicy.acceptsKbps(found.kbps, maxKbps, premiumAsk(maxKbps))) return@withContext found
                 TrackLog.d(TAG, "InnerTubeX's ${found.kbps}kbps is over the ${maxKbps}kbps download ceiling for $videoId")
             }
 
@@ -741,7 +865,7 @@ object StreamResolver {
                     val matching = candidates.filter {
                         if (requireM4a) it.second.isM4a else it.second.isWebmOpus
                     }
-                    underCeiling(matching, maxKbps)
+                    underCeiling(matching, maxKbps, premiumAsk(maxKbps))
                         ?.also { offered = true }
                 }
             }.onSuccess { return@withContext it }
@@ -761,16 +885,25 @@ object StreamResolver {
      * the cheapest available rather than failing.
      */
     private fun <T> pickForQuality(candidates: List<Pair<Int, T>>): T? =
-        underCeiling(candidates, maxKbps())
+        underCeiling(candidates, maxKbps(), premiumAsk(maxKbps()))
 
     /**
      * Highest of [candidates] at or under [maxKbps]; if everything is above it
      * — Standard on a track whose AAC ladder starts at 256, say — the cheapest
      * available, because a rung over budget still beats no audio at all.
      */
-    private fun <T> underCeiling(candidates: List<Pair<Int, T>>, maxKbps: Int): T? {
+    private fun <T> underCeiling(
+        candidates: List<Pair<Int, T>>,
+        maxKbps: Int,
+        premium: Boolean = false,
+    ): T? {
         if (candidates.isEmpty()) return null
-        val withinBudget = candidates.filter { it.first <= maxKbps }
+        // The Premium VBR allowance rides along, or extraction would
+        // refuse the 774 rung at its measured 265 under a 256 ceiling
+        // and hand back 251 beside a picker row that promised better.
+        val withinBudget = candidates.filter {
+            YoutubePremiumPolicy.acceptsKbps(it.first, maxKbps, premium)
+        }
         return (withinBudget.maxByOrNull { it.first } ?: candidates.minByOrNull { it.first })
             ?.second
     }
@@ -957,12 +1090,12 @@ object StreamResolver {
         // them. A module's stream URL answering 404 is that server's business,
         // and must not bench a YouTube client.
         if (url.toHttpUrlOrNull()?.host?.endsWith("googlevideo.com") != true) return
-        val videoId = InnerTubeXResolver.onRefused(url)
-            // The map is a latency cache of a few dozen entries, so finding the
-            // way back from a URL costs nothing worth measuring.
-            ?: recent.entries.firstOrNull { it.value.url == url }?.key
-            ?: return
-        recent.remove(videoId)
+        InnerTubeXResolver.onRefused(url)
+        // The map is a latency cache of a few dozen entries, so finding the
+        // way back from a URL costs nothing worth measuring. Every key
+        // holding it goes: the same URL can sit under more than one
+        // premium/ceiling key, and it is refused under all of them.
+        recent.entries.removeAll { it.value.url == url }
     }
 
     // ---- Failsafe -----------------------------------------------------------
@@ -1162,7 +1295,9 @@ object StreamResolver {
                 // Progressive only — DASH/HLS entries carry a manifest, not a URL.
                 .filter {
                     !it.content.isNullOrBlank() &&
-                        it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
+                        it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
+                        // The flattened DRC copy is never the rung to keep.
+                        !YoutubePremiumPolicy.isDrc(it.content)
                 }
             val stream = select(candidates.map { it.averageBitrate to it })
                 ?: error("Track unavailable: no audio streams")
@@ -1171,6 +1306,7 @@ object StreamResolver {
                 "NewPipe picked ${stream.format?.name} @ ${stream.averageBitrate}kbps " +
                     "(extraction held the gate ${MonotonicClock.nowMs() - waited}ms)",
             )
+            notePremiumEvidence(stream.content, stream.averageBitrate)
             // stream.content is already playable, not raw: YoutubeStreamExtractor
             // resolves the signature cipher and the `n` parameter itself while
             // building audioStreams, so it is handed on as-is.
@@ -1224,10 +1360,10 @@ object StreamResolver {
     suspend fun contentLength(videoId: String): Long? =
         resolve(videoId).toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()?.takeIf { it > 0 }
 
-    private class Resolved(val url: String, val at: Long)
+    private class Resolved(val videoId: String, val url: String, val at: Long)
 
     /**
-     * Stream URLs already resolved, by videoId — and, since [resolve] only ever
+     * Stream URLs already resolved, by [YoutubePremiumPolicy.cacheKey] — and, since [resolve] only ever
      * stores one that has served bytes, already known good rather than merely
      * recent.
      *
@@ -1244,13 +1380,13 @@ object StreamResolver {
     /** Enough for the queue in hand; this is a latency cache, not a store. */
     private const val MAX_REMEMBERED = 32
 
-    private fun remember(videoId: String, url: String) {
+    private fun remember(key: String, videoId: String, url: String) {
         if (recent.size >= MAX_REMEMBERED) {
             val cutoff = MonotonicClock.nowMs() - URL_TTL_MS
             recent.entries.removeAll { it.value.at < cutoff }
             if (recent.size >= MAX_REMEMBERED) recent.clear()
         }
-        recent[videoId] = Resolved(url, MonotonicClock.nowMs())
+        recent[key] = Resolved(videoId, url, MonotonicClock.nowMs())
     }
 
 }

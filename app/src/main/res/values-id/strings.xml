@@ -741,6 +741,8 @@
     </plurals>
 
     <string name="account_profiles_help">Akun Google dapat memiliki profil Pribadi dan Merek. Masing-masing memiliki perpustakaan dan histori sendiri.</string>
+    <string name="youtube_premium_audio">Audio YouTube Premium</string>
+    <string name="youtube_premium_audio_subtitle">Minta kualitas Premium (hingga ~256 kbps Opus atau AAC) pada High dan Lossless. Akun gratis tetap mendapat kualitas terbaik yang tersedia.</string>
 
     <string name="accounts">Akun</string>
 

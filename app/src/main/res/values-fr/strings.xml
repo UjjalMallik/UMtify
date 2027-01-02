@@ -764,6 +764,8 @@
     </plurals>
 
     <string name="account_profiles_help">Un compte Google peut avoir des profils personnel et de marque, chacun avec sa bibliothèque et son historique.</string>
+    <string name="youtube_premium_audio">Audio YouTube Premium</string>
+    <string name="youtube_premium_audio_subtitle">Demander la qualité Premium (jusqu’à ~256 kbps Opus ou AAC) en Haute et Sans perte. Les comptes gratuits gardent la meilleure qualité disponible.</string>
 
     <string name="accounts">Comptes</string>
 

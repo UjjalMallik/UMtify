@@ -742,6 +742,8 @@
     </plurals>
 
     <string name="account_profiles_help">Google 账号可以拥有个人和品牌资料。每个资料都有自己的媒体库、顶和历史记录。</string>
+    <string name="youtube_premium_audio">YouTube Premium 音频</string>
+    <string name="youtube_premium_audio_subtitle">在 High 和 Lossless 下请求 Premium 音质（最高约 256 kbps Opus 或 AAC）。免费账户保持可用的最佳音质。</string>
 
     <string name="accounts">账号</string>
 
