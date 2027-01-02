@@ -112,6 +112,85 @@ object QualityUpgrade {
     private val forced = ConcurrentHashMap<String, SourceStream>()
 
     /**
+     * URI-derived id (`v`, or source `s`+`t` track key) for
+     * each parked forced stream, when it differs from the
+     * queue mediaId it was parked under. [forcedStream]
+     * can only derive the URI id from the request, so a
+     * mediaId that spells the same track differently made
+     * the parked FLAC unfindable: the resolver served the
+     * lossy original and the audition rejected it as
+     * "promised FLAC, decoder handed Opus". Parking under
+     * both ids unifies the key.
+     */
+    private val forcedAliases = ConcurrentHashMap<String, String>()
+
+    private fun parkForced(
+        mediaId: String,
+        stream: SourceStream,
+        aliasId: String? = null,
+    ) {
+        forced[mediaId] = stream
+        if (!aliasId.isNullOrBlank() && aliasId != mediaId) {
+            forced[aliasId] = stream
+            forcedAliases[mediaId] = aliasId
+        }
+    }
+
+    private fun removeForced(mediaId: String) {
+        forced.remove(mediaId)
+        forcedAliases.remove(mediaId)?.let { forced.remove(it) }
+    }
+
+    /**
+     * Whether an upgrade marker on the playing item blocks
+     * a further Stage 2 swap. A restored queue item can
+     * carry `q=hifi-2` from a previous process while
+     * [forced] is empty and lossy is playing: the marker
+     * alone blocked every swap forever, reported only as
+     * "queue moved on". With nothing parked behind the
+     * marker there is no upgraded stream to protect, so
+     * the swap is allowed (and lands on the next
+     * generation). Pure, for tests.
+     */
+    internal fun markerBlocksUpgrade(
+        marker: String?,
+        forcedPresent: Boolean,
+        handAsked: Boolean,
+        allowHiResSecondSwap: Boolean = false,
+    ): Boolean {
+        if (marker == null || handAsked || allowHiResSecondSwap) {
+            return false
+        }
+        // Unknown/original markers stay blocked; only a
+        // hifi marker with nothing parked is repairable.
+        if (!marker.startsWith(UPGRADED)) return true
+        return forcedPresent
+    }
+
+    /**
+     * Whether the playing item's generation cap blocks a
+     * swap: `q=hifi-2` (lossy improvement, then lossless)
+     * is the last Stage 2 generation while a stream is
+     * parked behind it. A restored `q=hifi-2` item with
+     * nothing parked (previous process) is repairable —
+     * the swap lands on `q=hifi-3` instead of returning
+     * null forever as a silent "queue moved on". Stage 3
+     * is the one further generation always allowed.
+     * Pure, for tests.
+     */
+    internal fun generationBlocksSwap(
+        marker: String?,
+        forcedPresent: Boolean,
+        allowHiResSecondSwap: Boolean,
+    ): Boolean {
+        if (allowHiResSecondSwap || !forcedPresent) return false
+        val generation = marker
+            ?.removePrefix("$UPGRADED-")
+            ?.toIntOrNull() ?: return false
+        return generation >= 2
+    }
+
+    /**
      * How many searches this playback of a track has already spent,
      * and when the next may run. The second look used to be
      * one-shot: an in-flight lookup that returned nothing (or a
@@ -356,10 +435,24 @@ object QualityUpgrade {
      * refusal settles non-rearmable.
      */
     fun rearmStage3ForPickerCache(mediaId: String): Boolean {
-        if (!isStage3CacheRearmable(mediaId)) return false
+        if (!isStage3CacheRearmable(mediaId)) {
+            // Never log-only: a settled Stage 3 that cannot
+            // re-arm says so in Audio Pipeline instead of
+            // leaving the previous status stale.
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId,
+                "Hi-Res check: staying on 16-bit Lossless " +
+                    "(settled; picker-cache re-arm not available)",
+            )
+            return false
+        }
         stage3Settled -= mediaId
         stage3CacheRearmable -= mediaId
         stage3StartedAtMs.remove(mediaId)
+        NerdStats.setLosslessUpgradeStatus(
+            mediaId,
+            "Hi-Res check: picker cache lists 24-bit; checking...",
+        )
         TrackLog.d(
             TAG,
             "stage 3 re-armed for $mediaId: picker cache now lists 24-bit",
@@ -469,16 +562,34 @@ object QualityUpgrade {
     suspend fun tryStage3Candidates(
         mediaId: String,
         candidates: List<SourceStream>,
+        lateCandidates: () -> List<SourceStream> = { emptyList() },
         attemptSwap: suspend (SourceStream) -> Pair<CandidateOutcome, String?>,
     ): SourceStream? {
         var lastFailure: String? = null
         var stoppedReason: String? = null
-        val swapped = tryUpgradeCandidates(
-            candidates,
-            lastFailureReason = { lastFailure = it },
-            lastStoppedReason = { stoppedReason = it },
-            attemptSwap = attemptSwap,
-        )
+        // Late join, as Stage 2: a 24-bit row landing in
+        // the picker cache after selection settled (slow
+        // lane, background drain) joins the audition list
+        // before this check settles on 16-bit.
+        var swapped: SourceStream? = null
+        val triedUrls = mutableSetOf<String>()
+        var roundCandidates = candidates
+        var rounds = 0
+        while (roundCandidates.isNotEmpty() && rounds < 3) {
+            rounds++
+            triedUrls += roundCandidates.map { it.url }
+            swapped = tryUpgradeCandidates(
+                roundCandidates,
+                lastFailureReason = { lastFailure = it },
+                lastStoppedReason = { stoppedReason = it },
+                attemptSwap = attemptSwap,
+            )
+            if (swapped != null || stoppedReason != null) break
+            roundCandidates = LosslessPolicy.lateJoinCandidates(
+                lateCandidates(), triedUrls,
+            )
+            if (roundCandidates.isNotEmpty()) lastFailure = null
+        }
         when {
             swapped != null -> Unit
             lastFailure != null -> settleStage3(mediaId, lastFailure!!)
@@ -694,8 +805,17 @@ object QualityUpgrade {
         // lookup that was still running got cancelled outright the moment
         // YouTube won the race, so a 320kbps source never finished and never
         // played. [SourceResolver.upgradeFor] applies the real quality bar.
+        if (mediaId in refused) {
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId,
+                "Fallback reason: upgrades refused this session " +
+                    "(a swap broke playback); picker proof or " +
+                    "manual upgrade re-opens it",
+            )
+            inFlight?.cancel()
+            return false
+        }
         if (target.title.isBlank() || target.isVideo ||
-            mediaId in refused ||
             !SourceResolver.canSubstituteForYouTube()
         ) {
             inFlight?.cancel()
@@ -769,8 +889,20 @@ object QualityUpgrade {
             )
             return false
         }
+        // Picker proof clears a session refusal: the sheet
+        // listing a working FLAC for this exact track is
+        // new evidence the earlier broken swap did not
+        // have, and the re-armed candidate still has to
+        // pass its audition before anything is cut. The
+        // per-URL cooldown below bounds re-arms. (Manual
+        // ask-by-hand clears refused the same way.)
         if (mediaId in refused) {
-            return refuse("upgrades refused this session (a swap broke playback)")
+            refused -= mediaId
+            TrackLog.d(
+                TAG,
+                "stage 2 refusal cleared for $mediaId by picker proof",
+                about = mediaId,
+            )
         }
         // Once per candidate URL per cooldown, not forever: a
         // transient audition/search failure on the exact file
@@ -931,7 +1063,18 @@ object QualityUpgrade {
         // has asked by hand, where the marker is on a *reverted* item and
         // saying "this is the copy that was chosen" is the very thing being
         // overruled — see [askByHand].
-        if (mediaId !in handAsked && uri.getQueryParameter(MARKER) != null) return false
+        if (markerBlocksUpgrade(
+                marker = uri.getQueryParameter(MARKER),
+                forcedPresent = forced.containsKey(mediaId) ||
+                    forcedStream(uri) != null,
+                handAsked = mediaId in handAsked,
+            )
+        ) return false
+        // A hand-reverted item stays excluded unless asked
+        // by hand, forced stream or not.
+        if (mediaId !in handAsked &&
+            uri.getQueryParameter(MARKER) == ORIGINAL
+        ) return false
         if (mediaId in asked || mediaId in refused || pending.containsKey(mediaId)) return false
         // A failed search re-offers itself only after its backoff;
         // without this the sampler would re-run it every sample.
@@ -1367,7 +1510,7 @@ object QualityUpgrade {
      */
     fun auditionFailed(mediaId: String, reason: String) {
         val waiting = awaitingAudition.remove(mediaId)
-        forced.remove(mediaId)
+        removeForced(mediaId)
         shelved.remove(mediaId)
         if (waiting == null) {
             // A shelved copy that no longer proves itself (signed
@@ -1410,14 +1553,15 @@ object QualityUpgrade {
                     mediaId, "Fallback reason: $reason (upgrade shelved)",
                 )
             }
-            reason == "queue moved on" -> {
+            reason.startsWith("queue moved on") -> {
                 waiting?.inFlight?.cancel()
                 stage2StartedAtMs.remove(mediaId)
                 NerdStats.setLosslessUpgradeStatus(
                     mediaId, "Fallback reason: $reason",
                 )
             }
-            reason == "too little track left" -> {
+            reason == "too little track left" ||
+                reason.startsWith("swap refused:") -> {
                 pending.remove(mediaId)
                 asked += mediaId
                 stage2StartedAtMs.remove(mediaId)
@@ -1453,7 +1597,7 @@ object QualityUpgrade {
 
     /** Drops the parked forced stream without touching retry state. */
     fun dropForced(mediaId: String) {
-        forced.remove(mediaId)
+        removeForced(mediaId)
     }
 
     /**
@@ -1495,7 +1639,11 @@ object QualityUpgrade {
         java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
     /** Parks a Stage 3 [candidate], remembering what it displaced. */
-    internal fun parkStage3Candidate(mediaId: String, candidate: SourceStream) {
+    internal fun parkStage3Candidate(
+        mediaId: String,
+        candidate: SourceStream,
+        aliasId: String? = null,
+    ) {
         if (!stage3DisplacedForced.containsKey(mediaId) &&
             mediaId !in stage3DisplacedNone
         ) {
@@ -1506,7 +1654,7 @@ object QualityUpgrade {
                 stage3DisplacedForced[mediaId] = previous
             }
         }
-        forced[mediaId] = candidate
+        parkForced(mediaId, candidate, aliasId)
     }
 
     /** Restores the displaced 16-bit forced stream, if Stage 3 parked one. */
@@ -1514,8 +1662,10 @@ object QualityUpgrade {
         val previous = stage3DisplacedForced.remove(mediaId)
         val displacedNone = stage3DisplacedNone.remove(mediaId)
         when {
-            previous != null -> forced[mediaId] = previous
-            displacedNone -> forced.remove(mediaId)
+            previous != null -> parkForced(
+                mediaId, previous, forcedAliases[mediaId],
+            )
+            displacedNone -> removeForced(mediaId)
         }
     }
 
@@ -1648,6 +1798,23 @@ object QualityUpgrade {
      */
     internal fun hasAnsweredFor(mediaId: String): Boolean = mediaId in asked
 
+    /**
+     * Exact settled-ban reason for [mediaId], or null when
+     * no ban stands. Asked/refused used to be silent in
+     * the sampler: the status line kept whatever stale
+     * text the hunt left while the ban decided.
+     */
+    fun settledReason(mediaId: String): String? = when {
+        mediaId in refused ->
+            "Fallback reason: upgrades refused this session " +
+                "(a swap broke playback); picker proof or " +
+                "manual upgrade re-opens it"
+        mediaId in asked ->
+            "Fallback reason: lossless already searched this " +
+                "playback; picker proof or manual upgrade re-opens it"
+        else -> null
+    }
+
     /** Test seam: puts [mediaId] in the state a completed second look leaves it. */
     internal fun markAnsweredForTest(mediaId: String) {
         asked += mediaId
@@ -1699,7 +1866,7 @@ object QualityUpgrade {
     fun forget(mediaId: String) {
         pending.remove(mediaId)?.inFlight?.cancel()
         followUps.remove(mediaId)?.inFlight?.cancel()
-        forced.remove(mediaId)
+        removeForced(mediaId)
         shelved.remove(mediaId)
         auditioning -= mediaId
         // A request made by hand is about the track the listener was listening
@@ -1826,14 +1993,24 @@ object QualityUpgrade {
         stage3CacheRearmable.clear()
         stage3DisplacedForced.clear()
         stage3DisplacedNone.clear()
+        forcedAliases.clear()
         NerdStats.clearLosslessUpgradeStatus()
     }
 
     // ── Handing the stream to the player ────────────────────────────────────
 
-    /** Parks [stream] for [mediaId], to be picked up when the item is reopened. */
-    fun force(mediaId: String, stream: SourceStream) {
-        forced[mediaId] = stream
+    /**
+     * Parks [stream] for [mediaId], to be picked up when
+     * the item is reopened. [aliasId] is the URI-derived
+     * id [forcedStream] will look up (`v` or source
+     * track key) when it differs from [mediaId].
+     */
+    fun force(
+        mediaId: String,
+        stream: SourceStream,
+        aliasId: String? = null,
+    ) {
+        parkForced(mediaId, stream, aliasId)
     }
 
     /**

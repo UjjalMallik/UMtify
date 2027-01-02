@@ -95,6 +95,10 @@ internal object LosslessQueryPolicy {
             }
         }
 
+        fun remove(key: String) {
+            entries.remove(key)
+        }
+
         fun clear() = entries.clear()
     }
 }

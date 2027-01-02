@@ -428,12 +428,22 @@ object AudioCache {
      *
      * Runs on the caller's thread; call it off the main one.
      */
-    fun discardRendition(uri: Uri) {
-        if (!::cache.isInitialized) return
+    /**
+     * @return true when the rendition is actually gone.
+     * A locked entry (a live reader still holding it)
+     * returns false instead of failing silently: writing
+     * a different candidate into a locked stale entry is
+     * the splice corruption, so callers that are about to
+     * write must check this and refuse/retry rather than
+     * proceed on assumption.
+     */
+    fun discardRendition(uri: Uri): Boolean {
+        if (!::cache.isInitialized) return true
         val key = keyFactory.buildCacheKey(DataSpec(uri))
-        runCatching { cache.removeResource(key) }
+        return runCatching { cache.removeResource(key) }
             .onSuccess { TrackLog.d(TAG, "discarded unused rendition $key", about = mediaIdIn(uri)) }
             .onFailure { TrackLog.d(TAG, "rendition $key still in use: ${it.message}", about = mediaIdIn(uri)) }
+            .isSuccess
     }
 
     /**

@@ -88,18 +88,73 @@ object SourceResolver {
 
     private const val FAILED_CANDIDATE_TTL_MS = 5 * 60 * 1000L
 
+    /**
+     * Candidate URLs whose server ignored a Range request
+     * (200 full body, no Content-Range). A download from
+     * byte 0 works fine on such a server, but an audition
+     * seeked mid-track must discard every byte before the
+     * swap point — megabytes of skipping inside the
+     * audition window, or a spliced cache entry. The
+     * audition reads this and proves the file from byte 0
+     * instead, filling the cache contiguously to the swap
+     * point. Bounded by the same sweep as tombstones.
+     */
+    private val rangeIgnoringUrls =
+        java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    internal fun noteRangeIgnoring(url: String) {
+        rangeIgnoringUrls[url] =
+            System.currentTimeMillis() + FAILED_CANDIDATE_TTL_MS
+        if (rangeIgnoringUrls.size > 256) {
+            val now = System.currentTimeMillis()
+            rangeIgnoringUrls.entries.removeIf { it.value <= now }
+        }
+    }
+
+    fun isRangeIgnoring(url: String): Boolean {
+        val expiry = rangeIgnoringUrls[url] ?: return false
+        if (System.currentTimeMillis() >= expiry) {
+            rangeIgnoringUrls.remove(url, expiry)
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Whether a response to a Range request proves the
+     * server ignored it: a 200 (not 206) with no
+     * Content-Range for a range that did not start at a
+     * whole-file read. Pure, for tests.
+     */
+    internal fun rangeWasIgnored(
+        statusCode: Int,
+        requestedOffset: Long,
+        contentRange: String?,
+    ): Boolean = statusCode == 200 && requestedOffset > 0 &&
+        contentRange.isNullOrBlank()
+
     private fun failedCandidateKey(title: String, artist: String, url: String): String =
         "${umtifyCacheKey(title, artist)}|$url"
 
     /** Whether [url] for this track is inside its failed-candidate tombstone. */
     internal fun isFailedCandidate(title: String, artist: String, url: String): Boolean {
-        val key = failedCandidateKey(title, artist, url)
-        val expiry = failedCandidateUrls[key] ?: return false
-        if (System.currentTimeMillis() >= expiry) {
-            failedCandidateUrls.remove(key, expiry)
-            return false
+        // The URL-only tombstone (blank-title eviction) is
+        // checked beside the track-keyed one: an audition
+        // failure recorded without a title must still refuse
+        // the same dead URL when the picker re-lists it
+        // under the song's real title.
+        for (key in listOf(
+            failedCandidateKey(title, artist, url),
+            "|$url",
+        ).distinct()) {
+            val expiry = failedCandidateUrls[key] ?: continue
+            if (System.currentTimeMillis() >= expiry) {
+                failedCandidateUrls.remove(key, expiry)
+                continue
+            }
+            return true
         }
-        return true
+        return false
     }
 
     /**
@@ -110,20 +165,46 @@ object SourceResolver {
      * calls this on audition failure; the probe path calls it on a
      * definitive rejection.
      */
-    fun evictCachedCandidate(title: String, artist: String, url: String): Boolean {
-        if (title.isBlank() || url.isBlank()) return false
-        failedCandidateUrls[failedCandidateKey(title, artist, url)] =
-            System.currentTimeMillis() + FAILED_CANDIDATE_TTL_MS
+    fun evictCachedCandidate(
+        title: String,
+        artist: String,
+        url: String,
+        tombstone: Boolean = true,
+    ): Boolean {
+        if (url.isBlank()) return false
+        // A blank title used to skip the tombstone entirely,
+        // so the same dead URL was re-auditioned every
+        // attempt. Tombstone by URL alone then; the
+        // track-keyed form is added whenever a title exists
+        // (callers pass the search target's title, not the
+        // queue metadata's spelling of it).
+        if (tombstone) {
+            failedCandidateUrls["|$url"] =
+                System.currentTimeMillis() + FAILED_CANDIDATE_TTL_MS
+            if (title.isNotBlank()) {
+                failedCandidateUrls[
+                    failedCandidateKey(title, artist, url)
+                ] = System.currentTimeMillis() +
+                    FAILED_CANDIDATE_TTL_MS
+            }
+        }
         if (failedCandidateUrls.size > 256) {
             val now = System.currentTimeMillis()
             failedCandidateUrls.entries.removeIf { it.value <= now }
         }
-        val key = umtifyCacheKey(title, artist)
         var removed = false
-        umtifyStreamCache.computeIfPresent(key) { _, entry ->
-            val kept = entry.streams.filterNot { it.url == url }
-            removed = kept.size != entry.streams.size
-            if (kept.isEmpty()) null else entry.copy(streams = kept)
+        // Evict by URL across every entry, not only the
+        // title/artist key: the audition caller may hold a
+        // differently-spelled (or blank) title than the
+        // picker row that cached the candidate, and a
+        // key-mismatched eviction left the dead URL in the
+        // shared cache to be re-auditioned.
+        for (cacheKey in umtifyStreamCache.keys.toList()) {
+            umtifyStreamCache.computeIfPresent(cacheKey) { _, entry ->
+                val kept = entry.streams.filterNot { it.url == url }
+                if (kept.size != entry.streams.size) removed = true
+                if (kept.isEmpty()) null else entry.copy(streams = kept)
+            }
         }
         if (removed) {
             TrackLog.d(TAG, "evicted failed cached candidate for '$title'; fresh search allowed")
@@ -974,12 +1055,30 @@ object SourceResolver {
         onProviderDiagnostics: ((List<String>) -> Unit)? = null,
     ): List<SourceStream> {
         if (target.title.isBlank() || target.isVideo) return emptyList()
+        // Providers playback will not ask, named on every
+        // path (gate-closed, picker-cache reuse, fresh
+        // search, settled-empty): playbackExclusionReasons
+        // existed but nothing called it, so an excluded
+        // provider was a silent gap in every diagnostic.
+        val exclusions = playbackExclusionReasons()
+        val emitDiagnostics: ((List<String>) -> Unit)? =
+            onProviderDiagnostics?.let { callback ->
+                { lines: List<String> ->
+                    callback((lines + exclusions).distinct())
+                }
+            }
         if (!losslessAllowedNow()) {
+            val gateReason = AppSettings.losslessGateClosedReason()
+                ?.removePrefix("Fallback reason: ")
+                ?: "lossless gate: active network is not Lossless (or Lossless streaming is off)"
             onDiagnostic?.invoke(
-                AppSettings.losslessGateClosedReason()
-                    ?.removePrefix("Fallback reason: ")
-                    ?: "lossless gate: active network is not Lossless (or Lossless streaming is off)",
+                if (exclusions.isEmpty()) {
+                    gateReason
+                } else {
+                    gateReason + "; " + exclusions.joinToString("; ")
+                },
             )
+            emitDiagnostics?.invoke(emptyList())
         } else {
             // The format picker's own answer, reused verbatim: same
             // provider resolution, query, headers, cookies and
@@ -1014,7 +1113,7 @@ object SourceResolver {
                     "upgrade reusing ${cached.size} cached format-picker candidate(s) " +
                         "for '${target.title}'",
                 )
-                onProviderDiagnostics?.invoke(
+                emitDiagnostics?.invoke(
                     cached.groupBy { it.sourceName ?: "Source" }.map { (label, streams) ->
                         providerOutcomeText(label, streams, null, done = true,
                             timedOut = false, timeoutMs = 0L)
@@ -1054,7 +1153,7 @@ object SourceResolver {
             // on AAC with near-zero network while the sheet showed
             // working Qobuz. Same providers as the picker, here.
             includeCooldownSources = true,
-            onProviderDiagnostics = onProviderDiagnostics,
+            onProviderDiagnostics = emitDiagnostics,
         )
         val ranked = tierOrdered(
             candidates.map { it.stream }.filter { worthSwapping(it.format, playing) },
@@ -1070,7 +1169,14 @@ object SourceResolver {
                     "from ${best.sourceName ?: "Source"} (${ranked.size} candidate(s))",
             )
         } else if (candidates.isEmpty()) {
-            onDiagnostic?.invoke("no lossless candidate from any enabled source in budget")
+            onDiagnostic?.invoke(
+                "no lossless candidate from any enabled source in budget" +
+                    if (exclusions.isEmpty()) {
+                        ""
+                    } else {
+                        "; " + exclusions.joinToString("; ")
+                    },
+            )
         } else if (ranked.isEmpty()) {
             onDiagnostic?.invoke(
                 if (!prefersHiResNow()) {
@@ -2971,7 +3077,13 @@ object SourceResolver {
         }
         val timeoutMs = LosslessPolicy.probeTimeoutMs(deadlineMs, System.currentTimeMillis())
         if (timeoutMs < 250L) return sorted
-        val shortlist = sorted.take(6)
+        // Three opens, not six: every probe is a signed-URL
+        // open, and probe+race+warm+audition+seek+reopen
+        // exhausts single-use/TTL URLs before the swap.
+        // Candidates past the shortlist stay unprobed for
+        // audition fall-through, exactly as a late-found
+        // candidate does.
+        val shortlist = sorted.take(3)
         val verdicts = coroutineScope {
             shortlist.map { candidate ->
                 async(Dispatchers.IO) { candidate to probePlayable(candidate.stream, timeoutMs) }
@@ -3067,6 +3179,13 @@ object SourceResolver {
                     // 200 (range ignored) and 206 are both playable,
                     // as is application/octet-stream.
                     val contentType = response.header("Content-Type")
+                    // 200 with a body far past the 1KB range
+                    // asked for: this server ignores Range.
+                    if (response.code == 200 &&
+                        (response.body?.contentLength() ?: 0L) > 4096L
+                    ) {
+                        noteRangeIgnoring(stream.url)
+                    }
                     ProbeOutcome(
                         LosslessPolicy.probeVerdict(response.code, contentType, claimsLossless),
                         LosslessPolicy.probeReason(
@@ -3123,8 +3242,11 @@ object SourceResolver {
         val ordered = LosslessPolicy.auditionOrder(candidates)
         val lossless = ordered.filter { it.format.isLossless == true }
         if (lossless.size < 2) return ordered
+        // Race at most three: each racer is another
+        // signed-URL open, and the audition order already
+        // puts the plausible winners first.
         val timed = coroutineScope {
-            lossless.map { stream ->
+            lossless.take(3).map { stream ->
                 async(Dispatchers.IO) {
                     stream to rangeRaceMs(stream, positionMs)
                 }
@@ -3177,6 +3299,19 @@ object SourceResolver {
             )
             client.newCall(builder.build()).execute().use { response ->
                 if (response.code !in 200..299) return@use null
+                // Range ignored: the bytes arriving are from
+                // byte 0, not the swap offset — timing them
+                // as swap-point delivery is false proof, and
+                // reading on spends the signed URL. Note it
+                // for the audition-from-zero path instead.
+                if (rangeWasIgnored(
+                        response.code, offset,
+                        response.header("Content-Range"),
+                    )
+                ) {
+                    noteRangeIgnoring(stream.url)
+                    return@use null
+                }
                 val body = response.body ?: return@use null
                 val buffer = ByteArray(32 * 1024)
                 var read = 0L

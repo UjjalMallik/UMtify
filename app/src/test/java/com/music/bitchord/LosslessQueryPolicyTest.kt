@@ -145,13 +145,24 @@ class LosslessQueryPolicyTest {
             "cd",
         )
         assertEquals(picker, playback)
-        // Identity still separates real differences.
-        assertNotEquals(
+        // A 1s picker/playback duration difference must not
+        // split the entry (duration is not in the key; the
+        // reuse guard checks stated candidate duration).
+        assertEquals(
             picker,
             ExtensionManager.losslessCacheKey(
                 ext, track(id = "video123", durationMs = 214_000L), "cd",
             ),
         )
+        // Cross-hook gate ignores quality too: cd and
+        // hi-res asks walk one catalogue, serialised.
+        assertEquals(
+            ExtensionManager.losslessGateKey(ext, track(id = "a")),
+            ExtensionManager.losslessGateKey(
+                ext, track(id = "b", durationMs = 999_000L),
+            ),
+        )
+        // Identity still separates real differences.
         assertNotEquals(
             picker,
             ExtensionManager.losslessCacheKey(
@@ -182,9 +193,14 @@ class LosslessQueryPolicyTest {
         val playbackDownload = ExtensionManager.losslessHookAsk(
             explicitAsk = false, downloadHook = true,
         )
-        assertEquals(pickerDownload, playbackDownload)
+        // Same strength both paths; playback additionally
+        // emits the first tier-valid FLAC while lanes
+        // continue, the picker collects the full union.
+        assertTrue(pickerDownload.collectAllLanes)
         assertTrue(playbackDownload.collectAllLanes)
         assertTrue(playbackDownload.explicitProbe)
+        assertTrue(playbackDownload.emitEarlyTierWin)
+        assertFalse(pickerDownload.emitEarlyTierWin)
         // Audio hook: explicit probe on both paths; the
         // single-stream hook keeps its tier-correct early
         // win instead of collecting past a usable FLAC.

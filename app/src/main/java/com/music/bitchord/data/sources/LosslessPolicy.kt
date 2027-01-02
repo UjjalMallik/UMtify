@@ -268,6 +268,101 @@ object LosslessPolicy {
             is16BitLossless(playing)
 
     /**
+     * The exact reason [stage3Allowed] is false, or null
+     * when it is true — every predicate term named, in
+     * predicate order. The call-site reason used to cover
+     * only gate-closed/metered and returned null for the
+     * rest (tier not Hi-Res, playing not 16-bit, metered
+     * unknown mislabelled as metered), leaving a stale
+     * status line as the only trace.
+     */
+    fun stage3GateReason(
+        effectiveQuality: AudioQuality,
+        losslessStreamingEnabled: Boolean,
+        metered: Boolean?,
+        prefersHiRes: Boolean,
+        playing: StreamFormat?,
+        losslessGateReason: String? = null,
+    ): String? = when {
+        !losslessAllowed(effectiveQuality, losslessStreamingEnabled) ->
+            "Hi-Res check: staying on 16-bit Lossless (" +
+                (losslessGateReason
+                    ?.removePrefix("Fallback reason: ")
+                    ?: "lossless gate closed") + ")"
+        metered == true ->
+            "Hi-Res check: staying on 16-bit Lossless " +
+                "(network metered; Hi-Res is unmetered only)"
+        metered == null ->
+            "Hi-Res check: staying on 16-bit Lossless " +
+                "(network metered state unknown; Hi-Res needs " +
+                "a definite unmetered connection)"
+        !prefersHiRes ->
+            "Hi-Res check: staying on 16-bit Lossless " +
+                "(Lossless 16-bit tier selected, not Hi-Res)"
+        !is16BitLossless(playing) ->
+            "Hi-Res check: not running (playing stream is " +
+                "not 16-bit lossless)"
+        else -> null
+    }
+
+    /**
+     * Whether a candidate whose decoder has not reported a
+     * duration may still prove itself from its measured /
+     * stated duration: the stated runtime must agree with
+     * the playing runtime inside the listener's slack (or
+     * the playing runtime is itself unknown and the
+     * candidate states one). Waiting the whole audition
+     * window for a duration some containers never report
+     * timed out healthy FLAC whose length was already
+     * known from the catalogue/probe.
+     */
+    fun auditionDurationRescued(
+        decoderDurationMs: Long,
+        previousDurationMs: Long,
+        candidateDurationSec: Int?,
+        slackMs: Long,
+    ): Boolean {
+        if (decoderDurationMs > 0) return true
+        val candidateMs = candidateDurationSec
+            ?.takeIf { it > 0 }?.times(1_000L) ?: return false
+        if (previousDurationMs <= 0) return true
+        return kotlin.math.abs(candidateMs - previousDurationMs) <=
+            slackMs
+    }
+
+    /**
+     * Late-arriving candidates that may still join an
+     * audition list: cached lossless rows whose URL was
+     * not already tried, one per URL. A provider that
+     * answered after selection settled (slow Deezer lane)
+     * lands in the shared cache via background drain;
+     * without this join its FLAC never reached the
+     * audition list the settled shortlist produced.
+     */
+    fun lateJoinCandidates(
+        cached: List<SourceStream>,
+        triedUrls: Set<String>,
+    ): List<SourceStream> = cached
+        .filter { it.url.isNotBlank() && it.url !in triedUrls }
+        .distinctBy { it.url }
+
+    /**
+     * Whether an audition/search failure reason names an
+     * HTTP refusal a fresh resolution can cure (expired or
+     * single-use signed URL, rate limit): 401/403/410/429.
+     * Such a failure must not tombstone the URL for five
+     * minutes nor leave the cached positive serving the
+     * same dead URL — the next ask re-resolves once.
+     */
+    fun isHttpRefusalReason(reason: String?): Boolean {
+        val text = reason?.lowercase(java.util.Locale.ROOT)
+            ?: return false
+        return listOf("401", "403", "410", "429").any { code ->
+            Regex("""\b$code\b""").containsMatchIn(text)
+        } || "too many" in text || "rate limit" in text
+    }
+
+    /**
      * The bitrate a Hi-Res candidate needs sustained, in kbps:
      * its stated rate when it has one, else an estimate from the
      * PCM rate at a typical FLAC compression ratio (~0.7 — a
