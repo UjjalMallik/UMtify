@@ -37,14 +37,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * One verification page at a time, in a UMtify-branded dialog
  * over the current activity. The page is isolated per extension
- * with an AndroidX WebKit multi-profile when the device WebView
- * supports it (same profile name ExtensionManager deletes on
- * uninstall, so provider cookies die with the extension). Where
- * multi-profile is unavailable the shared cookie jar is left
- * alone on purpose: clearing it would destroy the app's own
- * sign-ins, and the challenge host's cookies are domain-scoped
- * to that host either way. That fallback is a documented
- * isolation limit, not silent sharing of app sessions.
+ * with an AndroidX WebKit multi-profile (same profile name
+ * ExtensionManager deletes on uninstall, so provider cookies die
+ * with the extension). Where multi-profile is unavailable — or
+ * profile setup fails — the page refuses to open rather than load
+ * in the app's shared cookie jar, where an extension-chosen host
+ * could ride or plant cookies beside the app's own sign-ins.
+ * Verification is unavailable on such a WebView; the extension
+ * itself keeps working unverified.
  *
  * Navigation policy ([AuthUrlPolicy]): main-frame https only on
  * the auth host or its subdomains, https subresources allowed
@@ -230,7 +230,13 @@ object ExtensionAuthHost {
     ): WebView {
         val authHost = URI(request.url).host?.lowercase().orEmpty()
         val view = WebView(activity)
-        applyProfile(view, extensionId)
+        if (!applyProfile(view, extensionId)) {
+            view.destroy()
+            throw IllegalStateException(
+                "verification needs a WebView with profile isolation; " +
+                    "update Android System WebView and retry",
+            )
+        }
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -324,25 +330,20 @@ object ExtensionAuthHost {
             "text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)),
         )
 
-    private fun applyProfile(view: WebView, extensionId: String) {
-        runCatching {
-            if (WebViewFeature.isFeatureSupported(
-                    WebViewFeature.MULTI_PROFILE,
-                )
-            ) {
-                val name = profileName(extensionId)
-                ProfileStore.getInstance().getOrCreateProfile(name)
-                WebViewCompat.setProfile(view, name)
-            } else {
-                Log.w(
-                    TAG,
-                    "WebView multi-profile unavailable; auth cookies " +
-                        "stay domain-scoped in the shared jar",
-                )
-            }
+    /** True only when the view really runs in the extension's own profile. */
+    private fun applyProfile(view: WebView, extensionId: String): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            Log.w(TAG, "WebView multi-profile unavailable; refusing shared-jar auth page")
+            return false
+        }
+        return runCatching {
+            val name = profileName(extensionId)
+            ProfileStore.getInstance().getOrCreateProfile(name)
+            WebViewCompat.setProfile(view, name)
+            true
         }.onFailure { error ->
             Log.w(TAG, "auth profile setup failed: ${error.message}")
-        }
+        }.getOrDefault(false)
     }
 
     /**

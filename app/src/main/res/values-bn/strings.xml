@@ -55,6 +55,7 @@
     <string name="auto_empty_quick_picks_title">কোন পরামর্শ নেই</string>
     <string name="auto_empty_quick_picks_subtitle">আপনার সংযোগ পরীক্ষা করুন এবং আবার চেষ্টা করুন</string>
     <string name="auto_empty_playlists_title">কোনো প্লেলিস্ট উপলব্ধ নেই৷</string>
+    <string name="auto_empty_mixes_title">এখনো কোনো মিক্স উপলব্ধ নেই</string>
     <string name="auto_empty_playlists_subtitle">আপনার সংযোগ পরীক্ষা করুন এবং আবার চেষ্টা করুন</string>
     <string name="auto_empty_liked_title">পছন্দের গান নেই</string>
     <string name="auto_empty_liked_subtitle">একটি গান এখানে সংরক্ষণ করতে হৃদয়ে ট্যাপ করুন</string>

@@ -213,7 +213,13 @@ object WearBridge {
                 putString(P.KEY_TITLE, row.title)
                 putString(P.KEY_ARTIST, row.artist)
                 if (position < QUEUE_ART_ROWS) {
-                    runBlocking { loadBitmap(app, row.artworkUrl, ROW_ART_PX, P.ROW_ART_PX) }
+                    // Bounded: a wedged artwork fetch must not park this
+                    // background thread (and every later queue publish).
+                    runBlocking {
+                        kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                            loadBitmap(app, row.artworkUrl, ROW_ART_PX, P.ROW_ART_PX)
+                        }
+                    }
                         ?.let { putAsset(P.KEY_ART, Asset.createFromBytes(it.jpeg(80))) }
                 }
             }

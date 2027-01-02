@@ -193,10 +193,56 @@ object Archive {
     /** A downloaded zip as a package: as is when it is one (manifest at its root), else cut from an archive. */
     fun toPackage(zip: ByteArray): ByteArray = if (rootNames(zip).contains("manifest.json")) zip else fromArchive(zip)
 
-    /** The package built from a repository archive's root files. */
+    /**
+     * The package built from a repository archive's root files.
+     *
+     * Two passes, memory-bounded: the first reads only manifest.json
+     * (skipping every other entry without storing it), the second stores
+     * only the files the package keeps (manifest, its main script, its
+     * icon, licence/readme). Storing every root file at up to the 1 MB
+     * per-file cap let a crafted archive expand to gigabytes in heap —
+     * entry count alone was no bound. A total budget caps what is kept
+     * even if the manifest names huge files.
+     */
     fun fromArchive(zip: ByteArray): ByteArray {
         if (zip.size > GitHub.MAX_ARCHIVE) throw ExtensionException("repository archive larger than ${GitHub.MAX_ARCHIVE / 1024 / 1024} MB")
+        var manifestBytes: ByteArray? = null
+        forEachRootEntry(zip) { rest, stream ->
+            if (rest == "manifest.json") {
+                manifestBytes = stream.readUpTo(ExtensionPackage.MAX_SCRIPT + 1)
+            }
+        }
+        val manifest = manifestBytes?.let { bytes ->
+            runCatching { Manifest.parse(bytes.decodeToString()) }
+                .getOrElse { throw ExtensionException("manifest.json: ${it.message?.lineSequence()?.firstOrNull()}") }
+        } ?: throw ExtensionException("no manifest.json at the root of the repository")
+        val wanted = (listOf("manifest.json", manifest.main) +
+            listOfNotNull(manifest.icon) +
+            listOf("LICENSE", "LICENSE.txt", "README.md", "icon.png")).toSet()
         val files = HashMap<String, ByteArray>()
+        var totalBytes = 0L
+        forEachRootEntry(zip) { rest, stream ->
+            if (rest in wanted) {
+                val bytes = stream.readUpTo(ExtensionPackage.MAX_SCRIPT + 1)
+                totalBytes += bytes.size
+                if (totalBytes > MAX_KEPT_BYTES) {
+                    throw ExtensionException("repository archive package files expand to more than ${MAX_KEPT_BYTES / 1024 / 1024} MB")
+                }
+                files[rest] = bytes
+            }
+        }
+        return ExtensionPackage.packFiles(files)
+    }
+
+    /** Total bytes kept from an archive; a package is at most MAX_ZIP zipped. */
+    private const val MAX_KEPT_BYTES = 4 * 1024 * 1024
+
+    /**
+     * Walks the archive's root-level files (single top folder enforced),
+     * handing each to [visit] with the stream positioned at its data.
+     * Entries [visit] does not read are skipped by the next nextEntry.
+     */
+    private fun forEachRootEntry(zip: ByteArray, visit: (String, ZipInputStream) -> Unit) {
         var top: String? = null
         ZipInputStream(ByteArrayInputStream(zip)).use { z ->
             var count = 0
@@ -209,10 +255,9 @@ object Archive {
                 if (top == null) top = first else if (top != first) throw ExtensionException("not a GitHub archive (several top folders)")
                 val rest = name.substringAfter('/', "")
                 if (e.isDirectory || rest.isEmpty() || rest.contains('/')) continue
-                files[rest] = z.readUpTo(ExtensionPackage.MAX_SCRIPT + 1)
+                visit(rest, z)
             }
         }
-        return ExtensionPackage.packFiles(files)
     }
 
     /** The commit GitHub wrote in an archive's comment (40 hex digits), or null. */

@@ -24,6 +24,11 @@ class ExtensionPackage(val manifest: Manifest, val script: String, val icon: Byt
         fun read(zip: ByteArray): ExtensionPackage {
             if (zip.size > MAX_ZIP) throw ExtensionException("package larger than ${MAX_ZIP / 1024 / 1024} MB")
             val files = HashMap<String, ByteArray>()
+            // Total decompressed budget, not just per-file: 30 entries at
+            // the 1 MB per-file cap was a 30 MB heap spike from a 2 MB
+            // zip. A real package is a <=1 MB script, a <=256 KB icon and
+            // small text files, so MAX_ZIP total is generous.
+            var totalBytes = 0L
             ZipInputStream(ByteArrayInputStream(zip)).use { z ->
                 var count = 0
                 while (true) {
@@ -34,7 +39,12 @@ class ExtensionPackage(val manifest: Manifest, val script: String, val icon: Byt
                     if (name.contains("..") || name.startsWith("/") || name.contains('\\')) {
                         throw ExtensionException("package path not allowed: $name")
                     }
-                    files[name] = z.readLimited(MAX_SCRIPT + 1)
+                    val bytes = z.readLimited(MAX_SCRIPT + 1)
+                    totalBytes += bytes.size
+                    if (totalBytes > MAX_ZIP) {
+                        throw ExtensionException("package expands to more than ${MAX_ZIP / 1024 / 1024} MB")
+                    }
+                    files[name] = bytes
                 }
             }
             val manifestBytes = files["manifest.json"] ?: throw ExtensionException("no manifest.json at the root of the package")

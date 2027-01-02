@@ -201,6 +201,7 @@ import com.music.bitchord.ui.TAB_HOME
 import com.music.bitchord.ui.TAB_LIBRARY
 import com.music.bitchord.ui.TAB_SEARCH
 import com.music.bitchord.ui.resolveOfflineToggleTransition
+import com.music.bitchord.ui.accountCacheIdentity
 import com.music.bitchord.ui.resolveTabTap
 import com.music.bitchord.ui.screens.SourceEditorAlert
 import com.music.bitchord.ui.screens.ExtensionsScreen
@@ -1166,6 +1167,14 @@ private fun BitChordApp(
 
         viewModel.clearDetail()
         viewModel.closeMoodGenre()
+        // A tab tap always lands on that tab's root. The hub / see-all
+        // flags are Home-tab overlays; leaving them set trapped the
+        // listener in the hub — tapping Home (or leaving and returning)
+        // re-rendered Playlists/Mixes instead of Home, with system back
+        // the only way out.
+        showMixHub = false
+        showPlaylistsHub = false
+        seeAllShelf = null
         showSettings = false
         showAccountScrobbling = false
         showSources = false
@@ -4918,7 +4927,15 @@ private fun BitChordApp(
                                         homeSmartShelvesLoading ->
                                             com.music.bitchord.data.model.UiState.Loading
                                         else -> com.music.bitchord.data.model.UiState.Error(
-                                            stringResource(R.string.auto_empty_playlists_subtitle),
+                                            stringResource(
+                                                when {
+                                                    seeAllShelf != null ->
+                                                        R.string.auto_empty_playlists_subtitle
+                                                    showPlaylistsHub ->
+                                                        R.string.auto_empty_playlists_title
+                                                    else -> R.string.auto_empty_mixes_title
+                                                },
+                                            ),
                                         )
                                     },
                                     listState = rememberLazyListState(),
@@ -4945,6 +4962,7 @@ private fun BitChordApp(
                                     contentPadding = homeListPadding,
                                     categories = emptyList(),
                                     preserveShelfOrder = true,
+                                    cacheIdentity = accountCacheIdentity(activeAccountId, activeProfileId),
                                     showTimeOfDayMixes = false,
                                     onInstantMixClick = homeOnInstantMixClick,
                                 )
@@ -4994,6 +5012,7 @@ private fun BitChordApp(
                                         showPlaylistsHub = true
                                     },
                                     onShelfSeeAll = { shelf -> seeAllShelf = shelf },
+                                    cacheIdentity = accountCacheIdentity(activeAccountId, activeProfileId),
                                 )
                             }
                         }
@@ -5430,6 +5449,7 @@ private fun BitChordApp(
                             mostPlayedResolvingIndex =
                                 mostPlayedResolvingState.value?.second,
                             snapshotShelves = librarySnapshotShelves,
+                            cacheIdentity = accountCacheIdentity(activeAccountId, activeProfileId),
                             onMostPlayedSongMenu = openSongMenu,
                             onPlayMostPlayed = { songs, index ->
                                 playMostPlayed(songs, index, false)

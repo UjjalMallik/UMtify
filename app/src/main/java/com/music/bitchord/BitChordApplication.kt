@@ -211,8 +211,13 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
         // Everything the serial order guaranteed is in hand before the
         // deferred groups (which assume AppSettings and the queue prefs
         // are up) and before the first Activity composes.
-        editsAndIconInit.join()
-        queuePrefsInit.join()
+        // Bounded joins: these groups open prefs files / talk to
+        // PackageManager, and an unbounded join let one wedged open
+        // park the main thread into an ANR before first frame. Past
+        // the budget startup proceeds degraded — the group keeps
+        // running and lands a beat later — rather than not at all.
+        editsAndIconInit.join(STARTUP_JOIN_BUDGET_MS)
+        queuePrefsInit.join(STARTUP_JOIN_BUDGET_MS)
         startDeferredInit()
     }
 
@@ -491,8 +496,16 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
             }
         }
 
-        fun join() {
-            thread.join()
+        fun join(timeoutMs: Long) {
+            thread.join(timeoutMs)
+            if (thread.isAlive) {
+                Log.w(
+                    "BitChord",
+                    "startup init group still running after ${timeoutMs}ms; " +
+                        "proceeding degraded",
+                )
+                return
+            }
             failure?.let { throw it }
         }
     }
@@ -500,6 +513,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory {
     companion object {
         /** Brief pause before the one AudioCache.init retry; see startDeferredInit. */
         private const val AUDIO_CACHE_RETRY_DELAY_MS = 250L
+
+        /** Main-thread budget for each parallel startup group; see onCreate. */
+        private const val STARTUP_JOIN_BUDGET_MS = 2_500L
 
         lateinit var authStore: AuthStore
             private set

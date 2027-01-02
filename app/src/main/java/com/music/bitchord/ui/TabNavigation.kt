@@ -110,3 +110,16 @@ fun resolveOfflineToggleTransition(
         refreshOfflineHome = true,
     )
 }
+
+/**
+ * Identity key for account-scoped screen caches (Home/Library
+ * stale-while-revalidate slots). Account and profile both count — two
+ * profiles of one account have different shelves — and signed-out is
+ * its own identity, never a wildcard that matches a signed-in cache.
+ */
+fun accountCacheIdentity(accountId: String?, profileId: String?): String =
+    if (accountId.isNullOrBlank()) {
+        "signed-out"
+    } else {
+        "$accountId:${profileId.orEmpty()}"
+    }

@@ -7,6 +7,7 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebStorage
 import android.webkit.WebView
+import android.webkit.WebResourceRequest
 import android.webkit.WebViewClient
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.Http
@@ -142,9 +143,12 @@ internal object SpotifyToken {
         }
         // The player caches its token in web storage and skips a fresh
         // /api/token request if a live one is already sitting there, leaving
-        // the hook with nothing to see — wipe storage so every harvest forces
-        // a real mint.
-        runCatching { WebStorage.getInstance().deleteAllData() }
+        // the hook with nothing to see — wipe the Spotify origin's storage
+        // so every harvest forces a real mint. Origin-scoped only: the
+        // old deleteAllData() also wiped every other origin's storage,
+        // including the app's Google sign-in WebView.
+        runCatching { WebStorage.getInstance().deleteOrigin("https://open.spotify.com") }
+        runCatching { WebStorage.getInstance().deleteOrigin("https://accounts.spotify.com") }
 
         var webView: WebView? = null
         return try {
@@ -152,20 +156,40 @@ internal object SpotifyToken {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.userAgentString = CANVAS_UA
-                cookieManager.setAcceptThirdPartyCookies(this, true)
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.javaScriptCanOpenWindowsAutomatically = false
+                settings.setSupportMultipleWindows(false)
+                // No third-party cookies: the harvest needs Spotify's own
+                // session only, and the shared jar must not collect
+                // trackers' cookies beside the app's sign-ins.
+                cookieManager.setAcceptThirdPartyCookies(this, false)
                 addJavascriptInterface(TokenBridge(deferred), BRIDGE_NAME)
 
                 webViewClient = object : WebViewClient() {
+                    // The bridge is exposed to whatever page is loaded, so
+                    // the page may only ever be Spotify's own: main-frame
+                    // navigation anywhere else is refused outright.
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView,
+                        request: WebResourceRequest,
+                    ): Boolean =
+                        request.isForMainFrame && !isSpotifyHarvestUrl(request.url.toString())
+
                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                         super.onPageStarted(view, url, favicon)
-                        view.evaluateJavascript(HOOK_SCRIPT, null)
+                        if (isSpotifyHarvestUrl(url)) {
+                            view.evaluateJavascript(HOOK_SCRIPT, null)
+                        }
                     }
 
                     override fun onPageFinished(view: WebView, url: String?) {
                         super.onPageFinished(view, url)
                         // Re-assert in case the player navigated client-side
                         // after the onPageStarted injection ran.
-                        view.evaluateJavascript(HOOK_SCRIPT, null)
+                        if (isSpotifyHarvestUrl(url)) {
+                            view.evaluateJavascript(HOOK_SCRIPT, null)
+                        }
                     }
                 }
                 loadUrl("https://open.spotify.com/")
@@ -179,9 +203,33 @@ internal object SpotifyToken {
             runCatching {
                 webView?.removeJavascriptInterface(BRIDGE_NAME)
                 webView?.stopLoading()
+                webView?.clearCache(true)
+                webView?.clearHistory()
                 webView?.destroy()
             }
+            // The session cookie was planted in the shared jar only for
+            // this harvest; expire it so it does not sit beside the
+            // app's other sign-ins between harvests. The stored copy in
+            // AppSettings remains the source of truth.
+            runCatching {
+                val expired = "sp_dc=; Domain=.spotify.com; Path=/; Secure; " +
+                    "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0"
+                cookieManager.setCookie("https://open.spotify.com/", expired)
+                cookieManager.setCookie("https://accounts.spotify.com/", expired)
+                cookieManager.flush()
+            }
         }
+    }
+
+    /**
+     * Only Spotify's own https hosts may load in the harvest WebView or
+     * receive the hook script. Pure, for tests.
+     */
+    internal fun isSpotifyHarvestUrl(url: String?): Boolean {
+        val uri = runCatching { java.net.URI(url ?: return false) }.getOrNull() ?: return false
+        if (uri.scheme?.lowercase() != "https") return false
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+        return host == "spotify.com" || host.endsWith(".spotify.com")
     }
 
     /** Receives raw `/api/token` response bodies from the hooked page. */

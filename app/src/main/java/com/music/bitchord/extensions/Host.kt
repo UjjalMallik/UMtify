@@ -76,10 +76,11 @@ data class AuthRequest(val url: String, val callback: String, val hidden: Boolea
         val start = runCatching { URI(url) }.getOrNull() ?: throw IllegalArgumentException("auth.open: not a URL: $url")
         require(start.scheme == "https" && !start.host.isNullOrEmpty()) { "auth.open: the url must be https" }
         require(!SpotifyHosts.isSpotify(start.host.lowercase())) { "auth.open: not on a Spotify address" }
+        require(!AppSessionHosts.isAppSessionHost(start.host.lowercase())) { "auth.open: not on a Google/YouTube address" }
         val end = runCatching { URI(callback) }.getOrNull() ?: throw IllegalArgumentException("auth.open: not a URL: $callback")
         val scheme = end.scheme?.lowercase() ?: throw IllegalArgumentException("auth.open: the callback needs a scheme")
         require(scheme !in UNSAFE_SCHEMES) { "auth.open: a $scheme: callback is not allowed" }
-        if (scheme == "https") require(!end.host.isNullOrEmpty() && !SpotifyHosts.isSpotify(end.host.lowercase())) { "auth.open: the callback must name a host that is not Spotify's" }
+        if (scheme == "https") require(!end.host.isNullOrEmpty() && !SpotifyHosts.isSpotify(end.host.lowercase()) && !AppSessionHosts.isAppSessionHost(end.host.lowercase())) { "auth.open: the callback must name a host that is not Spotify's or Google's" }
         else require(scheme.matches(Regex("[a-z][a-z0-9+.-]{1,40}"))) { "auth.open: the callback is https or a custom scheme" }
         require(url.length <= 8_192 && callback.length <= 1_024) { "auth.open: address too long" }
         return this

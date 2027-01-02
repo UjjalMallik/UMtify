@@ -1020,6 +1020,7 @@
     <string name="auto_empty_quick_picks_subtitle">Check your connection and try again</string>
 
     <string name="auto_empty_playlists_title">No playlists available</string>
+    <string name="auto_empty_mixes_title">Aucun mix disponible pour le moment</string>
 
     <string name="auto_empty_playlists_subtitle">Check your connection and try again</string>
 

@@ -21,7 +21,12 @@ import java.util.concurrent.ConcurrentHashMap
  * plain fallback collected meanwhile is moved back in.
  *
  * A Keystore that can't be used at all, which a handful of OEM builds ship,
- * still degrades to the plain file rather than failing launch.
+ * degrades to an ephemeral in-memory store rather than failing launch —
+ * and rather than the old plain file, which kept credentials in plaintext
+ * on disk indefinitely. Nothing is persisted until the encrypted store
+ * opens again; an existing plain file from an older build is neither read
+ * nor written on this path, and is still moved in and deleted the first
+ * time the encrypted store does open.
  */
 internal object EncryptedPrefs {
 
@@ -45,8 +50,9 @@ internal object EncryptedPrefs {
         val lock = openLocks.putIfAbsent(name, Any()) ?: openLocks.getValue(name)
         return synchronized(lock) {
             // Re-check under the lock: the racer ahead of us may have
-            // opened it. A failed resolve caches nothing (as before), so
-            // the next caller retries the open.
+            // opened it. The ephemeral fallback is cached like a real
+            // open, so every caller in this process shares one store;
+            // the next process retries the encrypted open.
             opened[name] ?: resolve(context.applicationContext, name, plainName)
                 .also { opened[name] = it }
         }
@@ -59,16 +65,16 @@ internal object EncryptedPrefs {
             val staleKeyset = isUnverifiable(e) &&
                 context.getSharedPreferences(name, Context.MODE_PRIVATE).contains(KEYSET_ENTRY)
             if (!staleKeyset) {
-                Log.w(TAG, "EncryptedSharedPreferences unavailable for $name, falling back: ${describe(e)}")
-                return context.getSharedPreferences(plainName, Context.MODE_PRIVATE)
+                Log.w(TAG, "EncryptedSharedPreferences unavailable for $name, failing closed to memory: ${describe(e)}")
+                return InMemorySharedPreferences()
             }
             Log.w(TAG, "$name's keyset no longer matches this device's Keystore (${describe(e)}); recreating it")
             context.deleteSharedPreferences(name)
             try {
                 create(context, name)
             } catch (retry: Throwable) {
-                Log.w(TAG, "$name could not be recreated, falling back: ${describe(retry)}")
-                return context.getSharedPreferences(plainName, Context.MODE_PRIVATE)
+                Log.w(TAG, "$name could not be recreated, failing closed to memory: ${describe(retry)}")
+                return InMemorySharedPreferences()
             }
         }
         moveIn(context, plainName, encrypted, name)

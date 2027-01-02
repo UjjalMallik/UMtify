@@ -186,6 +186,19 @@ object AppUpdater {
                     val apkUrl = matchedAsset.optString("browser_download_url")
                     val apkSize = matchedAsset.optLong("size", 0L)
                     val expectedSha256 = extractSha256(matchedAsset, releaseNotes, apkName)
+                    // The hash is required, not optional: without one the
+                    // downloaded APK cannot be verified, and offering it
+                    // for install anyway made verification decorative.
+                    if (!isValidSha256(expectedSha256)) {
+                        _state.value = if (manual) {
+                            UpdateState.Error(
+                                "Update $remoteVersion has no SHA-256 checksum to verify against, so it cannot be installed from here."
+                            )
+                        } else {
+                            UpdateState.Idle
+                        }
+                        return@withContext
+                    }
 
                     _state.value = UpdateState.Available(
                         UpdateReleaseInfo(
@@ -287,6 +300,16 @@ object AppUpdater {
             assetsHtml.substringAfter(apkName, "")
         )
         val expectedSha256 = shaMatch?.groupValues?.getOrNull(1)?.lowercase()
+        if (!isValidSha256(expectedSha256)) {
+            if (manual) {
+                _state.value = UpdateState.Error(
+                    "Update $remoteVersion has no SHA-256 checksum to verify against, so it cannot be installed from here."
+                )
+            } else {
+                _state.value = UpdateState.Idle
+            }
+            return
+        }
 
         _state.value = UpdateState.Available(
             UpdateReleaseInfo(
@@ -302,6 +325,15 @@ object AppUpdater {
     }
 
     suspend fun downloadUpdate(context: Context, release: UpdateReleaseInfo) {
+        // Defence in depth: even a release object built by another path
+        // never downloads without a checksum to verify it against.
+        if (!isValidSha256(release.expectedSha256)) {
+            _state.value = UpdateState.Error(
+                "This update has no SHA-256 checksum to verify against, so it cannot be installed from here.",
+                release,
+            )
+            return
+        }
         withContext(Dispatchers.IO) {
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val tempFile = File(updatesDir, "umtify-update-${currentFlavorLabel()}.apk.tmp")
@@ -361,22 +393,30 @@ object AppUpdater {
                         }
                     }
 
+                    if (release.apkSizeBytes > 0 && downloadedBytes != release.apkSizeBytes) {
+                        tempFile.delete()
+                        _state.value = UpdateState.Error(
+                            "Downloaded APK size does not match the release.",
+                            release,
+                        )
+                        return@withContext
+                    }
+                    // Verify the temp file before it becomes the
+                    // installable final file: an unverified APK must
+                    // never sit at the path the installer is handed.
+                    val expectedHash = release.expectedSha256.orEmpty()
+                    val actualHash = computeSha256(tempFile)
+                    if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                        tempFile.delete()
+                        _state.value = UpdateState.Error(
+                            "Downloaded APK failed SHA-256 verification.",
+                            release,
+                        )
+                        return@withContext
+                    }
                     if (!tempFile.renameTo(finalFile)) {
                         tempFile.copyTo(finalFile, overwrite = true)
                         tempFile.delete()
-                    }
-
-                    val expectedHash = release.expectedSha256
-                    if (!expectedHash.isNullOrBlank()) {
-                        val actualHash = computeSha256(finalFile)
-                        if (!actualHash.equals(expectedHash, ignoreCase = true)) {
-                            finalFile.delete()
-                            _state.value = UpdateState.Error(
-                                "Downloaded APK failed SHA-256 verification.",
-                                release,
-                            )
-                            return@withContext
-                        }
                     }
 
                     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -444,7 +484,7 @@ object AppUpdater {
         val digest = asset.optString("digest")
         if (digest.startsWith("sha256:", ignoreCase = true)) {
             val hex = digest.substringAfter(":").trim()
-            if (hex.length == 64) return hex
+            if (isValidSha256(hex)) return hex.lowercase()
         }
         val shaRegex = Regex("""(?i)\b([a-f0-9]{64})\b""")
         val lineWithApk = releaseNotes.lines().firstOrNull { line ->
@@ -455,6 +495,10 @@ object AppUpdater {
         }
         return null
     }
+
+    /** A full 64-hex-digit SHA-256, nothing shorter or non-hex. */
+    internal fun isValidSha256(value: String?): Boolean =
+        value != null && value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
     private fun computeSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
