@@ -5,8 +5,9 @@ name: Android Production APK
 # is a decision: it happens on a manual run, or on a version tag pushed on
 # purpose.
 #
-# Docs and images do not change the APK, so a push touching only those skips
-# the build entirely.
+# Docs and banner images do not change the APK, so a push touching only
+# those skips the build entirely. PNGs are not ignored: launcher icons and
+# quality badges are PNG assets inside the APK.
 on:
   push:
     branches:
@@ -16,7 +17,6 @@ on:
     paths-ignore:
       - '**.md'
       - '**.jpg'
-      - '**.png'
       - 'LICENSE'
   pull_request:
     branches:
@@ -77,13 +77,18 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          cache-read-only: false
+          # A pull request (possibly from a fork) reads the cache but
+          # never writes it: a poisoned cache entry would otherwise be
+          # restored by the release build on main.
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      # App tests plus the shared/sharedUi JVM tests (28 files that no
+      # CI job used to run, so they could rot red unnoticed).
       - name: Run Android unit tests
-        run: ./gradlew testProdDebugUnitTest --build-cache --parallel --max-workers=4
+        run: ./gradlew testProdDebugUnitTest :shared:jvmTest :sharedUi:jvmTest --build-cache --parallel --max-workers=4
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -99,8 +104,19 @@ jobs:
     needs: unit-tests
     # A PR proves tests pass; it never builds or publishes a release APK.
     if: github.event_name != 'pull_request'
+    # Read-only: building never needs write access. Only the publish
+    # job below (manual run / version tag) holds contents: write, so a
+    # compromised build step cannot push or release anything.
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      name: ${{ steps.version.outputs.name }}
+      code: ${{ steps.version.outputs.code }}
+      publish: ${{ steps.version.outputs.publish }}
+      apk: ${{ steps.version.outputs.apk }}
+      apk_originos: ${{ steps.version.outputs.apk_originos }}
+      artifact: ${{ steps.version.outputs.artifact }}
+      artifact_originos: ${{ steps.version.outputs.artifact_originos }}
     # Pinned rather than `-latest`: GitHub announces every `-latest` migration
     # as a run annotation, and this image is the one the release is built on.
     runs-on: ubuntu-24.04
@@ -109,11 +125,13 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v5
 
-      - name: Set up JDK 17
+      # Same JDK as the unit-test job (the bytecode target stays 17):
+      # tests and release must not compile on different toolchains.
+      - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       # Caches the Gradle User Home (dependencies, wrappers, build cache) across
       # runs, so a red dependency host costs one retry, not a full re-download.
@@ -224,15 +242,41 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The only job with write access, and it only runs when this run is
+  # actually publishing (manual dispatch or a v* tag). It downloads the
+  # exact artifacts the read-only build job produced.
+  publish-release:
+    needs: build-production
+    if: needs.build-production.outputs.publish == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Download Standard APK artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.build-production.outputs.artifact }}
+          path: release
+
+      - name: Download Vivo/iQOO OriginOS APK artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.build-production.outputs.artifact_originos }}
+          path: release
+
       # Manual run, or a v* tag push — nothing else. Attaches BOTH APKs to the GitHub Release.
       - name: Publish GitHub Release
-        if: steps.version.outputs.publish == 'true'
+        if: needs.build-production.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: v${{ steps.version.outputs.name }}
-          TITLE: UMtify v${{ steps.version.outputs.name }} (Build ${{ steps.version.outputs.code }})
-          APK: release/${{ steps.version.outputs.apk }}
-          APK_ORIGINOS: release/${{ steps.version.outputs.apk_originos }}
+          TAG: v${{ needs.build-production.outputs.name }}
+          TITLE: UMtify v${{ needs.build-production.outputs.name }} (Build ${{ needs.build-production.outputs.code }})
+          APK: release/${{ needs.build-production.outputs.apk }}
+          APK_ORIGINOS: release/${{ needs.build-production.outputs.apk_originos }}
           NOTES: ${{ inputs.release_notes }}
         run: |
           # A re-run of a version that is already published replaces its APKs
@@ -264,7 +308,7 @@ jobs:
       # from before the 1.0/1.1 scheme: left behind, any version comparison
       # would rank v1.0.26 above a plain v1.0.
       - name: Prune older releases
-        if: steps.version.outputs.publish == 'true' && inputs.keep_old_releases != true
+        if: needs.build-production.outputs.publish == 'true' && inputs.keep_old_releases != true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
