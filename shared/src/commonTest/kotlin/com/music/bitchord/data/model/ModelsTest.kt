@@ -25,8 +25,8 @@ class ModelsTest {
             "https://example.test/w60-h60.jpg".artworkAt(1080),
         )
         assertEquals(
-            "https://example.test/cover=s1080.jpg",
-            "https://example.test/cover=s120.jpg".artworkAt(1080),
+            "https://lh3.googleusercontent.com/cover=s1080.jpg",
+            "https://lh3.googleusercontent.com/cover=s120.jpg".artworkAt(1080),
         )
         assertEquals(
             "https://i.ytimg.com/vi/example/maxresdefault.jpg",

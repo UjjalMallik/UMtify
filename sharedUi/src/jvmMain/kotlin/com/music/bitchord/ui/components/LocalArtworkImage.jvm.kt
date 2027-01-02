@@ -10,11 +10,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.impl.use
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -75,9 +76,12 @@ actual fun LocalArtworkImage(
                 val file = File(cleanPath)
                 if (file.exists() && file.length() > 0) {
                     val bytes = file.readBytes()
-                    val skia = SkiaImage.makeFromEncoded(bytes)
-                    skia.asComposeImageBitmap().also {
-                        JvmLocalArtworkCache.put(cleanPath, maxSizePx, it)
+                    // Skia Image converts via toComposeImageBitmap (a copy);
+                    // asComposeImageBitmap is the Bitmap receiver's spelling.
+                    SkiaImage.makeFromEncoded(bytes).use { skia ->
+                        skia.toComposeImageBitmap().also {
+                            JvmLocalArtworkCache.put(cleanPath, maxSizePx, it)
+                        }
                     }
                 } else null
             }.getOrNull()
