@@ -245,7 +245,7 @@ fun AudioQualityBadge(
             ),
             contentDescription = "${info.title} ${info.subtitle}",
             modifier = modifier.height(badgeHeight).aspectRatio(
-                if (info.kind == QualityBadgeKind.HI_RES) 512f / 505f else 640f / 250f,
+                if (info.kind == QualityBadgeKind.HI_RES) 512f / 484f else 640f / 250f,
             ),
         )
         return
