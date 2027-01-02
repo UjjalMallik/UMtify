@@ -48,6 +48,9 @@ data class DownloadFormatOption(
      * this walk too.
      */
     val isRecordedCandidate: Boolean = false,
+    /** Stated recording duration / absolute URL expiry, when known. */
+    val durationSec: Int? = null,
+    val expiresAtMs: Long? = null,
 ) {
     /**
      * The source label as the sheet may show it, resolved from

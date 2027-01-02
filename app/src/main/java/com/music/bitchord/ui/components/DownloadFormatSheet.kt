@@ -103,6 +103,8 @@ internal fun pickerCandidatesToCache(
             headers = option.headers,
             sourceConfigId = option.sourceConfigId,
             sourceName = option.sourceName,
+            durationSec = option.durationSec,
+            expiresAtMs = option.expiresAtMs,
         )
     }
 

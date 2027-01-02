@@ -6178,9 +6178,10 @@ class PlaybackService : MediaLibraryService() {
             ?: serving?.format?.takeIf { it.isLossless == true }
             ?: NerdStats.declaredFormat(mediaId)
                 ?.takeIf { it.isLossless == true }
-        val playing = LosslessPolicy.stage3PlayingFormat(
+        val playing = LosslessPolicy.effectivePlayingFormat(
             claimed,
             NerdStats.measuredFormat(mediaId),
+            measuredIsCurrent = audioFormatFor == mediaId,
         )
         if (playing == null) return
         if (!SourceResolver.stage3AllowedNow(playing)) {
@@ -6207,7 +6208,11 @@ class PlaybackService : MediaLibraryService() {
             }
             return
         }
-        val target = SourceResolver.targetIn(uri)
+        val uriTarget3 = SourceResolver.targetIn(uri)
+        val target = if (uriTarget3.title.isNotBlank()) uriTarget3 else uriTarget3.copy(
+            title = item.mediaMetadata.title?.toString().orEmpty(),
+            artist = item.mediaMetadata.artist?.toString() ?: uriTarget3.artist,
+        )
         if (target.title.isBlank() || target.isVideo) return
         val playingFormat = playing ?: return
         // A no-candidate settle re-arms only on new evidence:
@@ -6359,9 +6364,12 @@ class PlaybackService : MediaLibraryService() {
         // Audio Pipeline whenever the playing stream is not
         // already lossless; a hunt already running keeps its own
         // status, whose diagnostic carries the same reason.
-        val playingFormat = StreamChoice.of(mediaId)?.format
-            ?: NerdStats.declaredFormat(mediaId)
-            ?: NerdStats.measuredFormat(mediaId)
+        val playingFormat = LosslessPolicy.effectivePlayingFormat(
+            StreamChoice.of(mediaId)?.format
+                ?: NerdStats.declaredFormat(mediaId),
+            NerdStats.measuredFormat(mediaId),
+            measuredIsCurrent = audioFormatFor == mediaId,
+        )
         val gateReason = AppSettings.losslessGateClosedReason()
         if (gateReason != null && playingFormat?.isLossless != true &&
             !QualityUpgrade.isPending(mediaId) &&
@@ -6379,6 +6387,9 @@ class PlaybackService : MediaLibraryService() {
         // proved stream gets parked over another proved stream.
         maybeStartStage3Upgrade(player)
         if (QualityUpgrade.isStage3Running(mediaId)) return
+        // Running hunt owns the track; picker re-arm under it would
+        // stamp cooldown/clear retry then return unused (fix 1).
+        if (upgradeJob?.isActive == true && upgradeFor == mediaId) return
         val alreadyPending = QualityUpgrade.isPending(mediaId)
         val shelved = QualityUpgrade.shelvedFor(mediaId)
         // A shelved lossless copy proved on Wi-Fi is not swapped in
@@ -6419,26 +6430,39 @@ class PlaybackService : MediaLibraryService() {
             // picker keyed its cache on the song metadata, so
             // fall back to the item metadata or the cache
             // lookup misses the row the sheet just listed.
-            val target = if (uriTarget.title.isNotBlank()) {
-                uriTarget
-            } else {
-                uriTarget.copy(
-                    title = item.mediaMetadata.title?.toString().orEmpty(),
-                    artist = item.mediaMetadata.artist?.toString()
-                        ?: uriTarget.artist,
-                )
-            }
+            val metadataTarget = uriTarget.copy(
+                title = item.mediaMetadata.title?.toString().orEmpty(),
+                artist = item.mediaMetadata.artist?.toString()
+                    ?: uriTarget.artist,
+            )
+            val targets = listOf(uriTarget, metadataTarget)
+                .filter { it.title.isNotBlank() }
+                .distinctBy { it.title.lowercase() to it.artist?.lowercase() }
+            val target = targets.firstOrNull() ?: uriTarget
             val playing = playingFormat
-            val cachedCandidates = if (playing?.isLossless == true) {
+            // URI spelling and picker metadata spelling can differ
+            // (restored/edited queue); query both keys.
+            val cachedByTarget = if (playing?.isLossless == true) {
                 emptyList()
             } else {
-                SourceResolver.cachedLosslessCandidatesNow(target, playing)
+                targets.flatMap { candidateTarget ->
+                    SourceResolver.cachedLosslessCandidatesNow(
+                        candidateTarget, playing,
+                    ).map { candidateTarget to it }
+                }.distinctBy { it.second.url }
             }
-            val rearmed = cachedCandidates.firstOrNull()?.let { candidate ->
-                QualityUpgrade.rearmStage2ForPickerCache(
-                    mediaId, target, playing, candidate.url,
-                )
-            } ?: false
+            val cachedCandidates = cachedByTarget.map { it.second }
+            // Offer in audition order (Deezer 16 before Qobuz 24)
+            // and try each URL: cooldown is per-URL, a fresh
+            // candidate is new evidence.
+            val rearmed = LosslessPolicy.auditionOrder(cachedCandidates)
+                .any { candidate ->
+                    val hitTarget = cachedByTarget
+                        .first { it.second.url == candidate.url }.first
+                    QualityUpgrade.rearmStage2ForPickerCache(
+                        mediaId, hitTarget, playing, candidate.url,
+                    )
+                }
             if (!rearmed && playing?.isLossless != true &&
                 cachedCandidates.isEmpty()
             ) {
@@ -6466,9 +6490,15 @@ class PlaybackService : MediaLibraryService() {
                         NerdStats.setLosslessUpgradeStatus(
                             mediaId,
                             settled
-                                ?: "Fallback reason: picker cache has " +
-                                "no lossless candidate for this track; " +
-                                "staying on High quality",
+                                ?: ("Fallback reason: picker cache has " +
+                                "no admitted lossless candidate for " +
+                                "'${target.title}'" +
+                                SourceResolver.playbackExclusionReasons()
+                                    .takeIf { it.isNotEmpty() }
+                                    ?.joinToString(
+                                        "; ", prefix = " (", postfix = ")",
+                                    ).orEmpty() +
+                                "; staying on High quality"),
                         )
                     }
                 }
@@ -6651,11 +6681,19 @@ class PlaybackService : MediaLibraryService() {
             TrackLog.d("BitChord", "re-offering the upgrade already proved for $mediaId")
             NerdStats.onLosslessRaceStart(mediaId)
             val (outcome, reason) = swapIn(mediaId, shelved)
-            if (outcome == QualityUpgrade.CandidateOutcome.AUDITION_FAILED) {
-                // A shelved URL that no longer proves itself (signed
-                // URLs expire) schedules a fresh search instead of
-                // being re-offered forever or settling the track.
-                QualityUpgrade.auditionFailed(mediaId, reason ?: "audition failed")
+            when (outcome) {
+                QualityUpgrade.CandidateOutcome.AUDITION_FAILED ->
+                    QualityUpgrade.auditionFailed(
+                        mediaId, reason ?: "audition failed",
+                    )
+                QualityUpgrade.CandidateOutcome.STOPPED,
+                QualityUpgrade.CandidateOutcome.CANDIDATE_REFUSED ->
+                    // Was dropped silently: shelved loop / blocked
+                    // picker candidates for the rest of the track.
+                    QualityUpgrade.upgradeStopped(
+                        mediaId, reason ?: "swap stopped",
+                    )
+                QualityUpgrade.CandidateOutcome.SWAPPED -> Unit
             }
             return shelved.takeIf {
                 outcome == QualityUpgrade.CandidateOutcome.SWAPPED
@@ -6741,16 +6779,21 @@ class PlaybackService : MediaLibraryService() {
                     roundCandidates, racePositionMs,
                 )
             }
-            swapped = QualityUpgrade.tryUpgradeCandidates(
+            swapped = QualityUpgrade.tryUpgradeCandidatesCounted(
                 raced,
                 lastFailureReason = { lastFailure = it },
                 lastStoppedReason = { stoppedReason = it },
-            ) { candidate -> swapIn(mediaId, candidate) }
+            ) { candidate, remaining ->
+                swapIn(mediaId, candidate, candidatesRemaining = remaining)
+            }
             if (swapped != null || stoppedReason != null) break
             val lateTarget = uri?.let { SourceResolver.targetIn(it) }
-            val latePlaying = StreamChoice.of(mediaId)?.format
-                ?: NerdStats.declaredFormat(mediaId)
-                ?: NerdStats.measuredFormat(mediaId)
+            val latePlaying = LosslessPolicy.effectivePlayingFormat(
+                StreamChoice.of(mediaId)?.format
+                    ?: NerdStats.declaredFormat(mediaId),
+                NerdStats.measuredFormat(mediaId),
+                measuredIsCurrent = audioFormatFor == mediaId,
+            )
             roundCandidates = if (
                 lateTarget == null || lateTarget.title.isBlank() ||
                 !SourceResolver.losslessAllowedNow()
@@ -7011,6 +7054,7 @@ class PlaybackService : MediaLibraryService() {
         hiResStage3: Boolean = false,
         /** Budget clock for crossfade waits: Stage 2's cap, or Stage 3's. */
         remainingMs: () -> Long = { QualityUpgrade.stage2RemainingMs(mediaId) },
+        candidatesRemaining: Int = 1,
     ): Pair<QualityUpgrade.CandidateOutcome, String?> {
         // Network switch mid-search: a lossless copy found on Wi-Fi is
         // not swapped in over capped mobile data. Shelved, so it is
@@ -7029,7 +7073,7 @@ class PlaybackService : MediaLibraryService() {
                 "Fallback reason: only 24-bit Hi-Res available; " +
                     "Lossless (16-bit) is selected",
             )
-            return QualityUpgrade.CandidateOutcome.STOPPED to
+            return QualityUpgrade.CandidateOutcome.CANDIDATE_REFUSED to
                 "24-bit refused under Lossless (16-bit) tier"
         }
         if (hiResStage3 && !SourceResolver.stage3GateNow()) {
@@ -7122,7 +7166,14 @@ class PlaybackService : MediaLibraryService() {
             // with cap to spare the candidate gets its full
             // 10-30s load window while lossy plays.
             timeoutMs = LosslessPolicy.auditionTimeoutWithinCap(
-                remainingMs = remainingMs(),
+                remainingMs = LosslessPolicy.auditionSliceMs(
+                    remainingMs(), candidatesRemaining,
+                    if (hiResStage3) {
+                        LosslessPolicy.STAGE3_AUDITION_TIMEOUT_MS
+                    } else {
+                        UPGRADE_AUDITION_MS
+                    },
+                ),
                 maxAuditionMs = if (hiResStage3) {
                     LosslessPolicy.STAGE3_AUDITION_TIMEOUT_MS
                 } else {
@@ -7167,7 +7218,11 @@ class PlaybackService : MediaLibraryService() {
             val evictArtist = uriTarget.artist.ifBlank {
                 at.item.mediaMetadata.artist?.toString().orEmpty()
             }
-            if (LosslessPolicy.isHttpRefusalReason(reason)) {
+            com.music.bitchord.download.DownloadFormatResolver
+                .invalidateManifestsContaining(stream.url)
+            if (LosslessPolicy.isHttpRefusalReason(reason) ||
+                reason.startsWith("no first byte")
+            ) {
                 // 401/403/410/429: expired/single-use signed
                 // URL or rate limit. Do not tombstone, and
                 // drop the cached outcomes so the retry
@@ -7329,6 +7384,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         var swapped = false
+        var swapStopReason: String? = null
         var stage3GateClosedAtSwap = false
         withContext(Dispatchers.Main) {
             val now = swapPointFor(mediaId, allowHiResSecondSwap = hiResStage3)
@@ -7342,6 +7398,7 @@ class PlaybackService : MediaLibraryService() {
                 } else {
                     QualityUpgrade.shelve(mediaId, stream)
                 }
+                swapStopReason = "crossfade still running; proved copy shelved"
                 TrackLog.d("BitChord", "upgrade for $mediaId shelved: a crossfade was still running")
                 return@withContext
             }
@@ -7354,6 +7411,7 @@ class PlaybackService : MediaLibraryService() {
                 } else {
                     QualityUpgrade.shelve(mediaId, stream)
                 }
+                swapStopReason = "offline mode on; proved copy shelved"
                 TrackLog.d("BitChord", "upgrade for $mediaId shelved: Offline Mode is on")
                 return@withContext
             }
@@ -7370,12 +7428,14 @@ class PlaybackService : MediaLibraryService() {
                 } else {
                     QualityUpgrade.shelve(mediaId, stream)
                 }
+                swapStopReason = "queue moved on; proved copy shelved"
                 TrackLog.d("BitChord", "upgrade for $mediaId proved but the queue moved on; shelved")
                 return@withContext
             }
             val player = player ?: return@withContext
             if (now.duration > 0 && now.duration - now.position < UPGRADE_MIN_REMAINING_MS) {
                 TrackLog.d("BitChord", "upgrade abandoned: only ${now.duration - now.position}ms of the track left")
+                swapStopReason = "too little track left"
                 if (hiResStage3) {
                     QualityUpgrade.restoreStage3Forced(mediaId)
                 } else {
@@ -7391,6 +7451,7 @@ class PlaybackService : MediaLibraryService() {
             // into the rendition entry the audition just filled — two files,
             // one key, which is the corruption the audition exists to avoid.
             if (QualityUpgrade.forcedStream(Uri.parse(upgradedUri)) == null) {
+                swapStopReason = "swap refused: parked stream dropped"
                 TrackLog.d("BitChord", "upgrade abandoned: its stream was dropped while it was being proved")
                 return@withContext
             }
@@ -7578,7 +7639,8 @@ class PlaybackService : MediaLibraryService() {
             swapped -> QualityUpgrade.CandidateOutcome.SWAPPED to null
             stage3GateClosedAtSwap -> QualityUpgrade.CandidateOutcome.STOPPED to
                 "hi-res gate closed (metered or non-lossless connection)"
-            else -> QualityUpgrade.CandidateOutcome.STOPPED to "swap did not land"
+            else -> QualityUpgrade.CandidateOutcome.STOPPED to
+                (swapStopReason ?: "swap did not land")
         }
     }
 
@@ -7978,6 +8040,16 @@ class PlaybackService : MediaLibraryService() {
                                 lastBytesSeen = bytesNow
                                 lastBufferedSeen = verdict.bufferedTo
                                 lastProgressAtMs = nowMs
+                            } else if (LosslessPolicy.auditionNoFirstByte(
+                                    firstByteAtMs, auditionStartedAt, nowMs,
+                                    timeoutMs,
+                                )
+                            ) {
+                                failureReason =
+                                    "no first byte in " +
+                                        "${minOf(LosslessPolicy.AUDITION_NO_FIRST_BYTE_MS, timeoutMs)}ms " +
+                                        "(${stream.format.summary})"
+                                return@withTimeoutOrNull null
                             } else if (LosslessPolicy.auditionStalled(
                                     firstByteAtMs, lastProgressAtMs, nowMs,
                                 )

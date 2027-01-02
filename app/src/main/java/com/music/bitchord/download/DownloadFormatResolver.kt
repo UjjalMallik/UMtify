@@ -137,6 +137,11 @@ object DownloadFormatResolver {
         manifestCache.clear()
     }
 
+    /** Dead signed URL must not be re-seeded from a cached manifest. */
+    fun invalidateManifestsContaining(url: String) {
+        manifestCache.invalidateContaining(url)
+    }
+
     private fun providerSlug(raw: String): String =
         canonicalProviderName(raw).replace(Regex("""[^a-z0-9]+"""), "_").trim('_').ifBlank { "src" }
 
@@ -1133,6 +1138,8 @@ object DownloadFormatResolver {
                         sourceName = draft.sourceName,
                         sourceConfigId = draft.sourceConfigId,
                         isRecordedCandidate = draft.isRecordedCandidate,
+                        durationSec = draft.durationSec,
+                        expiresAtMs = draft.expiresAtMs,
                     )
                     val slug = providerSlug(opt.sourceName ?: providerName ?: "source")
                     // Dedup keys carry the stable source id when the
@@ -1544,6 +1551,8 @@ object DownloadFormatResolver {
                     sourceConfigId = stream.sourceConfigId,
                     sizeBytes = stream.format.sizeBytes,
                     isRecordedCandidate = isRecordedCandidate,
+                    durationSec = stream.durationSec,
+                    expiresAtMs = stream.expiresAtMs,
                 )
             }
             !isKnownLossyCodec &&
@@ -1610,6 +1619,8 @@ object DownloadFormatResolver {
                     sourceConfigId = stream.sourceConfigId,
                     sizeBytes = stream.format.sizeBytes,
                     isRecordedCandidate = isRecordedCandidate,
+                    durationSec = stream.durationSec,
+                    expiresAtMs = stream.expiresAtMs,
                 )
             }
             codecLower.contains("opus") || codecLower.contains("vorbis") -> {
@@ -1634,6 +1645,8 @@ object DownloadFormatResolver {
                     sourceConfigId = stream.sourceConfigId,
                     sizeBytes = stream.format.sizeBytes,
                     isRecordedCandidate = isRecordedCandidate,
+                    durationSec = stream.durationSec,
+                    expiresAtMs = stream.expiresAtMs,
                 )
             }
             codecLower.contains("mp3") -> {
@@ -1658,6 +1671,8 @@ object DownloadFormatResolver {
                     sourceConfigId = stream.sourceConfigId,
                     sizeBytes = stream.format.sizeBytes,
                     isRecordedCandidate = isRecordedCandidate,
+                    durationSec = stream.durationSec,
+                    expiresAtMs = stream.expiresAtMs,
                 )
             }
             else -> {
@@ -1704,6 +1719,8 @@ object DownloadFormatResolver {
                     sourceConfigId = stream.sourceConfigId,
                     sizeBytes = stream.format.sizeBytes,
                     isRecordedCandidate = isRecordedCandidate,
+                    durationSec = stream.durationSec,
+                    expiresAtMs = stream.expiresAtMs,
                 )
             }
         }
@@ -1842,6 +1859,8 @@ object DownloadFormatResolver {
         val sizeBytes: Long? = null,
         /** Recorded active/download candidate, not a fresh walk answer. */
         val isRecordedCandidate: Boolean = false,
+        val durationSec: Int? = null,
+        val expiresAtMs: Long? = null,
     )
 
     /**

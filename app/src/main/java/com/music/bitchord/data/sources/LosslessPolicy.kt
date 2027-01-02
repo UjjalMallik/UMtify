@@ -96,6 +96,57 @@ object LosslessPolicy {
     ): Boolean =
         firstByteAtMs != null && nowMs - lastProgressAtMs >= AUDITION_STALL_MS
 
+    /** No byte at all within this long is a dead candidate, not patience. */
+    const val AUDITION_NO_FIRST_BYTE_MS = 8_000L
+
+    fun auditionNoFirstByte(
+        firstByteAtMs: Long?,
+        startedAtMs: Long,
+        nowMs: Long,
+        sliceMs: Long,
+    ): Boolean = firstByteAtMs == null &&
+        nowMs - startedAtMs >= minOf(AUDITION_NO_FIRST_BYTE_MS, sliceMs)
+
+    /**
+     * One candidate's slice of the remaining cap, reserving 10s for
+     * each untried candidate behind it so a silent first candidate
+     * cannot eat Deezer's window (Cheques upgrading at 0:43).
+     */
+    fun auditionSliceMs(
+        remainingMs: Long,
+        candidatesRemaining: Int,
+        maxAuditionMs: Long = AUDITION_TIMEOUT_MS,
+    ): Long {
+        val remaining = remainingMs.coerceAtLeast(1L)
+        val count = candidatesRemaining.coerceAtLeast(1)
+        if (count == 1) return minOf(maxAuditionMs, remaining)
+        val reserve = 10_000L * (count - 1)
+        val equalSplit = remaining / count
+        return minOf(maxAuditionMs, maxOf(equalSplit, remaining - reserve))
+            .coerceAtLeast(1L)
+    }
+
+    /**
+     * Decoder measurement for the current item outranks a stale
+     * StreamChoice claim: claimed FLAC + measured AAC is lossy
+     * playing, and gating re-arm on the claim stranded cached
+     * FLAC forever. Unknown measured codec keeps the claim.
+     */
+    fun effectivePlayingFormat(
+        claimed: StreamFormat?,
+        measured: StreamFormat?,
+        measuredIsCurrent: Boolean,
+    ): StreamFormat? {
+        if (!measuredIsCurrent || claimed == null || measured == null) {
+            return stage3PlayingFormat(claimed, measured)
+        }
+        val claimedLossless = claimed.isLossless
+        val measuredLossless = measured.isLossless
+        return if (claimedLossless != null && measuredLossless != null &&
+            claimedLossless != measuredLossless
+        ) measured else stage3PlayingFormat(claimed, measured)
+    }
+
     /**
      * Cap on the header warm that precedes an audition. The warm
      * runs *outside* the audition window — it used to spend from

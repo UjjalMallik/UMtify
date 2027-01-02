@@ -872,7 +872,13 @@ object QualityUpgrade {
         target: TrackMatcher.Target,
         playing: StreamFormat?,
         candidateUrl: String,
+        huntActive: Boolean = false,
     ): Boolean {
+        // A running hunt owns this track: re-arming under it stamps
+        // the per-URL cooldown and clears retry state, then the
+        // caller returns without launching — evidence spent on a
+        // job that never used it. Refuse without touching state.
+        if (huntActive) return false
         // Every refusal names itself in Audio Pipeline and the
         // log. Silent refusals (cache empty / cooldown / gate /
         // refused) were indistinguishable on device while the
@@ -1457,7 +1463,7 @@ object QualityUpgrade {
     }
 
     /** Outcome of auditioning one candidate — see [tryUpgradeCandidates]. */
-    enum class CandidateOutcome { SWAPPED, AUDITION_FAILED, STOPPED }
+    enum class CandidateOutcome { SWAPPED, AUDITION_FAILED, CANDIDATE_REFUSED, STOPPED }
 
     /**
      * Auditions [candidates] in ranked order until one swaps in.
@@ -1474,10 +1480,20 @@ object QualityUpgrade {
         lastFailureReason: (String) -> Unit = {},
         lastStoppedReason: (String) -> Unit = {},
         attemptSwap: suspend (SourceStream) -> Pair<CandidateOutcome, String?>,
+    ): SourceStream? = tryUpgradeCandidatesCounted(
+        candidates, lastFailureReason, lastStoppedReason,
+    ) { candidate, _ -> attemptSwap(candidate) }
+
+    suspend fun tryUpgradeCandidatesCounted(
+        candidates: List<SourceStream>,
+        lastFailureReason: (String) -> Unit = {},
+        lastStoppedReason: (String) -> Unit = {},
+        attemptSwap: suspend (SourceStream, Int) -> Pair<CandidateOutcome, String?>,
     ): SourceStream? {
-        for (candidate in LosslessPolicy.auditionOrder(candidates)) {
+        val ordered = LosslessPolicy.auditionOrder(candidates)
+        for ((index, candidate) in ordered.withIndex()) {
             val (outcome, reason) = try {
-                attemptSwap(candidate)
+                attemptSwap(candidate, ordered.size - index)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -1494,6 +1510,8 @@ object QualityUpgrade {
                     lastStoppedReason(reason ?: "swap stopped")
                     return null
                 }
+                CandidateOutcome.CANDIDATE_REFUSED ->
+                    lastStoppedReason(reason ?: "candidate refused")
                 CandidateOutcome.AUDITION_FAILED ->
                     lastFailureReason(reason ?: "audition failed")
             }
@@ -1546,9 +1564,27 @@ object QualityUpgrade {
     fun upgradeStopped(mediaId: String, reason: String) {
         val waiting = awaitingAudition.remove(mediaId)
         when {
+            reason == "too little track left" ||
+                reason.startsWith("swap refused:") ||
+                reason.contains("refused under Lossless") -> {
+                // Terminal even with a shelved copy: keeping the
+                // shelf looped a doomed job every sampler tick and
+                // blocked picker candidates behind it.
+                shelved.remove(mediaId)
+                pending.remove(mediaId)
+                asked += mediaId
+                stage2StartedAtMs.remove(mediaId)
+                NerdStats.setLosslessUpgradeStatus(
+                    mediaId, "Fallback reason: $reason; staying on High quality",
+                )
+            }
             shelved.containsKey(mediaId) -> {
                 // Proved copy kept for the re-offer; not answered.
+                // Reset the cap clock so the re-offer gets a real
+                // audition slice, not a 1ms expired-cap failure
+                // that evicts a proved FLAC.
                 asked -= mediaId
+                stage2StartedAtMs[mediaId] = System.currentTimeMillis()
                 NerdStats.setLosslessUpgradeStatus(
                     mediaId, "Fallback reason: $reason (upgrade shelved)",
                 )
@@ -1558,15 +1594,6 @@ object QualityUpgrade {
                 stage2StartedAtMs.remove(mediaId)
                 NerdStats.setLosslessUpgradeStatus(
                     mediaId, "Fallback reason: $reason",
-                )
-            }
-            reason == "too little track left" ||
-                reason.startsWith("swap refused:") -> {
-                pending.remove(mediaId)
-                asked += mediaId
-                stage2StartedAtMs.remove(mediaId)
-                NerdStats.setLosslessUpgradeStatus(
-                    mediaId, "Fallback reason: $reason; staying on High quality",
                 )
             }
             else -> scheduleRetryOrSettle(mediaId, waiting, reason)

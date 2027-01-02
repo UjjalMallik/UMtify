@@ -1368,4 +1368,66 @@ class LosslessStreamingUpgradeTest {
         val fresh = SourceRegistry.sourcesForInit(emptyList())
         assertFalse(fresh.first { it.kind == SourceKind.JAMENDO }.enabled)
     }
+
+    @Test
+    fun `cached swap fixes slice no-first-byte stale claim and refused fallthrough`() = runBlocking {
+        assertEquals(30_000L, LosslessPolicy.auditionSliceMs(55_000L, 2))
+        assertEquals(25_000L, LosslessPolicy.auditionSliceMs(35_000L, 2))
+        assertEquals(10_000L, LosslessPolicy.auditionSliceMs(20_000L, 2))
+        assertFalse(LosslessPolicy.auditionNoFirstByte(null, 0L, 7_999L, 30_000L))
+        assertTrue(LosslessPolicy.auditionNoFirstByte(null, 0L, 8_000L, 30_000L))
+        assertFalse(LosslessPolicy.auditionNoFirstByte(100L, 0L, 9_000L, 30_000L))
+        val claimedFlac = StreamFormat(codec = "flac", bitDepth = 24)
+        val measuredAac = StreamFormat(codec = "aac", kbps = 332)
+        assertEquals(
+            measuredAac,
+            LosslessPolicy.effectivePlayingFormat(claimedFlac, measuredAac, true),
+        )
+        assertEquals(
+            claimedFlac,
+            LosslessPolicy.effectivePlayingFormat(claimedFlac, measuredAac, false),
+        )
+        val hiRes = flac("https://x/d16.flac", sourceName = "Deezer")
+        val deezer = flac("https://x/q16.flac", sourceName = "Qobuz")
+        var stopped: String? = null
+        val swapped = QualityUpgrade.tryUpgradeCandidatesCounted(
+            listOf(hiRes, deezer),
+            lastStoppedReason = { stopped = it },
+        ) { candidate, remaining ->
+            assertTrue(remaining in 1..2)
+            if (candidate == hiRes) {
+                QualityUpgrade.CandidateOutcome.CANDIDATE_REFUSED to
+                    "24-bit refused under Lossless (16-bit) tier"
+            } else {
+                QualityUpgrade.CandidateOutcome.SWAPPED to null
+            }
+        }
+        assertEquals(deezer, swapped)
+        assertTrue(stopped?.contains("24-bit refused") == true)
+    }
+
+    @Test
+    fun `rearm under active hunt does not consume cooldown`() {
+        val mediaId = "rearm-active-hunt-test"
+        val target = TrackMatcher.Target(
+            title = "Never Left", artist = "Shubh", durationSec = 205,
+        )
+        val playing = StreamFormat(codec = "aac", kbps = 332)
+        try {
+            assertFalse(
+                QualityUpgrade.rearmStage2ForPickerCache(
+                    mediaId, target, playing, "https://x/d16.flac",
+                    huntActive = true,
+                ),
+            )
+            assertTrue(
+                QualityUpgrade.rearmStage2ForPickerCache(
+                    mediaId, target, playing, "https://x/d16.flac",
+                ),
+            )
+        } finally {
+            QualityUpgrade.forget(mediaId)
+            NerdStats.clearLosslessUpgradeStatus(mediaId)
+        }
+    }
 }

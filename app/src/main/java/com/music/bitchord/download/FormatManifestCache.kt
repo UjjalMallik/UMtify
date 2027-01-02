@@ -37,7 +37,17 @@ class FormatManifestCache(
             entries.remove(key)
             return null
         }
-        return entry.formats
+        val now = clock()
+        val live = entry.formats.filter {
+            it.expiresAtMs == null || it.expiresAtMs > now + 30_000L
+        }
+        if (live.none { it.isLossless } &&
+            entry.formats.any { it.isLossless }
+        ) {
+            entries.remove(key)
+            return null
+        }
+        return live
     }
 
     /** Stores a completed manifest. Empty results are ignored. */
@@ -54,6 +64,13 @@ class FormatManifestCache(
     @Synchronized
     fun invalidate(key: String) {
         entries.remove(key)
+    }
+
+    @Synchronized
+    fun invalidateContaining(url: String) {
+        entries.entries.removeIf { entry ->
+            entry.value.formats.any { it.streamUrl == url }
+        }
     }
 
     @Synchronized

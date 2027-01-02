@@ -2208,7 +2208,7 @@ object ExtensionManager {
                     if (shouldCacheOutcome(
                             audioOutcomeCache.get(key, putNowMs)?.second,
                             kind,
-                            abandoned = key in abandonedAsks,
+                            abandoned = "audio|$key" in abandonedAsks,
                         )
                     ) {
                         audioOutcomeCache.put(
@@ -2218,7 +2218,7 @@ object ExtensionManager {
                     result
                 } finally {
                     audioInFlight.remove(key)
-                    abandonedAsks.remove(key)
+                    abandonedAsks.remove("audio|$key")
                 }
             }
         }
@@ -2227,7 +2227,12 @@ object ExtensionManager {
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             // Caller gave up; the detached walk keeps running
             // and may cache a positive, never its negative.
-            abandonedAsks.add(key)
+            // Only mark if that exact walk is still registered:
+            // add-after-remove leaked the mark forever and
+            // poisoned every later negative for the track.
+            if (audioInFlight[key] === deferred) {
+                abandonedAsks.add("audio|$key")
+            }
             throw cancelled
         }
     }
@@ -2688,7 +2693,7 @@ object ExtensionManager {
                             downloadOutcomeCache.get(key, putNowMs)
                                 ?.second,
                             kind,
-                            abandoned = key in abandonedAsks,
+                            abandoned = "download|$key" in abandonedAsks,
                         )
                     ) {
                         downloadOutcomeCache.put(
@@ -2698,14 +2703,16 @@ object ExtensionManager {
                     result
                 } finally {
                     downloadInFlight.remove(key)
-                    abandonedAsks.remove(key)
+                    abandonedAsks.remove("download|$key")
                 }
             }
         }
         return try {
             deferred.await()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            abandonedAsks.add(key)
+            if (downloadInFlight[key] === deferred) {
+                abandonedAsks.add("download|$key")
+            }
             throw cancelled
         }
     }
