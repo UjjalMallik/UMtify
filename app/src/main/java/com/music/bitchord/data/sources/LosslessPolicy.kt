@@ -715,6 +715,101 @@ object LosslessPolicy {
             SourceLabels.codecFamily(measured)
     }
 
+    /** One ordered pill source candidate: name, its claimed format, identity flag, its URL. */
+    data class SourceCandidate(
+        val name: String?,
+        val format: StreamFormat? = null,
+        val identity: Boolean = false,
+        val url: String? = null,
+    )
+
+    private val FORMAT_WORD_SOURCES = setOf(
+        "hi-res flac", "lossless flac", "high quality", "upgrade",
+        "source", "lossless", "hi-res", "flac",
+    )
+
+    /**
+     * First pill candidate that passes the codec gate and name
+     * sanitization, in order. Identity candidates (local file,
+     * source config, watch id, googlevideo host) always pass. A
+     * claimed candidate passes only when it positively states a
+     * codec matching the decoder (or nothing is measured yet);
+     * a stale FLAC claim over measured Opus falls through to the
+     * next candidate instead of blanking the pill to Unknown.
+     * Format words alone are never a source name.
+     */
+    fun pickSourceCandidate(
+        candidates: List<SourceCandidate>,
+        measuredCodec: String?,
+        measuredLossless: Boolean?,
+    ): SourceCandidate? = candidates.firstOrNull { candidate ->
+        val name = candidate.name?.trim().orEmpty()
+        if (name.isBlank()) return@firstOrNull false
+        if (candidate.identity) return@firstOrNull true
+        if (name.lowercase(Locale.ROOT) in FORMAT_WORD_SOURCES) {
+            return@firstOrNull false
+        }
+        if (measuredCodec == null) return@firstOrNull true
+        candidate.format?.normalizedCodec != null &&
+            formatMatchesMeasured(candidate.format, measuredCodec, measuredLossless)
+    }
+
+    enum class SwapProof { PROVED, REVERT, WAITING }
+
+    /**
+     * Direct-swap proof verdict. Duration alone never proves a
+     * swap (the c07aea9 regression: duration reported, nothing
+     * buffered, song stopped). Proved requires READY, duration
+     * agreeing with the replaced stream, buffered past the swap
+     * point, and position advancing past it (paused playback:
+     * READY + buffered suffices). A player error, an early end,
+     * or a disagreeing duration reverts at once; anything else
+     * waits out the caller's prove window, then reverts.
+     */
+    fun swapProof(
+        playerError: Boolean,
+        stateReady: Boolean,
+        stateEnded: Boolean,
+        durationMs: Long,
+        previousDurationMs: Long,
+        slackMs: Long,
+        bufferedMs: Long,
+        positionMs: Long,
+        swapPositionMs: Long,
+        playWhenReady: Boolean,
+    ): SwapProof {
+        if (playerError) return SwapProof.REVERT
+        if (stateEnded) {
+            val nearEnd = previousDurationMs > 0 &&
+                positionMs >= previousDurationMs - maxOf(slackMs, 2_000L)
+            return if (nearEnd) SwapProof.PROVED else SwapProof.REVERT
+        }
+        if (durationMs > 0 && previousDurationMs > 0 &&
+            kotlin.math.abs(durationMs - previousDurationMs) > slackMs
+        ) {
+            return SwapProof.REVERT
+        }
+        if (!stateReady || durationMs <= 0) return SwapProof.WAITING
+        if (bufferedMs <= swapPositionMs) return SwapProof.WAITING
+        if (playWhenReady && positionMs <= swapPositionMs + 200L) {
+            return SwapProof.WAITING
+        }
+        return SwapProof.PROVED
+    }
+
+    /**
+     * Whether a locked rendition entry aborts the swap: splicing a
+     * new candidate into an entry another writer still holds is
+     * the two-files-one-key corruption, so a failed discard keeps
+     * the playing stream and stops with a reason. A stale
+     * audition-cache URL never skips the discard for a different
+     * candidate.
+     */
+    fun discardAbortsSwap(
+        alreadyFilledSameUrl: Boolean,
+        discardSettled: Boolean?,
+    ): Boolean = !alreadyFilledSameUrl && discardSettled != true
+
     /**
      * Whether an audition proved the connection can carry this
      * 24-bit stream without rebuffering — the check that keeps a

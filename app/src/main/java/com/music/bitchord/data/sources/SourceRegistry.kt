@@ -310,7 +310,7 @@ object SourceRegistry {
         LosslessPolicy.losslessAllowed(
             AppSettings.effectiveAudioQuality,
             AppSettings.enableLosslessStreaming.value,
-        ) && !AppSettings.offlineModeEnabled.value
+        ) && !AppSettings.isManualOfflineMode.value
 
     /** Pure admission verdict, for tests. */
     internal fun playbackAdmitted(

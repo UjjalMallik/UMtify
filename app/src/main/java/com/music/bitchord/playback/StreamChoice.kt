@@ -71,6 +71,11 @@ object StreamChoice {
         downloadCandidates[videoId] = Choice(stream, SystemClock.elapsedRealtime(), substituted = true)
     }
 
+    /** Drops the recorded download candidate (swap failed/reverted). */
+    fun clearDownloadCandidate(videoId: String) {
+        downloadCandidates.remove(videoId)
+    }
+
     fun downloadCandidateFor(videoId: String): SourceStream? {
         val choice = downloadCandidates[videoId] ?: return null
         if (SystemClock.elapsedRealtime() - choice.at > TTL_MS) {

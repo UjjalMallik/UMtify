@@ -365,7 +365,7 @@ object QualityUpgrade {
         // 16-bit forced entry must never be restored over it.
         stage3DisplacedForced.remove(mediaId)
         stage3DisplacedNone.remove(mediaId)
-        val provider = stream.sourceName?.takeIf { it.isNotBlank() } ?: "Source"
+        val provider = stream.sourceName?.takeIf { it.isNotBlank() } ?: "Unknown"
         val codec = (stream.format.normalizedCodec ?: "audio").uppercase()
         val rate = stream.format.sampleRateHz?.let {
             " · ${"%.1f".format(java.util.Locale.ROOT, it / 1000f).removeSuffix(".0")} kHz"
@@ -995,6 +995,52 @@ object QualityUpgrade {
      * seconds for as long as it lasts.
      */
     private val asked = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    /**
+     * Tracks settled while the lossless gate was closed. When the
+     * gate opens mid-track the sampler reopens exactly these —
+     * a gate-closed verdict must not pin the track for its whole
+     * length — without resurrecting tracks a real search answered.
+     */
+    private val gateSettled = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    fun markGateSettled(mediaId: String) {
+        gateSettled += mediaId
+    }
+
+    /** True once, when a gate-settled track may hunt again. */
+    fun reopenGateSettled(mediaId: String): Boolean {
+        if (mediaId !in gateSettled) return false
+        gateSettled -= mediaId
+        asked -= mediaId
+        clearRetryState(mediaId)
+        stage2StartedAtMs[mediaId] = System.currentTimeMillis()
+        return true
+    }
+
+    /**
+     * Seeds a pending hunt from the playing item itself, for a
+     * manual upgrade (or gate reopen) with no pending entry:
+     * adoptCachedTrack only adopts cache-served tracks with a
+     * settled decoder format, so a resolved track whose question
+     * was settled had no pending entry and the manual tap
+     * launched a job that returned without ever searching.
+     */
+    fun seedPending(
+        mediaId: String,
+        target: TrackMatcher.Target,
+        playing: StreamFormat?,
+    ): Boolean {
+        if (target.title.isBlank() || target.isVideo) return false
+        if (pending.containsKey(mediaId)) return true
+        pending[mediaId] = Pending(target, inFlight = null, playing = playing)
+        asked -= mediaId
+        clearRetryState(mediaId)
+        stage2StartedAtMs[mediaId] = System.currentTimeMillis()
+        NerdStats.onLosslessRaceStart(mediaId)
+        NerdStats.setLosslessUpgradeStatus(mediaId, "Searching lossless...")
+        return true
+    }
 
     /**
      * Whether [mediaId] is worth *evaluating* for a second look, given that
@@ -1901,6 +1947,7 @@ object QualityUpgrade {
         // and an exemption that outlived its moment would let the next visit to
         // the track re-run a search that has already been answered.
         handAsked -= mediaId
+        gateSettled -= mediaId
         pickerRearmedUrls.remove(mediaId)
         auditionCacheUrls.remove(mediaId)
         clearRetryState(mediaId)
@@ -2008,6 +2055,7 @@ object QualityUpgrade {
         (pending.keys + followUps.keys + forced.keys + shelved.keys + auditioning).forEach(::forget)
         asked.clear()
         refused.clear()
+        gateSettled.clear()
         searchAttempts.clear()
         retryAtMs.clear()
         stage2StartedAtMs.clear()

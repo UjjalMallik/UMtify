@@ -62,6 +62,8 @@ data class SourceStream(
      * expiry bounds caching instead of being parsed and dropped.
      */
     val expiresAtMs: Long? = null,
+    /** Stated container mime (e.g. DASH/HLS or audio/flac), when the source said. */
+    val mimeType: String? = null,
 )
 
 /**

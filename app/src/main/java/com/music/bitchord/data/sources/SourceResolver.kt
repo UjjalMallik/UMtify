@@ -537,7 +537,11 @@ object SourceResolver {
      * non-lossless tier): never, whatever the switch says.
      */
     fun losslessAllowedNow(): Boolean =
-        !AppSettings.offlineModeEnabled.value &&
+        // Manual Offline Mode only: the merged offlineModeEnabled
+        // also flips on an unvalidated network (auto state), which
+        // silently blocked the hunt on working 4G while
+        // losslessGateClosedReason (manual-only) returned null.
+        !AppSettings.isManualOfflineMode.value &&
             LosslessPolicy.losslessAllowed(
                 AppSettings.effectiveAudioQuality,
                 AppSettings.enableLosslessStreaming.value,
@@ -1467,6 +1471,20 @@ object SourceResolver {
     }
 
     /** Headers a candidate is opened with: the provider's own, plus a UA. */
+    /**
+     * Download/playback parity for one candidate about to be opened
+     * by the player: downloads force https and add a browser UA
+     * when absent (Downloader), playback used to open stream.url
+     * as-is — an http:// or UA-less extension/JioSaavn URL that
+     * downloaded fine then died in the player. Applied at every
+     * resolver serve path; data: manifests pass through unchanged.
+     */
+    internal fun playbackStream(stream: SourceStream): SourceStream =
+        stream.copy(
+            url = LosslessAudioProvider.forceHttps(stream.url),
+            headers = withPlaybackHeaders(stream.headers),
+        )
+
     internal fun withPlaybackHeaders(headers: Map<String, String>): Map<String, String> =
         if (headers.any { it.key.equals("User-Agent", ignoreCase = true) }) {
             headers
@@ -1586,9 +1604,9 @@ object SourceResolver {
         ) {
             return null
         }
-        val url = stream.url.ifBlank {
+        val url = LosslessAudioProvider.forceHttps(stream.url.ifBlank {
             stream.manifest?.let { "data:application/dash+xml;base64,$it" }.orEmpty()
-        }
+        })
         if (url.isBlank()) return null
         val codec = inferExtensionCodec(stream, url)
         return SourceStream(
@@ -1612,6 +1630,15 @@ object SourceResolver {
                 System.currentTimeMillis() + it
             },
             sourceConfigId = "ext:${ext.id}",
+            // Carry the stated container mime through: a DASH/HLS
+            // answer (incl. inline data: manifest) must be declared
+            // to Media3, not sniffed as progressive audio.
+            mimeType = stream.mimeType?.takeIf { it.isNotBlank() }
+                ?: if (url.startsWith("data:application/dash+xml")) {
+                    "application/dash+xml"
+                } else {
+                    null
+                },
             // Display name only: a lossy answer from an extension
             // named "Lossless FLAC" must not carry those words —
             // and a saavncdn answer is "JioSaavn (Ext)", never
@@ -1649,7 +1676,7 @@ object SourceResolver {
             fallback = "Extension",
         )
         fun candidate(url: String, codec: String) = SourceStream(
-            url = url,
+            url = LosslessAudioProvider.forceHttps(url),
             format = StreamFormat(
                 codec = codec,
                 // Never stamp a fabricated 320 kbps on a lossy file
@@ -1667,6 +1694,11 @@ object SourceResolver {
             durationSec = file.durationMs?.let { (it / 1000L).toInt() },
             sourceConfigId = "ext:${ext.id}",
             sourceName = sourceName,
+            mimeType = if (url.startsWith("data:application/dash+xml")) {
+                "application/dash+xml"
+            } else {
+                null
+            },
         )
         when (file.format) {
             "dash-flac" -> file.manifest?.takeIf { it.isNotBlank() }?.let { manifest ->

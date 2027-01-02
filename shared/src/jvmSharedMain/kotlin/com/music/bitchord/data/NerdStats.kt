@@ -737,6 +737,19 @@ object NerdStats {
         }
     }
 
+    /**
+     * Drops only the stale format claim, keeping the recorded
+     * source name: publishNerdStats clearing a FLAC claim over
+     * measured Opus must not delete the name the pill's ordered
+     * candidate fallthrough still needs to judge.
+     */
+    fun clearDeclaredFormatOnly(trackId: String?) {
+        if (trackId != null) {
+            declared.remove(trackId)
+            measured.remove(trackId)
+        }
+    }
+
     fun onMeasuredFormat(mediaId: String?, format: StreamFormat) {
         if (mediaId.isNullOrBlank()) return
         if (measured.size >= MAX_REMEMBERED) measured.clear()

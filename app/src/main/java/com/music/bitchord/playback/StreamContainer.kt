@@ -87,13 +87,32 @@ object StreamContainer {
      * [declare]. The extension is the fallback, and remains the only answer
      * available for a source that says nothing.
      */
-    fun manifestMimeOf(url: String): String? =
-        declared[url]
-            ?: when (url.substringBefore('?').substringAfterLast('.').lowercase(Locale.ROOT)) {
-                "m3u8" -> MimeTypes.APPLICATION_M3U8
-                "mpd" -> MimeTypes.APPLICATION_MPD
-                else -> null
-            }
+    fun manifestMimeOf(url: String): String? = manifestMimeOf(url, null)
+
+    /**
+     * As [manifestMimeOf], with the source's stated container mime:
+     * an inline `data:application/dash+xml;base64,…` candidate and a
+     * stated DASH/HLS mime are manifests whatever the URL spelling.
+     */
+    fun manifestMimeOf(url: String, statedMime: String?): String? {
+        val stated = statedMime?.lowercase(Locale.ROOT).orEmpty()
+        return when {
+            stated.contains("dash+xml") -> MimeTypes.APPLICATION_MPD
+            stated.contains("mpegurl") || stated.contains("m3u8") ->
+                MimeTypes.APPLICATION_M3U8
+            url.startsWith("data:application/dash+xml", ignoreCase = true) ->
+                MimeTypes.APPLICATION_MPD
+            url.startsWith("data:application/x-mpegurl", ignoreCase = true) ||
+                url.startsWith("data:application/vnd.apple.mpegurl", ignoreCase = true) ->
+                MimeTypes.APPLICATION_M3U8
+            else -> declared[url]
+                ?: when (url.substringBefore('?').substringAfterLast('.').lowercase(Locale.ROOT)) {
+                    "m3u8" -> MimeTypes.APPLICATION_M3U8
+                    "mpd" -> MimeTypes.APPLICATION_MPD
+                    else -> null
+                }
+        }
+    }
 
     /**
      * Records that [url] carries [transport] — `hls` or `dash` — because the

@@ -2187,7 +2187,7 @@ class PlaybackService : MediaLibraryService() {
                         ?: upgraded.sourceConfigId?.let {
                             SourceRegistry.config(it)?.displayName
                         }
-                        ?: "Upgrade"
+                        ?: "Unknown"
                     if (!proving && mediaId != null) {
                         StreamChoice.remember(
                             mediaId,
@@ -2206,9 +2206,10 @@ class PlaybackService : MediaLibraryService() {
                             "at ${dataSpec.position} (${upgraded.format.summary})",
                         about = mediaId,
                     )
+                    val playable = SourceResolver.playbackStream(upgraded)
                     return@Resolver dataSpec.buildUpon()
-                        .setUri(Uri.parse(upgraded.url))
-                        .setHttpRequestHeaders(upgraded.headers)
+                        .setUri(Uri.parse(playable.url))
+                        .setHttpRequestHeaders(playable.headers)
                         .build()
                 }
                 val directYouTube =
@@ -2235,7 +2236,7 @@ class PlaybackService : MediaLibraryService() {
                     stream.sourceName
                         ?: stream.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
                         ?: configId?.let { SourceRegistry.config(it)?.displayName }
-                        ?: "Source"
+                        ?: "Unknown"
                 }
                 val trackParam = dataSpec.uri.getQueryParameter("t")
                 val fullMediaId = mediaIdIn(dataSpec.uri)
@@ -2306,11 +2307,15 @@ class PlaybackService : MediaLibraryService() {
                         }
                     }
                 }
+                val playableStream = SourceResolver.playbackStream(stream)
                 return@Resolver dataSpec.buildUpon()
-                    .setUri(Uri.parse(stream.url))
+                    .setUri(Uri.parse(playableStream.url))
                     .setHttpRequestHeaders(
-                        if (directYouTube) StreamResolver.mediaHeadersFor(stream.url)
-                        else stream.headers,
+                        if (directYouTube) {
+                            StreamResolver.mediaHeadersFor(playableStream.url)
+                        } else {
+                            playableStream.headers
+                        },
                     )
                     .build()
             }
@@ -2374,7 +2379,7 @@ class PlaybackService : MediaLibraryService() {
                 val proving = QualityUpgrade.isAuditioning(videoId)
                 val sourceName = upgraded.sourceName
                     ?: upgraded.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
-                    ?: "Upgrade"
+                    ?: "Unknown"
                 if (!proving) {
                     StreamChoice.remember(videoId, upgraded.copy(sourceName = sourceName), substituted = true)
                     NerdStats.onSourceStream(videoId, upgraded.format, sourceName)
@@ -2391,9 +2396,10 @@ class PlaybackService : MediaLibraryService() {
                         "at ${dataSpec.position} (${upgraded.format.summary})",
                     about = videoId,
                 )
+                val playable = SourceResolver.playbackStream(upgraded)
                 return@Resolver dataSpec.buildUpon()
-                    .setUri(Uri.parse(upgraded.url))
-                    .setHttpRequestHeaders(upgraded.headers)
+                    .setUri(Uri.parse(playable.url))
+                    .setHttpRequestHeaders(playable.headers)
                     .build()
             }
             // A downloaded copy is *not* substituted here, deliberately. This
@@ -2468,15 +2474,15 @@ class PlaybackService : MediaLibraryService() {
                 ((wantsDolbyAtmos && existingServing.format.isDolbyAtmos) ||
                     (wantsLossless && existingServing.format.isLossless == true))
             ) {
-                val defaultLabel = if (existingServing.format.isDolbyAtmos) "Dolby Atmos" else "Hi-Res FLAC"
                 val sourceName = existingServing.sourceName
                     ?: existingServing.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
-                    ?: defaultLabel
+                    ?: "Unknown"
                 NerdStats.onSourceStream(videoId, existingServing.format, sourceName)
                 NerdStats.recordSource(videoId, sourceName)
+                val playable = SourceResolver.playbackStream(existingServing)
                 return@Resolver dataSpec.buildUpon()
-                    .setUri(Uri.parse(existingServing.url))
-                    .setHttpRequestHeaders(existingServing.headers)
+                    .setUri(Uri.parse(playable.url))
+                    .setHttpRequestHeaders(playable.headers)
                     .build()
             }
 
@@ -2499,14 +2505,15 @@ class PlaybackService : MediaLibraryService() {
                     fun serveSubstituted(stream: SourceStream, tag: String): DataSpec {
                         val sourceName = stream.sourceName
                             ?: stream.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
-                            ?: if (stream.format.isDolbyAtmos) "Dolby Atmos" else if (stream.format.isLossless == true) "Hi-Res FLAC" else "High Quality"
+                            ?: "Unknown"
                         NerdStats.onSourceStream(videoId, stream.format, sourceName)
                         NerdStats.recordSource(videoId, sourceName)
                         StreamChoice.remember(videoId, stream, substituted = true)
                         TrackLog.d("BitChord", "$tag ${stream.format.summary} for $videoId ($sourceName)", about = videoId)
+                        val playable = SourceResolver.playbackStream(stream)
                         return dataSpec.buildUpon()
-                            .setUri(Uri.parse(stream.url))
-                            .setHttpRequestHeaders(stream.headers)
+                            .setUri(Uri.parse(playable.url))
+                            .setHttpRequestHeaders(playable.headers)
                             .build()
                     }
 
@@ -2675,7 +2682,7 @@ class PlaybackService : MediaLibraryService() {
                             val headers = StreamResolver.mediaHeadersFor(streamUrl)
                             NerdStats.clearDeclared(videoId)
                             NerdStats.recordSource(videoId, "YouTube")
-                            StreamChoice.remember(videoId, SourceStream(streamUrl, headers = headers), substituted = false)
+                            StreamChoice.remember(videoId, SourceStream(streamUrl, headers = headers, sourceName = "YouTube"), substituted = false)
                             val higherInFlight = pendingHigherTier()
                             val stage2UpgradeInFlight: Deferred<SourceStream?>? =
                                 if (higherInFlight != null || !fallbackInFlight.isCompleted) {
@@ -2755,9 +2762,10 @@ class PlaybackService : MediaLibraryService() {
                     )
                     if (!pending) NerdStats.onLosslessRaceEnd(videoId)
                 }
+                val playableServing = SourceResolver.playbackStream(serving)
                 return@Resolver dataSpec.buildUpon()
-                    .setUri(Uri.parse(serving.url))
-                    .setHttpRequestHeaders(serving.headers)
+                    .setUri(Uri.parse(playableServing.url))
+                    .setHttpRequestHeaders(playableServing.headers)
                     .build()
             }
             // A track queued from YouTube may be held by a source the user
@@ -2784,7 +2792,7 @@ class PlaybackService : MediaLibraryService() {
                 // above under a half-filled cache entry, and the entry would
                 // then be finished by a different file.
                 NerdStats.recordSource(videoId, "YouTube")
-                StreamChoice.remember(videoId, SourceStream(streamUrl, headers = headers), substituted = false)
+                StreamChoice.remember(videoId, SourceStream(streamUrl, headers = headers, sourceName = "YouTube"), substituted = false)
                 return@Resolver dataSpec.buildUpon()
                     .setUri(Uri.parse(streamUrl))
                     .setHttpRequestHeaders(headers)
@@ -2800,13 +2808,14 @@ class PlaybackService : MediaLibraryService() {
                 is Resolved.Module -> {
                     val sourceName = won.stream.sourceName
                         ?: won.stream.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
-                        ?: "Module"
+                        ?: "Unknown"
                     NerdStats.onSourceStream(videoId, won.stream.format, sourceName)
                     NerdStats.recordSource(videoId, sourceName)
                     StreamChoice.remember(videoId, won.stream, substituted = true)
+                    val playableWon = SourceResolver.playbackStream(won.stream)
                     dataSpec.buildUpon()
-                        .setUri(Uri.parse(won.stream.url))
-                        .setHttpRequestHeaders(won.stream.headers)
+                        .setUri(Uri.parse(playableWon.url))
+                        .setHttpRequestHeaders(playableWon.headers)
                         .build()
                 }
                 // A module could have served this and didn't — it missed, its
@@ -2820,7 +2829,7 @@ class PlaybackService : MediaLibraryService() {
                 is Resolved.YouTube -> {
                     NerdStats.recordSource(videoId, "YouTube")
                     val headers = StreamResolver.mediaHeadersFor(won.url)
-                    StreamChoice.remember(videoId, SourceStream(won.url, headers = headers), substituted = false)
+                    StreamChoice.remember(videoId, SourceStream(won.url, headers = headers, sourceName = "YouTube"), substituted = false)
                     dataSpec.buildUpon()
                         .setUri(Uri.parse(won.url))
                         .setHttpRequestHeaders(headers)
@@ -5559,6 +5568,16 @@ class PlaybackService : MediaLibraryService() {
         // again. Rebuild it as an explicit YouTube request instead. This also
         // clears a DASH/HLS MIME left on an upgraded item, which otherwise makes
         // Media3 parse YouTube's WebM bytes as a manifest forever.
+        // An error inside the direct-swap prove window reverts to
+        // the exact stream that was playing, at the live position,
+        // instead of the generic recovery discarding it.
+        swapProofs[mediaId]?.let { proof ->
+            revertSwap(
+                mediaId, proof,
+                "replacement stream failed (${error.errorCodeName})",
+            )
+            return
+        }
         if (fallbackFailedAlternativeToYouTube(item, uri, position)) return
         // Giving up on the *retry*, not on everything below it.
         //
@@ -5709,15 +5728,19 @@ class PlaybackService : MediaLibraryService() {
         position: Long,
     ): Boolean {
         val playbackUri = uri ?: return false
-        // A track the listener picked from an addon is that addon's or nothing:
-        // a YouTube Opus copy under it is a different, lesser recording they
-        // did not ask for. Let the ordinary retry/skip path deal with it.
-        if (playbackUri.authority == "source") return false
+        // Source-backed extension/JioSaavn failures fall back to
+        // YouTube too (PlaybackFallback already builds the direct-
+        // YouTube source URI): parking the item IDLE because the
+        // listener picked it from a source left only YouTube-queued
+        // tracks playable when an extension stream died.
         val videoId = playbackUri.getQueryParameter("v")
         val substituted = videoId?.let(StreamChoice::isSubstitute) == true
         if (!PlaybackFallback.isAlternative(playbackUri.toString(), substituted)) return false
         val fallback = item.toYouTubeFallbackMediaItem() ?: return false
         val mediaId = item.mediaId
+        val wasPlaying = player?.playWhenReady == true
+        StreamChoice.clearDownloadCandidate(mediaId)
+        videoId?.let(StreamChoice::clearDownloadCandidate)
 
         QualityUpgrade.forget(mediaId)
         QualityUpgrade.refuseUpgrades(mediaId)
@@ -5742,8 +5765,12 @@ class PlaybackService : MediaLibraryService() {
                 if (live.currentMediaItem?.mediaId != mediaId) return@withContext
                 swappingMediaId = mediaId
                 live.replaceMediaItem(live.currentMediaItemIndex, fallback)
-                live.seekTo(live.currentMediaItemIndex, position)
+                live.seekTo(
+                    live.currentMediaItemIndex,
+                    maxOf(position, live.currentPosition.coerceAtLeast(0L)),
+                )
                 live.prepare()
+                if (wasPlaying) live.playWhenReady = true
             }
         }
         return true
@@ -6098,6 +6125,21 @@ class PlaybackService : MediaLibraryService() {
      */
     private var swappingMediaId: String? = null
 
+    /** A direct swap still inside its prove window, for error routing + revert. */
+    private data class SwapProofContext(
+        val previousUri: String,
+        val swapPositionMs: Long,
+        val previousDurationMs: Long,
+        val previousFormat: StreamFormat?,
+        val previousSource: String?,
+        val wasPlaying: Boolean,
+        val volumeBefore: Float,
+        val upgradedUri: String,
+        val streamUrl: String,
+    )
+
+    private val swapProofs = mutableMapOf<String, SwapProofContext>()
+
     /**
      * When the audio was last cut for a quality swap, so the analytics listener
      * can say how long it stayed cut. Null except across a swap.
@@ -6379,8 +6421,15 @@ class PlaybackService : MediaLibraryService() {
             measuredIsCurrent = audioFormatFor == mediaId,
         )
         val gateReason = AppSettings.losslessGateClosedReason()
+        if (gateReason != null && playingFormat?.isLossless != true) {
+            // Settled under a closed gate: reopen when it opens
+            // mid-track instead of pinning this track to lossy.
+            QualityUpgrade.markGateSettled(mediaId)
+        }
+        val gateReopened = gateReason == null &&
+            SourceResolver.losslessAllowedNow() &&
+            QualityUpgrade.reopenGateSettled(mediaId)
         if (gateReason != null && playingFormat?.isLossless != true &&
-            !QualityUpgrade.isPending(mediaId) &&
             !(upgradeJob?.isActive == true && upgradeFor == mediaId) &&
             // Never overwrite an exact audition/provider verdict
             // with the generic gate line on a later sampler tick.
@@ -6392,7 +6441,17 @@ class PlaybackService : MediaLibraryService() {
         // Manual Offline Mode blocks the hunt; an unvalidated
         // network alone does not (probe false-negative while
         // audio streams) — provider reasons name a dead network.
-        if (AppSettings.offlineModeEnabled.value) return
+        // The merged offlineModeEnabled (auto state on unvalidated
+        // 4G) must not block here: that was the silent no-hunt.
+        if (AppSettings.isManualOfflineMode.value) return
+        // Manual tap with the gate closed: exact reason, song
+        // keeps playing, no hunt and no swap attempt.
+        if (manual && gateReason != null &&
+            playingFormat?.isLossless != true
+        ) {
+            NerdStats.setLosslessUpgradeStatus(mediaId, gateReason)
+            return
+        }
         // A paused skip must not start a search/audition/swap; a manual
         // upgrade request while paused is the listener asking, so it may.
         if (!manual && !player.isPlaying && !player.playWhenReady) return
@@ -6405,6 +6464,32 @@ class PlaybackService : MediaLibraryService() {
         // Running hunt owns the track; picker re-arm under it would
         // stamp cooldown/clear retry then return unused (fix 1).
         if (upgradeJob?.isActive == true && upgradeFor == mediaId) return
+        // Manual tap / gate reopen with no pending entry: seed the
+        // hunt from the item target. Without this a resolved (not
+        // cache-adopted) track launched a job that found no pending
+        // entry, failed adoptCachedTrack, and never searched.
+        if ((manual || gateReopened) &&
+            !QualityUpgrade.isPending(mediaId) &&
+            QualityUpgrade.shelvedFor(mediaId) == null &&
+            playingFormat?.isLossless != true && uri != null
+        ) {
+            val seedTarget = SourceResolver.targetIn(uri).let { fromUri ->
+                fromUri.copy(
+                    title = fromUri.title.ifBlank {
+                        item.mediaMetadata.title?.toString().orEmpty()
+                    },
+                    artist = fromUri.artist
+                        ?: item.mediaMetadata.artist?.toString(),
+                )
+            }
+            if (!QualityUpgrade.seedPending(mediaId, seedTarget, playingFormat)) {
+                NerdStats.setLosslessUpgradeStatus(
+                    mediaId,
+                    "Fallback reason: no title to match a lossless copy against",
+                )
+                if (manual) return
+            }
+        }
         val alreadyPending = QualityUpgrade.isPending(mediaId)
         val shelved = QualityUpgrade.shelvedFor(mediaId)
         // A shelved lossless copy proved on Wi-Fi is not swapped in
@@ -6650,7 +6735,8 @@ class PlaybackService : MediaLibraryService() {
                         delay(reofferDelayMs)
                         val current = player ?: return@launch
                         if (current.currentMediaItem?.mediaId == mediaId &&
-                            current.isPlaying && !AppSettings.isOffline
+                            current.isPlaying &&
+                            !AppSettings.isManualOfflineMode.value
                         ) {
                             lookForBetterCopy(current)
                         }
@@ -7147,9 +7233,11 @@ class PlaybackService : MediaLibraryService() {
         // is safe for the one reason the discard exists: the file under
         // that key came from this very URL. A different candidate still
         // discards the entry before writing.
+        // Only the parked forced stream with this exact URL proves
+        // the entry holds this file. A stale audition-cache URL
+        // record must not skip the discard for a new candidate.
         val alreadyFilled =
-            QualityUpgrade.forcedStream(Uri.parse(upgradedUri))?.url == stream.url ||
-                QualityUpgrade.auditionCacheUrlFor(mediaId) == stream.url
+            QualityUpgrade.forcedStream(Uri.parse(upgradedUri))?.url == stream.url
         // Parked before the audition rather than at the swap: the silent player
         // reaches its bytes through the same resolving data source the real one
         // does, and that is where a marked URI is turned back into a stream.
@@ -7186,12 +7274,32 @@ class PlaybackService : MediaLibraryService() {
         // checked; swap at exact position and let watchUpgrade
         // revert if the stream is dead/wrong. One open, by the
         // real player, like download.
-        if (!alreadyFilled) {
+        val discardSettled = if (alreadyFilled) {
+            null
+        } else {
             withContext(Dispatchers.IO) {
                 AudioCache.discardRenditionSettled(
                     Uri.parse(upgradedUri), 2_000L,
                 )
             }
+        }
+        if (LosslessPolicy.discardAbortsSwap(alreadyFilled, discardSettled)) {
+            // Locked entry: splicing this candidate into bytes
+            // another writer holds corrupts both. Keep playing,
+            // shelve/stop with the exact reason, clear the
+            // recorded download candidate for the unswapped stream.
+            StreamChoice.clearDownloadCandidate(mediaId)
+            if (hiResStage3) {
+                QualityUpgrade.restoreStage3Forced(mediaId)
+            } else {
+                QualityUpgrade.shelve(mediaId, stream)
+            }
+            val reason = "rendition cache entry locked; swap aborted, " +
+                "proved copy shelved"
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId, "Fallback reason: $reason",
+            )
+            return QualityUpgrade.CandidateOutcome.STOPPED to reason
         }
         val warmedThrough = at.position
         NerdStats.setLosslessUpgradeStatus(
@@ -7300,8 +7408,8 @@ class PlaybackService : MediaLibraryService() {
                 TrackLog.d("BitChord", "upgrade for $mediaId shelved: a crossfade was still running")
                 return@withContext
             }
-            if (AppSettings.isOffline) {
-                // Offline Mode landed while the upgrade was being
+            if (AppSettings.isManualOfflineMode.value) {
+                // Manual Offline Mode landed while the upgrade was being
                 // proved: swapping an online stream in now would
                 // re-insert exactly what the prune removed.
                 if (hiResStage3) {
@@ -7451,7 +7559,7 @@ class PlaybackService : MediaLibraryService() {
                 swapTargetNow.item.buildUpon()
                     .setUri(upgradedUri)
                     .setMediaMetadata(upgradedMetadata)
-                    .withResolvedStreamType(stream.url)
+                    .withResolvedStreamType(stream.url, stream.mimeType)
                     .build(),
             )
             val upgradedSourceName = stream.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
@@ -7472,8 +7580,22 @@ class PlaybackService : MediaLibraryService() {
             }
             TrackLog.d("BitChord", "upgraded to ${stream.format.summary} at ${swapTargetNow.position}ms ($upgradedSourceName)")
             watchUpgrade(
-                mediaId, swapTargetNow.uri, swapTargetNow.position,
-                swapTargetNow.duration, previousFormat, previousSource,
+                mediaId,
+                SwapProofContext(
+                    previousUri = swapTargetNow.uri,
+                    swapPositionMs = swapTargetNow.position,
+                    previousDurationMs = swapTargetNow.duration,
+                    previousFormat = previousFormat,
+                    previousSource = previousSource,
+                    wasPlaying = player.playWhenReady,
+                    volumeBefore = if (shouldRampSwap) {
+                        swapTargetVolume
+                    } else {
+                        player.volume.takeIf { it > 0f } ?: 1f
+                    },
+                    upgradedUri = upgradedUri,
+                    streamUrl = stream.url,
+                ),
             )
             if (shouldRampSwap) {
                 try {
@@ -7502,36 +7624,9 @@ class PlaybackService : MediaLibraryService() {
                     lookForBetterCopy(player)
                 }
             }
-            // The opening again, this time sized for Automix rather than for
-            // a container header.
-            //
-            // An upgraded rendition is only ever fetched from the swap point
-            // onward, so its first seconds are the one region nothing downloads
-            // on its own — [UPGRADE_HEADER_BYTES] covers the header and stops
-            // well short of enough *audio* to measure. A megabyte of lossless is
-            // four seconds, against the twelve the analyzer needs, so a track
-            // that upgrades early could never be analysed from any rendition:
-            // the lossless copy had no audio at its head and the copy it
-            // replaced was discarded.
-            //
-            // After the swap and off the main thread, because nothing waits on
-            // it — the upgrade is already audible and this only decides whether
-            // the *next* transition can be a real mix.
-            //
-            // Which in a party it cannot be: the transition there is the plain
-            // one everybody moves through together, and nothing is analysed for
-            // it — see [CrossfadeController] and
-            // [com.music.bitchord.playback.smart.TrackAnalyzer]. This is the one
-            // fetch Automix makes that neither of those two gates, and a
-            // megabyte pulled for an analysis that will not run is a megabyte
-            // taken off the connection the party is syncing over.
-            if (!ListenTogether.state.value.inParty &&
-                !SourceResolver.isRangeIgnoring(stream.url)
-            ) {
-                launch(Dispatchers.IO) {
-                    AudioCache.warmRange(Uri.parse(upgradedUri), 0, ANALYSIS_HEAD_BYTES)
-                }
-            }
+            // Analysis-head warmRange runs only after watchUpgrade
+            // proves the swap: a second writer racing the player's
+            // first open of the upgraded entry could lock/splice it.
         }
         return when {
             swapped -> QualityUpgrade.CandidateOutcome.SWAPPED to null
@@ -7952,7 +8047,7 @@ class PlaybackService : MediaLibraryService() {
                 setMediaItem(
                     at.item.buildUpon()
                         .setUri(upgradedUri)
-                        .withResolvedStreamType(stream.url)
+                        .withResolvedStreamType(stream.url, stream.mimeType)
                         .build(),
                 )
                 seekTo(at.position)
@@ -8186,8 +8281,12 @@ class PlaybackService : MediaLibraryService() {
      * changed once — see [StreamContainer], which holds that reasoning and the
      * test itself now that three paths need it rather than this one.
      */
-    private fun MediaItem.Builder.withResolvedStreamType(streamUrl: String): MediaItem.Builder =
-        StreamContainer.manifestMimeOf(streamUrl)?.let(::setMimeType) ?: this
+    private fun MediaItem.Builder.withResolvedStreamType(
+        streamUrl: String,
+        statedMime: String? = null,
+    ): MediaItem.Builder =
+        StreamContainer.manifestMimeOf(streamUrl, statedMime)
+            ?.let(::setMimeType) ?: this
 
     /** How an audition in progress is coming along — see [auditionUpgrade]. */
     private sealed interface Audition {
@@ -8386,87 +8485,156 @@ class PlaybackService : MediaLibraryService() {
      * source has to prove itself against the length the old one already knew
      * before it is allowed to keep the track.
      */
-    private fun watchUpgrade(
-        mediaId: String,
-        previousUri: String,
-        position: Long,
-        previousDuration: Long,
-        previousFormat: StreamFormat?,
-        previousSource: String? = null,
-    ) {
-        if (previousDuration <= 0) return
+    private fun watchUpgrade(mediaId: String, proof: SwapProofContext) {
+        if (proof.previousDurationMs <= 0) return
+        swapProofs[mediaId] = proof
         scope.launch(TrackLog.about(mediaId)) {
-            val agreed = withTimeoutOrNull(UPGRADE_PROVE_MS) {
+            var revertReason: String? = null
+            val proved = withTimeoutOrNull(UPGRADE_PROVE_MS) {
                 while (true) {
-                    val current = player?.takeIf { it.currentMediaItem?.mediaId == mediaId }
-                        ?: return@withTimeoutOrNull false
-                    val now = current.duration
-                    if (now > 0) return@withTimeoutOrNull abs(now - previousDuration) <= upgradeLengthSlackMs
-                    // The failure this whole check exists for, caught when it
-                    // happens rather than at the ceiling: a replacement that
-                    // came up short does not raise an error, it reaches the
-                    // end of what it has and reports the track as over. That
-                    // is a decisive no, and waiting out the rest of the window
-                    // for it only delays the old stream coming back.
-                    if (current.playbackState == Player.STATE_ENDED) return@withTimeoutOrNull false
-                    delay(UPGRADE_PROVE_STEP_MS)
+                    // recoverFrom may have reverted already.
+                    if (swapProofs[mediaId] !== proof) {
+                        return@withTimeoutOrNull true
+                    }
+                    val current = player
+                        ?.takeIf { it.currentMediaItem?.mediaId == mediaId }
+                        ?: return@withTimeoutOrNull true
+                    when (LosslessPolicy.swapProof(
+                        playerError = current.playerError != null,
+                        stateReady =
+                            current.playbackState == Player.STATE_READY,
+                        stateEnded =
+                            current.playbackState == Player.STATE_ENDED,
+                        durationMs = current.duration,
+                        previousDurationMs = proof.previousDurationMs,
+                        slackMs = upgradeLengthSlackMs,
+                        bufferedMs = current.bufferedPosition,
+                        positionMs = current.currentPosition,
+                        swapPositionMs = proof.swapPositionMs,
+                        playWhenReady = current.playWhenReady,
+                    )) {
+                        LosslessPolicy.SwapProof.PROVED ->
+                            return@withTimeoutOrNull true
+                        LosslessPolicy.SwapProof.REVERT -> {
+                            revertReason = when {
+                                current.playerError != null ->
+                                    "replacement stream failed (" +
+                                        "${current.playerError?.errorCodeName})"
+                                current.playbackState ==
+                                    Player.STATE_ENDED ->
+                                    "replacement ended early at " +
+                                        "${current.currentPosition}ms"
+                                else ->
+                                    "replacement duration " +
+                                        "${current.duration}ms disagrees " +
+                                        "with ${proof.previousDurationMs}ms"
+                            }
+                            return@withTimeoutOrNull false
+                        }
+                        LosslessPolicy.SwapProof.WAITING ->
+                            delay(UPGRADE_PROVE_STEP_MS)
+                    }
                 }
                 @Suppress("UNREACHABLE_CODE") false
             }
-            if (agreed == true) return@launch
-            val player = player ?: return@launch
-            val item = player.currentMediaItem ?: return@launch
-            if (item.mediaId != mediaId) return@launch
-            // State and buffered position alongside the length: a replacement
-            // that loaded and disagreed about the track looks identical here
-            // to one that never loaded at all, and only the second is a fault
-            // in the stream rather than a wrong match.
-            TrackLog.w(
-                "BitChord",
-                "upgrade reverted: replacement reports ${player.duration}ms against " +
-                    "${previousDuration}ms (state=${player.playbackState}, " +
-                    "buffered=${player.bufferedPosition}ms)",
-            )
-            QualityUpgrade.forget(mediaId)
-            // The FLAC/whatever claim recorded when the swap went out is no
-            // longer what's playing — restore what was declared before it
-            // (or clear it, if nothing was), so "stats for nerds" doesn't
-            // keep calling the fallback lossless after the upgrade it
-            // borrowed that claim from got reverted.
-            if (previousFormat != null) {
-                // The source captured with previousFormat before
-                // the swap — never StreamChoice here, which by
-                // now names the abandoned upgrade.
-                val prevSource = previousSource
-                    ?: if (StreamChoice.isSubstitute(mediaId)) "Module" else "YouTube"
-                NerdStats.onSourceStream(mediaId, previousFormat, prevSource)
-            } else {
-                NerdStats.clearDeclared(mediaId)
-                item.localConfiguration?.uri?.getQueryParameter("v")?.let { NerdStats.clearDeclared(it) }
-            }
-            swappingMediaId = mediaId
-            val abandoned = item.localConfiguration?.uri
-            player.replaceMediaItem(
-                player.currentMediaItemIndex,
-                item.buildUpon()
-                    .setUri(previousUri)
-                    // The item being reverted may have declared DASH/HLS for
-                    // its upgrade. The previous stream must be sniffed afresh.
-                    .setMimeType(null)
-                    .build(),
-            )
-            player.seekTo(player.currentMediaItemIndex, position)
-            player.prepare()
-            // Whatever the replacement wrote is a prefix of a file nothing will
-            // ever finish, under a key the *next* upgrade of this track would
-            // key to as well — see [AudioCache.discardRendition]. Off the main
-            // thread and behind the same pause a recovery takes, because the
-            // source just released still holds the entry for a moment.
-            abandoned?.let {
-                launch(Dispatchers.IO) {
-                    delay(RECOVERY_DELAY_MS)
-                    AudioCache.discardRendition(it)
+            if (swapProofs[mediaId] !== proof) return@launch
+            if (proved == true) {
+                swapProofs.remove(mediaId)
+                // Analysis head only now the swap is proved: no
+                // second writer racing the first open.
+                if (!ListenTogether.state.value.inParty &&
+                    !SourceResolver.isRangeIgnoring(proof.streamUrl)
+                ) {
+                    launch(Dispatchers.IO) {
+                        AudioCache.warmRange(
+                            Uri.parse(proof.upgradedUri),
+                            0, ANALYSIS_HEAD_BYTES,
+                        )
+                    }
                 }
+                return@launch
+            }
+            val player = player ?: run {
+                swapProofs.remove(mediaId)
+                return@launch
+            }
+            revertReason = revertReason
+                ?: "replacement did not prove playback within " +
+                "${UPGRADE_PROVE_MS / 1000}s (state=" +
+                "${player.playbackState}, buffered=" +
+                "${player.bufferedPosition}ms, position=" +
+                "${player.currentPosition}ms)"
+            revertSwap(mediaId, proof, revertReason!!)
+        }
+    }
+
+    /**
+     * Puts the pre-swap stream back at the live position, restoring
+     * volume and playWhenReady, evicting the failed candidate and
+     * naming the exact Fallback reason. Main thread (scope/recovery).
+     */
+    private fun revertSwap(
+        mediaId: String,
+        proof: SwapProofContext,
+        reason: String,
+    ) {
+        if (swapProofs[mediaId] !== proof) return
+        swapProofs.remove(mediaId)
+        val player = player ?: return
+        val item = player.currentMediaItem ?: return
+        if (item.mediaId != mediaId) return
+        val resumeMs = maxOf(
+            proof.swapPositionMs,
+            player.currentPosition.coerceAtLeast(0L),
+        )
+        TrackLog.w(
+            "BitChord",
+            "upgrade reverted for $mediaId: $reason; resuming " +
+                "previous stream at ${resumeMs}ms",
+            about = mediaId,
+        )
+        QualityUpgrade.forget(mediaId)
+        QualityUpgrade.refuseUpgrades(mediaId)
+        StreamChoice.clearDownloadCandidate(mediaId)
+        item.localConfiguration?.uri?.getQueryParameter("v")
+            ?.let(StreamChoice::clearDownloadCandidate)
+        if (proof.previousFormat != null) {
+            val prevSource = proof.previousSource
+                ?: if (StreamChoice.isSubstitute(mediaId)) {
+                    "Unknown"
+                } else {
+                    "YouTube"
+                }
+            NerdStats.onSourceStream(
+                mediaId, proof.previousFormat, prevSource,
+            )
+        } else {
+            NerdStats.clearDeclared(mediaId)
+            item.localConfiguration?.uri?.getQueryParameter("v")
+                ?.let { NerdStats.clearDeclared(it) }
+        }
+        NerdStats.setLosslessUpgradeStatus(
+            mediaId,
+            "Fallback reason: swap reverted: $reason; " +
+                "staying on previous stream",
+        )
+        swappingMediaId = mediaId
+        val abandoned = item.localConfiguration?.uri
+        player.replaceMediaItem(
+            player.currentMediaItemIndex,
+            item.buildUpon()
+                .setUri(proof.previousUri)
+                .setMimeType(null)
+                .build(),
+        )
+        player.seekTo(player.currentMediaItemIndex, resumeMs)
+        player.prepare()
+        if (proof.wasPlaying) player.playWhenReady = true
+        if (!isFadingOutToPause) player.volume = proof.volumeBefore
+        abandoned?.let {
+            scope.launch(Dispatchers.IO) {
+                delay(RECOVERY_DELAY_MS)
+                AudioCache.discardRendition(it)
             }
         }
     }
@@ -8885,73 +9053,111 @@ class PlaybackService : MediaLibraryService() {
     private fun currentSourceCandidate(
         mediaId: String?,
         mediaItem: MediaItem?,
-    ): Triple<String?, StreamFormat?, Boolean> {
-        val id = mediaId ?: return Triple(null, null, false)
-        if (isLocalPlayback(id, mediaItem)) {
-            return Triple("Local Storage", null, true)
-        }
+    ): Triple<String?, StreamFormat?, Boolean> =
+        currentSourceCandidates(mediaId, mediaItem).firstOrNull()
+            ?.let { Triple(it.name, it.format, it.identity) }
+            ?: Triple("Unknown", null, true)
 
-        // 1. Forced upgrade stream on active playback URI
-        val uri = mediaItem?.localConfiguration?.uri
-        if (uri != null) {
-            QualityUpgrade.forcedStream(uri)?.let { upgraded ->
-                val name = upgraded.sourceName
-                    ?: upgraded.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
-                if (!name.isNullOrBlank()) return Triple(name, upgraded.format, false)
+    /**
+     * Ordered pill candidates, best first. publishNerdStats picks
+     * the first passing the codec gate + sanitization, so a stale
+     * claimed candidate falls through to identity (YouTube watch
+     * id / googlevideo host / source config / local) instead of
+     * blanking to Unknown. YouTube identity is never minted for a
+     * source-backed track: a substitute mismatch there is Unknown
+     * or its source, not a fabricated YouTube.
+     */
+    private fun currentSourceCandidates(
+        mediaId: String?,
+        mediaItem: MediaItem?,
+    ): List<LosslessPolicy.SourceCandidate> {
+        val id = mediaId ?: return emptyList()
+        val candidates = mutableListOf<LosslessPolicy.SourceCandidate>()
+        fun add(
+            name: String?,
+            format: StreamFormat? = null,
+            identity: Boolean = false,
+            url: String? = null,
+        ) {
+            if (!name.isNullOrBlank()) {
+                candidates += LosslessPolicy.SourceCandidate(
+                    name, format, identity, url,
+                )
             }
         }
-
-        // 2. Exact recorded source for this media item, with the
-        // format recorded alongside it.
+        if (isLocalPlayback(id, mediaItem)) {
+            add("Local Storage", identity = true)
+            return candidates
+        }
+        val uri = mediaItem?.localConfiguration?.uri
+        val sourceBacked = SourceRegistry.parseTrackKey(id) != null ||
+            uri?.authority == "source"
+        // 1. Forced upgrade stream on active playback URI
+        if (uri != null) {
+            QualityUpgrade.forcedStream(uri)?.let { upgraded ->
+                add(
+                    upgraded.sourceName ?: upgraded.sourceConfigId
+                        ?.let { SourceRegistry.config(it)?.displayName },
+                    upgraded.format, url = upgraded.url,
+                )
+            }
+        }
+        // 2. Exact recorded source, with its recorded format. A
+        // recorded YouTube name is identity only off source-backed.
         val exactRecorded = NerdStats.exactSourceFor(id)
         if (!exactRecorded.isNullOrBlank()) {
-            return Triple(exactRecorded, NerdStats.declaredFormat(id), exactRecorded.equals("YouTube", true) || exactRecorded.equals("YouTube Music", true))
+            val yt = exactRecorded.equals("YouTube", true) ||
+                exactRecorded.equals("YouTube Music", true)
+            add(
+                exactRecorded, NerdStats.declaredFormat(id),
+                identity = yt && !sourceBacked,
+            )
         }
-
-        // 3. Source-backed track key (e.g. src:<configId>::<trackId>)
+        // 3. Source-backed track key identity
         val sourceTrack = SourceRegistry.parseTrackKey(id)
         if (sourceTrack != null) {
             val config = SourceRegistry.config(sourceTrack.first)
-            if (config != null) return Triple(config.displayName, null, true)
-            return Triple("Unknown", null, true)
+            add(config?.displayName ?: "Unknown", identity = true)
         }
-
-        // 4. Stream substitution (e.g. YouTube substituted by addon)
+        // 4. Stream substitution / serving choice
         StreamChoice.of(id)?.let { serving ->
             val name = serving.sourceName
-                ?: serving.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
-                ?: if (StreamChoice.isSubstitute(id)) "Module" else null
-            if (!name.isNullOrBlank()) return Triple(name, serving.format, false)
+                ?: serving.sourceConfigId
+                    ?.let { SourceRegistry.config(it)?.displayName }
+                ?: if (StreamChoice.isSubstitute(id)) "Unknown" else null
+            val ytIdentity = !sourceBacked &&
+                (name.equals("YouTube", true) ||
+                    SourceLabels.providerFromUrl(serving.url) == "YouTube")
+            add(
+                if (ytIdentity) "YouTube" else name,
+                serving.format, identity = ytIdentity, url = serving.url,
+            )
         }
-
-        // Direct stream URL detection for built-in native providers:
-        // host-suffix matched by SourceLabels, so a saavncdn URL is
-        // JioSaavn whatever label handed it over, and a lookalike
-        // path/query cannot mint a provider.
+        // 5. Direct stream URL host identity (saavncdn/googlevideo/…)
         SourceLabels.providerFromUrl(uri?.toString())?.let { provider ->
-            return Triple(provider, null, true)
+            if (provider != "YouTube" || !sourceBacked) {
+                add(provider, identity = true, url = uri?.toString())
+            }
         }
-
-        // 5. Virtual bitchord://source?s=... playback URI
+        // 6. Virtual bitchord://source?s=... identity
         if (uri?.authority == "source") {
             val configId = uri.getQueryParameter("s")
-            val name = configId?.let { SourceRegistry.config(it)?.displayName }
-            if (!name.isNullOrBlank()) return Triple(name, null, true)
-            return Triple("Unknown", null, true)
+            add(
+                configId?.let { SourceRegistry.config(it)?.displayName }
+                    ?: "Unknown",
+                identity = true,
+            )
         }
-
-        // 6. Non-prefixed mediaId fallback to recorded source if any
-        val recorded = NerdStats.sourceFor(id)
-        if (!recorded.isNullOrBlank()) {
-            return Triple(recorded, NerdStats.declaredFormat(id), false)
+        // 7. Recorded source fallback
+        add(NerdStats.sourceFor(id), NerdStats.declaredFormat(id))
+        // 8. YouTube identity: watch v / 11-char id, never source-backed
+        if (!sourceBacked &&
+            (id.length == 11 || uri?.getQueryParameter("v") != null)
+        ) {
+            add("YouTube", identity = true)
         }
-
-        // 7. YouTube video ID
-        if (id.length == 11 || uri?.getQueryParameter("v") != null) {
-            return Triple("YouTube", null, true)
-        }
-
-        return Triple("Unknown", null, true)
+        add("Unknown", identity = true)
+        return candidates
     }
 
     private fun resolveLocalUri(mediaId: String, mediaItem: MediaItem?): Uri? {
@@ -9173,7 +9379,9 @@ class PlaybackService : MediaLibraryService() {
             !isDolbyAtmos && (dsd != null || NerdStats.isLosslessMime(it))
         }
         val validClaimed = if (!isLossless && format?.sampleMimeType != null && declared?.isLossless == true) {
-            NerdStats.clearDeclared(mediaId)
+            // Format claim only: deleting the recorded source name
+            // here blanked the pill before candidate fallthrough.
+            NerdStats.clearDeclaredFormatOnly(mediaId)
             null
         } else if (!LosslessPolicy.formatMatchesMeasured(
                 declared, measuredCodec, measuredLossless,
@@ -9287,23 +9495,17 @@ class PlaybackService : MediaLibraryService() {
                 StreamByteTelemetry.distinctBytesFor(streamKeys) > 0L ||
                 player.playbackState == Player.STATE_BUFFERING)
 
-        val (candidateSourceName, candidateFormat, identitySource) =
-            currentSourceCandidate(mediaId, player.currentMediaItem)
-        // Atomic candidate integrity: a claimed source name shows only
-        // when its candidate positively states a codec matching the
-        // decoder's. No stated codec, no measured codec, or a family
-        // mismatch all mean the name may belong to another candidate
-        // (the AAC · 325 kbps · Qobuz bleed) — show Unknown instead.
-        val rawSourceName = providerLabel(
-            candidateSourceName.takeIf {
-                identitySource ||
-                    candidateFormat?.normalizedCodec == null ||
-                    measuredCodec == null ||
-                    LosslessPolicy.formatMatchesMeasured(
-                        candidateFormat, measuredCodec, measuredLossless,
-                    )
-            } ?: "Unknown",
+        // Ordered fallthrough: first candidate passing the codec
+        // gate + sanitization wins; identity always passes. A
+        // stale FLAC claim over measured Opus falls through to
+        // YouTube identity instead of Unknown.
+        val pickedCandidate = LosslessPolicy.pickSourceCandidate(
+            currentSourceCandidates(mediaId, player.currentMediaItem),
+            measuredCodec, measuredLossless,
         )
+        val candidateSourceName = pickedCandidate?.name
+        val identitySource = pickedCandidate?.identity == true
+        val rawSourceName = providerLabel(candidateSourceName ?: "Unknown")
         // Measured lossy playback never displays a lossless source
         // name: "Lossless FLAC · JioSaavn" reads "JioSaavn", a bare
         // "Lossless FLAC" / "Hi-Res FLAC" reads "Unknown" — never a
@@ -9946,7 +10148,7 @@ class PlaybackService : MediaLibraryService() {
                 try {
                     val current = player
                     if (current != null && current.isPlaying &&
-                        !AppSettings.isOffline
+                        !AppSettings.isManualOfflineMode.value
                     ) {
                         lookForBetterCopy(current)
                     }
