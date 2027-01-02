@@ -6478,8 +6478,9 @@ class PlaybackService : MediaLibraryService() {
                     title = fromUri.title.ifBlank {
                         item.mediaMetadata.title?.toString().orEmpty()
                     },
-                    artist = fromUri.artist
-                        ?: item.mediaMetadata.artist?.toString(),
+                    artist = fromUri.artist.ifBlank {
+                        item.mediaMetadata.artist?.toString().orEmpty()
+                    },
                 )
             }
             if (!QualityUpgrade.seedPending(mediaId, seedTarget, playingFormat)) {
