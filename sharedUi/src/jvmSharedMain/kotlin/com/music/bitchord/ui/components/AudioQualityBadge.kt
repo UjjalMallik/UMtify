@@ -98,7 +98,14 @@ fun qualityBadgeInfo(
         c in setOf("dsf", "dff", "dsd") ->
             QualityBadgeInfo(
                 "DSD",
-                sampleRateHz?.takeIf { it >= 1_000_000 }?.let { "DSD${(it / 44_100).coerceAtLeast(1) * 64}" } ?: "AUDIO",
+                // DSD64 is 64 x 44.1 kHz (2.8224 MHz); the multiple itself
+                // is the label. Snap to a real DSD rate (44.1k or 48k
+                // family) so an odd rate never invents a DSD number.
+                sampleRateHz?.let { rate ->
+                    listOf(64, 128, 256, 512).firstOrNull { multiple ->
+                        rate == 44_100 * multiple || rate == 48_000 * multiple
+                    }?.let { "DSD$it" }
+                } ?: "AUDIO",
                 QualityBadgeStyle.BLACK_GOLD,
             )
         c in LOSSLESS_CODECS -> {
@@ -109,7 +116,10 @@ fun qualityBadgeInfo(
                     "Hi-Res",
                     listOfNotNull(
                         name.takeUnless { c == "lossless" },
-                        depth?.toString() ?: rate?.let(::rateLabel),
+                        // Show the spec that actually qualifies as Hi-Res:
+                        // depth only past 16-bit, else the sample rate
+                        // (16-bit/96 kHz reads "FLAC 96K", not "FLAC 16").
+                        depth?.takeIf { it > 16 }?.toString() ?: rate?.let(::rateLabel),
                     ).joinToString(" ").ifBlank { "AUDIO" },
                     QualityBadgeStyle.GOLD,
                     QualityBadgeKind.HI_RES,
