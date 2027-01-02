@@ -35,6 +35,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -2298,27 +2300,27 @@ object AudioCache {
             val writer = CacheWriter(source, spec, /* temporaryBuffer = */ null, /* listener = */ null)
 
             try {
-                withContext(Dispatchers.IO) {
-                    // CacheWriter blocks in a read loop and checks
-                    // its cancel flag between reads; cancelling
-                    // the coroutine alone would leave it running.
-                    // onCancelling is the whole point: the default
-                    // invokeOnCompletion handler fires only once
-                    // the job has *completed*, which for a blocked
-                    // writer is after cache() returns on its own
-                    // -- the cancel arrived exactly when it was no
-                    // longer needed, a warm timeout held the entry
-                    // for the whole range (or a silent socket's
-                    // read timeout), and the next candidate's
-                    // discard failed against the held lock.
-                    val handle = coroutineContext.job.invokeOnCompletion(
-                        onCancelling = true,
-                        invokeImmediately = true,
-                    ) { writer.cancel() }
+                // CacheWriter blocks in a read loop and checks
+                // its cancel flag between reads; cancelling
+                // the coroutine alone would leave it running.
+                // The blocking write therefore runs as a child:
+                // cancelling this pull makes await() throw at
+                // once (a plain invokeOnCompletion handler would
+                // fire only after the blocked job completed --
+                // exactly when the cancel was no longer needed,
+                // a warm timeout held the entry for the whole
+                // range, and the next candidate's discard failed
+                // against the held lock), the catch stops the
+                // writer, and coroutineScope still waits for the
+                // child to actually release the entry before the
+                // writer claim around this pull is settled.
+                coroutineScope {
+                    val writing = async(Dispatchers.IO) { writer.cache() }
                     try {
-                        writer.cache()
-                    } finally {
-                        handle.dispose()
+                        writing.await()
+                    } catch (cancelled: CancellationException) {
+                        writer.cancel()
+                        throw cancelled
                     }
                 }
                 TrackLog.d(
