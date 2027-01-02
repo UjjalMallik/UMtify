@@ -32,6 +32,7 @@ dependencyResolutionManagement {
                 includeGroup("com.github.TeamNewPipe")
                 includeGroup("com.github.MetrolistGroup.innertubex")
                 includeGroup("com.github.MuntashirAkon")
+                includeGroup("com.github.MuntashirAkon.spake2-java")
             }
         }
     }
