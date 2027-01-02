@@ -220,6 +220,17 @@ internal object DownloadReconciliation {
      */
     fun identityKeyForName(displayName: String): String = canonicalIdentity(displayName)
 
+    /**
+     * Filename is not identity on its own: two different tracks can
+     * sanitise to one name, and MediaStore can hold both rows. Size
+     * separates them, while the same file seen as `file://` and as a
+     * MediaStore row keeps one identity because both routes report
+     * the same byte count. Unknown size falls back to the bare name
+     * identity rather than inventing a distinction.
+     */
+    fun identityWithSize(baseIdentity: String, sizeBytes: Long?): String =
+        if (sizeBytes != null && sizeBytes > 0L) "$baseIdentity#$sizeBytes" else baseIdentity
+
     /** Only positive evidence of absence may prune a registry record. */
     fun shouldPrune(presence: Presence): Boolean = presence == Presence.GONE
 

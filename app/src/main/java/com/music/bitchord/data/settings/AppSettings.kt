@@ -1573,8 +1573,20 @@ object AppSettings {
         com.music.bitchord.data.lyrics.PaxSenix.setApiKey(paxSenixApiKey.value)
         audioCacheLimitBytes.value = clampCacheLimit(prefs.getLong(KEY_CACHE_LIMIT, DEFAULT_CACHE_LIMIT_BYTES))
         showCacheFolder.value = prefs.getBoolean(KEY_SHOW_CACHE_FOLDER, true)
-        offlineModeEnabled.value = prefs.getBoolean(KEY_OFFLINE_MODE, false)
-        isManualOfflineMode.value = prefs.getBoolean(KEY_MANUAL_OFFLINE_MODE, false)
+        // offlineModeEnabled is the MANUAL switch only. Older builds merged
+        // the auto (unvalidated-network) state into it and persisted the
+        // merge, so a validation flap pruned the online queue like a manual
+        // toggle and an auto-offline process death left the switch stuck on
+        // at next launch. The manual key is the only truth; a stored merged
+        // value that disagrees is stale auto state and is cleared, never
+        // adopted. Network loss still shows Offline Home and gates data
+        // through internetAvailable / isOffline.
+        val manualOffline = prefs.getBoolean(KEY_MANUAL_OFFLINE_MODE, false)
+        isManualOfflineMode.value = manualOffline
+        offlineModeEnabled.value = manualOffline
+        if (prefs.getBoolean(KEY_OFFLINE_MODE, false) != manualOffline) {
+            prefs.edit().putBoolean(KEY_OFFLINE_MODE, manualOffline).apply()
+        }
         customHomeCategoryOrder.value = prefs.getString(KEY_CUSTOM_HOME_CATEGORY_ORDER, "")
             ?.split(",")
             ?.filter { it.isNotBlank() }
@@ -2949,7 +2961,11 @@ object AppSettings {
 
     fun setExploreCardOrder(value: List<String>) {
         exploreCardOrder.value = value
-        prefs.edit().putString(KEY_EXPLORE_CARD_ORDER, value.joinToString(",")).apply()
+        // Newline-joined: card titles may contain commas, and the old
+        // comma join split those titles into phantom cards on read,
+        // destroying the saved order. Reads still accept the legacy
+        // comma form (see readExploreCardOrder).
+        prefs.edit().putString(KEY_EXPLORE_CARD_ORDER, encodeExploreCardOrder(value)).apply()
     }
 
     private val _homeCategoryAffinity = MutableStateFlow<Map<String, Int>>(emptyMap())
@@ -2986,10 +3002,8 @@ object AppSettings {
         }.getOrDefault(emptyMap())
     }
 
-    private fun readExploreCardOrder(): List<String> {
-        val stored = prefs.getString(KEY_EXPLORE_CARD_ORDER, null) ?: return emptyList()
-        return stored.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-    }
+    private fun readExploreCardOrder(): List<String> =
+        decodeExploreCardOrder(prefs.getString(KEY_EXPLORE_CARD_ORDER, null))
 
     fun setPrioritizeSyllableSync(value: Boolean) {
         prioritizeSyllableSync.value = value
@@ -3162,30 +3176,49 @@ object AppSettings {
     }
 
     fun setManualOfflineMode(enabled: Boolean) {
-        isManualOfflineMode.value = enabled
-        prefs.edit().putBoolean(KEY_MANUAL_OFFLINE_MODE, enabled).apply()
         val changed = offlineModeEnabled.value != enabled
+        isManualOfflineMode.value = enabled
         offlineModeEnabled.value = enabled
-        prefs.edit().putBoolean(KEY_OFFLINE_MODE, enabled).apply()
+        // One edit for both keys: two apply()s could persist the manual
+        // key without the mirror (or the reverse) across process death.
+        prefs.edit()
+            .putBoolean(KEY_MANUAL_OFFLINE_MODE, enabled)
+            .putBoolean(KEY_OFFLINE_MODE, enabled)
+            .apply()
         if (changed && !enabled) {
             com.music.bitchord.data.Http.evictIdleConnections()
         }
     }
 
+    /** True while the last network verdict was unvalidated/absent. */
+    @Volatile
+    private var autoOfflineActive = false
+
+    /**
+     * Network loss/regain. This must never move [offlineModeEnabled]:
+     * that flow is the manual switch, and its collectors prune the
+     * online queue, dismiss pickers and navigate — destructive,
+     * manual-only consequences a VALIDATED flap must not trigger.
+     * Auto state lives in [internetAvailable] (and [isOffline] derives
+     * from it); the only side effect here is evicting idle connections
+     * once when a validated network returns, so sockets minted on the
+     * dead network are not reused.
+     */
     fun applyAutoNetworkOfflineState(hasInternet: Boolean) {
         if (!hasInternet) {
-            if (!offlineModeEnabled.value) {
-                offlineModeEnabled.value = true
-                prefs.edit().putBoolean(KEY_OFFLINE_MODE, true).apply()
-            }
-        } else if (!isManualOfflineMode.value) {
-            val changed = offlineModeEnabled.value
-            if (changed) {
-                offlineModeEnabled.value = false
-                prefs.edit().putBoolean(KEY_OFFLINE_MODE, false).apply()
+            autoOfflineActive = true
+        } else if (autoOfflineActive) {
+            autoOfflineActive = false
+            if (!isManualOfflineMode.value) {
                 com.music.bitchord.data.Http.evictIdleConnections()
             }
         }
+    }
+
+    /** Manual offline after a network verdict: unchanged, by design. */
+    internal fun offlineAfterNetworkChange(manual: Boolean, hasInternet: Boolean): Boolean {
+        // hasInternet deliberately unused: see applyAutoNetworkOfflineState.
+        return manual
     }
 
     fun setOfflineModeEnabled(value: Boolean) = setManualOfflineMode(value)
@@ -3819,8 +3852,8 @@ object AppSettings {
      * file being restored from, and clearing them would sign the user out of
      * services the backup has nothing to say about.
      */
-    fun importPrefs(values: Map<String, Any?>) {
-        if (!this::prefs.isInitialized) return
+    fun importPrefs(values: Map<String, Any?>): Boolean {
+        if (!this::prefs.isInitialized) return false
         val existing = prefs.all
         val kept = existing.filterKeys { it in SECRETS || it in DEVICE_LOCAL }
         // A backup file is user-supplied input: an entry whose type does
@@ -3843,7 +3876,7 @@ object AppSettings {
                         existing[key] == null ||
                         hasSamePrefType(existing[key], value))
             }
-        prefs.edit().apply {
+        val editor = prefs.edit().apply {
             clear()
             (kept + incoming).forEach { (key, value) ->
                 when (value) {
@@ -3856,8 +3889,13 @@ object AppSettings {
                     else -> Unit
                 }
             }
-        }.apply()
+        }
+        // Commit, not apply: import is one half of a backup restore,
+        // and process death between the listening write and an async
+        // prefs flush left a half-applied import.
+        val committed = editor.commit()
         reload()
+        return committed
     }
 
     /**
@@ -4176,3 +4214,19 @@ object AppSettings {
 
 
 
+
+/** Newline-joined Explore card order; titles may contain commas. */
+internal fun encodeExploreCardOrder(value: List<String>): String =
+    value.map { it.replace("\n", " ").trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+
+/**
+ * Reads the newline form, and the legacy comma form written before it
+ * (a stored value with no newline). Legacy titles that contained a
+ * comma were already split by the old encoding; nothing can recover
+ * those, but every other saved order survives the switch.
+ */
+internal fun decodeExploreCardOrder(stored: String?): List<String> {
+    if (stored.isNullOrBlank()) return emptyList()
+    val separator = if ('\n' in stored) "\n" else ","
+    return stored.split(separator).map { it.trim() }.filter { it.isNotEmpty() }
+}

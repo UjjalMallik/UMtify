@@ -45,6 +45,9 @@ object DownloadStore {
      *  prunes anything recorded elsewhere. */
     const val RELATIVE_PATH = "Music/$FOLDER"
 
+    /** Suffix of the resume-identity sidecar beside a `.part` file. */
+    const val RESUME_SIDECAR_SUFFIX = ".resume"
+
     private val relativePath = "${Environment.DIRECTORY_MUSIC}/$FOLDER"
 
     fun needsLegacyPermission(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
@@ -67,6 +70,26 @@ object DownloadStore {
             else -> "$artist - $title"
         }.ifEmpty { sanitise(song.videoId).ifEmpty { "track" } }
         return "${truncateToUtf8Bytes(stem, MAX_STEM_BYTES).trimEnd('.', ' ')}.${cleanExtension(extension)}"
+    }
+
+    /**
+     * [name] with a stable identity token before the extension:
+     * `Artist - Title [a1b2c3d4].flac`. Used only when the plain name
+     * already belongs to a different track — filename alone is not
+     * identity, and adopting/overwriting the other track's file is
+     * how a download silently became the wrong song.
+     */
+    fun disambiguatedFileName(name: String, identity: String): String {
+        val token = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(identity.toByteArray(Charsets.UTF_8))
+            .take(4).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val safe = sanitiseFileName(name)
+        val dot = safe.lastIndexOf('.')
+        return if (dot > 0) {
+            safe.substring(0, dot) + " [" + token + "]" + safe.substring(dot)
+        } else {
+            "$safe [$token]"
+        }
     }
 
     /**
@@ -187,15 +210,29 @@ object DownloadStore {
     private fun mediaStoreEntry(context: Context, name: String): Uri? = runCatching {
         context.contentResolver.query(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            arrayOf(MediaStore.MediaColumns._ID),
+            arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.SIZE),
             "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (" +
                 "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
                 "${MediaStore.MediaColumns.RELATIVE_PATH} = ?)",
             arrayOf(name, RELATIVE_PATH, "$RELATIVE_PATH/"),
             null,
         )?.use { cursor ->
-            if (!cursor.moveToFirst()) return@use null
-            ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0))
+            // A zero-byte row (interrupted publish, another app's stub)
+            // is not an existing download: adopting it marked the track
+            // downloaded with nothing playable behind the record.
+            val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+            while (cursor.moveToNext()) {
+                val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) {
+                    cursor.getLong(sizeCol)
+                } else {
+                    -1L
+                }
+                if (size == 0L) continue
+                return@use ContentUris.withAppendedId(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0),
+                )
+            }
+            null
         }
     }.onFailure { Log.w(TAG, "media store lookup failed for $name: ${it.message}") }.getOrNull()
 
@@ -224,7 +261,16 @@ object DownloadStore {
     internal fun presence(context: Context, uri: Uri): DownloadReconciliation.Presence {
         if (uri.scheme == "file") {
             val path = uri.path ?: return DownloadReconciliation.Presence.GONE
-            if (File(path).exists()) return DownloadReconciliation.Presence.EXISTS
+            val file = File(path)
+            if (file.exists()) {
+                // Zero bytes is positive evidence of no playable file,
+                // not an unreadable one.
+                return if (file.length() > 0L) {
+                    DownloadReconciliation.Presence.EXISTS
+                } else {
+                    DownloadReconciliation.Presence.GONE
+                }
+            }
             // App-private paths are always readable by their owner, so
             // absence there is real. A public path without the audio
             // permission proves nothing: scoped storage hides other
@@ -243,8 +289,12 @@ object DownloadStore {
             if (descriptor == null) {
                 DownloadReconciliation.Presence.UNREADABLE
             } else {
-                descriptor.use { }
-                DownloadReconciliation.Presence.EXISTS
+                val size = descriptor.use { it.statSize }
+                if (size == 0L) {
+                    DownloadReconciliation.Presence.GONE
+                } else {
+                    DownloadReconciliation.Presence.EXISTS
+                }
             }
         } catch (e: java.io.FileNotFoundException) {
             DownloadReconciliation.Presence.GONE
@@ -255,6 +305,19 @@ object DownloadStore {
             Log.w(TAG, "presence check failed for $uri: ${e.message}")
             DownloadReconciliation.Presence.UNREADABLE
         }
+    }
+
+    /** Byte size of [uri], or null when the provider will not say. */
+    fun sizeBytes(context: Context, uri: Uri): Long? {
+        if (uri.scheme == "file") {
+            val file = uri.path?.let(::File) ?: return null
+            return file.length().takeIf { file.exists() && it > 0L }
+        }
+        return runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use {
+                it.statSize.takeIf { size -> size > 0L }
+            }
+        }.getOrNull()
     }
 
     fun delete(context: Context, uri: Uri): Boolean = runCatching {
@@ -290,9 +353,20 @@ object DownloadStore {
             val localTarget = target
             if (localTarget != null) {
                 movePartToTarget(partFile, localTarget)
+                File(partFile.path + RESUME_SIDECAR_SUFFIX).delete()
                 return Uri.fromFile(localTarget)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Another track claimed this name while we transferred.
+                // Inserting anyway makes MediaStore rename ours to
+                // "name (1).ext" — a filename identity nobody chose —
+                // or, worse, leaves two rows one identity. Fail; the
+                // caller's retry adopts or disambiguates.
+                if (existing(context, name) != null) {
+                    throw java.io.IOException(
+                        "$name already exists in $RELATIVE_PATH",
+                    )
+                }
                 val partBytes = partFile.length()
                 if (partBytes <= 0L) {
                     throw java.io.IOException("Could not save $name to $RELATIVE_PATH: staging file is empty")
@@ -353,6 +427,7 @@ object DownloadStore {
                         throw err
                     }
                     partFile.delete()
+                    File(partFile.path + RESUME_SIDECAR_SUFFIX).delete()
                     return inserted
                 }
             }
@@ -364,6 +439,13 @@ object DownloadStore {
         }
 
         private fun movePartToTarget(src: File, dest: File) {
+            // renameTo would silently overwrite a same-named file that
+            // appeared during the transfer — another track's download.
+            if (dest.exists() && dest.length() > 0L) {
+                throw java.io.IOException(
+                    "$name already exists in $RELATIVE_PATH",
+                )
+            }
             dest.parentFile?.mkdirs()
             val expectedBytes = src.length()
             if (expectedBytes <= 0L) {
@@ -402,6 +484,7 @@ object DownloadStore {
         fun abort(keepPartial: Boolean = false) {
             if (!keepPartial) {
                 partFile.delete()
+                File(partFile.path + RESUME_SIDECAR_SUFFIX).delete()
             }
         }
     }
@@ -437,6 +520,7 @@ object DownloadStore {
             val stagingPart = File(partDir, partName)
             if (!reuseExistingPart) {
                 stagingPart.delete()
+                File(stagingPart.path + RESUME_SIDECAR_SUFFIX).delete()
             }
             return Pending(
                 context = context,
@@ -455,6 +539,7 @@ object DownloadStore {
         val part = File(folder, partName)
         if (!reuseExistingPart) {
             part.delete()
+            File(part.path + RESUME_SIDECAR_SUFFIX).delete()
         }
         return Pending(context, Uri.fromFile(target), safeName, mimeType, partFile = part, target = target, song = song)
     }
@@ -472,7 +557,11 @@ object DownloadStore {
             "$safeName.${partSuffix(partToken)}.part"
         }
         File(File(context.cacheDir, "dl_parts"), partName).delete()
-        legacyFile(safeName).parentFile?.let { File(it, partName).delete() }
+        File(File(context.cacheDir, "dl_parts"), partName + RESUME_SIDECAR_SUFFIX).delete()
+        legacyFile(safeName).parentFile?.let {
+            File(it, partName).delete()
+            File(it, partName + RESUME_SIDECAR_SUFFIX).delete()
+        }
     }
 
     private val partCounter = java.util.concurrent.atomic.AtomicLong(0)

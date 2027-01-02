@@ -47,6 +47,9 @@ object BoundedContextPersistence {
      * canonical-context JSON file rewrote it every few seconds.
      */
     private lateinit var progressPrefs: SharedPreferences
+
+    /** Pre-rename prefs file, kept only so clear() can clear it too. */
+    private var legacyPrefs: SharedPreferences? = null
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -56,18 +59,30 @@ object BoundedContextPersistence {
     @Synchronized
     fun init(context: Context) {
         val legacy = context.getSharedPreferences("bitchord_bounded_context", Context.MODE_PRIVATE)
+        legacyPrefs = legacy
         val newPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (newPrefs.all.isEmpty() && legacy.all.isNotEmpty()) {
-            val editor = newPrefs.edit()
-            legacy.all.forEach { (k, v) ->
-                when (v) {
-                    is String -> editor.putString(k, v)
-                    is Long -> editor.putLong(k, v)
-                    is Int -> editor.putInt(k, v)
-                    is Boolean -> editor.putBoolean(k, v)
+        if (legacy.all.isNotEmpty()) {
+            // One-time migration, then the legacy file is emptied.
+            // Leaving it populated resurrected a cleared queue on the
+            // next process start: clear() emptied the new file, init
+            // saw it empty beside a full legacy file, and copied the
+            // queue the listener had dismissed straight back.
+            val migrated = if (newPrefs.all.isEmpty()) {
+                val editor = newPrefs.edit()
+                legacy.all.forEach { (k, v) ->
+                    when (v) {
+                        is String -> editor.putString(k, v)
+                        is Long -> editor.putLong(k, v)
+                        is Int -> editor.putInt(k, v)
+                        is Boolean -> editor.putBoolean(k, v)
+                    }
                 }
+                editor.commit()
+            } else {
+                // New file already authoritative; legacy is stale.
+                true
             }
-            editor.apply()
+            if (migrated) legacy.edit().clear().commit()
         }
         prefs = newPrefs
         progressPrefs = context.getSharedPreferences(PROGRESS_PREFS_NAME, Context.MODE_PRIVATE)
@@ -78,7 +93,13 @@ object BoundedContextPersistence {
             progressPrefs.edit()
                 .putString(KEY_CURRENT_ENTRY_ID, newPrefs.getString(KEY_CURRENT_ENTRY_ID, null))
                 .putLong(KEY_POSITION, newPrefs.getLong(KEY_POSITION, 0L))
-                .apply()
+                .commit()
+            // Remove the scalars from the big file once split out, or
+            // a cleared progress file re-migrates stale progress.
+            newPrefs.edit()
+                .remove(KEY_CURRENT_ENTRY_ID)
+                .remove(KEY_POSITION)
+                .commit()
         }
     }
 
@@ -101,41 +122,66 @@ object BoundedContextPersistence {
     private var writer: Executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "bounded-context-save").apply { isDaemon = true }
     }
-    private var pending: State? = null
+    private var pending: Pair<State, Long>? = null
 
-    /** Bumped by every clear and synchronous write, so an older queued write is dropped. */
+    /**
+     * Sequence of the newest save/clear request. Every writer —
+     * queued flush, saveImmediately, clear — captures its sequence
+     * and writes only if it is still the newest at write time. The
+     * old generation was bumped only by clear/saveImmediately, so a
+     * save() landing during saveImmediately's encode was overwritten
+     * by the older synchronous state.
+     */
     private var generation = 0L
+
+    internal fun writeAllowed(sequence: Long, newestSequence: Long): Boolean =
+        sequence == newestSequence
 
     fun save(state: State) {
         synchronized(this) {
+            generation += 1
             val queued = pending != null
-            pending = state
+            pending = state to generation
             if (queued) return
         }
         writer.execute(::flushPending)
     }
 
     private fun flushPending() {
-        val (state, startedAt) = synchronized(this) {
+        val (state, sequence) = synchronized(this) {
             val next = pending ?: return
             pending = null
-            next to generation
+            next
         }
-        val encoded = encode(state) ?: return
+        val encoded = encode(state)
         synchronized(this) {
-            if (startedAt != generation) return
+            if (!writeAllowed(sequence, generation)) return
+            if (encoded == null) {
+                // Unencodable newest state: the previous snapshot is
+                // not this queue any more and must not resurrect.
+                prefs.edit().clear().apply()
+                progressPrefs.edit().clear().apply()
+                return
+            }
             write(state, encoded).apply()
             writeProgress(state)
         }
     }
 
     fun saveImmediately(state: State) {
-        synchronized(this) {
+        val sequence = synchronized(this) {
             generation += 1
             pending = null
+            generation
         }
-        val encoded = encode(state) ?: return
+        val encoded = encode(state)
         synchronized(this) {
+            if (!writeAllowed(sequence, generation)) return
+            if (encoded == null) {
+                prefs.edit().clear().commit()
+                progressPrefs.edit().clear().commit()
+                return
+            }
             write(state, encoded).commit()
             writeProgress(state, commit = true)
         }
@@ -199,6 +245,7 @@ object BoundedContextPersistence {
         pending = null
         prefs.edit().clear().apply()
         progressPrefs.edit().clear().apply()
+        legacyPrefs?.edit()?.clear()?.apply()
     }
 
     @Synchronized
@@ -207,6 +254,7 @@ object BoundedContextPersistence {
         pending = null
         prefs.edit().clear().commit()
         progressPrefs.edit().clear().commit()
+        legacyPrefs?.edit()?.clear()?.commit()
     }
 
     /** Visible to JVM tests; the Android wrapper above remains the only writer. */

@@ -1065,6 +1065,32 @@ object ListeningStats {
         return months().mapNotNull { read(it.toString()) }
     }
 
+    /** Temp file + rename, so a crash never leaves a torn bucket. */
+    private fun writeBucketAtomically(key: String, text: String) {
+        val target = File(directory, "$key.json")
+        val temp = File(directory, "$key.json.tmp")
+        temp.writeText(text)
+        if (!temp.renameTo(target)) {
+            temp.copyTo(target, overwrite = true)
+            temp.delete()
+        }
+    }
+
+    /** Remove bucket files for [months]; backup-import rollback only. */
+    fun deleteMonths(months: Collection<String>) {
+        if (!ready) return
+        synchronized(lock) {
+            months.forEach { month ->
+                val key = runCatching { YearMonth.parse(month).toString() }
+                    .getOrNull() ?: return@forEach
+                File(directory, "$key.json").delete()
+                if (open?.key == key) open = null
+            }
+            version++
+            cachedByPeriod.clear()
+        }
+    }
+
     /**
      * Restores [buckets] month by month without discarding months the backup
      * does not contain.
@@ -1080,29 +1106,30 @@ object ListeningStats {
      */
     fun importAll(buckets: List<StoredBucket>) {
         if (!ready) return
+        // Validate and encode everything before writing anything: a
+        // bad month or an encode failure halfway used to leave half
+        // the months imported with the failure swallowed per bucket.
+        val encoded = buckets.map { bucket ->
+            val key = runCatching { YearMonth.parse(bucket.month).toString() }
+                .getOrElse { throw IllegalArgumentException("Bad backup month") }
+            key to json.encodeToString(StoredBucket.serializer(), bucket)
+        }
         synchronized(lock) {
             directory.mkdirs()
-            val importedKeys = buckets.mapNotNull { bucket ->
-                runCatching { YearMonth.parse(bucket.month).toString() }.getOrNull()
-            }.toHashSet()
+            val importedKeys = encoded.map { it.first }.toHashSet()
 
             open?.let { current ->
                 if (current.key !in importedKeys) {
-                    runCatching {
-                        File(directory, "${current.key}.json")
-                            .writeText(json.encodeToString(StoredBucket.serializer(), current.snapshot()))
-                    }.onFailure { Log.w(TAG, "Could not preserve the open month on import", it) }
+                    writeBucketAtomically(
+                        current.key,
+                        json.encodeToString(
+                            StoredBucket.serializer(), current.snapshot(),
+                        ),
+                    )
                 }
             }
 
-            buckets.forEach { bucket ->
-                val key = runCatching { YearMonth.parse(bucket.month).toString() }.getOrNull()
-                    ?: return@forEach
-                runCatching {
-                    File(directory, "$key.json")
-                        .writeText(json.encodeToString(StoredBucket.serializer(), bucket))
-                }.onFailure { Log.w(TAG, "Could not import bucket $key", it) }
-            }
+            encoded.forEach { (key, text) -> writeBucketAtomically(key, text) }
             open = null
             dirty = false
             version++

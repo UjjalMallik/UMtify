@@ -237,6 +237,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val authStore = AuthStore(app)
 
+    /**
+     * Bumped by every identity change and every candidate validation.
+     * A validation that finishes after a newer sign-in/switch/remove
+     * must not persist its candidate over the newer identity, and a
+     * cancelled validation must restore the previous session instead
+     * of leaving the unvalidated candidate installed in Innertube.
+     */
+    private val authValidationGeneration =
+        java.util.concurrent.atomic.AtomicLong(0L)
+
     // Process-wide, so the playback service offers Like on the same tracks.
     private val _signedIn = SignedIn.state(app)
     val signedIn: StateFlow<Boolean> = _signedIn.asStateFlow()
@@ -883,6 +893,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _moodGenreShelves = MutableStateFlow<UiState<List<HomeShelf>>>(UiState.Loading)
     val moodGenreShelves: StateFlow<UiState<List<HomeShelf>>> = _moodGenreShelves.asStateFlow()
+
+    // Explore fetch/artwork and mood-genre page generations: a slow
+    // earlier request must never overwrite the page the listener has
+    // since moved to (open card A, back, open card B, A's shelves land
+    // under B's title).
+    private val exploreGeneration = AtomicLong(0L)
+    private val moodGenreGeneration = AtomicLong(0L)
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
@@ -3218,6 +3235,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun fetchExplore() {
+        val generation = exploreGeneration.incrementAndGet()
         if (AppSettings.isOffline) {
             _explore.value = UiState.Error(text(R.string.offline_mode))
             return
@@ -3232,8 +3250,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             },
             onFailure = { UiState.Error(it.friendly()) },
         )
+        if (generation != exploreGeneration.get()) return
         _explore.value = state
-        (state as? UiState.Success)?.data?.let(::loadMoodGenreArtwork)
+        (state as? UiState.Success)?.data?.let { loadMoodGenreArtwork(it, generation) }
     }
 
     /**
@@ -3241,7 +3260,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * number at a time from the shelves they open, so the grid gains real art
      * without saturating the browse client or delaying the category list.
      */
-    private fun loadMoodGenreArtwork(sections: List<MoodGenreSection>) {
+    private fun loadMoodGenreArtwork(sections: List<MoodGenreSection>, generation: Long) {
         guardedScope.launch {
             val limiter = Semaphore(4)
             coroutineScope {
@@ -3258,6 +3277,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             // it is. No matching row, no cover.
                             ExploreCategoryFilter.coverUrl(item.title, shelves)
                         } ?: return@launch
+                        if (generation != exploreGeneration.get()) return@launch
                         val current = (_explore.value as? UiState.Success)?.data ?: return@launch
                         _explore.value = UiState.Success(current.map { section ->
                             section.copy(items = section.items.map { currentItem ->
@@ -3275,12 +3295,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openMoodGenre(item: MoodGenre) {
+        val generation = moodGenreGeneration.incrementAndGet()
         _selectedMoodGenre.value = item
         _moodGenreShelves.value = UiState.Loading
         guardedScope.launch {
             try {
                 val shelves = exploreCategoryShelves(item)
                     .filterValidDurationShelves()
+                if (generation != moodGenreGeneration.get()) return@launch
                 _moodGenreShelves.value = if (shelves.isEmpty()) {
                     UiState.Error(text(R.string.nothing_to_explore))
                 } else {
@@ -3289,7 +3311,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                _moodGenreShelves.value = UiState.Error(e.friendly())
+                if (generation == moodGenreGeneration.get()) {
+                    _moodGenreShelves.value = UiState.Error(e.friendly())
+                }
             }
         }
     }
@@ -3526,6 +3550,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeMoodGenre(): Boolean {
         if (_selectedMoodGenre.value == null) return false
+        // Invalidate any in-flight page load so its late result cannot
+        // land under the next card opened.
+        moodGenreGeneration.incrementAndGet()
         _selectedMoodGenre.value = null
         return true
     }
@@ -6568,7 +6595,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val oldAccountId = _activeAccountId.value
         val oldProfileId = _activeProfileId.value
+        val generation = authValidationGeneration.incrementAndGet()
         guardedScope.launch {
+          var committed = false
+          var installed = false
+          try {
             // Identity is about to change under validation: drop the
             // old listener's search cache/rows and cancel in-flight
             // search work BEFORE the candidate cookie is installed,
@@ -6577,31 +6608,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // the candidate identity. First sign-in keeps guest
             // history; a switch clears it like any identity change.
             clearSearchCache(clearHistory = oldAccountId != null)
-            // Validate the exact cookie/profile pair before writing any of it.
-            // The old implementation persisted first and unconditionally set
-            // signedIn=true; a half-finished channel chooser therefore became
-            // a durable broken "Personal" account.
-            Innertube.cookie = session.cookie
-            Innertube.adoptSessionScope(
-                pageId = session.pageId,
-                dataSyncId = session.dataSyncId,
-                authUser = session.authUser,
-                visitorData = session.visitorData,
-                clientVersion = session.clientVersion,
-                loggedIn = true,
-            )
-            Innertube.selectChannel(session.pageId, session.dataSyncId, session.authUser)
-
+            // Validate the exact cookie/profile pair before installing
+            // or writing any of it, through a request that carries the
+            // candidate identity explicitly. Installing first meant
+            // concurrent requests acted as the unvalidated candidate,
+            // and a half-finished channel chooser became a durable
+            // broken "Personal" account.
             val account = withTimeoutOrNull(20_000L) {
-                var result = YtMusicRepository.account()
+                var result = YtMusicRepository.accountWith(
+                    cookie = session.cookie,
+                    pageId = session.pageId,
+                    dataSyncId = session.dataSyncId,
+                    authUser = session.authUser,
+                    visitorData = session.visitorData,
+                    clientVersion = session.clientVersion,
+                )
                 if (result.isFailure) {
                     delay(750L)
-                    result = YtMusicRepository.account()
+                    result = YtMusicRepository.accountWith(
+                        cookie = session.cookie,
+                        pageId = session.pageId,
+                        dataSyncId = session.dataSyncId,
+                        authUser = session.authUser,
+                        visitorData = session.visitorData,
+                        clientVersion = session.clientVersion,
+                    )
                 }
                 result.getOrNull()
             }
-            if (account == null) {
-                restoreActiveSession(oldAccountId, oldProfileId)
+            if (account == null ||
+                generation != authValidationGeneration.get()
+            ) {
                 onComplete(false)
                 return@launch
             }
@@ -6616,8 +6653,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     account.email.isNotBlank() && it.email.equals(account.email, ignoreCase = true)
                 }?.accountId ?: sessionId(session.cookie, null)
             }
-            if (accountId == null) {
-                restoreActiveSession(oldAccountId, oldProfileId)
+            if (accountId == null ||
+                generation != authValidationGeneration.get()
+            ) {
                 onComplete(false)
                 return@launch
             }
@@ -6647,8 +6685,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 activeProfileId = profile.profileId,
             )
 
+            // Validation passed: now install, then persist.
+            Innertube.cookie = session.cookie
+            installed = true
+            Innertube.adoptSessionScope(
+                pageId = session.pageId,
+                dataSyncId = session.dataSyncId,
+                authUser = session.authUser,
+                visitorData = session.visitorData,
+                clientVersion = session.clientVersion,
+                loggedIn = true,
+            )
+            Innertube.selectChannel(session.pageId, session.dataSyncId, session.authUser)
             val wasSignedIn = _signedIn.value
             if (wasSignedIn) cacheCurrentListener()
+            committed = true
             authStore.upsertSession(stored)
             authStore.cookie = session.cookie // legacy compatibility only
             _googleAccounts.value = authStore.sessions
@@ -6667,6 +6718,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             reloadForAccount()
             loadChannels(force = true)
             onComplete(true)
+          } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            onComplete(false)
+            throw cancelled
+          } finally {
+            // Rejected, timed out, superseded or cancelled: the
+            // candidate was installed in Innertube for validation and
+            // must not stay there acting as the session. A superseded
+            // validation does not restore — the newer identity owns
+            // the install now.
+            if (!committed && installed &&
+                generation == authValidationGeneration.get()
+            ) {
+                restoreActiveSession(oldAccountId, oldProfileId)
+            }
+          }
         }
     }
 
@@ -6687,6 +6753,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Selects an identity without ever allowing a response to replace it. */
     fun selectProfile(accountId: String, selectedProfileId: String, supplied: YouTubeProfile? = null) {
+        authValidationGeneration.incrementAndGet()
         val source = _googleAccounts.value.firstOrNull { it.accountId == accountId } ?: return
         val profile = supplied ?: source.profiles.firstOrNull { it.profileId == selectedProfileId } ?: return
         if (accountId == _activeAccountId.value && profile.profileId == _activeProfileId.value) return
@@ -6725,12 +6792,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeAccount(accountId: String) {
+        authValidationGeneration.incrementAndGet()
         val wasActive = accountId == _activeAccountId.value
         val fallback = authStore.removeAccount(accountId)
         _googleAccounts.value = authStore.sessions
         if (!wasActive) return
         if (fallback == null) { signOut(); return }
-        selectProfile(fallback.accountId, fallback.activeProfileId ?: fallback.profiles.firstOrNull()?.profileId ?: return)
+        // A fallback with no profiles used to return here, leaving
+        // the removed account installed in Innertube and named as
+        // active while the store pointed at the fallback. Give it a
+        // provisional profile so the switch actually happens.
+        val fallbackProfile = fallback.profiles.firstOrNull {
+            it.profileId == fallback.activeProfileId
+        } ?: fallback.profiles.firstOrNull() ?: YouTubeProfile(
+            profileId = profileId(null, null, fallback.name.ifBlank { "Personal" }),
+            name = fallback.name.ifBlank { "Personal" },
+            handle = fallback.email,
+        )
+        selectProfile(fallback.accountId, fallbackProfile.profileId, fallbackProfile)
     }
 
     private fun persistDetectedProfiles(channels: List<AccountChannel>) {
@@ -6832,6 +6911,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOut() {
+        authValidationGeneration.incrementAndGet()
         // In a multi-account install, sign out removes only the current Google
         // session and restores another one. A legacy single-account install
         // retains the familiar full sign-out behaviour.

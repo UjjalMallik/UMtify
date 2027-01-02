@@ -71,10 +71,13 @@ object Backup {
                 }.toMap(),
                 listening = buckets,
             )
-            val text = json.encodeToString(BackupFile.serializer(), file)
-            context.contentResolver.openOutputStream(target, "wt")
-                ?.use { it.write(text.toByteArray()) }
-                ?: error("Couldn't open that file for writing")
+            // Fully encoded (and size-checked) before the target is
+            // touched: "wt" truncates first, so an encode failure
+            // used to destroy the previous backup at that document.
+            val bytes = json.encodeToString(BackupFile.serializer(), file)
+                .toByteArray(Charsets.UTF_8)
+            require(bytes.size <= MAX_BACKUP_BYTES) { "Backup is too large" }
+            writeDocument(context, target, bytes)
             buckets.size
         }
     }
@@ -89,18 +92,40 @@ object Backup {
      */
     suspend fun importFrom(context: Context, source: Uri): Result<Summary> = withContext(Dispatchers.IO) {
         runCatching {
-            val text = context.contentResolver.openInputStream(source)
-                ?.use { it.readBytes().decodeToString() }
+            // Bounded read: readBytes() on a user-picked document is
+            // an OOM waiting for a large enough file.
+            val bytes = context.contentResolver.openInputStream(source)
+                ?.use { readBounded(it, MAX_BACKUP_BYTES) }
                 ?: error("Couldn't open that file")
-            val file = runCatching { json.decodeFromString(BackupFile.serializer(), text) }
-                .getOrElse { error("That doesn't look like a UMtify backup") }
-            require(file.app == APP_TAG || file.app == "bitchord") { "That backup is from another app" }
-            require(file.version <= SCHEMA_VERSION) {
-                "That backup was written by a newer version of UMtify"
-            }
+            val file = runCatching {
+                json.decodeFromString(
+                    BackupFile.serializer(), bytes.decodeToString(),
+                )
+            }.getOrElse { error("That doesn't look like a UMtify backup") }
+            validate(file)?.let { error(it) }
 
-            ListeningStats.importAll(file.listening)
-            AppSettings.importPrefs(file.settings.mapValues { it.value.decoded() })
+            // Snapshot both halves first; any failure after the first
+            // write rolls both back, so an import is never half in.
+            val previousListening = ListeningStats.exportAll()
+            val previousSettings = AppSettings.exportPrefs()
+            try {
+                ListeningStats.importAll(file.listening)
+                val committed = AppSettings.importPrefs(
+                    file.settings.mapValues { it.value.decoded() },
+                )
+                check(committed) { "Couldn't write the imported settings" }
+            } catch (failure: Throwable) {
+                runCatching {
+                    val previousMonths = previousListening.map { it.month }.toSet()
+                    ListeningStats.deleteMonths(
+                        file.listening.map { it.month }
+                            .filter { it !in previousMonths },
+                    )
+                    ListeningStats.importAll(previousListening)
+                }
+                runCatching { AppSettings.importPrefs(previousSettings) }
+                throw failure
+            }
             // Shares AppSettings' preference file, so it has already been
             // overwritten by the line above — it just doesn't know yet.
             SearchHistory.reload()
@@ -112,6 +137,98 @@ object Backup {
             )
         }
     }
+
+    /** At most [maxBytes] from [input]; one byte more is an error. */
+    internal fun readBounded(input: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            require(total <= maxBytes) { "That backup is too large" }
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * Write [bytes] to a picked document without truncating it
+     * first where the provider allows random access: overwrite in
+     * place, then truncate to the new length. Providers that refuse
+     * "rw" fall back to truncate-and-write of the already-encoded
+     * bytes.
+     */
+    private fun writeDocument(context: Context, target: Uri, bytes: ByteArray) {
+        val descriptor = runCatching {
+            context.contentResolver.openFileDescriptor(target, "rw")
+        }.getOrNull()
+        if (descriptor != null) {
+            descriptor.use { pfd ->
+                java.io.FileOutputStream(pfd.fileDescriptor).use { stream ->
+                    stream.write(bytes)
+                    stream.flush()
+                    stream.channel.truncate(bytes.size.toLong())
+                    stream.channel.force(true)
+                }
+            }
+            return
+        }
+        context.contentResolver.openOutputStream(target, "wt")
+            ?.use { it.write(bytes) }
+            ?: error("Couldn't open that file for writing")
+    }
+
+    /**
+     * Whole-file validation before anything is written, including
+     * bounds a hostile/corrupt file could otherwise use to exhaust
+     * memory or the preference file. Returns an error or null.
+     */
+    internal fun validate(file: BackupFile): String? {
+        if (file.app != APP_TAG && file.app != "bitchord") {
+            return "That backup is from another app"
+        }
+        if (file.version > SCHEMA_VERSION) {
+            return "That backup was written by a newer version of UMtify"
+        }
+        if (file.version < 0) return "That doesn't look like a UMtify backup"
+        if (file.settings.size > MAX_SETTINGS) return "That backup is too large"
+        if (file.listening.size > MAX_MONTHS) return "That backup is too large"
+        for ((key, value) in file.settings) {
+            if (key.isBlank() || key.length > MAX_KEY_CHARS) {
+                return "That doesn't look like a UMtify backup"
+            }
+            if ((value.value?.length ?: 0) > MAX_VALUE_CHARS ||
+                value.values.size > MAX_SET_VALUES ||
+                value.values.any { it.length > MAX_VALUE_CHARS }
+            ) {
+                return "That backup is too large"
+            }
+        }
+        for (bucket in file.listening) {
+            if (bucket.tracks.size > MAX_BUCKET_ENTRIES ||
+                bucket.artists.size > MAX_BUCKET_ENTRIES ||
+                bucket.albums.size > MAX_BUCKET_ENTRIES ||
+                bucket.hours.size > 24 ||
+                bucket.days.size > 31
+            ) {
+                return "That backup is too large"
+            }
+        }
+        return null
+    }
+
+    // Generous against real backups (36 kept months, each bucket
+    // capped well under 100KB, a few hundred preferences) and far
+    // below anything that can exhaust memory by being read.
+    internal const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
+    private const val MAX_SETTINGS = 5_000
+    private const val MAX_MONTHS = 120
+    private const val MAX_BUCKET_ENTRIES = 5_000
+    private const val MAX_KEY_CHARS = 256
+    private const val MAX_VALUE_CHARS = 256 * 1024
+    private const val MAX_SET_VALUES = 5_000
 
     /** What an import turned out to contain, for the line shown afterwards. */
     data class Summary(

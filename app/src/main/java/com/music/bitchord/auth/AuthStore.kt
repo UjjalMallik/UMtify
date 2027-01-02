@@ -49,8 +49,18 @@ class AuthStore(context: Context) {
         set(value) = replaceSessions(value)
 
     private fun loadSessionsLocked(): List<GoogleAccountSession> {
-        val saved = sessionsFromJson(prefs.getString(KEY_SESSIONS, null))
-        if (saved.isNotEmpty()) return saved
+        val raw = prefs.getString(KEY_SESSIONS, null)
+        val parsed = sessionsFromJsonResult(raw)
+        if (parsed.corrupt && !raw.isNullOrBlank()) {
+            // Back the damaged registry up verbatim before any write
+            // can replace it. The old path decoded corruption as
+            // empty, legacy-migrated over it, and every account but
+            // the legacy cookie was gone for good.
+            if (prefs.getString(KEY_SESSIONS_CORRUPT_BACKUP, null) != raw) {
+                prefs.edit().putString(KEY_SESSIONS_CORRUPT_BACKUP, raw).apply()
+            }
+        }
+        if (parsed.sessions.isNotEmpty()) return parsed.sessions
         val legacy = cookie ?: return emptyList()
         val profile = YouTubeProfile(
             profileId = profileId(channelPageId, channelDataSyncId, channelName ?: "Personal"),
@@ -60,10 +70,15 @@ class AuthStore(context: Context) {
             authUser = channelAuthUser,
             isBrandAccount = channelPageId != null,
         )
-        return listOf(GoogleAccountSession(
+        val migrated = listOf(GoogleAccountSession(
             accountId = sessionId(legacy, channelDataSyncId), cookie = legacy,
             profiles = listOf(profile), activeProfileId = profile.profileId,
-        )).also { replaceSessions(it) }
+        ))
+        // Persist the migration only over an absent/empty registry.
+        // Over a corrupt one it would destroy the very value just
+        // backed up; the in-memory result still signs the listener in.
+        if (!parsed.corrupt) replaceSessions(migrated)
+        return migrated
     }
 
     var activeAccountId: String?
@@ -115,8 +130,21 @@ class AuthStore(context: Context) {
                 ?: remaining.firstOrNull()
         }
         val fallback = remaining.firstOrNull()
-        select(fallback?.accountId.orEmpty(), fallback?.activeProfileId)
-        prefs.edit().putString(KEY_COOKIE, fallback?.cookie).apply()
+        // Null, not "": an empty-string active id matched no session
+        // and stranded every activeSession lookup on firstOrNull.
+        if (fallback == null) {
+            prefs.edit()
+                .remove(KEY_ACTIVE_ACCOUNT)
+                .remove(KEY_ACTIVE_PROFILE)
+                .remove(KEY_COOKIE)
+                .apply()
+        } else {
+            select(fallback.accountId, fallback.activeProfileId)
+            prefs.edit().putString(KEY_COOKIE, fallback.cookie).apply()
+        }
+        // The chosen channel belonged to the removed login; leaving
+        // it let legacy migration/scope pair it with the fallback.
+        clearChannel()
         BrowserSession.clearGoogleCookies()
         return fallback
     }
@@ -214,6 +242,7 @@ class AuthStore(context: Context) {
     fun signOut() {
         synchronized(sessionsLock) { cachedSessions = emptyList() }
         prefs.edit().remove(KEY_COOKIE).remove(KEY_SESSIONS)
+            .remove(KEY_SESSIONS_CORRUPT_BACKUP)
             .remove(KEY_ACTIVE_ACCOUNT).remove(KEY_ACTIVE_PROFILE).apply()
         clearChannel()
         // The in-app browser keeps its own copy of the Google login, and a
@@ -256,6 +285,8 @@ class AuthStore(context: Context) {
 
         private const val KEY_COOKIE = "cookie"
         private const val KEY_SESSIONS = "google_account_sessions_v2"
+        private const val KEY_SESSIONS_CORRUPT_BACKUP =
+            "google_account_sessions_v2_corrupt_backup"
         private const val KEY_ACTIVE_ACCOUNT = "active_google_account_id_v2"
         private const val KEY_ACTIVE_PROFILE = "active_youtube_profile_id_v2"
         private const val KEY_CHANNEL_PAGE_ID = "channel_page_id"

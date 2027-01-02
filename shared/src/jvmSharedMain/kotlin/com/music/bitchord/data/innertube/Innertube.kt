@@ -113,11 +113,27 @@ object Innertube {
 
     private const val TAG = "BitChord"
 
+    /**
+     * Bumped on every cookie change. Async visitor/scope fetches
+     * capture it before the network and install only if it is
+     * unchanged: a mint started under the old session completing
+     * after a switch otherwise reinstalled the old session's visitor
+     * id under the new cookie (rotation in name only).
+     */
+    private val sessionGeneration =
+        java.util.concurrent.atomic.AtomicLong(0L)
+
+    internal fun visitorInstallAllowed(
+        generationAtFetchStart: Long,
+        currentGeneration: Long,
+    ): Boolean = generationAtFetchStart == currentGeneration
+
     /** Session cookie captured by the login WebView; null = browse as guest. */
     var cookie: String? = null
         set(rawValue) {
             val value = rawValue?.takeIf { it.isNotBlank() }
             if (field != value) {
+                sessionGeneration.incrementAndGet()
                 // Both belong to the session that just left. A scope kept across
                 // a sign-in would credit the new account's plays to the old one,
                 // and a visitor id minted under the old session is not bound to
@@ -244,6 +260,7 @@ object Innertube {
         if (!refresh && anonymousVisitorData != null) return anonymousVisitorData
         return anonymousMintLock.withLock {
             if (!refresh && anonymousVisitorData != null) return@withLock anonymousVisitorData
+            val generationAtStart = sessionGeneration.get()
             // Negative cache: while the mint endpoint is failing, every
             // keystroke/search re-minting serialized on this lock ate
             // the deadline before any POST. One attempt per window.
@@ -261,8 +278,14 @@ object Innertube {
                     Log.w(TAG, "could not mint an anonymous visitor id: ${it.message}")
                 }
                 .getOrNull()
-            if (minted != null) {
+            if (minted != null &&
+                visitorInstallAllowed(generationAtStart, sessionGeneration.get())
+            ) {
                 anonymousVisitorData = minted
+                anonymousMintFailedAtNanos = 0L
+            } else if (minted != null) {
+                // Minted under a session that has since left; the new
+                // session's own mint will answer instead.
                 anonymousMintFailedAtNanos = 0L
             } else {
                 anonymousMintFailedAtNanos = System.nanoTime()
@@ -343,6 +366,7 @@ object Innertube {
 
     suspend fun ensureVisitorData(refresh: Boolean = false): String? {
         if (!refresh && visitorData != null) return visitorData
+        val generationAtStart = sessionGeneration.get()
         // Clear before minting, like the anonymous twin: keeping the old
         // id until a mint succeeds means a failed mint hands the very
         // id that was just refused straight back to the retry.
@@ -357,7 +381,10 @@ object Innertube {
             }
             .getOrNull()
             ?.let {
-                if (refresh || !visitorDataIsSessionBound) {
+                if (visitorInstallAllowed(
+                        generationAtStart, sessionGeneration.get(),
+                    ) && (refresh || !visitorDataIsSessionBound)
+                ) {
                     visitorData = it
                     visitorDataIsSessionBound = false
                 }
@@ -425,6 +452,9 @@ object Innertube {
         val authUser: String,
         val clientVersion: String?,
         val signedIn: Boolean = true,
+        /** Session-bound visitor from the same shell, installed by
+         *  the caller only after the cookie check passes. */
+        val visitorData: String? = null,
     )
 
     @Volatile
@@ -637,6 +667,10 @@ object Innertube {
             scopeFailureCookie = null
             scopeFailureAtNanos = 0L
             scope = fresh
+            fresh.visitorData?.let {
+                visitorData = it
+                visitorDataIsSessionBound = true
+            }
             channelOverride?.let { selected ->
                 if (selected.pageId != fresh.pageId || selected.dataSyncId != fresh.dataSyncId) {
                     Log.w(TAG, "server shell identity differs from selected profile; retaining override")
@@ -709,14 +743,13 @@ object Innertube {
         // pings are attributed against the visitor the player response was
         // issued to, so a signed-in play reported under an anonymous id is a
         // play reported about nobody.
-        CONFIG_VISITOR_DATA.find(html)?.groupValues?.get(1)
+        val shellVisitorData = CONFIG_VISITOR_DATA.find(html)?.groupValues?.get(1)
             ?.takeIf { it.isNotBlank() }
-            ?.let {
-                visitorData = it
-                visitorDataIsSessionBound = true
-            }
 
-        return SessionScope(dataSyncId, pageId, authUser ?: "0", clientVersion)
+        return SessionScope(
+            dataSyncId, pageId, authUser ?: "0", clientVersion,
+            visitorData = shellVisitorData,
+        )
     }
 
     private val CONFIG_LOGGED_IN = Regex(""""LOGGED_IN"\s*:\s*(true|false)""")
@@ -825,6 +858,72 @@ object Innertube {
 
     /** Signed-in profile: display name, email/handle and avatar. */
     suspend fun accountMenu(): JsonObject = postMusic("account/account_menu") {}
+
+    /**
+     * [accountMenu] for a candidate session that is not installed:
+     * every identity value comes from the parameters, nothing global
+     * is read for identity and nothing global is written. Validating
+     * a sign-in by installing its cookie first meant every concurrent
+     * request during the validation window acted as the unvalidated
+     * candidate — and a cancelled validation left it installed.
+     */
+    suspend fun accountMenuWith(
+        candidateCookie: String,
+        pageId: String?,
+        dataSyncId: String?,
+        authUser: String?,
+        candidateVisitorData: String?,
+        candidateClientVersion: String?,
+    ): JsonObject {
+        val clientVersion = candidateClientVersion ?: webRemixVersion
+        return withRetry {
+            client.post("$MUSIC_BASE/account/account_menu") {
+                contentType(ContentType.Application.Json)
+                parameter("prettyPrint", "false")
+                parameter("hl", currentLanguage)
+                header("User-Agent", WEB_USER_AGENT)
+                header("Accept-Language", acceptLanguageHeader)
+                header("X-Origin", MUSIC_ORIGIN)
+                header("Origin", MUSIC_ORIGIN)
+                header("Referer", "$MUSIC_ORIGIN/")
+                header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
+                header("X-YouTube-Client-Version", clientVersion)
+                candidateVisitorData?.takeIf { it.isNotBlank() }?.let {
+                    header("X-Goog-Visitor-Id", it)
+                }
+                header("Cookie", candidateCookie)
+                header("X-Goog-AuthUser", authUser?.takeIf { it.isNotBlank() } ?: "0")
+                pageId?.takeIf { it.isNotBlank() }?.let {
+                    header("X-Goog-PageId", it)
+                }
+                sapisidFrom(candidateCookie)?.let {
+                    header("Authorization", sapisidHash(it))
+                }
+                setBody(
+                    buildJsonObject {
+                        putJsonObject("context") {
+                            putJsonObject("client") {
+                                put("clientName", "WEB_REMIX")
+                                put("clientVersion", clientVersion)
+                                put("hl", currentLanguage)
+                                put("gl", currentRegion)
+                                candidateVisitorData?.takeIf { it.isNotBlank() }?.let {
+                                    put("visitorData", it)
+                                }
+                            }
+                            putJsonObject("user") {
+                                put("lockedSafetyMode", false)
+                                dataSyncId?.takeIf { it.isNotBlank() }?.let {
+                                    put("onBehalfOfUser", it)
+                                }
+                            }
+                            putJsonObject("request") { put("useSsl", true) }
+                        }
+                    },
+                )
+            }.body<JsonObject>()
+        }
+    }
 
     /**
      * Every channel this session can act as, as Innertube's account switcher

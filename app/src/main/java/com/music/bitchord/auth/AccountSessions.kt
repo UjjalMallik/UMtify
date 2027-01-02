@@ -66,35 +66,75 @@ internal fun List<GoogleAccountSession>.toJson(): String = JSONArray().apply {
     }
 }.toString()
 
-internal fun sessionsFromJson(raw: String?): List<GoogleAccountSession> = runCatching {
-    val root = JSONArray(raw ?: "[]")
-    buildList {
+/** Parsed registry plus whether the stored value was damaged. */
+internal data class SessionsParse(
+    val sessions: List<GoogleAccountSession>,
+    /** Raw value existed but did not fully decode: back it up, never
+     *  silently overwrite it with the partial/empty result. */
+    val corrupt: Boolean,
+)
+
+/**
+ * Tolerant per-entry decode. The old whole-array runCatching turned
+ * one damaged entry into an empty registry, which the legacy-cookie
+ * migration then persisted over every account. Now good entries
+ * survive, bad ones are skipped and reported as corruption so the
+ * caller can back the raw value up before anything overwrites it.
+ */
+internal fun sessionsFromJsonResult(raw: String?): SessionsParse {
+    if (raw.isNullOrBlank()) return SessionsParse(emptyList(), corrupt = false)
+    val root = runCatching { JSONArray(raw) }.getOrNull()
+        ?: return SessionsParse(emptyList(), corrupt = true)
+    var corrupt = false
+    val sessions = buildList {
         for (index in 0 until root.length()) {
-            val item = root.getJSONObject(index)
-            val cookie = item.optString("cookie")
-            if (cookie.isNotBlank()) {
-            val profiles = item.optJSONArray("profiles") ?: JSONArray()
-            add(GoogleAccountSession(
-                accountId = item.optString("id", sessionId(cookie, null)), cookie = cookie,
-                name = item.optString("name"), email = item.optString("email"),
-                activeProfileId = item.optString("activeProfileId").ifBlank { null },
-                profiles = buildList {
-                    for (p in 0 until profiles.length()) {
-                        val value = profiles.getJSONObject(p)
-                        val name = value.optString("name")
-                        add(YouTubeProfile(
-                            profileId = value.optString("id", profileId(null, null, name)),
-                            name = name, handle = value.optString("handle"),
-                            avatar = value.optString("avatar").ifBlank { null },
-                            pageId = value.optString("pageId").ifBlank { null },
-                            dataSyncId = value.optString("dataSyncId").ifBlank { null },
-                            authUser = value.optString("authUser").ifBlank { null },
-                            isBrandAccount = value.optBoolean("brand"),
-                        ))
-                    }
-                },
-            ))
+            val session = runCatching {
+                val item = root.getJSONObject(index)
+                val cookie = item.optString("cookie")
+                if (cookie.isBlank()) {
+                    corrupt = true
+                    return@runCatching null
+                }
+                val profiles = item.optJSONArray("profiles") ?: JSONArray()
+                GoogleAccountSession(
+                    accountId = item.optString("id").ifBlank { sessionId(cookie, null) },
+                    cookie = cookie,
+                    name = item.optString("name"), email = item.optString("email"),
+                    activeProfileId = item.optString("activeProfileId").ifBlank { null },
+                    profiles = buildList {
+                        for (p in 0 until profiles.length()) {
+                            val profile = runCatching {
+                                val value = profiles.getJSONObject(p)
+                                val name = value.optString("name")
+                                YouTubeProfile(
+                                    profileId = value.optString("id")
+                                        .ifBlank { profileId(null, null, name) },
+                                    name = name, handle = value.optString("handle"),
+                                    avatar = value.optString("avatar").ifBlank { null },
+                                    pageId = value.optString("pageId").ifBlank { null },
+                                    dataSyncId = value.optString("dataSyncId")
+                                        .ifBlank { null },
+                                    authUser = value.optString("authUser")
+                                        .ifBlank { null },
+                                    isBrandAccount = value.optBoolean("brand"),
+                                )
+                            }.getOrNull()
+                            if (profile == null) corrupt = true else add(profile)
+                        }
+                    },
+                )
+            }.getOrNull()
+            if (session == null) {
+                if (root.optJSONObject(index)?.optString("cookie").isNullOrBlank()) {
+                    corrupt = true
+                }
+            } else {
+                add(session)
             }
         }
     }
-}.getOrDefault(emptyList())
+    return SessionsParse(sessions, corrupt)
+}
+
+internal fun sessionsFromJson(raw: String?): List<GoogleAccountSession> =
+    sessionsFromJsonResult(raw).sessions

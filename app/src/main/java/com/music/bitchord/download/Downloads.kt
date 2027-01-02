@@ -39,6 +39,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -298,7 +300,7 @@ object Downloads {
             emptyMap(),
         )
 
-        val cleanedMeta = deduplicateMetadataMap(context, rawMeta)
+        val cleanedMeta = deduplicateMetadataEntries(rawMeta)
         val validUris = cleanedMeta.values.map { it.uri }.toSet()
         val cleanedSaved = rawSaved.filter { (_, uri) -> uri in validUris }
 
@@ -946,131 +948,23 @@ object Downloads {
 
     private val recordLock = Any()
 
-    /** Everything dedupe needs to know about one recorded file. */
-    private class UriProbe(
-        val presence: DownloadReconciliation.Presence,
-        val canonical: Boolean,
-        /** Bare filename, lower-cased; "" when it cannot be known. */
-        val fileName: String,
-    )
-
     /**
-     * Probes each distinct recorded uri once. The answers used to be
-     * fetched separately — exists, is-canonical and display name were up
-     * to three MediaStore IPC round trips per record, repeated again for
-     * every alias id filed under the same uri, all on the startup path.
-     * One pass per distinct uri now: a content uri costs one query (name
-     * and relative path together, canonicality derived from the path
-     * exactly as [DownloadStore.isCanonical] derives it) plus the
-     * open-file-descriptor existence check a ghost MediaStore row would
-     * otherwise pass. For a MediaStore uri the last path segment is a row
-     * id ("123"), not a name — deriving the filename from the uri string
-     * made filename dedup silently never fire for content uris, so the
-     * same file recorded as `file://…/x.m4a` and re-adopted as
-     * `content://…/123` counted twice; the display name is asked for
-     * instead.
+     * Registry cleanup at load: drop only entries that name nothing.
+     *
+     * The old pass deduplicated by uri, videoId and filename, keeping
+     * one scored winner — and persisted the loss. Alias ids (the music
+     * video and the catalogue track filed under one file) lost their
+     * metadata, and two distinct files sharing a filename or a videoId
+     * (FLAC beside M4A, same-named tracks in different folders) lost a
+     * whole record before reconciliation — the one pass with presence
+     * and location evidence — ever saw them. Aliases and distinct
+     * files are both legitimate registry state; counting is by file
+     * downstream, and duplicate *files* are reconciliation's call.
      */
-    private fun probeUris(
-        context: Context,
-        uriStrings: Collection<String>,
-    ): Map<String, UriProbe> {
-        val probes = HashMap<String, UriProbe>(uriStrings.size)
-        for (uriStr in uriStrings) {
-            if (uriStr in probes) continue
-            val uri = if (uriStr.isBlank()) {
-                null
-            } else {
-                runCatching { Uri.parse(uriStr) }.getOrNull()
-            }
-            probes[uriStr] = if (uri == null) {
-                UriProbe(presence = DownloadReconciliation.Presence.GONE, canonical = false, fileName = "")
-            } else {
-                when (uri.scheme) {
-                    "file" -> UriProbe(
-                        presence = DownloadStore.presence(context, uri),
-                        canonical = DownloadReconciliation.classifyFilePath(
-                            uri.path.orEmpty(),
-                            context.filesDir.absolutePath,
-                        ) == DownloadReconciliation.Location.CANONICAL,
-                        fileName = uri.path?.let { File(it).name }
-                            ?.trim()?.lowercase(Locale.ROOT).orEmpty(),
-                    )
-                    "content" -> {
-                        val (name, relativePath) =
-                            DownloadStore.mediaStoreNameAndPath(context, uri)
-                        UriProbe(
-                            presence = DownloadStore.presence(context, uri),
-                            canonical = DownloadReconciliation
-                                .isCanonicalRelativePath(relativePath),
-                            fileName = name?.trim()?.lowercase(Locale.ROOT).orEmpty(),
-                        )
-                    }
-                    else -> UriProbe(
-                        presence = DownloadStore.presence(context, uri),
-                        canonical = false,
-                        fileName = "",
-                    )
-                }
-            }
-        }
-        return probes
-    }
-
-    private fun deduplicateMetadataMap(
-        context: Context,
+    internal fun deduplicateMetadataEntries(
         rawMeta: Map<String, SavedSongMetadata>,
-    ): Map<String, SavedSongMetadata> {
-        if (rawMeta.isEmpty()) return emptyMap()
-
-        // One batched probe per distinct uri, shared by scoring and the
-        // filename pass below — see [probeUris].
-        val probes = probeUris(context, rawMeta.values.map { it.uri })
-
-        fun score(meta: SavedSongMetadata): Int {
-            var s = 0
-            val probe = probes[meta.uri]
-            if (probe?.presence == DownloadReconciliation.Presence.EXISTS) s += 100
-            // A canonical copy outranks a hidden copy of the same filename:
-            // the hidden one is reconciliation's duplicate to delete.
-            if (probe?.canonical == true) s += 60
-            if (!meta.videoId.startsWith("content://") && !meta.videoId.startsWith("file://")) s += 20
-            if (!meta.thumbnailUrl.isNullOrBlank()) s += 10
-            if (!meta.durationText.isNullOrBlank()) s += 5
-            if (!meta.albumName.isNullOrBlank()) s += 2
-            return s
-        }
-
-        val result = mutableMapOf<String, SavedSongMetadata>()
-        val seenUris = mutableSetOf<String>()
-        val seenFileNames = mutableSetOf<String>()
-        val seenVideoIds = mutableSetOf<String>()
-
-        // Score once per entry: score() probes the filesystem/MediaStore,
-        // and a comparator would re-run it O(n log n) times at startup.
-        val scores = rawMeta.mapValues { score(it.value) }
-        val sorted = rawMeta.entries.sortedByDescending { scores[it.key] ?: 0 }
-
-        for ((key, meta) in sorted) {
-            val uriStr = meta.uri
-            val canonName = probes[uriStr]?.fileName.orEmpty()
-            val vId = meta.videoId
-
-            // No title|artist dedup: two files in the folder can legitimately
-            // share a title and artist, and the count must be files.
-            val isDup = (uriStr in seenUris) ||
-                (!vId.startsWith("content://") && !vId.startsWith("file://") && vId in seenVideoIds) ||
-                (canonName.isNotEmpty() && canonName.contains('.') && canonName in seenFileNames)
-
-            if (isDup) continue
-
-            result[key] = meta
-            seenUris.add(uriStr)
-            if (!vId.startsWith("content://") && !vId.startsWith("file://")) seenVideoIds.add(vId)
-            if (canonName.isNotEmpty() && canonName.contains('.')) seenFileNames.add(canonName)
-        }
-
-        return result
-    }
+    ): Map<String, SavedSongMetadata> =
+        rawMeta.filter { (key, meta) -> key.isNotBlank() && meta.uri.isNotBlank() }
 
     private fun isAudioFileName(name: String): Boolean {
         val lower = name.lowercase(Locale.ROOT)
@@ -1093,9 +987,8 @@ object Downloads {
     // ghosts, migrate hidden files into the folder, delete hidden duplicates
     // of files already there, adopt canonical files no record names.
 
-    private val reconcileLock = Any()
+    private val reconcileMutex = Mutex()
     @Volatile private var lastReconcileMillis = 0L
-    @Volatile private var reconciling = false
 
     /**
      * Reconcile if the last pass is older than [minIntervalMillis]. Called on
@@ -1108,22 +1001,20 @@ object Downloads {
         force: Boolean = false,
         minIntervalMillis: Long = 10_000L,
     ): List<Song> {
-        val now = System.currentTimeMillis()
-        val shouldRun = synchronized(reconcileLock) {
-            if (reconciling || (!force && now - lastReconcileMillis < minIntervalMillis)) {
-                false
-            } else {
-                reconciling = true
-                true
+        // Serialized, never answered stale: the old flag made a second
+        // caller (including a forced one) read the registry mid-migration
+        // through getDownloadedSongs, whose gone-pruning then raced the
+        // migration's own record writes. Waiting costs one scan; the
+        // throttle recheck inside the lock keeps the wait from becoming
+        // a second scan when the first just finished.
+        return reconcileMutex.withLock {
+            val now = System.currentTimeMillis()
+            if (!force && now - lastReconcileMillis < minIntervalMillis) {
+                return@withLock getDownloadedSongs(context)
             }
-        }
-        if (!shouldRun) return getDownloadedSongs(context)
-        try {
-            val songs = syncPublicDownloadsFolder(context)
+            val songs = syncPublicDownloadsFolderLocked(context)
             lastReconcileMillis = System.currentTimeMillis()
-            return songs
-        } finally {
-            synchronized(reconcileLock) { reconciling = false }
+            songs
         }
     }
 
@@ -1136,7 +1027,13 @@ object Downloads {
         val album: String?,
         val durationMs: Long,
         val dateAddedSeconds: Long,
-    )
+        val sizeBytes: Long? = null,
+    ) {
+        val identityKey: String
+            get() = DownloadReconciliation.identityWithSize(
+                DownloadReconciliation.canonicalIdentity(displayName), sizeBytes,
+            )
+    }
 
     /** Every playable audio file in exactly `Music/UMtify`. */
     private fun scanCanonicalFolder(context: Context): List<CanonicalScan> {
@@ -1155,6 +1052,7 @@ object Downloads {
                     MediaStore.Audio.Media.ALBUM,
                     MediaStore.Audio.Media.DURATION,
                     MediaStore.Audio.Media.DATE_ADDED,
+                    MediaStore.MediaColumns.SIZE,
                 )
                 context.contentResolver.query(
                     MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -1171,13 +1069,21 @@ object Downloads {
                     val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
                     val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                     val dateAddedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                     while (cursor.moveToNext()) {
                         val name = cursor.getString(nameCol) ?: continue
                         if (!isAudioFileName(name)) continue
+                        val sizeBytes = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) {
+                            cursor.getLong(sizeCol)
+                        } else {
+                            -1L
+                        }
+                        // Zero-byte rows are stubs, not downloads to adopt.
+                        if (sizeBytes == 0L) continue
                         val uri = ContentUris.withAppendedId(
                             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(idCol),
                         ).toString()
-                        found[DownloadReconciliation.canonicalIdentity(name)] = CanonicalScan(
+                        val scan = CanonicalScan(
                             uri = uri,
                             displayName = name,
                             title = cursor.getString(titleCol),
@@ -1186,7 +1092,9 @@ object Downloads {
                             durationMs = cursor.getLong(durationCol),
                             dateAddedSeconds = cursor.getLong(dateAddedCol)
                                 .takeIf { it > 0 } ?: (System.currentTimeMillis() / 1000L),
+                            sizeBytes = sizeBytes.takeIf { it > 0L },
                         )
+                        if (scan.identityKey !in found) found[scan.identityKey] = scan
                     }
                 }
             }
@@ -1202,7 +1110,9 @@ object Downloads {
             )
             folder.listFiles()?.forEach { file ->
                 if (!file.isFile || file.length() <= 0 || !isAudioFileName(file.name)) return@forEach
-                val identity = DownloadReconciliation.canonicalIdentity(file.name)
+                val identity = DownloadReconciliation.identityWithSize(
+                    DownloadReconciliation.canonicalIdentity(file.name), file.length(),
+                )
                 if (identity in found) return@forEach
                 val meta = LocalMediaRepository.extractMetadataAndArt(
                     context, Uri.fromFile(file), Uri.fromFile(file).toString(),
@@ -1216,6 +1126,7 @@ object Downloads {
                     durationMs = meta?.durationMs ?: 0L,
                     dateAddedSeconds = file.lastModified().takeIf { it > 0 }?.div(1000L)
                         ?: (System.currentTimeMillis() / 1000L),
+                    sizeBytes = file.length().takeIf { it > 0L },
                 )
             }
         }.onFailure { Log.w(TAG, "canonical folder scan failed: ${it.message}") }
@@ -1331,7 +1242,12 @@ object Downloads {
      * (restored after clear-data, added by hand) are adopted. Afterwards the
      * Downloads count and list are exactly the playable files in the folder.
      */
-    suspend fun syncPublicDownloadsFolder(context: Context): List<Song> = withContext(Dispatchers.IO) {
+    suspend fun syncPublicDownloadsFolder(context: Context): List<Song> =
+        reconcileMutex.withLock { syncPublicDownloadsFolderLocked(context) }
+
+    private suspend fun syncPublicDownloadsFolderLocked(
+        context: Context,
+    ): List<Song> = withContext(Dispatchers.IO) {
         if (!::prefs.isInitialized) init(context)
 
         val canonical = scanCanonicalFolder(context)
@@ -1351,7 +1267,7 @@ object Downloads {
             val uri = uriString.toUri()
             val location = DownloadStore.classify(context, uri)
             val meta = ids.firstNotNullOfOrNull { metaMap[it] }
-            val identity = when (location) {
+            val baseIdentity = when (location) {
                 DownloadReconciliation.Location.CANONICAL -> when (uri.scheme) {
                     "file" -> DownloadReconciliation.identityKeyForPath(uri.path.orEmpty())
                     else -> DownloadStore.mediaStoreNameAndPath(context, uri).first
@@ -1362,6 +1278,11 @@ object Downloads {
                     DownloadReconciliation.identityKeyForName(migrationName(it, location))
                 } ?: uriString.lowercase(Locale.ROOT)
             }
+            // Same filename, different size = different files; filename
+            // alone pruned the second track's record as a duplicate.
+            val identity = DownloadReconciliation.identityWithSize(
+                baseIdentity, DownloadStore.sizeBytes(context, uri),
+            )
             DownloadReconciliation.RecordGroup(
                 ids = ids,
                 uri = uriString,
@@ -1373,22 +1294,49 @@ object Downloads {
 
         val plan = DownloadReconciliation.plan(
             groups,
-            canonical.map { DownloadReconciliation.CanonicalFile(it.uri, DownloadReconciliation.canonicalIdentity(it.displayName)) },
+            canonical.map { DownloadReconciliation.CanonicalFile(it.uri, it.identityKey) },
         )
 
         // Apply: prune ghosts and duplicate records, delete hidden duplicate
         // files (never another app's content row), migrate the rest.
+        // Every apply step re-checks the live registry: the snapshot this
+        // plan was built from is a scan old, and a download that finished
+        // meanwhile may have re-recorded an id at a new uri — pruning by
+        // bare id deleted that fresh record.
+        val activeIds = _active.value.entries
+            .filter { it.value is DownloadState.Running || it.value is DownloadState.Queued }
+            .map { it.key }.toSet()
         if (plan.pruneIds.isNotEmpty()) {
-            val prune = plan.pruneIds.toSet()
-            record(saved = { it - prune }, meta = { it - prune })
+            val prunePairs = groups
+                .flatMap { group -> group.ids.map { id -> id to group.uri } }
+                .filter { (id, _) -> id in plan.pruneIds && id !in activeIds }
+                .toMap()
+            record(
+                saved = { current ->
+                    current.filterNot { (id, uri) -> prunePairs[id] == uri }
+                },
+                meta = { current ->
+                    current.filterNot { (id, meta) -> prunePairs[id] == meta.uri }
+                },
+            )
         }
         plan.duplicateHidden.forEach { group ->
+            if (group.ids.any { it in activeIds }) return@forEach
+            // Still recorded at this uri, and still present, before the
+            // file goes: a re-recorded id names a different file now.
+            if (_saved.value.values.none { it == group.uri } &&
+                _savedMetadata.value.values.none { it.uri == group.uri }
+            ) return@forEach
+            if (DownloadStore.presence(context, group.uri.toUri()) !=
+                DownloadReconciliation.Presence.EXISTS
+            ) return@forEach
             if (group.location != DownloadReconciliation.Location.OTHER_CONTENT) {
                 DownloadStore.delete(context, group.uri.toUri())
             }
             forgetUri(group.uri)
         }
         plan.migrate.forEach { group ->
+            if (group.ids.any { it in activeIds }) return@forEach
             val meta = group.ids.firstNotNullOfOrNull { _savedMetadata.value[it] } ?: return@forEach
             val newUri = migrateIntoCanonicalFolder(context, meta, group.location)
                 ?: return@forEach // stays recorded, hidden from count/list
@@ -1403,9 +1351,7 @@ object Downloads {
         }
 
         // Adopt canonical files no surviving record names.
-        val scanByIdentity = canonical.associateBy {
-            DownloadReconciliation.canonicalIdentity(it.displayName)
-        }
+        val scanByIdentity = canonical.associateBy { it.identityKey }
         val adopted = plan.adopt.mapNotNull { file ->
             val scan = scanByIdentity[file.identityKey] ?: return@mapNotNull null
             val (title, artist) = LocalMediaRepository.resolveTitleAndArtist(
@@ -1453,24 +1399,39 @@ object Downloads {
      * package being written is not yet recorded.
      */
     private fun sweepHiddenOrphans(context: Context, canonicalNames: Set<String>) {
-        if (_active.value.values.any { it is DownloadState.Running || it is DownloadState.Queued }) return
+        fun busy() = _active.value.values.any {
+            it is DownloadState.Running || it is DownloadState.Queued
+        }
+        if (busy()) return
+        // Age guard as well as the busy check: a package being written
+        // is unrecorded until it finishes, and a download can start
+        // after the busy check above. Orphans are housekeeping; an
+        // hour-old unrecorded file is one, a fresh one may be in flight.
+        val orphanBefore = System.currentTimeMillis() - ORPHAN_MIN_AGE_MS
         runCatching {
             val recordedUris = _saved.value.values.toSet()
             DownloadStore.legacyPrivateDir(context).listFiles()?.forEach { file ->
-                if (file.isFile && file.name.lowercase(Locale.ROOT) in canonicalNames &&
+                if (busy()) return@runCatching
+                if (file.isFile && file.lastModified() in 1 until orphanBefore &&
+                    file.name.lowercase(Locale.ROOT) in canonicalNames &&
                     Uri.fromFile(file).toString() !in recordedUris
                 ) {
                     file.delete()
                 }
             }
             DownloadStore.offlinePackageDir(context).listFiles()?.forEach { root ->
+                if (busy()) return@runCatching
                 val playlist = File(root, "playlist.m3u8")
-                if (root.isDirectory && Uri.fromFile(playlist).toString() !in recordedUris) {
+                if (root.isDirectory && root.lastModified() in 1 until orphanBefore &&
+                    Uri.fromFile(playlist).toString() !in recordedUris
+                ) {
                     root.deleteRecursively()
                 }
             }
         }.onFailure { Log.w(TAG, "hidden-orphan sweep failed: ${it.message}") }
     }
+
+    private const val ORPHAN_MIN_AGE_MS = 60L * 60L * 1000L
 
     /**
      * All downloaded songs: exactly the playable files in `Music/UMtify`
@@ -1491,7 +1452,14 @@ object Downloads {
             val uri = uriString.toUri()
             when (DownloadStore.presence(context, uri)) {
                 DownloadReconciliation.Presence.GONE -> {
-                    forgetUri(uriString)
+                    // Re-probe before forgetting: a file recreated (or a
+                    // download re-recorded at this uri) since the first
+                    // probe must not lose its record to the stale verdict.
+                    if (DownloadStore.presence(context, uri) ==
+                        DownloadReconciliation.Presence.GONE
+                    ) {
+                        forgetUri(uriString)
+                    }
                     continue
                 }
                 // Kept, not listed: the offline page's permission
@@ -1504,12 +1472,15 @@ object Downloads {
                 DownloadReconciliation.Presence.EXISTS -> Unit
             }
             if (!DownloadStore.isCanonical(context, uri)) continue
-            val identity = when (uri.scheme) {
+            val baseIdentity = when (uri.scheme) {
                 "file" -> DownloadReconciliation.identityKeyForPath(uri.path.orEmpty())
                 else -> DownloadStore.mediaStoreNameAndPath(context, uri).first
                     ?.let { DownloadReconciliation.canonicalIdentity(it) }
                     ?: uriString.lowercase(Locale.ROOT)
             }
+            val identity = DownloadReconciliation.identityWithSize(
+                baseIdentity, DownloadStore.sizeBytes(context, uri),
+            )
             if (!seenIdentities.add(identity)) continue
 
             val fileModifiedMillis = uri.takeIf { it.scheme == "file" }
@@ -2014,7 +1985,9 @@ object Downloads {
         // for lossless with a transcode.
         if (quality.keepsLossless) {
             LOSSLESS_EXTENSIONS.firstNotNullOfOrNull { extension ->
-                DownloadStore.existing(context, DownloadStore.fileNameFor(track, extension))
+                adoptableExisting(
+                    context, DownloadStore.fileNameFor(track, extension), track, song.videoId,
+                )
             }?.let { uri ->
                 return@withContext Prepared(song.videoId, track, route = null, alreadyAt = uri)
             }
@@ -2092,6 +2065,84 @@ object Downloads {
     )
 
     /**
+     * Whether an existing file may be adopted as [trackIds]' download.
+     * A file recorded under other ids belongs to that track, however
+     * well its filename matches this one. An unrecorded file (registry
+     * lost) is adoptable unless its duration positively disagrees with
+     * the track's — same artist/title, different recording.
+     */
+    internal fun adoptionDecision(
+        recordedIds: Set<String>,
+        trackIds: Set<String>,
+        expectedDurationMs: Long?,
+        fileDurationMs: Long?,
+    ): Boolean {
+        if (recordedIds.isNotEmpty()) return recordedIds.any { it in trackIds }
+        val expected = expectedDurationMs?.takeIf { it > 0L } ?: return true
+        val actual = fileDurationMs?.takeIf { it > 0L } ?: return true
+        val tolerance = maxOf(3_000L, expected / 50L)
+        return kotlin.math.abs(actual - expected) <= tolerance
+    }
+
+    private fun fileDurationMs(context: Context, uri: Uri): Long? = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            if (uri.scheme == "file") {
+                retriever.setDataSource(uri.path)
+            } else {
+                retriever.setDataSource(context, uri)
+            }
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.takeIf { it > 0L }
+        } finally {
+            retriever.release()
+        }
+    }.getOrNull()
+
+    /** [uri] if it may be adopted for this track, else null. */
+    private fun adoptable(
+        context: Context,
+        uri: Uri,
+        trackIds: Set<String>,
+        expectedDurationMs: Long?,
+    ): Uri? {
+        val uriString = uri.toString()
+        val recordedIds = _saved.value.filterValues { it == uriString }.keys +
+            _savedMetadata.value.filterValues { it.uri == uriString }.keys
+        val fileDuration = if (recordedIds.isEmpty()) {
+            fileDurationMs(context, uri)
+        } else {
+            null
+        }
+        return uri.takeIf {
+            adoptionDecision(recordedIds, trackIds, expectedDurationMs, fileDuration)
+        }
+    }
+
+    /**
+     * The existing file that is this download under [plainName] or its
+     * disambiguated form, if either may be adopted.
+     */
+    private fun adoptableExisting(
+        context: Context,
+        plainName: String,
+        track: Song,
+        askedId: String,
+    ): Uri? {
+        val trackIds = setOf(askedId, track.videoId)
+        val expected = track.durationMillis().takeIf { it > 0L }
+        val names = listOf(
+            plainName,
+            DownloadStore.disambiguatedFileName(plainName, track.videoId),
+        )
+        return names.firstNotNullOfOrNull { name ->
+            DownloadStore.existing(context, name)?.let { uri ->
+                adoptable(context, uri, trackIds, expected)
+            }
+        }
+    }
+
+    /**
      * Fetch the bytes [plan] points at and publish them.
      *
      * Owns the destination from end to end: every exit out of here either
@@ -2154,9 +2205,10 @@ object Downloads {
                     artwork = async { MediaTagger.artworkFor(context, track) }
                 }
 
-                val name = DownloadStore.fileNameFor(track, route.extension)
-                val alreadyThere = DownloadStore.existing(context, name)
+                val plainName = DownloadStore.fileNameFor(track, route.extension)
+                val alreadyThere = adoptableExisting(context, plainName, track, id)
                 if (alreadyThere != null) {
+                    val name = plainName
                     Log.d(TAG, "$name is already in Music; adopting it")
                     currentCoroutineContext().ensureActive()
                     remember(song, track, alreadyThere)
@@ -2168,6 +2220,22 @@ object Downloads {
                     return@coroutineScope
                 }
 
+                // Plain name free, or taken by a different track: in the
+                // second case write beside it under the identity token,
+                // never adopt or overwrite the other track's file.
+                val name = generateSequence(0) { it + 1 }
+                    .map { attempt ->
+                        when (attempt) {
+                            0 -> plainName
+                            1 -> DownloadStore.disambiguatedFileName(
+                                plainName, track.videoId,
+                            )
+                            else -> DownloadStore.disambiguatedFileName(
+                                plainName, track.videoId + ":" + attempt,
+                            )
+                        }
+                    }
+                    .first { DownloadStore.existing(context, it) == null }
                 val destination = DownloadStore.begin(
                     context = context,
                     name = name,

@@ -853,6 +853,22 @@ object YtMusicRepository {
             ?: error("No account details")
     }
 
+    /** Validate a candidate session without installing it. */
+    suspend fun accountWith(
+        cookie: String,
+        pageId: String?,
+        dataSyncId: String?,
+        authUser: String?,
+        visitorData: String?,
+        clientVersion: String?,
+    ): Result<Account> = call("account-candidate") {
+        InnertubeParser.parseAccount(
+            Innertube.accountMenuWith(
+                cookie, pageId, dataSyncId, authUser, visitorData, clientVersion,
+            ),
+        ) ?: error("No account details")
+    }
+
     /**
      * The channels this login can act as — its own, plus any brand channels.
      *

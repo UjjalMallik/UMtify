@@ -151,7 +151,17 @@ object Downloader {
                 if (reresolved) error("Download refused after ${position}B (HTTP ${response.code})")
                 reresolved = true
                 Log.w(TAG, "re-resolving $videoId after HTTP ${response.code} at $position")
-                url = StreamResolver.resolveForDownload(videoId, maxKbps, requireM4a).url
+                val replacement =
+                    StreamResolver.resolveForDownload(videoId, maxKbps, requireM4a)
+                // Same length is not same rendition: a different codec
+                // or bitrate at the same byte count splices just as
+                // unplayably as a different length.
+                if (replacement.mimeType != stream.mimeType ||
+                    replacement.kbps != stream.kbps
+                ) {
+                    error("The stream changed mid-download — try again")
+                }
+                url = replacement.url
                 // Resolving again re-runs the whole client walk, and a
                 // different client can answer with a different format. Resuming
                 // one stream into the middle of another produces a file that is
@@ -306,6 +316,17 @@ object Downloader {
                 response.use { resp ->
                     if (resp.code !in 200..299) error("Download failed (HTTP ${resp.code})")
                     val body = resp.body ?: error("Download failed: empty response")
+                    val statedTotal = resp.header("Content-Range")
+                        ?.substringAfter('/', "")
+                        ?.trim()
+                        ?.toLongOrNull()
+                        ?.takeIf { it > 0 }
+                    if (total != null && statedTotal != null && statedTotal != total) {
+                        error(
+                            "Stream total changed mid-download " +
+                                "(${total}B to ${statedTotal}B)",
+                        )
+                    }
                     if (total == null) {
                         total = resp.header("Content-Range")
                             ?.substringAfter('/', "")
@@ -372,6 +393,15 @@ object Downloader {
     ): Long = withContext(Dispatchers.IO) {
         val safeUrl = com.music.bitchord.data.LosslessAudioProvider.forceHttps(url)
         val existingBytes = if (partFile.exists()) partFile.length() else 0L
+        // Identity of the rendition the part came from, written beside
+        // it on the attempt that created it. A part with no sidecar
+        // (older build) resumes on offset evidence alone, as before.
+        val storedIdentity = if (existingBytes > 0L) {
+            readResumeIdentity(partFile)
+        } else {
+            resumeSidecar(partFile).delete()
+            null
+        }
         val reqBuilder = Request.Builder().url(safeUrl).apply {
             if (headers.none { it.key.equals("User-Agent", ignoreCase = true) }) {
                 header("User-Agent", com.music.bitchord.data.LosslessAudioProvider.BROWSER_USER_AGENT)
@@ -379,6 +409,7 @@ object Downloader {
             headers.forEach { (name, value) -> header(name, value) }
             if (existingBytes > 0L) {
                 header("Range", "bytes=$existingBytes-")
+                storedIdentity?.etag?.let { header("If-Range", it) }
             }
         }
 
@@ -394,7 +425,7 @@ object Downloader {
                 ct.startsWith("application/xml") ||
                 ct.startsWith("text/plain")
             ) {
-                partFile.delete()
+                discardPartAndIdentity(partFile)
                 throw InvalidFlacHeaderException("Unexpected non-audio response ($ct)")
             }
 
@@ -403,7 +434,13 @@ object Downloader {
                     ?.substringAfter('/', "")
                     ?.trim()
                     ?.toLongOrNull()
-                if (rangeTotal != null && rangeTotal > 0L && existingBytes == rangeTotal) {
+                if (rangeTotal != null && rangeTotal > 0L && existingBytes == rangeTotal &&
+                    resumeAppendAllowed(
+                        storedIdentity?.total, storedIdentity?.etag,
+                        storedIdentity?.extension, rangeTotal,
+                        resp.header("ETag"), expectedExtension,
+                    )
+                ) {
                     expectedTotal = rangeTotal
                     progress.emit(existingBytes, rangeTotal)
                 } else {
@@ -426,7 +463,7 @@ object Downloader {
                     // never resume: drop the part so the caller's retry
                     // starts fresh and can take the whole-file answer,
                     // instead of failing every attempt at the same offset.
-                    if (resp.code == 200) partFile.delete()
+                    if (resp.code == 200) discardPartAndIdentity(partFile)
                     throw IOException(
                         "Stream does not support resume at ${existingBytes}B " +
                             "(HTTP ${resp.code}, Content-Range ${resp.header("Content-Range")})",
@@ -463,7 +500,35 @@ object Downloader {
                         ?: resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
                 }
 
+                // Offset agreement is not rendition agreement: refuse
+                // to append a different total/ETag/extension onto the
+                // part, and drop it so the retry starts fresh instead
+                // of splicing or failing at the same offset forever.
+                if (appending && storedIdentity != null &&
+                    !resumeAppendAllowed(
+                        storedIdentity.total, storedIdentity.etag,
+                        storedIdentity.extension, expectedTotal,
+                        resp.header("ETag"), expectedExtension,
+                    )
+                ) {
+                    discardPartAndIdentity(partFile)
+                    throw IOException(
+                        "Stream changed since the partial download; " +
+                            "discarding the partial to restart cleanly",
+                    )
+                }
                 partFile.parentFile?.mkdirs()
+                // Record identity before bytes move, so a crash or a
+                // transient failure mid-transfer leaves a resumable
+                // part that still knows which rendition it belongs to.
+                writeResumeIdentity(
+                    partFile,
+                    ResumeIdentity(
+                        total = expectedTotal ?: storedIdentity?.total,
+                        etag = resp.header("ETag") ?: storedIdentity?.etag,
+                        extension = expectedExtension,
+                    ),
+                )
                 FileOutputStream(partFile, appending).use { out ->
                     val buffer = ByteArray(BUFFER_BYTES)
                     val source = body.byteStream()
@@ -483,7 +548,7 @@ object Downloader {
                         if (!verifiedStart && isFlac && written == 0L && read >= 4) {
                             if (!hasFlacMagic(buffer)) {
                                 out.close()
-                                partFile.delete()
+                                discardPartAndIdentity(partFile)
                                 throw InvalidFlacHeaderException("Downloaded stream is not valid FLAC")
                             }
                             verifiedStart = true
@@ -499,7 +564,7 @@ object Downloader {
 
         val finalSize = partFile.length()
         if (finalSize <= 0L) {
-            partFile.delete()
+            discardPartAndIdentity(partFile)
             throw IOException("Download failed: nothing was sent")
         }
         val expected = expectedTotal
@@ -507,6 +572,7 @@ object Downloader {
             throw IOException("Download stopped at ${finalSize}B of $expected")
         }
         verifyAudioPartFile(partFile, expectedExtension)
+        resumeSidecar(partFile).delete()
         Log.d(TAG, "fetched ${finalSize}B directly into ${partFile.name}")
         finalSize
     }
@@ -514,17 +580,87 @@ object Downloader {
     /** Verifies downloaded audio bytes are non-empty and `.flac` files start with `fLaC` (`0x66 0x4C 0x61 0x43`). */
     fun verifyAudioPartFile(file: File, extension: String) {
         if (!file.exists() || file.length() <= 0L) {
-            file.delete()
+            discardPartAndIdentity(file)
             throw IOException("Downloaded file is empty")
         }
         if (extension.equals("flac", ignoreCase = true)) {
             val head = ByteArray(4)
             val read = runCatching { file.inputStream().use { it.read(head) } }.getOrDefault(0)
             if (read < 4 || !hasFlacMagic(head)) {
-                file.delete()
+                discardPartAndIdentity(file)
                 throw InvalidFlacHeaderException("Downloaded FLAC failed fLaC header verification")
             }
         }
+    }
+
+    /**
+     * Whether appending to a part is safe: the rendition answering now
+     * must be the rendition the part came from. A retry re-resolves and
+     * can land on a different source/quality under the same extension;
+     * appending its bytes at the old offset splices two files into one
+     * that passes size and header checks. Total and ETag are the
+     * identity available; a positive disagreement on either refuses.
+     */
+    internal fun resumeAppendAllowed(
+        storedTotal: Long?,
+        storedEtag: String?,
+        storedExtension: String?,
+        responseTotal: Long?,
+        responseEtag: String?,
+        extension: String,
+    ): Boolean {
+        if (storedExtension != null &&
+            !storedExtension.equals(extension, ignoreCase = true)
+        ) return false
+        if (storedTotal != null && storedTotal > 0L &&
+            responseTotal != null && responseTotal > 0L &&
+            storedTotal != responseTotal
+        ) return false
+        if (!storedEtag.isNullOrBlank() && !responseEtag.isNullOrBlank() &&
+            storedEtag != responseEtag
+        ) return false
+        return true
+    }
+
+    private data class ResumeIdentity(
+        val total: Long?,
+        val etag: String?,
+        val extension: String?,
+    )
+
+    private fun resumeSidecar(partFile: File): File =
+        File(partFile.path + DownloadStore.RESUME_SIDECAR_SUFFIX)
+
+    private fun readResumeIdentity(partFile: File): ResumeIdentity? = runCatching {
+        val sidecar = resumeSidecar(partFile)
+        if (!sidecar.isFile) return null
+        val fields = sidecar.readLines().mapNotNull { line ->
+            val key = line.substringBefore('=', "")
+            val value = line.substringAfter('=', "")
+            if (key.isEmpty()) null else key to value
+        }.toMap()
+        ResumeIdentity(
+            total = fields["total"]?.toLongOrNull()?.takeIf { it > 0L },
+            etag = fields["etag"]?.takeIf { it.isNotBlank() },
+            extension = fields["ext"]?.takeIf { it.isNotBlank() },
+        )
+    }.getOrNull()
+
+    private fun writeResumeIdentity(partFile: File, identity: ResumeIdentity) {
+        runCatching {
+            resumeSidecar(partFile).writeText(
+                buildString {
+                    identity.total?.let { append("total=").append(it).append('\n') }
+                    identity.etag?.let { append("etag=").append(it).append('\n') }
+                    identity.extension?.let { append("ext=").append(it).append('\n') }
+                },
+            )
+        }
+    }
+
+    private fun discardPartAndIdentity(partFile: File) {
+        partFile.delete()
+        resumeSidecar(partFile).delete()
     }
 
     private fun hasFlacMagic(bytes: ByteArray): Boolean =

@@ -463,6 +463,25 @@ object LocalMediaRepository {
     ): Boolean = scanSucceeded && (hasPermission || !mediaStoreLegNeeded)
 
     /**
+     * Whether a refresh result may replace the previous dataset
+     * wholesale. Any leg that was needed but did not complete —
+     * MediaStore query failed/null, permission missing for a needed
+     * leg, a SAF folder failed, a selected song failed — makes the
+     * collected list a partial view, and publishing it as the whole
+     * library (and persisting that shrink) is the data loss. Partial
+     * results merge the previous rows for the failed legs instead.
+     */
+    internal fun scanIsPartial(
+        mediaStoreLegNeeded: Boolean,
+        mediaStoreLegFailed: Boolean,
+        hasPermission: Boolean,
+        failedSafFolders: Int,
+        failedSelectedSongs: Int,
+    ): Boolean =
+        failedSafFolders > 0 || failedSelectedSongs > 0 ||
+            (mediaStoreLegNeeded && (mediaStoreLegFailed || !hasPermission))
+
+    /**
      * Picked SAF folders whose persisted read grant is gone (flavor
      * switch, reinstall, provider reset). They scan as zero; the UI
      * surfaces a re-pick hint instead of a silent empty library.
@@ -1260,12 +1279,16 @@ object LocalMediaRepository {
      */
     private val datasetLock = Any()
 
-    private fun publishDataset(context: Context, discovered: List<Song>): List<Song> =
+    private fun publishDataset(
+        context: Context,
+        discovered: List<Song>,
+        persistIndex: Boolean = true,
+    ): List<Song> =
         synchronized(datasetLock) {
             val included = gatedIncluded(discovered)
             discoveredLocalSongsFlow.value = discovered
             allLocalSongsFlow.value = included
-            saveCachedIndex(context, included)
+            if (persistIndex) saveCachedIndex(context, included)
             updateActiveFolders(context, included)
             included
         }
@@ -2383,6 +2406,8 @@ object LocalMediaRepository {
             val plainPathFolders = customUris.filter { it.startsWith("/") }
             val safFolders = customUris.filter { it.startsWith("content://") }
             val failedSafFolders = mutableListOf<String>()
+            var mediaStoreLegFailed = false
+            var failedSelectedSongs = 0
 
             // 1. Scan custom SAF folders. An explicitly picked folder is
             // scanned even if its name is a non-music bucket elsewhere
@@ -2420,7 +2445,10 @@ object LocalMediaRepository {
                     val fileName = getFileNameFromUri(context, uri) ?: "Selected Track"
                     val song = buildSongFast(context, uri, songUriStr, fileName, null, folderUri = null)
                     collect(song)
-                }.onFailure { scanComplete = false }
+                }.onFailure {
+                    scanComplete = false
+                    failedSelectedSongs++
+                }
             }
 
             // 3. Scan MediaStore when `All audio folders` is on, or to
@@ -2478,7 +2506,12 @@ object LocalMediaRepository {
                         selection,
                         selectionArgs,
                         sortOrder,
-                    ).also { if (it == null) scanComplete = false }
+                    ).also {
+                        if (it == null) {
+                            scanComplete = false
+                            mediaStoreLegFailed = true
+                        }
+                    }
                         ?.use { cursor ->
                         val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                         val displayNameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
@@ -2582,6 +2615,7 @@ object LocalMediaRepository {
                     }
                 }.onFailure {
                     scanComplete = false
+                    mediaStoreLegFailed = true
                     Log.w(TAG, "Failed scanning device local music: ${it.message}")
                 }
             }
@@ -2617,7 +2651,20 @@ object LocalMediaRepository {
                 discoveredLocalSongsFlow.value,
             )
             var toPublish: List<Song> = collectedSongs
-            if (!hasPerm && scanAll) {
+            val mediaStoreLegNeeded = scanAll || plainPathFolders.isNotEmpty()
+            val partial = scanIsPartial(
+                mediaStoreLegNeeded = mediaStoreLegNeeded,
+                mediaStoreLegFailed = mediaStoreLegFailed,
+                hasPermission = hasPerm,
+                failedSafFolders = failedSafFolders.size,
+                failedSelectedSongs = failedSelectedSongs,
+            )
+            if (mediaStoreLegNeeded && (mediaStoreLegFailed || !hasPerm)) {
+                // The device-wide / plain-folder leg did not answer:
+                // its previous rows are not gone, they are unseen.
+                // (The old merge covered only no-permission+scanAll,
+                // so a failed query — or plain folders without
+                // permission — published and persisted the shrink.)
                 toPublish = mergeDiscoveredSongs(toPublish, previousDiscovered)
             }
             if (failedSafFolders.isNotEmpty()) {
@@ -2626,12 +2673,29 @@ object LocalMediaRepository {
                 }
                 toPublish = mergeDiscoveredSongs(toPublish, preservedSaf)
             }
+            if (failedSelectedSongs > 0) {
+                val preservedSelected = previousDiscovered.filter { song ->
+                    selectedIndividualSongs.any { selected ->
+                        canonicalSongKey(selected) in
+                            canonicalSongKeys(songIdentityKeys(song))
+                    }
+                }
+                toPublish = mergeDiscoveredSongs(toPublish, preservedSelected)
+            }
 
             // One dataset: discovered (excluded included) published,
             // included derived with the freshest exclusions — a toggle
             // made mid-scan applies to this result, not the next one.
-            val includedSongs = publishDataset(context, toPublish)
-            lastRefreshFingerprint = fingerprintAtScanStart
+            // A partial scan publishes the merged view but does not
+            // persist it as the index and does not claim the
+            // fingerprint: the next refresh must retry the failed leg
+            // instead of treating the shrink as settled.
+            val includedSongs = publishDataset(
+                context, toPublish, persistIndex = !partial,
+            )
+            if (!partial) {
+                lastRefreshFingerprint = fingerprintAtScanStart
+            }
 
             // Trigger background Pass 2 enrichment
             triggerEnrichmentPass(context, includedSongs)
