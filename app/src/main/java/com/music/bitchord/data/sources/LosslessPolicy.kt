@@ -756,6 +756,142 @@ object LosslessPolicy {
 
     enum class SwapProof { PROVED, REVERT, WAITING }
 
+    /** Buffered-ahead cushion a swap/start must hold to prove. */
+    const val SWAP_PROOF_CUSHION_MS = 3_000L
+
+    /** Playhead advance past the cut a playing swap must show. */
+    const val SWAP_PROOF_ADVANCE_MS = 800L
+
+    /** Cushion below which the playhead counts as starving. */
+    const val STARVING_CUSHION_MS = 4_000L
+
+    /**
+     * Whether background network work (prefetch, drain, hunt,
+     * analysis warm) must yield to the playing stream: it is
+     * buffering, or playing with under [STARVING_CUSHION_MS]
+     * in hand. Competitors stealing the link from a starving
+     * playhead is the stutter loop's fuel. Paused playback
+     * never starves; near the end there is nothing to protect.
+     */
+    fun playheadStarving(
+        playWhenReady: Boolean,
+        stateBuffering: Boolean,
+        bufferedMs: Long,
+        positionMs: Long,
+        durationMs: Long,
+    ): Boolean {
+        if (!playWhenReady) return false
+        if (durationMs > 0 && durationMs - positionMs <= STARVING_CUSHION_MS) {
+            return false
+        }
+        if (stateBuffering) return true
+        return bufferedMs - positionMs < STARVING_CUSHION_MS
+    }
+
+    /**
+     * Rate-aware stall progress: buffered/playhead advance
+     * resets the stall clock only when it keeps up with real
+     * time (at least half rate over the sample window). A
+     * trickle advancing 300ms every few seconds used to reset
+     * the clock forever while the listener heard stutter.
+     */
+    fun stallProgressResets(
+        previousBufferedMs: Long,
+        bufferedMs: Long,
+        previousPositionMs: Long,
+        positionMs: Long,
+        elapsedMs: Long,
+    ): Boolean {
+        if (elapsedMs <= 0L) {
+            return startProofProgressed(
+                previousBufferedMs, bufferedMs,
+                previousPositionMs, positionMs,
+            )
+        }
+        val neededMs = maxOf(250L, elapsedMs / 2L)
+        return bufferedMs - previousBufferedMs >= neededMs ||
+            positionMs - previousPositionMs >= neededMs
+    }
+
+    /**
+     * Mid-track stall verdict for a stream already proved:
+     * starving cushion plus delivery under half rate over the
+     * window means the proved stream has decayed into the
+     * stutter loop and the rescue (revert/fallback) owns it.
+     */
+    fun midTrackStalled(
+        playWhenReady: Boolean,
+        cushionMs: Long,
+        bufferedAdvanceMs: Long,
+        positionAdvanceMs: Long,
+        windowMs: Long,
+    ): Boolean {
+        if (!playWhenReady || windowMs < 8_000L) return false
+        if (cushionMs >= STARVING_CUSHION_MS) return false
+        val halfRateMs = windowMs / 2L
+        return bufferedAdvanceMs < halfRateMs &&
+            positionAdvanceMs < halfRateMs
+    }
+
+    /**
+     * Hosts whose unbounded response is paced to playback
+     * speed and must be fetched as bounded ranges even when
+     * no total length is stated: googlevideo (YouTube) and
+     * the JioSaavn CDNs. Other hosts keep passthrough: a
+     * range-ignoring addon CDN answering every chunk with
+     * the whole file would splice, not stream.
+     */
+    fun chunkedRangeHost(host: String?): Boolean {
+        val h = host?.trim()?.lowercase(Locale.ROOT)
+            ?.substringBefore(':')?.takeIf { it.isNotBlank() }
+            ?: return false
+        fun isHost(domain: String) = h == domain || h.endsWith(".$domain")
+        return isHost("googlevideo.com") || isHost("saavncdn.com") ||
+            isHost("jiosaavn.com")
+    }
+
+    /**
+     * Cache-key suffix splitting the substitute bucket by the
+     * rendition that fills it (source + codec family), so a
+     * JioSaavn AAC prefix can never be spliced with a FLAC or
+     * Atmos tail under one shared key. Unknown rendition gets
+     * its own bucket, never the shared legacy one.
+     */
+    fun altCacheSuffix(
+        sourceConfigId: String?,
+        sourceName: String?,
+        codec: String?,
+        atmosAllowed: Boolean,
+    ): String {
+        fun clean(value: String?): String = value.orEmpty()
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .take(32)
+        val source = clean(sourceConfigId).ifBlank { clean(sourceName) }
+            .ifBlank { "unknown" }
+        val family = clean(SourceLabels.codecFamily(codec) ?: codec)
+            .ifBlank { "unknown" }
+        return "-$source-$family" + if (atmosAllowed) "" else "-noatmos"
+    }
+
+    /**
+     * The one Atmos asking gate: listener switch, a decoder
+     * that can render it, and the lossless network gate
+     * (Atmos rides the lossless sources; a capped tier
+     * bypasses them entirely rather than searching them and
+     * filtering afterwards).
+     */
+    fun atmosAskAllowed(
+        switchOn: Boolean,
+        canDecode: Boolean,
+        losslessAllowed: Boolean,
+    ): Boolean = switchOn && canDecode && losslessAllowed
+
+    /** Switch + decoder half of [atmosAskAllowed], for serving. */
+    fun atmosServeAllowed(switchOn: Boolean, canDecode: Boolean): Boolean =
+        switchOn && canDecode
+
     /**
      * Direct-swap proof verdict. Duration alone never proves a
      * swap (the c07aea9 regression: duration reported, nothing
@@ -778,8 +914,17 @@ object LosslessPolicy {
         swapPositionMs: Long,
         playWhenReady: Boolean,
         durationMismatchReverts: Boolean = true,
+        codecOk: Boolean? = null,
+        minCushionMs: Long = SWAP_PROOF_CUSHION_MS,
+        minAdvanceMs: Long = SWAP_PROOF_ADVANCE_MS,
     ): SwapProof {
         if (playerError) return SwapProof.REVERT
+        // Decoder-measured codec/depth contradicts the claim
+        // (lossy mime under a lossless claim, wrong family, or
+        // depth past the selected tier): the file that arrived
+        // is not the file that was swapped for. Unknown (null)
+        // never reverts on suspicion.
+        if (codecOk == false) return SwapProof.REVERT
         if (stateEnded) {
             val nearEnd = (previousDurationMs > 0 &&
                 positionMs >= previousDurationMs - maxOf(slackMs, 2_000L)) ||
@@ -794,8 +939,19 @@ object LosslessPolicy {
             return SwapProof.REVERT
         }
         if (!stateReady || durationMs <= 0) return SwapProof.WAITING
-        if (bufferedMs <= swapPositionMs) return SwapProof.WAITING
-        if (playWhenReady && positionMs <= swapPositionMs + 200L) {
+        // Cushion, not a token byte past the cut: READY with
+        // 200ms in hand proved swaps that stuttered 1s on,
+        // 2-3s off, 0.5s on for the rest of the track. Proof
+        // needs seconds of audio ahead of the playhead (or
+        // everything that is left of the track, near its end).
+        val cushionMs = bufferedMs - positionMs
+        val remainingMs = durationMs - positionMs
+        if (cushionMs < minOf(minCushionMs, remainingMs.coerceAtLeast(0L))) {
+            return SwapProof.WAITING
+        }
+        if (playWhenReady && positionMs < swapPositionMs + minAdvanceMs &&
+            remainingMs > minAdvanceMs
+        ) {
             return SwapProof.WAITING
         }
         return SwapProof.PROVED
@@ -821,6 +977,7 @@ object LosslessPolicy {
         positionMs: Long,
         startPositionMs: Long,
         playWhenReady: Boolean,
+        codecOk: Boolean? = null,
     ): SwapProof = swapProof(
         playerError = playerError,
         stateReady = stateReady,
@@ -838,6 +995,7 @@ object LosslessPolicy {
         // mid-track swap, judged against the actual previous
         // stream, reverts on duration disagreement.
         durationMismatchReverts = false,
+        codecOk = codecOk,
     )
 
     /**
@@ -1107,6 +1265,9 @@ object LosslessPolicy {
      */
     const val SOURCE_ORDER_GRACE_MS = 750L
 
+    /** How long a ready lower tier waits on a slow lane. */
+    const val SLOW_LANE_SETTLE_GRACE_MS = 6_000L
+
     /**
      * Whether lossless sources may be searched at all right now.
      *
@@ -1220,6 +1381,12 @@ object LosslessPolicy {
         !tierAllowed(format, prefersHiRes, wantsAtmos) -> -1
         format.isLossless == true && isPreferredTier(format, prefersHiRes) -> 3
         format.isLossless == true -> 2
+        // Unstated codec with a stated lossless depth/rate is a
+        // candidate to prove, ranked with lossless for settling
+        // only. It is never stamped lossless: isLossless stays
+        // null until the decoder measures the real codec.
+        format.isLossless == null &&
+            ((format.bitDepth ?: 0) >= 16 || (format.sampleRateHz ?: 0) > 48_000) -> 2
         format.isDolbyAtmos -> 1
         else -> 0
     }
@@ -1343,10 +1510,18 @@ object LosslessPolicy {
         bestTierHeldMs: Long,
         higherRankedStillRunning: Boolean,
         preferredTierStillPossible: Boolean = true,
+        slowLaneStillRunning: Boolean = false,
     ): Boolean {
         val best = bestSoFar ?: return false
         val rank = tierRank(best.stream.format, wantsAtmos, prefersHiRes)
         return when {
+            // A slow lane (NetEase-class, 15-20s) still running
+            // gets its real window before a lower tier settles,
+            // but never past the slow-lane grace: lossy keeps
+            // playing meanwhile and Stage 3/follow-up owns any
+            // later tier the slow lane eventually delivers.
+            rank == 2 && slowLaneStillRunning &&
+                bestTierHeldMs < SLOW_LANE_SETTLE_GRACE_MS -> false
             rank >= 3 -> !higherRankedStillRunning || bestTierHeldMs >= SOURCE_ORDER_GRACE_MS
             // A ready 16-bit FLAC under a Hi-Res preference: settle at
             // once when every provider that could still answer with

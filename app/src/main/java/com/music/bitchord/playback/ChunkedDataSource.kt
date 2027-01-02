@@ -10,6 +10,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import com.music.bitchord.data.innertube.PlayerClient
+import com.music.bitchord.data.sources.LosslessPolicy
 import com.music.bitchord.data.innertube.StreamResolver
 import java.io.InterruptedIOException
 
@@ -56,6 +57,8 @@ class ChunkedDataSource(
 
     /** Set when the request can't be improved on, and is simply forwarded. */
     private var passthrough = false
+    private var unknownTotal = false
+    private var finalChunk = false
 
     override fun addTransferListener(transferListener: TransferListener) {
         upstream.addTransferListener(transferListener)
@@ -71,6 +74,30 @@ class ChunkedDataSource(
         position = dataSpec.position
 
         val total = dataSpec.uri.getQueryParameter("clen")?.toLongOrNull()
+        // No stated total, but a host that paces unbounded
+        // reads to playback speed (googlevideo, JioSaavn CDN):
+        // fetch bounded ranges until a short/EOF chunk ends
+        // the stream. Passthrough here was the stutter loop:
+        // ~15kB/s arrival can never rebuild a cushion. Other
+        // hosts keep passthrough (range-ignoring addon CDNs
+        // would splice whole-file answers).
+        if (total == null && LosslessPolicy.chunkedRangeHost(dataSpec.uri.host)) {
+            passthrough = false
+            unknownTotal = true
+            finalChunk = false
+            bytesRemaining = if (dataSpec.length == C.LENGTH_UNSET.toLong()) {
+                Long.MAX_VALUE
+            } else {
+                dataSpec.length.coerceAtLeast(0L)
+            }
+            rangeBytes = minOf(chunkBytes, PlayerClient.rangeBytesFor(dataSpec.uri.toString()))
+            if (bytesRemaining > 0) openChunk()
+            return if (bytesRemaining == Long.MAX_VALUE) {
+                C.LENGTH_UNSET.toLong()
+            } else {
+                bytesRemaining
+            }
+        }
         if (total == null) {
             passthrough = true
             chunkOpen = true
@@ -113,7 +140,7 @@ class ChunkedDataSource(
             .setPosition(position)
             .setLength(length)
             .build()
-        try {
+        val opened = try {
             upstream.open(spec)
         } catch (e: Exception) {
             // Which client minted the URL is the first thing worth knowing when
@@ -133,7 +160,12 @@ class ChunkedDataSource(
             }
             throw e
         }
-        chunkRemaining = length
+        // A short open is the last chunk: the server has no
+        // bytes past it, so EOF after it ends the stream
+        // instead of re-asking ranges past the end forever.
+        chunkRemaining = if (opened in 0 until length) opened else length
+        if (unknownTotal && opened in 0 until length) finalChunk = true
+        if (unknownTotal && opened == 0L) finalChunk = true
         chunkOpen = true
     }
 
@@ -160,8 +192,10 @@ class ChunkedDataSource(
         // nothing from spinning here forever.
         repeat(MAX_EMPTY_RANGES) {
             if (chunkRemaining == 0L) {
+                if (finalChunk) return C.RESULT_END_OF_INPUT
                 closeChunk()
                 openChunk()
+                if (chunkRemaining == 0L) return C.RESULT_END_OF_INPUT
             }
             val read = upstream.read(buffer, offset, minOf(length.toLong(), chunkRemaining).toInt())
             if (read != C.RESULT_END_OF_INPUT) {
@@ -171,6 +205,14 @@ class ChunkedDataSource(
                 return read
             }
             chunkRemaining = 0L
+            if (unknownTotal) {
+                // EOF inside a chunk the server said was full:
+                // either the stream ended early (next range
+                // opens empty/short and finalChunk ends it) or
+                // the range was truncated and re-opening the
+                // remainder recovers it. Bounded by the repeat.
+                closeChunk()
+            }
         }
         return C.RESULT_END_OF_INPUT
     }
@@ -191,6 +233,9 @@ class ChunkedDataSource(
         baseSpec = null
         bytesRemaining = 0L
         chunkRemaining = 0L
+        unknownTotal = false
+        finalChunk = false
+        passthrough = false
     }
 
     private companion object {

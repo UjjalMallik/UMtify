@@ -6169,6 +6169,13 @@ class PlaybackService : MediaLibraryService() {
     private var swappingMediaId: String? = null
 
     /** A direct swap still inside its prove window, for error routing + revert. */
+    /** Proof verdict handed back to the swap caller. */
+    private sealed interface ProofOutcome {
+        data object Proved : ProofOutcome
+        data class Reverted(val reason: String) : ProofOutcome
+        data class Stopped(val reason: String) : ProofOutcome
+    }
+
     private data class SwapProofContext(
         val previousUri: String,
         val swapPositionMs: Long,
@@ -6179,7 +6186,49 @@ class PlaybackService : MediaLibraryService() {
         val volumeBefore: Float,
         val upgradedUri: String,
         val streamUrl: String,
+        val stream: SourceStream? = null,
+        val recordedStream: SourceStream? = null,
+        val hiResStage3: Boolean = false,
+        val title: String = "",
+        val artist: String = "",
+        val outcome: CompletableDeferred<ProofOutcome> =
+            CompletableDeferred(),
     )
+
+    /**
+     * Decoder-measured codec verdict for a claimed stream:
+     * false only on positive contradiction (lossy mime under
+     * a lossless claim, wrong codec family, depth past the
+     * plain-Lossless tier), null while unmeasured.
+     */
+    private fun measuredCodecOk(
+        mediaId: String,
+        claimed: StreamFormat?,
+    ): Boolean? {
+        if (claimed == null) return null
+        if (audioFormatFor != mediaId) return null
+        val format = player?.audioFormat ?: return null
+        val mime = format.sampleMimeType ?: return null
+        if (claimed.isLossless == true &&
+            !NerdStats.isLosslessMime(mime)
+        ) {
+            return false
+        }
+        val claimedCodec = claimed.normalizedCodec
+        if (claimedCodec != null && claimedCodec != "lossless" &&
+            !com.music.bitchord.data.sources.SourceLabels
+                .codecFamiliesMatch(claimedCodec, mime)
+        ) {
+            return false
+        }
+        if (claimed.isLossless == true &&
+            !SourceResolver.prefersHiResNow()
+        ) {
+            val depth = format.pcmEncoding?.let { bitDepthOf(it) }
+            if (depth != null && depth > 16) return false
+        }
+        return true
+    }
 
     private val swapProofs = mutableMapOf<String, SwapProofContext>()
 
@@ -6502,6 +6551,16 @@ class PlaybackService : MediaLibraryService() {
         // A paused skip must not start a search/audition/swap; a manual
         // upgrade request while paused is the listener asking, so it may.
         if (!manual && !player.isPlaying && !player.playWhenReady) return
+        // Hunt yields while the playhead is actually buffering:
+        // searching over the same link prolongs the stall it
+        // is trying to rescue. The sampler re-offers once
+        // playback is running again.
+        if (!manual &&
+            player.playbackState == Player.STATE_BUFFERING &&
+            playheadStarvingNow()
+        ) {
+            return
+        }
         // Already on 16-bit lossless? The silent 24-bit check is
         // the only upgrade left, and it must not race a Stage 2
         // hunt for the same track — two swaps in flight is how a
@@ -7271,6 +7330,34 @@ class PlaybackService : MediaLibraryService() {
             return QualityUpgrade.CandidateOutcome.STOPPED to "too little track left"
         }
 
+        // Cheap verify before the cut: one 1KB range probe.
+        // A definitive rejection (dead URL, lossy body under a
+        // lossless claim) fails this candidate without cutting
+        // the audio, tombstones it, and falls through to the
+        // next ranked candidate. Inconclusive probes keep the
+        // candidate; the swap proof below decides.
+        val swapTitle = at.item.mediaMetadata.title?.toString().orEmpty()
+        val swapArtist = at.item.mediaMetadata.artist?.toString().orEmpty()
+        if (SourceResolver.isFailedCandidate(swapTitle, swapArtist, stream.url)) {
+            return QualityUpgrade.CandidateOutcome.AUDITION_FAILED to
+                "candidate already failed playback proof"
+        }
+        val verify = SourceResolver.cheapVerify(stream)
+        if (verify.verdict ==
+            com.music.bitchord.data.sources.LosslessPolicy
+                .ProbeVerdict.REJECTED
+        ) {
+            SourceResolver.evictCachedCandidate(
+                swapTitle, swapArtist, stream.url,
+            )
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId,
+                "Fallback reason: ${verify.reason}; trying next candidate",
+            )
+            return QualityUpgrade.CandidateOutcome.AUDITION_FAILED to
+                verify.reason
+        }
+
         val upgradedUri = QualityUpgrade.upgradedUri(at.uri)
         // Whether the rendition entry already holds *this* stream's bytes,
         // asked before [force] overwrites the record of what filled it. True
@@ -7440,6 +7527,7 @@ class PlaybackService : MediaLibraryService() {
         var swapped = false
         var swapStopReason: String? = null
         var stage3GateClosedAtSwap = false
+        var proofOutcome: CompletableDeferred<ProofOutcome>? = null
         withContext(Dispatchers.Main) {
             val now = swapPointFor(mediaId, allowHiResSecondSwap = hiResStage3)
             if (crossfade?.isTransitioning() == true) {
@@ -7614,18 +7702,19 @@ class PlaybackService : MediaLibraryService() {
                 ?: stream.sourceName
                 ?: "UMtify"
             val recordedStream = stream.copy(sourceName = upgradedSourceName)
-            StreamChoice.recordDownloadCandidate(mediaId, recordedStream)
-            NerdStats.onSourceStream(mediaId, stream.format, upgradedSourceName)
-            NerdStats.recordSource(mediaId, upgradedSourceName)
             player.seekTo(player.currentMediaItemIndex, swapTargetNow.position)
             player.prepare()
             QualityUpgrade.unshelve(mediaId)
             swapped = true
-            if (hiResStage3) {
-                QualityUpgrade.onStage3SwapSuccess(mediaId, recordedStream)
-            } else {
-                QualityUpgrade.onSwapSuccess(mediaId, recordedStream)
-            }
+            // Honest status: swapped-in is not proved. Source,
+            // download candidate and onSwapSuccess are recorded
+            // only when watchUpgrade proves cushion, rate and
+            // codec; until then the pipeline says proving.
+            NerdStats.setLosslessUpgradeStatus(
+                mediaId,
+                "Swapped to ${stream.format.summary} from " +
+                    "$upgradedSourceName; proving playback...",
+            )
             TrackLog.d("BitChord", "upgraded to ${stream.format.summary} at ${swapTargetNow.position}ms ($upgradedSourceName)")
             watchUpgrade(
                 mediaId,
@@ -7643,7 +7732,12 @@ class PlaybackService : MediaLibraryService() {
                     },
                     upgradedUri = upgradedUri,
                     streamUrl = stream.url,
-                ),
+                    stream = stream,
+                    recordedStream = recordedStream,
+                    hiResStage3 = hiResStage3,
+                    title = swapTitle,
+                    artist = swapArtist,
+                ).also { proofOutcome = it.outcome },
             )
             if (shouldRampSwap) {
                 try {
@@ -7660,28 +7754,34 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
             }
-            if (!hiResStage3 && QualityUpgrade.continueAfterLossySwap(mediaId)) {
-                // The immediate JioSaavn improvement stays audible while a
-                // slower lossless source is checked against its higher-quality
-                // floor. Wait for this pass to release `upgradeJob`; otherwise
-                // the second pass would see the first one as still active and
-                // return without starting its lookup.
-                val firstPass = upgradeJob
-                scope.launch {
-                    firstPass?.join()
-                    lookForBetterCopy(player)
-                }
-            }
-            // Analysis-head warmRange runs only after watchUpgrade
+            // Lossy-swap follow-up and analysis-head warmRange
+            // run only after watchUpgrade proves the swap.
             // proves the swap: a second writer racing the player's
             // first open of the upgraded entry could lock/splice it.
         }
-        return when {
-            swapped -> QualityUpgrade.CandidateOutcome.SWAPPED to null
-            stage3GateClosedAtSwap -> QualityUpgrade.CandidateOutcome.STOPPED to
-                "hi-res gate closed (metered or non-lossless connection)"
-            else -> QualityUpgrade.CandidateOutcome.STOPPED to
-                (swapStopReason ?: "swap did not land")
+        if (!swapped) {
+            return when {
+                stage3GateClosedAtSwap ->
+                    QualityUpgrade.CandidateOutcome.STOPPED to
+                        "hi-res gate closed (metered or non-lossless connection)"
+                else -> QualityUpgrade.CandidateOutcome.STOPPED to
+                    (swapStopReason ?: "swap did not land")
+            }
+        }
+        // Direct swap fall-through: the candidate is not a
+        // success until proof passes. A failed proof reverts
+        // to the previous stream (watchUpgrade/revertSwap)
+        // and this returns AUDITION_FAILED so the caller tries
+        // the next ranked candidate instead of settling on
+        // the revert. Queue-moved-on stops the loop.
+        return when (val outcome = proofOutcome?.await()) {
+            is ProofOutcome.Proved, null ->
+                QualityUpgrade.CandidateOutcome.SWAPPED to null
+            is ProofOutcome.Reverted ->
+                QualityUpgrade.CandidateOutcome.AUDITION_FAILED to
+                    outcome.reason
+            is ProofOutcome.Stopped ->
+                QualityUpgrade.CandidateOutcome.STOPPED to outcome.reason
         }
     }
 
@@ -8557,6 +8657,11 @@ class PlaybackService : MediaLibraryService() {
         val mediaId = mediaItem?.mediaId ?: return
         val uri = mediaItem.localConfiguration?.uri ?: return
         if (uri.scheme == "file" || uri.scheme == "content") return
+        SourceResolver.playheadStarvingProbe = { playheadStarvingNow() }
+        SourceResolver.noteCurrentPlayback(
+            mediaItem.mediaMetadata.title?.toString().orEmpty(),
+            mediaItem.mediaMetadata.artist?.toString().orEmpty(),
+        )
         initialProofFor = mediaId
         initialProofJob = scope.launch(TrackLog.about(mediaId)) {
             var startPositionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
@@ -8571,9 +8676,10 @@ class PlaybackService : MediaLibraryService() {
             var served = false
             var unservedPlayMs = 0L
             var noProgressPlayMs = 0L
-            var lastBufferedMs = Long.MIN_VALUE
-            var lastPositionMs = Long.MIN_VALUE
-            var lastTickMs = SystemClock.elapsedRealtime()
+            var anchorBufferedMs = Long.MIN_VALUE
+            var anchorPositionMs = Long.MIN_VALUE
+            var anchorAtMs = SystemClock.elapsedRealtime()
+            var lastTickMs = anchorAtMs
             val armedAtMs = lastTickMs
             while (true) {
                 delay(UPGRADE_PROVE_STEP_MS)
@@ -8581,13 +8687,14 @@ class PlaybackService : MediaLibraryService() {
                 val current = player
                     ?.takeIf { it.currentMediaItem?.mediaId == mediaId }
                     ?: return@launch
+                // Player error is owned by onPlayerError ->
+                // recoverFrom (revert/fallback/retry), not here.
                 if (current.playerError != null) return@launch
-                if (current.playbackState == Player.STATE_ENDED) return@launch
                 if (swapProofs.containsKey(mediaId)) return@launch
                 val nowMs = SystemClock.elapsedRealtime()
                 val tickMs = nowMs - lastTickMs
                 lastTickMs = nowMs
-                if (nowMs - armedAtMs > INITIAL_PROOF_MAX_MS) return@launch
+                val capExpired = nowMs - armedAtMs > INITIAL_PROOF_MAX_MS
                 val item = current.currentMediaItem ?: return@launch
                 val itemUri = item.localConfiguration?.uri
                 val videoId = itemUri?.getQueryParameter("v")
@@ -8600,8 +8707,9 @@ class PlaybackService : MediaLibraryService() {
                 // position the playhead has legitimately left.
                 if (current.currentPosition + 5_000L < startPositionMs) {
                     startPositionMs = current.currentPosition.coerceAtLeast(0L)
-                    lastBufferedMs = Long.MIN_VALUE
-                    lastPositionMs = Long.MIN_VALUE
+                    anchorBufferedMs = Long.MIN_VALUE
+                    anchorPositionMs = Long.MIN_VALUE
+                    anchorAtMs = nowMs
                     noProgressPlayMs = 0L
                 }
                 if (!served && LosslessPolicy.startProofServed(
@@ -8612,21 +8720,24 @@ class PlaybackService : MediaLibraryService() {
                     )
                 ) {
                     served = true
-                    lastBufferedMs = current.bufferedPosition
-                    lastPositionMs = current.currentPosition
+                    anchorBufferedMs = current.bufferedPosition
+                    anchorPositionMs = current.currentPosition
+                    anchorAtMs = nowMs
                 }
                 if (current.playWhenReady) {
                     if (!served) {
                         unservedPlayMs += tickMs
-                    } else if (LosslessPolicy.startProofProgressed(
-                            previousBufferedMs = lastBufferedMs,
+                    } else if (LosslessPolicy.stallProgressResets(
+                            previousBufferedMs = anchorBufferedMs,
                             bufferedMs = current.bufferedPosition,
-                            previousPositionMs = lastPositionMs,
+                            previousPositionMs = anchorPositionMs,
                             positionMs = current.currentPosition,
+                            elapsedMs = nowMs - anchorAtMs,
                         )
                     ) {
-                        lastBufferedMs = current.bufferedPosition
-                        lastPositionMs = current.currentPosition
+                        anchorBufferedMs = current.bufferedPosition
+                        anchorPositionMs = current.currentPosition
+                        anchorAtMs = nowMs
                         noProgressPlayMs = 0L
                     } else {
                         noProgressPlayMs += tickMs
@@ -8636,7 +8747,8 @@ class PlaybackService : MediaLibraryService() {
                     playerError = false,
                     stateReady =
                         current.playbackState == Player.STATE_READY,
-                    stateEnded = false,
+                    stateEnded =
+                        current.playbackState == Player.STATE_ENDED,
                     durationMs = current.duration,
                     expectedDurationMs = expectedDurationMs,
                     slackMs = upgradeLengthSlackMs,
@@ -8644,8 +8756,77 @@ class PlaybackService : MediaLibraryService() {
                     positionMs = current.currentPosition,
                     startPositionMs = startPositionMs,
                     playWhenReady = current.playWhenReady,
+                    codecOk = measuredCodecOk(
+                        mediaId,
+                        StreamChoice.of(mediaId)?.format
+                            ?: NerdStats.declaredFormat(mediaId),
+                    ),
                 )
                 if (verdict == LosslessPolicy.SwapProof.PROVED) {
+                    if (!alternativeServed) return@launch
+                    // Mid-track stall watchdog for a proved
+                    // alternative stream: sustained starvation
+                    // falls back to YouTube at the live
+                    // position instead of stuttering on.
+                    var windowStartMs = SystemClock.elapsedRealtime()
+                    var windowBufferedMs = current.bufferedPosition
+                    var windowPositionMs = current.currentPosition
+                    while (initialProofFor == mediaId) {
+                        delay(1_000L)
+                        val live = player?.takeIf {
+                            it.currentMediaItem?.mediaId == mediaId
+                        } ?: return@launch
+                        if (live.playbackState == Player.STATE_ENDED ||
+                            live.playerError != null ||
+                            swapProofs.containsKey(mediaId)
+                        ) {
+                            return@launch
+                        }
+                        if (live.duration > 0 &&
+                            live.duration - live.currentPosition <
+                            UPGRADE_MIN_REMAINING_MS
+                        ) {
+                            return@launch
+                        }
+                        val liveNowMs = SystemClock.elapsedRealtime()
+                        val windowMs = liveNowMs - windowStartMs
+                        if (windowMs < 10_000L) continue
+                        val stalledMid = LosslessPolicy.midTrackStalled(
+                            playWhenReady = live.playWhenReady,
+                            cushionMs = live.bufferedPosition -
+                                live.currentPosition,
+                            bufferedAdvanceMs = live.bufferedPosition -
+                                windowBufferedMs,
+                            positionAdvanceMs = live.currentPosition -
+                                windowPositionMs,
+                            windowMs = windowMs,
+                        )
+                        windowStartMs = liveNowMs
+                        windowBufferedMs = live.bufferedPosition
+                        windowPositionMs = live.currentPosition
+                        if (stalledMid) {
+                            val reason = "stream stalled mid-track " +
+                                "(cushion " +
+                                "${live.bufferedPosition - live.currentPosition}ms, " +
+                                "delivery under half rate)"
+                            NerdStats.setLosslessUpgradeStatus(
+                                mediaId,
+                                "Fallback reason: $reason; " +
+                                    "falling back to YouTube",
+                            )
+                            val liveItem = live.currentMediaItem
+                            if (liveItem == null ||
+                                !fallbackFailedAlternativeToYouTube(
+                                    liveItem,
+                                    liveItem.localConfiguration?.uri,
+                                    live.currentPosition.coerceAtLeast(0L),
+                                )
+                            ) {
+                                skipPastUnplayable(mediaId, reason)
+                            }
+                            return@launch
+                        }
+                    }
                     return@launch
                 }
                 val stalled = LosslessPolicy.addonStallExpired(
@@ -8656,10 +8837,18 @@ class PlaybackService : MediaLibraryService() {
                 val resolveExpired = !served &&
                     unservedPlayMs >= START_RESOLVE_MAX_MS
                 if (verdict == LosslessPolicy.SwapProof.REVERT ||
-                    stalled || resolveExpired
+                    stalled || resolveExpired || capExpired
                 ) {
                     val position = current.currentPosition.coerceAtLeast(0L)
-                    val reason = if (resolveExpired) {
+                    val reason = if (current.playbackState ==
+                        Player.STATE_ENDED
+                    ) {
+                        "stream ended early at " +
+                            "${current.currentPosition}ms"
+                    } else if (capExpired && !stalled && !resolveExpired) {
+                        "stream did not prove playback within " +
+                            "${INITIAL_PROOF_MAX_MS / 1000}s"
+                    } else if (resolveExpired) {
                         "stream did not open within " +
                             "${START_RESOLVE_MAX_MS / 1000}s of trying to play " +
                             "(state=${current.playbackState}, " +
@@ -8725,37 +8914,37 @@ class PlaybackService : MediaLibraryService() {
      * before it is allowed to keep the track.
      */
     private fun watchUpgrade(mediaId: String, proof: SwapProofContext) {
-        // No duration-unset bypass: an early swap (old stream not
-        // READY yet, player.duration unset) is exactly the swap
-        // that parked dead at 0:00 unguarded. swapProof skips
-        // only the duration-agree check when the previous length
-        // is unknown; READY + buffered + advancing, error and
-        // early-end revert all still apply.
         swapProofs[mediaId] = proof
         scope.launch(TrackLog.about(mediaId)) {
             var revertReason: String? = null
-            // Progress-based expiry, same as the start watchdog:
-            // the clock starts at serve/open evidence and
-            // buffered/position advance resets it, so a slow
-            // FLAC open that keeps buffering is not reverted
-            // for being slow. Only trying-to-play time counts.
+            var stoppedReason: String? = null
             var served = false
             var unservedPlayMs = 0L
             var noProgressPlayMs = 0L
-            var lastBufferedMs = Long.MIN_VALUE
-            var lastPositionMs = Long.MIN_VALUE
-            var lastTickMs = SystemClock.elapsedRealtime()
+            var servedPlayMs = 0L
+            var anchorBufferedMs = Long.MIN_VALUE
+            var anchorPositionMs = Long.MIN_VALUE
+            var anchorAtMs = SystemClock.elapsedRealtime()
+            var lastTickMs = anchorAtMs
             var proved: Boolean? = null
             while (proved == null) {
                 delay(UPGRADE_PROVE_STEP_MS)
                 if (swapProofs[mediaId] !== proof) {
-                    proved = true
-                    break
+                    // Superseded by a newer swap: not proved,
+                    // not reverted by this watchdog.
+                    proof.outcome.complete(
+                        ProofOutcome.Stopped("swap superseded"),
+                    )
+                    return@launch
                 }
                 val current = player
                     ?.takeIf { it.currentMediaItem?.mediaId == mediaId }
                 if (current == null) {
-                    proved = true
+                    // Queue moved on: verdict is stopped, never
+                    // proved. Success must not be recorded for
+                    // a track nobody is hearing.
+                    stoppedReason = "queue moved on during swap proof"
+                    proved = false
                     break
                 }
                 val nowMs = SystemClock.elapsedRealtime()
@@ -8769,26 +8958,36 @@ class PlaybackService : MediaLibraryService() {
                     )
                 ) {
                     served = true
-                    lastBufferedMs = current.bufferedPosition
-                    lastPositionMs = current.currentPosition
+                    anchorBufferedMs = current.bufferedPosition
+                    anchorPositionMs = current.currentPosition
+                    anchorAtMs = nowMs
                 }
                 if (current.playWhenReady) {
                     if (!served) {
                         unservedPlayMs += tickMs
-                    } else if (LosslessPolicy.startProofProgressed(
-                            previousBufferedMs = lastBufferedMs,
-                            bufferedMs = current.bufferedPosition,
-                            previousPositionMs = lastPositionMs,
-                            positionMs = current.currentPosition,
-                        )
-                    ) {
-                        lastBufferedMs = current.bufferedPosition
-                        lastPositionMs = current.currentPosition
-                        noProgressPlayMs = 0L
                     } else {
-                        noProgressPlayMs += tickMs
+                        servedPlayMs += tickMs
+                        // Rate-aware: only advance keeping up
+                        // with real time resets the stall clock.
+                        // A trickle no longer resets it forever.
+                        if (LosslessPolicy.stallProgressResets(
+                                previousBufferedMs = anchorBufferedMs,
+                                bufferedMs = current.bufferedPosition,
+                                previousPositionMs = anchorPositionMs,
+                                positionMs = current.currentPosition,
+                                elapsedMs = nowMs - anchorAtMs,
+                            )
+                        ) {
+                            anchorBufferedMs = current.bufferedPosition
+                            anchorPositionMs = current.currentPosition
+                            anchorAtMs = nowMs
+                            noProgressPlayMs = 0L
+                        } else {
+                            noProgressPlayMs += tickMs
+                        }
                     }
                 }
+                val codecOk = measuredCodecOk(mediaId, proof.stream?.format)
                 when (LosslessPolicy.swapProof(
                     playerError = current.playerError != null,
                     stateReady =
@@ -8802,6 +9001,7 @@ class PlaybackService : MediaLibraryService() {
                     positionMs = current.currentPosition,
                     swapPositionMs = proof.swapPositionMs,
                     playWhenReady = current.playWhenReady,
+                    codecOk = codecOk,
                 )) {
                     LosslessPolicy.SwapProof.PROVED -> proved = true
                     LosslessPolicy.SwapProof.REVERT -> {
@@ -8809,6 +9009,9 @@ class PlaybackService : MediaLibraryService() {
                             current.playerError != null ->
                                 "replacement stream failed (" +
                                     "${current.playerError?.errorCodeName})"
+                            codecOk == false ->
+                                "replacement codec does not match " +
+                                    "claimed ${proof.stream?.format?.summary}"
                             current.playbackState ==
                                 Player.STATE_ENDED ->
                                 "replacement ended early at " +
@@ -8822,32 +9025,139 @@ class PlaybackService : MediaLibraryService() {
                     }
                     LosslessPolicy.SwapProof.WAITING -> {
                         if (noProgressPlayMs >= UPGRADE_PROVE_MS ||
-                            unservedPlayMs >= START_RESOLVE_MAX_MS
+                            unservedPlayMs >= START_RESOLVE_MAX_MS ||
+                            servedPlayMs >= SWAP_PROVE_MAX_MS
                         ) {
+                            revertReason =
+                                "replacement did not prove playback " +
+                                    "(cushion/rate) within " +
+                                    "${SWAP_PROVE_MAX_MS / 1000}s " +
+                                    "(state=${current.playbackState}, " +
+                                    "buffered=${current.bufferedPosition}ms, " +
+                                    "position=${current.currentPosition}ms)"
                             proved = false
                         }
                     }
                 }
             }
-            if (swapProofs[mediaId] !== proof) return@launch
-            if (proved == true) {
+            if (swapProofs[mediaId] !== proof) {
+                proof.outcome.complete(
+                    ProofOutcome.Stopped("swap superseded"),
+                )
+                return@launch
+            }
+            if (stoppedReason != null) {
                 swapProofs.remove(mediaId)
-                // Analysis head only now the swap is proved: no
-                // second writer racing the first open.
+                proof.outcome.complete(ProofOutcome.Stopped(stoppedReason!!))
+                return@launch
+            }
+            if (proved == true) {
+                // Success recorded only now: cushion, advance
+                // rate and measured codec all proved.
+                val recorded = proof.recordedStream
+                if (recorded != null) {
+                    StreamChoice.recordDownloadCandidate(mediaId, recorded)
+                    NerdStats.onSourceStream(
+                        mediaId, recorded.format,
+                        recorded.sourceName ?: "UMtify",
+                    )
+                    NerdStats.recordSource(
+                        mediaId, recorded.sourceName ?: "UMtify",
+                    )
+                    if (proof.hiResStage3) {
+                        QualityUpgrade.onStage3SwapSuccess(mediaId, recorded)
+                    } else {
+                        QualityUpgrade.onSwapSuccess(mediaId, recorded)
+                    }
+                    QualityUpgrade.clearRefusal(mediaId)
+                }
+                proof.outcome.complete(ProofOutcome.Proved)
+                if (!proof.hiResStage3 &&
+                    QualityUpgrade.continueAfterLossySwap(mediaId)
+                ) {
+                    val firstPass = upgradeJob
+                    scope.launch {
+                        firstPass?.join()
+                        player?.let { lookForBetterCopy(it) }
+                    }
+                }
+                // Analysis head only now proved, and throttled
+                // behind a starving playhead.
                 if (!ListenTogether.state.value.inParty &&
                     !SourceResolver.isRangeIgnoring(proof.streamUrl)
                 ) {
                     launch(Dispatchers.IO) {
-                        AudioCache.warmRange(
-                            Uri.parse(proof.upgradedUri),
-                            0, ANALYSIS_HEAD_BYTES,
-                        )
+                        var waitedMs = 0L
+                        while (SourceResolver.backgroundWorkThrottled() &&
+                            waitedMs < 30_000L
+                        ) {
+                            delay(2_000L)
+                            waitedMs += 2_000L
+                        }
+                        if (!SourceResolver.backgroundWorkThrottled()) {
+                            AudioCache.warmRange(
+                                Uri.parse(proof.upgradedUri),
+                                0, ANALYSIS_HEAD_BYTES,
+                            )
+                        }
                     }
+                }
+                // Mid-track stall watchdog: a proved stream can
+                // still decay into the stutter loop. Monitor
+                // cushion + delivery rate; sustained starvation
+                // reverts to the previous stream instead of
+                // stuttering to the end of the track.
+                var windowStartMs = SystemClock.elapsedRealtime()
+                var windowBufferedMs = player?.bufferedPosition ?: 0L
+                var windowPositionMs = player?.currentPosition ?: 0L
+                while (swapProofs[mediaId] === proof) {
+                    delay(1_000L)
+                    val current = player?.takeIf {
+                        it.currentMediaItem?.mediaId == mediaId
+                    } ?: break
+                    if (current.playbackState == Player.STATE_ENDED) break
+                    if (current.duration > 0 &&
+                        current.duration - current.currentPosition <
+                        UPGRADE_MIN_REMAINING_MS
+                    ) {
+                        break
+                    }
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val windowMs = nowMs - windowStartMs
+                    if (windowMs < 10_000L) continue
+                    val stalled = LosslessPolicy.midTrackStalled(
+                        playWhenReady = current.playWhenReady,
+                        cushionMs = current.bufferedPosition -
+                            current.currentPosition,
+                        bufferedAdvanceMs = current.bufferedPosition -
+                            windowBufferedMs,
+                        positionAdvanceMs = current.currentPosition -
+                            windowPositionMs,
+                        windowMs = windowMs,
+                    )
+                    windowStartMs = nowMs
+                    windowBufferedMs = current.bufferedPosition
+                    windowPositionMs = current.currentPosition
+                    if (stalled) {
+                        revertSwap(
+                            mediaId, proof,
+                            "replacement stalled mid-track " +
+                                "(cushion ${current.bufferedPosition - current.currentPosition}ms, " +
+                                "delivery under half rate)",
+                        )
+                        return@launch
+                    }
+                }
+                if (swapProofs[mediaId] === proof) {
+                    swapProofs.remove(mediaId)
                 }
                 return@launch
             }
             val player = player ?: run {
                 swapProofs.remove(mediaId)
+                proof.outcome.complete(
+                    ProofOutcome.Stopped("player gone during swap proof"),
+                )
                 return@launch
             }
             revertReason = revertReason
@@ -8872,6 +9182,13 @@ class PlaybackService : MediaLibraryService() {
     ) {
         if (swapProofs[mediaId] !== proof) return
         swapProofs.remove(mediaId)
+        // Failed candidate tombstoned/evicted: picker cache and
+        // fresh searches must not re-offer this exact URL and
+        // loop the same broken swap.
+        SourceResolver.evictCachedCandidate(
+            proof.title, proof.artist, proof.streamUrl,
+        )
+        proof.outcome.complete(ProofOutcome.Reverted(reason))
         val player = player ?: return
         val item = player.currentMediaItem ?: return
         if (item.mediaId != mediaId) return
@@ -10596,8 +10913,8 @@ class PlaybackService : MediaLibraryService() {
         .setBufferDurationsMs(
             /* minBufferMs = */ 30_000,
             /* maxBufferMs = */ 120_000,
-            /* bufferForPlaybackMs = */ 1_200,
-            /* bufferForPlaybackAfterRebufferMs = */ 2_500,
+            /* bufferForPlaybackMs = */ 2_500,
+            /* bufferForPlaybackAfterRebufferMs = */ 6_000,
         )
         .setPrioritizeTimeOverSizeThresholds(false)
         .setTargetBufferBytes(
@@ -10617,6 +10934,9 @@ class PlaybackService : MediaLibraryService() {
     private fun checkNearEndPrefetch() {
         val exoPlayer = player ?: return
         if (!exoPlayer.isPlaying) return
+        // Starving playhead first; do not mark the index, so
+        // the next tick retries once the cushion recovers.
+        if (playheadStarvingNow()) return
         val duration = exoPlayer.duration
         val pos = exoPlayer.currentPosition
         if (duration > 0 && (duration - pos) <= 15_000L) {
@@ -10639,12 +10959,30 @@ class PlaybackService : MediaLibraryService() {
      * alone has always decided, including on mobile data.
      */
     private fun wantsDolbyAtmosNow(): Boolean =
-        AppSettings.dolbyAtmos.value && DeviceCodecs.canDecodeDolby
+        SourceResolver.atmosAskAllowedNow()
+
+    /**
+     * Whether the playing stream is starving: buffering, or
+     * playing on a thin cushion. Background network work
+     * (prefetch, drain, hunt, analysis) yields to it.
+     */
+    private fun playheadStarvingNow(): Boolean {
+        val exoPlayer = player ?: return false
+        return LosslessPolicy.playheadStarving(
+            playWhenReady = exoPlayer.playWhenReady,
+            stateBuffering =
+                exoPlayer.playbackState == Player.STATE_BUFFERING,
+            bufferedMs = exoPlayer.bufferedPosition,
+            positionMs = exoPlayer.currentPosition,
+            durationMs = exoPlayer.duration,
+        )
+    }
 
     private fun prefetchNextQueueItem(exoPlayer: Player, forceRefresh: Boolean = false) {
         // Read-ahead is network work; Offline Mode ends it and no
         // listener re-arm during the prune may restart it.
         if (AppSettings.isOffline) return
+        if (!forceRefresh && playheadStarvingNow()) return
         val upcomingSongs = collectUpcomingSongs(exoPlayer, limit = 2)
         if (upcomingSongs.isEmpty()) return
 
@@ -14820,6 +15158,7 @@ class PlaybackService : MediaLibraryService() {
          * enough for a large file over a phone connection.
          */
         const val UPGRADE_PROVE_MS = 10_000L
+        const val SWAP_PROVE_MAX_MS = 60_000L
 
         /** Wall-clock bound for the initial-addon watchdog poll. */
         const val INITIAL_PROOF_MAX_MS = 600_000L

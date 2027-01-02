@@ -23,6 +23,7 @@ import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.DeviceCodecs
+import com.music.bitchord.data.sources.LosslessPolicy
 import com.music.bitchord.data.sources.SourceKind
 import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.SourceResolver
@@ -87,6 +88,16 @@ object AudioCache {
      * has to manage day to day.
      */
     private val evictor = DynamicLruCacheEvictor(AppSettings.DEFAULT_CACHE_LIMIT_BYTES)
+
+    /**
+     * Playhead-starving probe installed by PlaybackService.
+     * Read-ahead yields while the playing stream is buffering
+     * or nearly out of cushion: prefetching the whole next
+     * track over the same link is what keeps a stuttering
+     * playhead from ever rebuilding its buffer.
+     */
+    internal fun backgroundWorkThrottled(): Boolean =
+        SourceResolver.backgroundWorkThrottled()
 
     /**
      * How much of the next track to fetch. About 50 seconds at 160kbps — long
@@ -281,7 +292,7 @@ object AudioCache {
         // ordinary YouTube cache entries remain warm.
         val state = context.getSharedPreferences(CACHE_STATE_PREFS, Context.MODE_PRIVATE)
         if (state.getInt(KEY_MATCHING_SCHEMA, 0) < MATCHING_SCHEMA) {
-            val stale = cache.keys.filter { it.endsWith(ALT_SUFFIX) }
+            val stale = cache.keys.filter { it.contains(ALT_SUFFIX) }
             stale.forEach { runCatching { cache.removeResource(it) } }
             state.edit().putInt(KEY_MATCHING_SCHEMA, MATCHING_SCHEMA).apply()
             TrackLog.d(TAG, "invalidated ${stale.size} source cache entries after matcher upgrade")
@@ -577,7 +588,7 @@ object AudioCache {
                 val rendition = QualityUpgrade.cacheTag(spec.uri)
                 when {
                     rendition != null -> "$videoId#$rendition"
-                    SourceResolver.canSubstituteForYouTube() -> "$videoId#alt${atmosKeySuffix()}"
+                    SourceResolver.canSubstituteForYouTube() -> "$videoId#alt${altRenditionSuffix(videoId)}"
                     else -> videoId
                 }
             }
@@ -622,6 +633,25 @@ object AudioCache {
      */
     private fun atmosKeySuffix(): String =
         if (DeviceCodecs.offersDolbyAtmos) "" else "-noatmos"
+
+    /**
+     * Splits the substitute bucket by the rendition recorded
+     * for [videoId] (source + codec family + Atmos gate), so
+     * two different files can never splice under one key: a
+     * JioSaavn AAC prefix and a FLAC/Atmos tail previously
+     * shared the single legacy bucket whenever the recorded
+     * choice changed between writes. No recorded choice yet
+     * gets the unknown bucket, never a shared one.
+     */
+    private fun altRenditionSuffix(videoId: String): String {
+        val choice = StreamChoice.of(videoId)
+        return LosslessPolicy.altCacheSuffix(
+            sourceConfigId = choice?.sourceConfigId,
+            sourceName = choice?.sourceName,
+            codec = choice?.format?.codec,
+            atmosAllowed = SourceResolver.atmosServeAllowedNow(),
+        )
+    }
 
     /**
      * Which kind of server a cache entry's bytes came from, as recorded by
@@ -990,7 +1020,7 @@ object AudioCache {
 
     private const val CACHE_STATE_PREFS = "audio_cache_state"
     private const val KEY_MATCHING_SCHEMA = "matching_schema"
-    private const val MATCHING_SCHEMA = 2
+    private const val MATCHING_SCHEMA = 3
     private const val ALT_SUFFIX = "#alt"
 
     /**
@@ -1320,6 +1350,13 @@ object AudioCache {
             // and a queue change mid-pass is exactly the "the player has it
             // now" case the guard in [fetchWhole] exists for.
             if (pendingQueue.firstOrNull() != videoId) return false
+            // Yield the link to a starving playhead between
+            // chunks; the queue target check above still ends
+            // this walk the moment the queue moves on.
+            while (backgroundWorkThrottled()) {
+                delay(2_000L)
+                if (pendingQueue.firstOrNull() != videoId) return false
+            }
             val length = minOf(CHUNK_BYTES, total - position)
             if (cache.getCachedBytes(videoId, position, length) < length) {
                 fetch(videoId, position, length)
@@ -1578,7 +1615,7 @@ object AudioCache {
         val opus = Uri.parse(AutomixAnalysisSource.opusUri(videoId))
         val renditions = renditionsOf(watch)
         val sameSource = renditions
-            .filter { !it.key.endsWith("#alt") }
+            .filter { !it.key.contains("#alt") }
             .maxOfOrNull { it.cachedPrefix } ?: 0L
         if (sameSource >= MIN_ALIGNMENT_PREFIX_BYTES) return sameSource
         return maxOf(

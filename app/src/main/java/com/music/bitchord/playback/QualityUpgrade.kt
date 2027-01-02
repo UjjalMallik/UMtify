@@ -97,6 +97,15 @@ object QualityUpgrade {
         val servedBy: String? = null,
     )
 
+    /** Recording identity a pending snapshot answers for. */
+    internal fun pendingFingerprint(target: TrackMatcher.Target): String =
+        listOf(
+            target.title.trim().lowercase(java.util.Locale.ROOT),
+            target.artist.trim().lowercase(java.util.Locale.ROOT),
+            target.durationSec?.toString().orEmpty(),
+            target.isrc.orEmpty(),
+        ).joinToString("|")
+
     private val pending = ConcurrentHashMap<String, Pending>()
     /**
      * A second pass to make after a worthwhile lossy upgrade.  The first pass
@@ -124,6 +133,9 @@ object QualityUpgrade {
      */
     private val forcedAliases = ConcurrentHashMap<String, String>()
 
+    /** Which mediaId owns each forced alias entry. */
+    private val forcedAliasOwners = ConcurrentHashMap<String, String>()
+
     private fun parkForced(
         mediaId: String,
         stream: SourceStream,
@@ -133,12 +145,22 @@ object QualityUpgrade {
         if (!aliasId.isNullOrBlank() && aliasId != mediaId) {
             forced[aliasId] = stream
             forcedAliases[mediaId] = aliasId
+            forcedAliasOwners[aliasId] = mediaId
         }
     }
 
     private fun removeForced(mediaId: String) {
         forced.remove(mediaId)
-        forcedAliases.remove(mediaId)?.let { forced.remove(it) }
+        // Only the alias owner may remove the alias entry: a
+        // stale owner forgetting itself must not unpark the
+        // newer candidate another spelling of the track (or
+        // the next track reusing the id) just parked there.
+        forcedAliases.remove(mediaId)?.let { alias ->
+            if (forcedAliasOwners[alias] == mediaId) {
+                forcedAliasOwners.remove(alias)
+                forced.remove(alias)
+            }
+        }
     }
 
     /**
@@ -660,7 +682,9 @@ object QualityUpgrade {
             startedAt, System.currentTimeMillis(), retryBackoffMs(attempts),
         )
         if (waiting != null && attempts < MAX_SEARCH_ATTEMPTS && retryFits) {
-            pending[mediaId] = waiting.copy(inFlight = null)
+            pending[mediaId] = waiting.copy(
+                inFlight = waiting.inFlight?.takeUnless { it.isCompleted },
+            )
             retryAtMs[mediaId] = System.currentTimeMillis() + retryBackoffMs(attempts)
             NerdStats.setLosslessUpgradeStatus(
                 mediaId,
@@ -821,12 +845,34 @@ object QualityUpgrade {
             inFlight?.cancel()
             return false
         }
-        if (pending.containsKey(mediaId)) {
-            // Already pending: a re-resolve must not overwrite the
-            // snapshot (dropping the in-flight lookup Stage 2 is
-            // about to await) or restart the Stage 2 clock.
-            inFlight?.cancel()
-            return true
+        val existing = pending[mediaId]
+        if (existing != null) {
+            if (pendingFingerprint(existing.target) !=
+                pendingFingerprint(target)
+            ) {
+                // Same mediaId, different recording (id reuse /
+                // source-backed collision): the stale snapshot
+                // must not answer for this track. Replace it;
+                // only the stale lookup is cancelled.
+                existing.inFlight?.cancel()
+                pending.remove(mediaId)
+            } else {
+                // Already pending for this recording: a re-resolve
+                // must not overwrite the snapshot or restart the
+                // Stage 2 clock. A live new lookup is adopted
+                // when the snapshot has none live, never
+                // cancelled on arrival.
+                if (inFlight != null &&
+                    (existing.inFlight == null ||
+                        existing.inFlight.isCompleted) &&
+                    !inFlight.isCompleted
+                ) {
+                    pending[mediaId] = existing.copy(inFlight = inFlight)
+                } else {
+                    inFlight?.cancel()
+                }
+                return true
+            }
         }
         pending[mediaId] = Pending(target, inFlight, playing, servedBy)
         stage2Start(mediaId)
@@ -927,6 +973,18 @@ object QualityUpgrade {
                 )
             }
         }
+        if (SourceResolver.isFailedCandidate(
+                target.title, target.artist, candidateUrl,
+            )
+        ) {
+            // Playback already proved this exact URL dead and
+            // tombstoned it; picker re-listing it is not new
+            // evidence and re-arming loops the same failure.
+            return refuse(
+                "candidate already failed playback proof; " +
+                    "waiting for a different candidate",
+            )
+        }
         if (target.title.isBlank() || target.isVideo) {
             return refuse(
                 if (target.isVideo) {
@@ -973,6 +1031,11 @@ object QualityUpgrade {
      * one is what killed it. Called from the recovery path; see
      * [PlaybackService][com.music.bitchord.playback.PlaybackService].
      */
+    /** A proved swap clears an earlier refusal for this track. */
+    fun clearRefusal(mediaId: String) {
+        refused -= mediaId
+    }
+
     fun refuseUpgrades(mediaId: String) {
         refused += mediaId
         NerdStats.setLosslessUpgradeStatus(
@@ -1389,7 +1452,10 @@ object QualityUpgrade {
                         if (!currentCoroutineContext().isActive) throw timedOut
                         diagnostic =
                             "in-flight lossless lookup did not answer within 2.5s; searching afresh"
-                        lookup.cancel()
+                        // Stage 2 does not cancel the Stage 1
+                        // lookup: it may still deliver the FLAC
+                        // into the shared cache, and the retry
+                        // snapshot keeps it for first refusal.
                         null
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
@@ -1441,7 +1507,6 @@ object QualityUpgrade {
                 // about this attempt, not about the track. Retry
                 // with backoff (fresh search, in-flight dropped)
                 // until attempts are exhausted.
-                waiting.inFlight?.cancel()
                 answered = true
                 val reason = gateDiagnostic ?: diagnostic
                     ?: "lossless search timed out after ${stageTimeoutMs}ms"
@@ -2069,6 +2134,7 @@ object QualityUpgrade {
         stage3DisplacedForced.clear()
         stage3DisplacedNone.clear()
         forcedAliases.clear()
+        forcedAliasOwners.clear()
         NerdStats.clearLosslessUpgradeStatus()
     }
 
